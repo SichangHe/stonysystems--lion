@@ -106,6 +106,8 @@ impl Runtime {
       let poll_result = future.as_mut().poll(&mut context);
       tls::clear_current_task();
       if let Poll::Ready(result) = poll_result {
+        // If this call is nested in another `block_on`, that one's wakes used the same flag.
+        tls::set_block_on_woken(true);
         return result;
       }
       let mut exec = self.executor.borrow_mut();
