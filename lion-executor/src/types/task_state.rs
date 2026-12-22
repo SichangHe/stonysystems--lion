@@ -5,10 +5,12 @@
 //! - A task has exactly one `ticket` while it is woken or being polled, and none otherwise.
 //!   The ticket is a linear value: a single queue or the worker polling the task holds it.
 //!   Nothing here depends on which thread that is, so that a ticket may later be stolen.
-//! - Verus lets code drop any proof value, so a queue also owns a `TicketSet`: the tasks
-//!   whose tickets it must be able to show. A task's membership is locked inside the task's
-//!   own invariant, and comes out only when the ticket is used up or moves on. A dropped
-//!   ticket thus leaves a set that names a task its queue does not have.
+//! - No ticket of a live task gets lost. Verus lets code drop any proof value, so each queue
+//!   also owns a `TaskSet`: the tasks whose tickets it must be able to show. While a live task
+//!   has a ticket, one of its executor's queues lists the task there (`LocalInv`), and the
+//!   membership is locked inside the task's own invariant. It comes out only when the ticket
+//!   is used up or moves on. A dropped ticket leaves a set that names a task its queue does
+//!   not have, which `LocalQueue::no_turn` and `WokenInv` rule out.
 
 use verus_state_machines_macros::tokenized_state_machine;
 use vstd::cell::{pcell, CellId};
@@ -22,6 +24,7 @@ use vstd::resource::set::{GhostSetAuth, GhostSingleton};
 use vstd::thread::{IsThread, ThreadId};
 use vstd::tokens::InstanceId;
 use super::task_raw::{FuturePerm, TaskHeader};
+use super::waker::CtxIds;
 #[cfg(verus_keep_ghost)]
 use vstd::shared::Shared;
 /// vstd leaves the ghost type out of plain builds, where only its name is needed.
@@ -56,10 +59,11 @@ impl TaskState {
 
 pub type HeaderPerm = PointsTo<TaskHeader>;
 
-/// The addresses of the tasks whose tickets one queue answers for.
-pub type TicketSet = GhostSetAuth<nat>;
+/// A set of tasks, by address. Its owner alone can change it, and removing a task takes the
+/// task's `GhostSingleton`.
+pub type TaskSet = GhostSetAuth<nat>;
 
-/// Which `TicketSet` lists a ticket, if any.
+/// The queue whose `TaskSet` lists a ticket. None only for a task that is not live yet.
 pub type Holder = Option<Loc>;
 
 tokenized_state_machine! {
@@ -311,8 +315,10 @@ pub tracked struct Local {
   pub tracked live_idx: pcell::PointsTo<usize>,
   pub tracked ghost_live_idx: TaskSm::live_idx,
   pub tracked holder: TaskSm::holder,
-  /// The task's place in the `TicketSet` that `holder` names.
-  pub tracked member: Option<GhostSingleton<nat>>,
+  /// The task's place in the `TaskSet` that `holder` names.
+  pub tracked listed: Option<GhostSingleton<nat>>,
+  /// The task's place in the `TaskSet` of its executor's `LiveTasks`.
+  pub tracked live: Option<GhostSingleton<nat>>,
 }
 
 pub struct LocalInv;
@@ -322,10 +328,24 @@ pub ghost struct LocalInvKey {
   pub live_idx: CellId,
   pub sm_id: InstanceId,
   pub addr: nat,
+  pub ids: CtxIds,
 }
 
 impl InvariantPredicate<LocalInvKey, Local> for LocalInv {
   open spec fn inv(k: LocalInvKey, v: Local) -> bool {
+    &&& v.agrees(k)
+    &&& v.state.value() is Idle ==> v.live is Some
+    &&& v.state.value() is Finished ==> v.live is None
+    &&& v.listed is Some ==> v.live is Some
+    &&& v.live is Some && v.state.value().has_ticket() ==>
+          (v.holder.value() matches Some(Some(set)) && k.ids.has_queue(set))
+  }
+}
+
+impl Local {
+  /// The parts of `LocalInv` that hold at every step.
+  pub open spec fn agrees(self, k: LocalInvKey) -> bool {
+    let v = self;
     &&& v.state.id() == k.state
     &&& v.live_idx.id() == k.live_idx
     &&& v.ghost_state.instance_id() == k.sm_id
@@ -333,38 +353,39 @@ impl InvariantPredicate<LocalInvKey, Local> for LocalInv {
     &&& v.holder.instance_id() == k.sm_id
     &&& *v.state.value() == v.ghost_state.value()
     &&& *v.live_idx.value() == v.ghost_live_idx.value()
-    &&& match v.member {
+    &&& match v.listed {
       Some(m) => m@ == k.addr && v.holder.value() == Some(Some(m.id())),
       None => !(v.holder.value() matches Some(Some(_))),
     }
+    &&& v.live matches Some(m) ==> m@ == k.addr && m.id() == k.ids.live
   }
-}
 
-impl Local {
   /// Lists an unlisted ticket in `set`.
   pub proof fn enter(
     tracked &mut self,
     k: LocalInvKey,
     tracked sm: &TaskSm::Instance,
     tracked ticket: TaskSm::ticket,
-    tracked set: &mut TicketSet,
+    tracked set: &mut TaskSet,
   ) -> (tracked r: TaskSm::ticket)
     requires
-      LocalInv::inv(k, *old(self)),
+      old(self).agrees(k),
       sm.id() == k.sm_id,
       ticket.instance_id() == k.sm_id,
       ticket.value() is None,
       !old(set)@.contains(k.addr),
     ensures
-      LocalInv::inv(k, *final(self)),
+      final(self).agrees(k),
       final(self).state == old(self).state,
-      final(self).live_idx == old(self).live_idx,
+      final(self).ghost_state == old(self).ghost_state,
+      final(self).live == old(self).live,
+      final(self).holder.value() == Some(r.value()),
       r.instance_id() == k.sm_id,
       r.value() == Some(final(set).id()),
       final(set).id() == old(set).id(),
       final(set)@ == old(set)@.insert(k.addr),
   {
-    self.member = Some(set.insert(k.addr));
+    self.listed = Some(set.insert(k.addr));
     sm.move_ticket(None, Some(set.id()), ticket, &mut self.holder)
   }
 
@@ -374,37 +395,41 @@ impl Local {
     k: LocalInvKey,
     tracked sm: &TaskSm::Instance,
     tracked ticket: TaskSm::ticket,
-    tracked set: &mut TicketSet,
+    tracked set: &mut TaskSet,
   ) -> (tracked r: TaskSm::ticket)
     requires
-      LocalInv::inv(k, *old(self)),
+      old(self).agrees(k),
       sm.id() == k.sm_id,
       ticket.instance_id() == k.sm_id,
       ticket.value() == Some(old(set).id()),
     ensures
-      LocalInv::inv(k, *final(self)),
+      final(self).agrees(k),
       final(self).state == old(self).state,
-      final(self).live_idx == old(self).live_idx,
+      final(self).ghost_state == old(self).ghost_state,
+      final(self).live == old(self).live,
+      final(self).holder.value() == Some(r.value()),
       r.instance_id() == k.sm_id,
       r.value() is None,
-      final(self).member is None,
       final(set).id() == old(set).id(),
       final(set)@ == old(set)@.remove(k.addr),
   {
     sm.ticket_means_woken(ticket.value(), &self.ghost_state, &ticket, &self.holder);
-    set.delete_singleton(self.member.tracked_take());
+    set.delete_singleton(self.listed.tracked_take());
     sm.move_ticket(ticket.value(), None, ticket, &mut self.holder)
   }
 }
 
-/// Yields the invariant for the plain cells only on the owner thread.
-pub tracked struct OwnerThreadOnly {
+/// Yields the invariant for some plain cells only on their owner thread.
+#[verifier::reject_recursive_types(K)]
+#[verifier::reject_recursive_types(V)]
+#[verifier::reject_recursive_types(P)]
+pub tracked struct OwnerThreadOnly<K, V, P: InvariantPredicate<K, V>> {
   ghost thread: ThreadId,
-  tracked inv: Shared<LocalInvariant<LocalInvKey, Local, LocalInv>>,
+  tracked inv: Shared<LocalInvariant<K, V, P>>,
 }
 
-impl OwnerThreadOnly {
-  pub closed spec fn constant(self) -> LocalInvKey {
+impl<K, V, P: InvariantPredicate<K, V>> OwnerThreadOnly<K, V, P> {
+  pub closed spec fn constant(self) -> K {
     self.inv@.constant()
   }
 
@@ -414,13 +439,38 @@ impl OwnerThreadOnly {
   }
 
   pub proof fn borrow(tracked &self, tracked here: &IsThread)
-    -> (tracked r: &LocalInvariant<LocalInvKey, Local, LocalInv>)
+    -> (tracked r: &LocalInvariant<K, V, P>)
     requires
       here@ == self.thread(),
     ensures
       r.constant() == self.constant(),
+      r.namespace() == self.namespace(),
   {
     self.inv.borrow()
+  }
+
+  pub closed spec fn namespace(self) -> int {
+    self.inv@.namespace()
+  }
+
+  pub proof fn new(thread: ThreadId, k: K, tracked v: V, namespace: int) -> (tracked r: Self)
+    requires
+      P::inv(k, v),
+    ensures
+      r.thread() == thread,
+      r.constant() == k,
+      r.namespace() == namespace,
+  {
+    OwnerThreadOnly { thread, inv: Shared::new(LocalInvariant::new(k, v, namespace)) }
+  }
+
+  pub proof fn dup(tracked &self) -> (tracked r: Self)
+    ensures
+      r.thread() == self.thread(),
+      r.constant() == self.constant(),
+      r.namespace() == self.namespace(),
+  {
+    OwnerThreadOnly { thread: self.thread, inv: self.inv.clone() }
   }
 }
 
@@ -428,7 +478,7 @@ impl OwnerThreadOnly {
 pub tracked struct TaskShared {
   pub tracked sm: TaskSm::Instance,
   pub tracked count: Shared<AtomicInvariant<(int, InstanceId), Count, CountInv>>,
-  pub tracked local: OwnerThreadOnly,
+  pub tracked local: OwnerThreadOnly<LocalInvKey, Local, LocalInv>,
 }
 
 impl TaskShared {
@@ -437,6 +487,7 @@ impl TaskShared {
     &&& self.count@.constant() == (h.value().n_refs.id(), self.sm.id())
     &&& self.local.constant() == Self::local_key(h, self.sm.id())
     &&& self.local.thread() == h.value().ctx.thread()
+    &&& self.local.namespace() == 1
   }
 
   pub open spec fn local_key(h: HeaderPerm, sm_id: InstanceId) -> LocalInvKey {
@@ -445,6 +496,7 @@ impl TaskShared {
       live_idx: h.value().live_idx.id(),
       sm_id,
       addr: h.ptr()@.addr as nat,
+      ids: h.value().ctx.ids(),
     }
   }
 
@@ -462,11 +514,11 @@ impl TaskShared {
       r.wf(h),
       r.sm == sm,
   {
-    let tracked local = LocalInvariant::new(Self::local_key(h, sm.id()), local, 1);
+    let tracked local = OwnerThreadOnly::new(h.value().ctx.thread(), Self::local_key(h, sm.id()), local, 1);
     TaskShared {
       sm,
       count: Shared::new(AtomicInvariant::new((h.value().n_refs.id(), sm.id()), count, 0)),
-      local: OwnerThreadOnly { thread: h.value().ctx.thread(), inv: Shared::new(local) },
+      local,
     }
   }
 
@@ -478,7 +530,7 @@ impl TaskShared {
     TaskShared {
       sm: self.sm.clone(),
       count: self.count.clone(),
-      local: OwnerThreadOnly { thread: self.local.thread, inv: self.local.inv.clone() },
+      local: self.local.dup(),
     }
   }
 }

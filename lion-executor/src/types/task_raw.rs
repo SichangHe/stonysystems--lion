@@ -14,7 +14,8 @@ use vstd::cell::pcell::PCell;
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
 use vstd::tokens::InstanceId;
-use super::task::{drop_owner, drop_ref, LiveTask, LiveTasks, OwnerToken, TaskRef};
+use super::task::{drop_owner, drop_ref, LiveTask, OwnerToken, RefToken, TaskRef};
+use super::queues::WokenQueue;
 use super::task_state::{HeaderPerm, TaskState};
 use super::waker::with_task_context;
 use super::{PollResult, WakeCtx};
@@ -177,6 +178,20 @@ pub fn count_new_ref(n_refs: &PAtomicUsize, perm: Tracked<&mut PermissionUsize>)
   }
 }
 
+impl TaskRef {
+  /// Takes the reference out without dropping it.
+  #[verifier::external_body]
+  #[inline(always)]
+  pub(super) fn into_parts(self) -> (r: (*mut TaskHeader, Tracked<RefToken>))
+    ensures
+      r.1@.wf(r.0),
+      r.0 == self.ptr(),
+      r.1@ == self.ref_token(),
+  {
+    (ManuallyDrop::new(self).raw(), Tracked::assume_new())
+  }
+}
+
 impl LiveTask {
   /// Takes the owner's reference out without dropping it.
   #[verifier::external_body]
@@ -198,6 +213,9 @@ impl LiveTask {
 /// `Send` and has one owner. A waker makes `&TaskRef` available to other threads too.
 unsafe impl Send for TaskRef {}
 unsafe impl Send for LiveTask {}
+/// Likewise: `OwnerThreadOnly` guards its cell, and the pointers in it are `TaskRef`s.
+unsafe impl Send for WokenQueue {}
+unsafe impl Sync for WokenQueue {}
 
 // Verus does not let a `drop` open invariants, so these hand over to verified functions,
 // each with the token of the value that is going away.
@@ -210,14 +228,6 @@ impl Drop for TaskRef {
 impl Drop for LiveTask {
   fn drop(&mut self) {
     drop_owner(self.ptr, Tracked::assume_new())
-  }
-}
-
-/// Drops the futures of unfinished tasks, all of them even if one of the destructors panics.
-/// Trusted: the set is `wf` here, as `Executor::inv` says between any two steps.
-impl Drop for LiveTasks {
-  fn drop(&mut self) {
-    drop(self.take_all())
   }
 }
 

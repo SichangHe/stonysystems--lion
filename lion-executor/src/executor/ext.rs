@@ -103,7 +103,7 @@ impl Executor {
   }
 
   /// Pops one task from the injection channel; if accepted, stores it under a
-  /// fresh ghost ID and queues it. A task made for another thread is dropped and logged
+  /// fresh ghost ID and queues it. A task made for another executor is dropped and logged
   /// as an empty pop. That branch is dead today: `spawn` uses this executor's context.
   pub fn pop_injection_action(&mut self) -> (accepted: bool)
     requires
@@ -120,12 +120,11 @@ impl Executor {
       accepted ==> has_live_entry(final(self).log@, final(self).log@.len() as int),
   {
     if let Some(new) = Self::try_recv_raw(&self.injection_queue) {
-      if let Some(ticket) = self.task_slab.insert(new) {
-        let ghost r = ticket@;
+      if let Some(turn) = self.task_slab.insert(new, &self.wake_ctx, &mut self.local_queue) {
+        let ghost r = turn@;
         let ghost id = self.ids@.next();
         self.log_pop_injection_action(Ghost(Some(TaskView { id })));
-        proof { self.local_queue.lemma_live_changed(old(self).task_slab, self.task_slab); }
-        self.local_queue.push_back(ticket, &self.task_slab);
+        self.local_queue.push_back(turn, &self.task_slab);
         self.live_map = Ghost(self.live_map@.insert(r, id));
         proof {
           self.ids.borrow_mut().take();
@@ -193,7 +192,11 @@ impl Executor {
   {
     let ghost mut kept: Seq<TID> = Seq::empty();
     proof { assert(old(self).queue() + kept =~= old(self).queue()); }
-    for _ in 0..self.wake_ctx.n_woken(queue)
+    let n = {
+      let tracked here = self.task_slab.here();
+      self.wake_ctx.queue(queue).len(Tracked(here))
+    };
+    for _ in 0..n
       invariant
         old(self).inv(),
         self.log == old(self).log,
@@ -202,20 +205,14 @@ impl Executor {
         self.local_queue.no_turn(),
         self.local_queue@.len() == old(self).local_queue@.len() + kept.len(),
     {
-      let Some(t) = self.wake_ctx.pop_woken(queue) else { break; };
-      if self.task_slab.contains(&t) {
-        let ghost r = t@;
-        self.local_queue.push_back(t, &self.task_slab);
-        proof {
-          let id = self.live_map@[r];
-          live_unfinished(*old(self), old(self).queue(), r);
-          let queue = old(self).queue() + kept;
-          kept = kept.push(id);
-          assert(self.queue_ok(queue.push(id)));
-          assert(old(self).queue() + kept == queue.push(id));
-        }
-      } else {
-        t.discard();
+      let Some(Ghost(r)) = self.local_queue.take_woken(self.wake_ctx.queue(queue), &self.task_slab) else { break; };
+      proof {
+        let id = self.live_map@[r];
+        live_unfinished(*old(self), old(self).queue(), r);
+        let queue = old(self).queue() + kept;
+        kept = kept.push(id);
+        assert(self.queue_ok(queue.push(id)));
+        assert(old(self).queue() + kept == queue.push(id));
       }
     }
     Ghost(kept)
@@ -265,8 +262,7 @@ impl Executor {
       old(self).inv(),
   {
     // Dropped last: destructors of futures run user code, which may panic.
-    let _tasks = self.task_slab.take_all();
-    self.wake_ctx.clear_woken();
+    let _tasks = self.task_slab.shut_down(&self.wake_ctx);
   }
 }
 

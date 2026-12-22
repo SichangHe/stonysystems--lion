@@ -68,19 +68,18 @@ impl Runtime {
   };
 
   let (cross_thread_tx, cross_thread_rx) = mpsc_queue();
-  let ctx = Arc::new(WakeCtx::new(cross_thread_tx, interrupt_handle));
 
   let (injection_sender, injection_receiver) = mpsc_queue();
   let mut executor = Box::new(Executor::new(
     reactor,
     injection_receiver,
-    ctx.is_here().1,
+    cross_thread_tx,
     cross_thread_rx,
-    ctx.clone(),
+    interrupt_handle,
     config,
   ));
   let guard = executor.enter();
-  let inner_handle = InnerHandle::new(injection_sender, ctx);
+  let inner_handle = InnerHandle::new(injection_sender, executor.wake_ctx.clone());
   let handle = ExecutorHandle { inner: inner_handle };
 
   CURRENT_HANDLE.with(|h| {

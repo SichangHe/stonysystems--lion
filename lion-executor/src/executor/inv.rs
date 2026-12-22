@@ -43,6 +43,8 @@ impl Executor {
   /// between a change to `local_queue` and the log event that records it.
   pub open spec fn inv_with(self, queue: Seq<TID>) -> bool {
     &&& self.task_slab.wf()
+    &&& self.task_slab.ids() == self.wake_ctx.ids()
+    &&& self.local_queue.holder() == Some(self.wake_ctx.ids().local)
     &&& forall |r: TID| #![trigger self.live_map@.contains_key(r)] #![trigger self.task_slab@.contains(r)]
           self.live_map@.contains_key(r) <==> self.task_slab@.contains(r)
     &&& forall |r1: TID, r2: TID| #[trigger] self.live_map@.contains_key(r1)
@@ -66,6 +68,7 @@ impl Executor {
     &&& self.task_slab == old.task_slab
     &&& self.live_map == old.live_map
     &&& self.ids == old.ids
+    &&& self.wake_ctx == old.wake_ctx
   }
 
   /// One `Drain` event from `source` was logged and its tasks joined the queue.
@@ -140,6 +143,9 @@ pub proof fn inv_after_injection(pre: Executor, post: Executor, r: TID)
     post.log@ == pre.log@.push(ExecutorEvent::Outbound(OutboundCall::PopInjection {
       task: Some(TaskView { id: pre.ids@.next() }) })),
     post.task_slab.wf(),
+    post.task_slab.ids() == pre.task_slab.ids(),
+    post.wake_ctx == pre.wake_ctx,
+    post.local_queue.holder() == pre.local_queue.holder(),
     forall |x: TID| #[trigger] post.task_slab@.contains(x) <==> x == r || pre.task_slab@.contains(x),
     post.live_map@ == pre.live_map@.insert(r, pre.ids@.next()),
     post.ids@.next() == pre.ids@.next() + 1,
@@ -183,6 +189,9 @@ pub proof fn inv_after_poll(pre: Executor, post: Executor, p: IdPair, e: Executo
     is_poll_task(e),
     get_poll_task_id(e) == p.ghost_id@,
     post.task_slab.wf(),
+    post.task_slab.ids() == pre.task_slab.ids(),
+    post.wake_ctx == pre.wake_ctx,
+    post.local_queue.holder() == pre.local_queue.holder(),
     post.ids == pre.ids,
     post.local_queue.wf(post.task_slab),
     post.local_queue.no_turn(),

@@ -22,11 +22,12 @@ impl Executor {
       is_drain_reactor_wake_at(final(self).log@, (old(self).log@.len() + 1) as int),
       is_drain_task_wake_at(final(self).log@, (old(self).log@.len() + 2) as int),
   {
-    let has_deferred = self.wake_ctx.has_woken(WakeQueue::Deferred);
-    let has_reactor_ready = self.wake_ctx.has_woken(WakeQueue::Reactor);
+    let tracked here = self.task_slab.here();
+    let has_deferred = self.wake_ctx.queue(WakeQueue::Deferred).len(Tracked(here)) > 0;
+    let has_reactor_ready = self.wake_ctx.queue(WakeQueue::Reactor).len(Tracked(here)) > 0;
     self.reset_interrupt_action();
     self.take_cross_thread_wakes();
-    let has_task_ready = self.wake_ctx.has_woken(WakeQueue::Task);
+    let has_task_ready = self.wake_ctx.queue(WakeQueue::Task).len(Tracked(here)) > 0;
     let has_local_tasks = self.local_queue.len() > 0;
 
     let block_on_woken = self.take_block_on_woken_action();
