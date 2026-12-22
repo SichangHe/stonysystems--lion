@@ -1,5 +1,4 @@
 use crate::reactor::Reactor;
-use crate::readiness;
 use crate::types::{Duration, Instant, IoEvent, IoMode, IoResult, ResourceId, Waker};
 use crate::invariants::*;
 use crate::invariants::data_inv::*;
@@ -15,23 +14,14 @@ use crate::invariants::park_has_timestamp::*;
 use crate::invariants::park_poll_once::*;
 use crate::invariants::io_ready_in_park::*;
 use crate::resource_slab::ResourceSlab;
+use lion_timer_wheel::Entry;
 use vstd::prelude::*;
 
 verus! {
 
-#[verifier::external_body]
-fn mark_io_readable(rid: ResourceId) {
-  readiness::mark_readable(rid);
-}
-
-#[verifier::external_body]
-fn mark_io_writable(rid: ResourceId) {
-  readiness::mark_writable(rid);
-}
-
 impl Reactor {
   fn try_pop_expired_timer(&mut self, now: Instant)
-    -> (result: Option<(ResourceId, Ghost<int>, Ghost<InstantView>)>)
+    -> (result: Option<(Entry, Ghost<int>, Ghost<InstantView>)>)
     requires
       old(self).wheel.full_wf(),
       old(self).resources.slab_wf(),
@@ -53,11 +43,12 @@ impl Reactor {
       final(self).wheel.elapsed <= now.inner,
       result.is_none() ==> final(self).wheel.pending@.len() == 0,
       result.is_some() ==> {
-        let (rid, log_idx, deadline) = result.unwrap();
-        old(self).resources.timer_map_view().contains_key(rid@) &&
-        old(self).resources.timer_map_view()[rid@] == (deadline@, rid@, log_idx@) &&
+        let (entry, log_idx, deadline) = result.unwrap();
+        let rid = entry.id@ as nat;
+        old(self).resources.timer_map_view().contains_key(rid) &&
+        old(self).resources.timer_map_view()[rid] == (deadline@, rid, log_idx@) &&
         deadline@ <= now@ &&
-        final(self).wheel@ == old(self).wheel@.remove(rid@)
+        final(self).wheel@ == old(self).wheel@.remove(rid)
       },
       result.is_none() ==> (
         forall |d: InstantView, r: ResourceIdView, log_idx: int|
@@ -92,9 +83,8 @@ impl Reactor {
         }
         None
       }
-      Some(rid_u64) => {
-        let resource_id = ResourceId(rid_u64);
-        let ghost rid: nat = rid_u64 as nat;
+      Some(popped) => {
+        let ghost rid: nat = popped.id@ as nat;
         proof {
           assert(old_wv.contains_key(rid));
           assert(old_tm.contains_key(rid));
@@ -109,7 +99,7 @@ impl Reactor {
           assert(entry.0 <= now@);
           assert(old_tm[rid] == (deadline@, rid as nat, log_idx@));
         }
-        Some((resource_id, log_idx, deadline))
+        Some((popped, log_idx, deadline))
       }
     }
   }
@@ -232,25 +222,26 @@ impl Reactor {
         None => {
           return;
         }
-        Some((rid, log_idx_ghost, deadline_ghost)) => {
+        Some((popped, log_idx_ghost, deadline_ghost)) => {
+          let rid: Ghost<nat> = Ghost(popped.id@ as nat);
           proof {
             assert(timer_heap_has_wakers(pre_tw, pre_tm));
             assert(pre_tm.contains_key(rid@));
             assert(pre_tw.contains_key(rid@));
           }
 
-          let waker_opt = self.resources.v_take_timer_waker(rid.0);
+          let waker_opt = self.take_timer_waker(&popped.timer);
 
           match waker_opt {
             Some(waker) => {
-              self.wake_task_action(&waker, rid);
+              self.wake_task_action(waker, rid);
               let ghost log_wake = self.log@;
 
               proof {
                 assert(self.resources.timer_map_view() == pre_tm);
                 self.resources.timer_map_key_is_timer(rid@);
               }
-              self.resources.v_remove_timer_slot(rid.0);
+              self.resources.v_remove_timer_slot(popped.id);
               // [RID-REUSE DISABLED — restore when generational ids are added]
               // self.free_rids.push(rid.0);
 
@@ -364,7 +355,7 @@ impl Reactor {
               proof {
                 assert(pre_tw.contains_key(rid@));
                 assert(self.resources.timer_wakers_view() == pre_tw);
-                assert(self.resources.timer_wakers_view().contains_key(rid.0 as nat));
+                assert(self.resources.timer_wakers_view().contains_key(rid@));
                 assert(false);
               }
             }
@@ -525,7 +516,7 @@ impl Reactor {
 
       self.io_event_ready_action(event);
       let ghost log_ier = self.log@;
-      let rid = event.resource_id;
+      let rid: Ghost<ResourceIdView> = Ghost(event.resource@);
 
       proof {
         let e1 = log_ier[pre_log.len() as int];
@@ -546,11 +537,10 @@ impl Reactor {
 
       match event.mode {
         IoMode::Readable => {
-          mark_io_readable(rid);
-          let waker_opt = self.resources.v_get_read_waker(rid.0);
+          let waker_opt = event.resource.mark_ready(IoMode::Readable);
           match waker_opt {
             Some(waker) => {
-              self.wake_task_action(&waker, rid);
+              self.wake_task_action(waker, rid);
               let ghost log_wake = self.log@;
 
               proof {
@@ -739,11 +729,10 @@ impl Reactor {
           }
         }
         IoMode::Writable => {
-          mark_io_writable(rid);
-          let waker_opt = self.resources.v_get_write_waker(rid.0);
+          let waker_opt = event.resource.mark_ready(IoMode::Writable);
           match waker_opt {
             Some(waker) => {
-              self.wake_task_action(&waker, rid);
+              self.wake_task_action(waker, rid);
               let ghost log_wake = self.log@;
 
               proof {
