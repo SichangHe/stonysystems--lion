@@ -24,6 +24,8 @@ impl Executor {
     event_interval: config.event_interval,
     log: Ghost(Seq::empty()),
     ledger: TidLedger::new(),
+    live_map: Ghost(Map::empty()),
+    next_ghost: Ghost(0),
   };
   proof {
     assert(result.log@.len() == 0);

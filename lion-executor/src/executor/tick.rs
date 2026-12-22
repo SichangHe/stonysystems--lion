@@ -60,6 +60,8 @@ impl Executor {
       let ghost tid = task_id@;
       let ghost task_view = task@;
       self.task_slab.insert(task_id.0, task);
+      self.live_map = Ghost(self.live_map@.insert(tid, self.next_ghost@));
+      self.next_ghost = Ghost(self.next_ghost@ + 1);
       self.local_queue.push_back(task_id);
 
       proof {
@@ -142,6 +144,8 @@ impl Executor {
         let ghost tid = task_id@;
         let ghost task_view = task@;
         self.task_slab.insert(task_id.0, task);
+        self.live_map = Ghost(self.live_map@.insert(tid, self.next_ghost@));
+        self.next_ghost = Ghost(self.next_ghost@ + 1);
         self.local_queue.push_back(task_id);
 
         proof {

@@ -37,6 +37,8 @@ macro_rules! executor_log_action {
             final(self).task_slab@ == old(self).task_slab@,
             final(self).task_slab.wf() == old(self).task_slab.wf(),
             final(self).ledger == old(self).ledger,
+            final(self).live_map == old(self).live_map,
+            final(self).next_ghost == old(self).next_ghost,
         { }
       }
     }
@@ -145,6 +147,8 @@ impl Executor {
     final(self).task_slab@ == old(self).task_slab@,
     final(self).task_slab.wf() == old(self).task_slab.wf(),
     final(self).ledger == old(self).ledger,
+    final(self).live_map == old(self).live_map,
+    final(self).next_ghost == old(self).next_ghost,
     task.is_some() ==> ret.1.is_some(),
     task.is_some() ==> (ret.0 == PollResult::<()>::Ready(()) || ret.0 == PollResult::<()>::Pending),
     task.is_none() ==> ret.0 == PollResult::<()>::Pending && ret.1.is_none(),
@@ -169,6 +173,8 @@ impl Executor {
       final(self).task_slab@ == old(self).task_slab@,
       final(self).task_slab.wf() == old(self).task_slab.wf(),
       final(self).ledger == old(self).ledger,
+      final(self).live_map == old(self).live_map,
+      final(self).next_ghost == old(self).next_ghost,
   { }
 
   // Raw channel pop. Takes only the receiver — no executor access, no ghost
@@ -252,6 +258,8 @@ impl Executor {
       final(self).task_slab@ == old(self).task_slab@,
       final(self).task_slab.wf() == old(self).task_slab.wf(),
       final(self).ledger == old(self).ledger,
+      final(self).live_map == old(self).live_map,
+      final(self).next_ghost == old(self).next_ghost,
   {
     let timeout = if require_timeout {
       Some(Duration::from_millis(100))
@@ -329,6 +337,8 @@ impl Executor {
       final(self).task_slab@ == old(self).task_slab@,
       final(self).task_slab.wf() == old(self).task_slab.wf(),
       final(self).ledger == old(self).ledger,
+      final(self).live_map == old(self).live_map,
+      final(self).next_ghost == old(self).next_ghost,
       final(self).local_queue@ =~= old(self).local_queue@ + kept@.map_values(|t: TaskId| t@),
       all_queue_tids_injected(final(self).log@, final(self).local_queue@),
   {
@@ -382,6 +392,8 @@ impl Executor {
       final(self).task_slab@ == old(self).task_slab@,
       final(self).task_slab.wf() == old(self).task_slab.wf(),
       final(self).ledger == old(self).ledger,
+      final(self).live_map == old(self).live_map,
+      final(self).next_ghost == old(self).next_ghost,
       ledger_matches_log(final(self).ledger, final(self).log@),
   {
     let ids = Self::take_task_ready_from_tls();
@@ -415,6 +427,8 @@ impl Executor {
       final(self).task_slab@ == old(self).task_slab@,
       final(self).task_slab.wf() == old(self).task_slab.wf(),
       final(self).ledger == old(self).ledger,
+      final(self).live_map == old(self).live_map,
+      final(self).next_ghost == old(self).next_ghost,
       ledger_matches_log(final(self).ledger, final(self).log@),
   {
     let ids = Self::take_reactor_ready_from_tls();
@@ -448,6 +462,8 @@ impl Executor {
       final(self).task_slab@ == old(self).task_slab@,
       final(self).task_slab.wf() == old(self).task_slab.wf(),
       final(self).ledger == old(self).ledger,
+      final(self).live_map == old(self).live_map,
+      final(self).next_ghost == old(self).next_ghost,
       ledger_matches_log(final(self).ledger, final(self).log@),
   {
     let ids = Self::take_deferred_from_tls();

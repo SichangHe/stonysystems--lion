@@ -71,6 +71,7 @@ impl Executor {
         }
         match result {
           PollResult::Ready(()) => {
+            self.live_map = Ghost(self.live_map@.remove(tid));
             proof {
               slab_inv_preserved_by_poll_ready(old_slab, old_log, post_log, tid);
             }
