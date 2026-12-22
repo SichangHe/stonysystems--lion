@@ -15,6 +15,7 @@ impl Executor {
       all_queue_tids_injected(old(self).log@, old(self).local_queue@),
       fifo_queue_matches(old(self).log@, old(self).local_queue@),
       slab_matches_log(old(self).task_slab@, old(self).log@),
+      ghost_names_wf(old(self).live_map@, old(self).next_ghost@, old(self).task_slab@),
       old(self).task_slab.wf(),
       ledger_matches_log(old(self).ledger, old(self).log@),
     ensures
@@ -28,6 +29,7 @@ impl Executor {
       all_queue_tids_injected(final(self).log@, final(self).local_queue@),
       fifo_queue_matches(final(self).log@, final(self).local_queue@),
       slab_matches_log(final(self).task_slab@, final(self).log@),
+      ghost_names_wf(final(self).live_map@, final(self).next_ghost@, final(self).task_slab@),
       final(self).task_slab.wf(),
   {
     let has_deferred = self.has_deferred_action();

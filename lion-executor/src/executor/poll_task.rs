@@ -17,6 +17,7 @@ impl Executor {
   pub fn poll_task(&mut self, task_id: TaskId)
     requires
       slab_matches_log(old(self).task_slab@, old(self).log@),
+      ghost_names_wf(old(self).live_map@, old(self).next_ghost@, old(self).task_slab@),
       old(self).task_slab.wf(),
     ensures
       final(self).log@.len() == old(self).log@.len() + 1,
@@ -28,6 +29,7 @@ impl Executor {
       !is_park(final(self).log@[old(self).log@.len() as int]),
       final(self).local_queue@ =~= old(self).local_queue@,
       slab_matches_log(final(self).task_slab@, final(self).log@),
+      ghost_names_wf(final(self).live_map@, final(self).next_ghost@, final(self).task_slab@),
       final(self).task_slab.wf(),
       final(self).ledger == old(self).ledger,
       ({

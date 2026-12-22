@@ -14,7 +14,9 @@ impl Executor {
   injection_queue: MpscReceiver<Task>,
   config: RuntimeConfig,
   ) -> (result: Self)
-    ensures ledger_matches_log(result.ledger, result.log@),
+    ensures
+      ledger_matches_log(result.ledger, result.log@),
+      ghost_names_wf(result.live_map@, result.next_ghost@, result.task_slab@),
   {
   let result = Executor {
     task_slab: TaskSlab::new(),

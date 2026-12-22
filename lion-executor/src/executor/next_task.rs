@@ -15,6 +15,7 @@ impl Executor {
       all_queue_tids_injected(old(self).log@, old(self).local_queue@),
       fifo_queue_matches(old(self).log@, old(self).local_queue@),
       slab_matches_log(old(self).task_slab@, old(self).log@),
+      ghost_names_wf(old(self).live_map@, old(self).next_ghost@, old(self).task_slab@),
       old(self).task_slab.wf(),
       ledger_matches_log(old(self).ledger, old(self).log@),
       inv_valid_task_polling(old(self).log@),
@@ -28,6 +29,7 @@ impl Executor {
         !is_park(final(self).log@[k]) && !is_poll_task(final(self).log@[k]),
       all_queue_tids_injected(final(self).log@, final(self).local_queue@),
       slab_matches_log(final(self).task_slab@, final(self).log@),
+      ghost_names_wf(final(self).live_map@, final(self).next_ghost@, final(self).task_slab@),
       final(self).task_slab.wf(),
       result.is_some() ==>
         tid_was_injected_before(final(self).log@, final(self).log@.len() as int, result.unwrap()@),
@@ -150,9 +152,13 @@ impl Executor {
       let ghost tid = task_id@;
       let ghost task_view = task@;
 
+      let ghost gn_slab = self.task_slab@;
+      let ghost gn_map = self.live_map@;
+      let ghost gn_next = self.next_ghost@;
       self.task_slab.insert(task_id.0, task);
       self.live_map = Ghost(self.live_map@.insert(tid, self.next_ghost@));
       self.next_ghost = Ghost(self.next_ghost@ + 1);
+      proof { ghost_names_insert_fresh(gn_map, gn_next, gn_slab, pre_inj_log, tid, task_view); }
       self.local_queue.push_back(task_id);
 
       proof {

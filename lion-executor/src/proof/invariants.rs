@@ -381,6 +381,41 @@ pub open spec fn slab_matches_log(slab: IMap<TID, TaskView>, l: Log) -> bool {
        !tid_returned_ready_before(l, l.len() as int, tid))
 }
 
+// Ghost task names: (1) every live name is below the counter, (2) the live
+// map's keys are exactly the slab's keys, (3) distinct live real IDs have
+// distinct names.
+pub open spec fn ghost_names_wf(live_map: Map<TID, nat>, next_ghost: nat, slab: IMap<TID, TaskView>) -> bool {
+  &&& forall |r: TID| live_map.contains_key(r) ==> #[trigger] live_map[r] < next_ghost
+  &&& forall |r: TID| #[trigger] live_map.contains_key(r) <==> slab.contains_key(r)
+  &&& forall |r1: TID, r2: TID|
+        #[trigger] live_map.contains_key(r1) && #[trigger] live_map.contains_key(r2) && r1 != r2
+          ==> live_map[r1] != live_map[r2]
+}
+
+// Inserting a fresh task (not yet injected, hence not in the slab) under the
+// counter's current value, then bumping the counter, keeps ghost_names_wf.
+pub proof fn ghost_names_insert_fresh(
+  live_map: Map<TID, nat>, next_ghost: nat, slab: IMap<TID, TaskView>,
+  l: Log, tid: TID, v: TaskView,
+)
+  requires
+    ghost_names_wf(live_map, next_ghost, slab),
+    slab_matches_log(slab, l),
+    !tid_was_injected_before(l, l.len() as int, tid),
+  ensures
+    ghost_names_wf(live_map.insert(tid, next_ghost), next_ghost + 1, slab.insert(tid, v)),
+{
+  assert(!slab.contains_key(tid));
+  assert(!live_map.contains_key(tid));
+  let m = live_map.insert(tid, next_ghost);
+  assert forall |r1: TID, r2: TID|
+    m.contains_key(r1) && m.contains_key(r2) && r1 != r2 implies m[r1] != m[r2]
+  by {
+    if r1 == tid { assert(live_map[r2] < next_ghost); }
+    else if r2 == tid { assert(live_map[r1] < next_ghost); }
+  }
+}
+
 // Data invariant: the exec-side TID ledger mirrors the log's pop-injection
 // history exactly. This is what turns the old pop_injection freshness AXIOM
 // into a machine-checked runtime check: !ledger.spec_has(tid) at the moment

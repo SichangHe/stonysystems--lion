@@ -206,6 +206,8 @@ impl Executor {
       final(self).task_slab@ == old(self).task_slab@,
       final(self).task_slab.wf() == old(self).task_slab.wf(),
       ledger_matches_log(final(self).ledger, final(self).log@),
+      final(self).live_map == old(self).live_map,
+      final(self).next_ghost == old(self).next_ghost,
       ret.is_some() ==>
         !tid_was_injected_before(old(self).log@, old(self).log@.len() as int, ret.unwrap()@.id),
       ret.is_some() ==>
