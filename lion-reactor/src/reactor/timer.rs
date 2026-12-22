@@ -1,7 +1,5 @@
 use crate::reactor::Reactor;
 use crate::types::{Instant, IoResult, ResourceId, Waker};
-#[cfg(verus_keep_ghost)]
-use crate::types::wakes;
 use lion_timer_wheel::{Entry, Timer};
 use std::sync::Arc;
 use crate::spec::types::{InstantView, ResourceIdView, WakerView};
@@ -18,17 +16,7 @@ use vstd::prelude::*;
 
 verus! {
 
-pub open spec fn timer_wakers_held(entries: IMap<u64, Entry>, wakers: IMap<nat, WakerView>) -> bool {
-  forall |id: u64| #[trigger] entries.contains_key(id) ==>
-    wakers.contains_key(id as nat) && wakers[id as nat] == wakes(entries[id].waker)
-}
-
 impl Reactor {
-  /// Each timer in the wheel has the waker that it was registered with.
-  pub open spec fn wakers_held(&self) -> bool {
-    timer_wakers_held(self.wheel.entries@, self.resources.timer_wakers_view())
-  }
-
   /// The part of `register_timer` besides the wheel.
   fn note_register_timer(&mut self, deadline: Instant, waker: &Waker) -> (result: IoResult<ResourceId>)
     requires
@@ -55,6 +43,10 @@ impl Reactor {
         final(self).log@,
       ),
       final(self).wheel == old(self).wheel,
+      final(self).registrations == old(self).registrations,
+      final(self).next_resource_id >= old(self).next_resource_id,
+      final(self).resources.read_wakers_view() == old(self).resources.read_wakers_view(),
+      final(self).resources.write_wakers_view() == old(self).resources.write_wakers_view(),
       match result {
         IoResult::Ok(id) => {
           let entry = final(self).resources.timer_map_view()[id@];
@@ -300,6 +292,10 @@ impl Reactor {
         final(self).log@,
       ),
       final(self).wheel == old(self).wheel,
+      final(self).registrations == old(self).registrations,
+      final(self).next_resource_id >= old(self).next_resource_id,
+      final(self).resources.read_wakers_view() == old(self).resources.read_wakers_view(),
+      final(self).resources.write_wakers_view() == old(self).resources.write_wakers_view(),
       final(self).resources.timer_map_view() == old(self).resources.timer_map_view().remove(resource_id@),
       final(self).resources.timer_wakers_view() == old(self).resources.timer_wakers_view().remove(resource_id@),
       final(self).next_resource_id == old(self).next_resource_id,

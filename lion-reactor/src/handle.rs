@@ -66,13 +66,18 @@ impl ReactorHandle {
       let ours = Arc::ptr_eq(&reactor.io, resource.driver());
       ours.then(|| reactor.deregister_io_resource(resource, source))
     });
-    // SAFETY: as this function's.
-    result.flatten().unwrap_or_else(|| unsafe { resource.deregister(source) })
+    match result.flatten() {
+      Some((result, _wakers)) => result,
+      // Its wakers stay until the resource is freed.
+      // SAFETY: as this function's.
+      None => unsafe { resource.driver().deregister(resource, source) },
+    }
   }
 
   pub fn set_waker(&self, resource: &IoResource, interest: Interest, waker: Waker) {
-    with_current_reactor(|reactor| reactor.set_waker(resource, interest, waker))
-      .expect("ReactorHandle used outside reactor context")
+    // The old wakers are dropped when nothing borrows the reactor: that can run any code.
+    let _old_wakers = with_current_reactor(|reactor| reactor.set_waker(resource, interest, waker))
+      .expect("ReactorHandle used outside reactor context");
   }
 
   /// Uses the allocation of the timer that was deregistered last, if it can.
@@ -87,6 +92,7 @@ impl ReactorHandle {
       let mut old_waker = None;
       let timer = match reactor.pending_deregister.take() {
         Some((id, timer)) => {
+          debug_assert!(reactor.wheel.owns(&timer));
           match reactor.wheel.get(&timer).map(|entry| entry.deadline) {
             Some(d) if d == deadline.inner => {
               let (result, old_waker) = reactor.renew_timer(id, &timer, deadline, waker);

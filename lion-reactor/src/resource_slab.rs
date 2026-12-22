@@ -67,6 +67,18 @@ impl ResourceSlab {
     true
   }
 
+  pub proof fn no_wakers(&self, k: nat)
+    requires !self@.contains_key(k),
+    ensures
+      !self.read_wakers_view().contains_key(k),
+      !self.write_wakers_view().contains_key(k),
+  {
+    reveal(ResourceSlab::read_wakers_view);
+    reveal(ResourceSlab::write_wakers_view);
+    reveal(derive_read_wakers);
+    reveal(derive_write_wakers);
+  }
+
   pub proof fn timer_map_key_is_timer(&self, k: nat)
     requires self.timer_map_view().contains_key(k),
     ensures self@.contains_key(k), self@[k].is_timer(),

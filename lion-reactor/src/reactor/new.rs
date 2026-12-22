@@ -1,6 +1,7 @@
 use crate::reactor::Reactor;
 use crate::resource_slab::ResourceSlab;
-use crate::io_resource::IoDriver;
+use crate::io_driver::IoDriver;
+use crate::io_resource::Registrations;
 use lion_timer_wheel::TimerWheel;
 use std::sync::Arc;
 use crate::types::{InterruptHandle, InterruptHandleInner, IoError, IoEventQueue, IoResult, Poll};
@@ -66,6 +67,7 @@ impl Reactor {
             reactor.log@,
           ) &&
           wheel_slab_consistent(reactor.wheel@, reactor.resources.timer_map_view()) &&
+          reactor.wakers_held() &&
           reactor.wheel.full_wf() &&
           reactor.resources.slab_wf()
         },
@@ -91,11 +93,13 @@ impl Reactor {
       log: Ghost(Seq::empty()),
       free_rids: Vec::new(),
       pending_deregister: None,
+      registrations: Tracked(Registrations { refs: Map::tracked_empty(), keys: Map::tracked_empty() }),
     };
 
     proof {
       let l = reactor.log@;
       let nrid = reactor.next_resource_id as nat;
+      reactor.wheel.ids();
       assert(l.len() == 0);
       assert(reactor.free_rids@ =~= Seq::<u64>::empty());
 

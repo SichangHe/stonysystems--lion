@@ -1,5 +1,6 @@
 use crate::reactor::Reactor;
-use crate::io_resource::{IoResource, IoResourcePtr};
+use crate::io_driver::{IoKey, IoRef, IoResourcePtr};
+use crate::io_resource::IoResource;
 use crate::spec::log::*;
 use crate::spec::types::ResourceIdView;
 use std::sync::Arc;
@@ -76,6 +77,7 @@ macro_rules! reactor_log_action {
             final(self).wheel == old(self).wheel,
             final(self).resources == old(self).resources,
             final(self).free_rids == old(self).free_rids,
+            final(self).registrations == old(self).registrations,
         { }
       }
     }
@@ -177,30 +179,31 @@ verus! {
 
 impl Reactor {
   #[verifier::external_body]
-  pub fn new_io_resource(&self, id: ResourceId) -> (result: Arc<IoResource>)
-    ensures result@ == id@,
-  {
-    IoResource::new(id, self.io.clone())
-  }
-
-  #[verifier::external_body]
   pub fn register_io_source_action(
     &mut self,
     source: &mut Source,
     resource: &Arc<IoResource>,
     interest: Interest,
-  ) -> (result: IoResult<()>)
+  ) -> (r: (IoResult<()>, Tracked<Option<(IoRef, IoKey)>>))
+    requires
+      // `poll_events_action` tells resources apart by ID.
+      !old(self).registrations@.refs.contains_key(resource@),
     ensures
+      r.0 is Ok == r.1@ is Some,
+      r.1@ matches Some((reference, key)) ==> {
+        reference.resource() == **resource && key.resource() == **resource
+      },
       final(source)@ == old(source)@,
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::RegisterIoResource {
-        source: final(source)@, resource_id: resource@, interest: interest@, result: result@,
+        source: final(source)@, resource_id: resource@, interest: interest@, result: r.0@,
       })),
       final(self).next_resource_id == old(self).next_resource_id,
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
+      final(self).registrations == old(self).registrations,
   {
-    resource.register(source, interest)
+    (self.io.register(resource, source, interest), Tracked::assume_new())
   }
 
   #[verifier::external_body]
@@ -208,7 +211,9 @@ impl Reactor {
     &mut self,
     source: &mut Source,
     resource: &Arc<IoResource>,
+    key: Tracked<IoKey>,
   ) -> (result: IoResult<()>)
+    requires key@.resource() == **resource,
     ensures
       final(source)@ == old(source)@,
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::DeregisterIoResource {
@@ -218,15 +223,42 @@ impl Reactor {
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
+      final(self).registrations == old(self).registrations,
   {
-    // SAFETY: as the callers of `ReactorHandle::deregister_io_resource` promise.
-    unsafe { resource.deregister(source) }
+    // SAFETY: by the key. For `source`, as the callers of
+    // `ReactorHandle::deregister_io_resource` promise.
+    unsafe { self.io.deregister(resource, source) }
+  }
+
+  /// The registration that the event is for still has its reference.
+  pub open spec fn has_ref(&self, event: IoEvent) -> bool {
+    let resource = event.resource.resource();
+    &&& self.registrations@.refs.contains_key(resource@)
+    &&& self.registrations@.refs[resource@].reference.resource() == resource
+  }
+
+  /// Frees the resources that were deregistered before now. The proofs have no use for a
+  /// resource that may be gone, so call this when the events of the last poll are done with.
+  #[verifier::external_body]
+  pub(crate) fn free_released(&mut self)
+    ensures
+      final(self).registrations@.refs <= old(self).registrations@.refs,
+      final(self).registrations@.keys == old(self).registrations@.keys,
+      final(self).log == old(self).log,
+      final(self).next_resource_id == old(self).next_resource_id,
+      final(self).wheel == old(self).wheel,
+      final(self).resources == old(self).resources,
+      final(self).free_rids == old(self).free_rids,
+  {
+    self.io.free_released();
   }
 
   #[verifier::external_body]
   pub fn poll_events_action(&mut self, timeout: Option<Duration>)
     -> (result: IoResult<Vec<IoEvent>>)
     ensures
+      result matches IoResult::Ok(events) ==> forall |i: int| 0 <= i < events@.len() ==>
+        old(self).has_ref(#[trigger] events@[i]),
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::PollEvents {
         timeout: timeout.deep_view(),
         result: match result@ {
@@ -243,9 +275,8 @@ impl Reactor {
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
+      final(self).registrations == old(self).registrations,
   {
-    // The events of the last poll are done with.
-    self.io.free_released();
     let std_timeout = timeout.map(|d| std::time::Duration::from_millis(d.as_millis()));
     match self.poll.inner.poll(&mut self.events.inner, std_timeout) {
       Ok(()) => {
@@ -266,6 +297,7 @@ impl Reactor {
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
+      final(self).registrations == old(self).registrations,
   { }
 
   // Publishes the park-cycle clock observation to the thread-local cache in
@@ -293,6 +325,7 @@ impl Reactor {
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
+      final(self).registrations == old(self).registrations,
       result.inner >= old(self).wheel.elapsed,
   {
     let raw = Instant::now();
@@ -317,6 +350,7 @@ impl Reactor {
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
+      final(self).registrations == old(self).registrations,
   {
     waker.inner.wake();
   }
