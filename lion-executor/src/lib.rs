@@ -101,6 +101,7 @@ impl Runtime {
     let mut context = Context::from_waker(&waker);
 
     loop {
+      tls::set_block_on_woken(false);
       tls::set_current_task(block_on_task_id);
       let poll_result = future.as_mut().poll(&mut context);
       tls::clear_current_task();

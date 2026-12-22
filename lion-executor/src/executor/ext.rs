@@ -247,9 +247,9 @@ impl Executor {
   }
 
   #[verifier::external_body]
-  pub fn take_block_on_yielded_action(&self) -> (ret: bool)
+  pub fn take_block_on_woken_action(&self) -> (ret: bool)
   {
-    tls::take_block_on_yielded()
+    tls::take_block_on_woken()
   }
 
   // Raw TLS takers: hand over whatever the wake path pushed, as a plain Vec.

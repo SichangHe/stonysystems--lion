@@ -12,24 +12,28 @@ thread_local! {
   static DEFER_QUEUE: RefCell<VecDeque<TaskId>> = RefCell::new(VecDeque::new());
   static CURRENT_TASK: Cell<Option<TaskId>> = const { Cell::new(None) };
   static TASK_NOTIFIED: RefCell<Vec<bool>> = RefCell::new(Vec::new());
-  static BLOCK_ON_YIELDED: Cell<bool> = const { Cell::new(false) };
+  /// `block_on`'s own future was woken or deferred since its last poll. It is no task, so its
+  /// wakes enter no queue; while this is set, the executor must not sleep.
+  static BLOCK_ON_WOKEN: Cell<bool> = const { Cell::new(false) };
 }
 
-pub(crate) fn set_block_on_yielded(v: bool) {
-  BLOCK_ON_YIELDED.with(|c| c.set(v));
+pub(crate) fn set_block_on_woken(v: bool) {
+  BLOCK_ON_WOKEN.with(|c| c.set(v));
 }
 
-pub(crate) fn take_block_on_yielded() -> bool {
-  BLOCK_ON_YIELDED.with(|c| {
+pub(crate) fn take_block_on_woken() -> bool {
+  BLOCK_ON_WOKEN.with(|c| {
     let v = c.get();
     c.set(false);
     v
   })
 }
 
+/// Whether a woken task must be queued: not if it is queued already, or is `block_on`'s future.
 fn set_notified(task_id: TaskId) -> bool {
   if task_id.0 == u64::MAX {
-    return true;
+    set_block_on_woken(true);
+    return false;
   }
   TASK_NOTIFIED.with(|n| {
     let mut v = n.borrow_mut();
@@ -112,9 +116,10 @@ pub fn defer_current() {
   CURRENT_TASK.with(|c| {
   if let Some(task_id) = c.get() {
     if task_id.0 == u64::MAX {
-      set_block_on_yielded(true);
+      set_block_on_woken(true);
+    } else {
+      push_deferred(task_id);
     }
-    push_deferred(task_id);
   } else {
     panic!("defer_current called outside of task context");
   }

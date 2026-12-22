@@ -314,7 +314,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/executor/ext.rs:272 | `Executor::has_deferred_action` | raw | no ensures (opaque effect) — TLS queue probe |
 | src/executor/ext.rs:278 | `Executor::has_reactor_ready_action` | raw | no ensures (opaque effect) — TLS queue probe |
 | src/executor/ext.rs:284 | `Executor::has_task_ready_action` | raw | no ensures (opaque effect) — TLS queue probe |
-| src/executor/ext.rs:290 | `Executor::take_block_on_yielded_action` | raw | no ensures (opaque effect) — takes TLS yield flag |
+| src/executor/ext.rs:290 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
 | src/executor/ext.rs:300 | `Executor::take_task_ready_from_tls` | raw | no ensures — hands over the TLS task-wake ids as a plain Vec, no claims; fabricated TIDs are filtered by a verified live-task check (`filter_and_enqueue`), which PROVES the old drain ensures |
 | src/executor/ext.rs:307 | `Executor::take_reactor_ready_from_tls` | raw | no ensures — TLS reactor-wake ids as a plain Vec, no claims (verified filter downstream) |
 | src/executor/ext.rs:313 | `Executor::take_deferred_from_tls` | raw | no ensures — TLS deferred ids as a plain Vec, no claims (verified filter downstream) |

@@ -28,8 +28,8 @@ impl Executor {
     let has_task_ready = self.has_task_ready_action();
     let has_local_tasks = self.local_queue.len() > 0;
 
-    let block_on_yielded = self.take_block_on_yielded_action();
-    let require_timeout = !block_on_yielded && !has_deferred && !has_reactor_ready && !has_task_ready && !has_local_tasks;
+    let block_on_woken = self.take_block_on_woken_action();
+    let require_timeout = !block_on_woken && !has_deferred && !has_reactor_ready && !has_task_ready && !has_local_tasks;
 
     self.park_action(require_timeout);
     proof { inv_after_event(*old(self), *self, self.log@.last(), old(self).queue()); }
