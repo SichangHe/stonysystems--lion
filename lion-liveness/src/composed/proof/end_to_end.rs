@@ -939,7 +939,6 @@ pub proof fn tid_preserved_in_queue_step(
     assert(k >= c) by {
       if k < c - 1 { assert(crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, i, queue_i[k])); }
     }
-    assert(queue_next =~= queue_i.subrange(c as int, queue_i.len() as int));
     assert(queue_next[k - c] == tid);
   } else {
     // Other events don't affect queue

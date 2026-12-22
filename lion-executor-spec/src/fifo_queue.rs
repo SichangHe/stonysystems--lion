@@ -91,11 +91,9 @@ pub proof fn poll_ok_prefix(pre: Log, post: Log, i: int, tid: TID, c: nat)
     poll_ok_at(post, i, tid, c),
 {
   fifo_queue_prefix_preserved(pre, post, i);
-  let q = fifo_queue_at(pre, i);
-  assert forall |k: int| 0 <= k < c - 1 implies tid_returned_ready_before(post, i, #[trigger] q[k]) by {
-    returned_ready_prefix(pre, post, i, q[k]);
+  assert forall |t: TID| #[trigger] tid_returned_ready_before(pre, i, t) == tid_returned_ready_before(post, i, t) by {
+    returned_ready_prefix(pre, post, i, t);
   }
-  returned_ready_prefix(pre, post, i, q[c - 1]);
 }
 
 pub proof fn returned_ready_prefix(pre: Log, post: Log, i: int, t: TID)
@@ -106,16 +104,7 @@ pub proof fn returned_ready_prefix(pre: Log, post: Log, i: int, t: TID)
   ensures
     tid_returned_ready_before(pre, i, t) == tid_returned_ready_before(post, i, t),
 {
-  if tid_returned_ready_before(pre, i, t) {
-    let j = choose |j: int| 0 <= j < i && is_poll_task_at(pre, j) &&
-      get_poll_task_id(pre[j]) == t && get_poll_result(pre[j]) == PollResult::<()>::Ready(());
-    assert(post[j] == pre[j]);
-  }
-  if tid_returned_ready_before(post, i, t) {
-    let j = choose |j: int| 0 <= j < i && is_poll_task_at(post, j) &&
-      get_poll_task_id(post[j]) == t && get_poll_result(post[j]) == PollResult::<()>::Ready(());
-    assert(post[j] == pre[j]);
-  }
+  assert forall |j: int| 0 <= j < i implies pre[j] == post[j] by {}
 }
 
 /// has_live_entry at index i only reads the log before i.
@@ -128,14 +117,8 @@ pub proof fn has_live_entry_prefix(pre: Log, post: Log, i: int)
     has_live_entry(pre, i) == has_live_entry(post, i),
 {
   fifo_queue_prefix_preserved(pre, post, i);
-  let q = fifo_queue_at(pre, i);
-  if has_live_entry(pre, i) {
-    let k = choose |k: int| 0 <= k < q.len() && !tid_returned_ready_before(pre, i, #[trigger] q[k]);
-    returned_ready_prefix(pre, post, i, q[k]);
-  }
-  if has_live_entry(post, i) {
-    let k = choose |k: int| 0 <= k < q.len() && !tid_returned_ready_before(post, i, #[trigger] q[k]);
-    returned_ready_prefix(pre, post, i, q[k]);
+  assert forall |t: TID| #[trigger] tid_returned_ready_before(pre, i, t) == tid_returned_ready_before(post, i, t) by {
+    returned_ready_prefix(pre, post, i, t);
   }
 }
 

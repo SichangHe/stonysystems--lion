@@ -134,7 +134,7 @@ proof fn position_preserved_until_poll(
   }
 }
 
-// An unfinished task that is not polled in [start, end) is unfinished at end.
+/// An unfinished task that is not polled in [start, end) is unfinished at end.
 pub proof fn not_finished_extends(l: Log, tid: TID, start: int, end: int)
   requires
     0 <= start <= end <= l.len(),
@@ -148,12 +148,11 @@ pub proof fn not_finished_extends(l: Log, tid: TID, start: int, end: int)
       get_poll_task_id(l[j]) == tid &&
       get_poll_result(l[j]) == crate::executor::spec::types::PollResult::<()>::Ready(());
     assert(is_poll_task_for_id_at(l, j, tid));
-    assert(j < start);
   }
 }
 
-// A task whose last poll returned Pending never returned Ready: after a Ready,
-// valid_task_polling makes every later poll Invalid.
+/// A task whose last poll returned Pending never returned Ready: after a Ready,
+/// valid_task_polling makes every later poll Invalid.
 pub proof fn last_pending_not_finished(l: Log, tid: TID)
   requires
     crate::executor::invariants::executor_inv(l),
@@ -168,17 +167,13 @@ pub proof fn last_pending_not_finished(l: Log, tid: TID)
       get_poll_task_id(l[j]) == tid &&
       get_poll_result(l[j]) == crate::executor::spec::types::PollResult::<()>::Ready(());
     assert(is_poll_task_for_id_at(l, j, tid));
-    assert(j < p);
     let v = crate::executor::invariants::valid_task_polling::valid_task_polling();
-    assert(crate::executor::invariants::executor_action_safety_inv(l));
     assert((v.acceptance)(l, p));
     assert((v.validity)(l, p));
-    assert(tid_returned_ready_before(l, p, tid));
-    assert(false);
   }
 }
 
-// fifo_task_selection, instantiated at one PollTask.
+/// fifo_task_selection, instantiated at one PollTask.
 pub proof fn poll_ok_from_inv(l: Log, i: int)
   requires
     crate::executor::invariants::executor_inv(l),
@@ -188,7 +183,6 @@ pub proof fn poll_ok_from_inv(l: Log, i: int)
       l, i, get_poll_task_id(l[i]), get_poll_consumed(l[i])),
 {
   let fts = crate::executor::invariants::fifo_task_selection::fifo_task_selection();
-  assert(crate::executor::invariants::executor_action_safety_inv(l));
   assert((fts.acceptance)(l, i));
   assert((fts.validity)(l, i));
 }
@@ -239,9 +233,9 @@ proof fn count_poll_tasks_positive_implies_exists(
   }
 }
 
-// An unfinished task at queue position pos is polled within pos + 1 polls: each
-// poll uses up at least one entry, and tid's entry can only be used up by a poll
-// of tid while tid is unfinished.
+/// An unfinished task at queue position pos is polled within pos + 1 polls: each
+/// poll uses up at least one entry, and tid's entry can only be used up by a poll
+/// of tid while tid is unfinished.
 proof fn fifo_position_eventually_polled(
   l: Log,
   tid: TID,
@@ -283,17 +277,15 @@ proof fn fifo_position_eventually_polled(
     by {
       if j < poll_idx { assert(!is_poll_task_at(l, j)); }
     }
-    not_finished_extends(l, tid, start, poll_idx);
     not_finished_extends(l, tid, start, poll_idx + 1);
     poll_ok_from_inv(l, poll_idx);
     let q = fifo_queue_at(l, poll_idx);
     let c = get_poll_consumed(l[poll_idx]);
-    // So tid's entry is not among the c used up; it moves forward by c.
+    // tid's entry is not among the c used up; it moves forward by c.
     assert(pos >= c) by {
       if pos < c - 1 { assert(tid_returned_ready_before(l, poll_idx, q[pos])); }
     }
     let q_next = fifo_queue_at(l, poll_idx + 1);
-    assert(q_next =~= q.subrange(c as int, q.len() as int));
     assert(q_next[pos - c] == q[pos]);
     count_poll_tasks_split_at_idx(l, start, poll_idx, end);
     fifo_position_eventually_polled(l, tid, poll_idx + 1, end, pos - c);
