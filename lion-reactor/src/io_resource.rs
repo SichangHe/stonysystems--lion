@@ -13,10 +13,15 @@ use vstd::prelude::*;
 const READABLE: u8 = 1;
 const WRITABLE: u8 = 2;
 
+verus! {
+
 /// What a socket needs of its reactor, also on another thread or after the reactor is gone.
+#[verifier::external_body]
 pub struct IoDriver {
   registry: mio::Registry,
   released: Mutex<Released>,
+}
+
 }
 
 struct Released {

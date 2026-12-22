@@ -24,7 +24,8 @@ pub struct Reactor {
   pub events: IoEventQueue,
   pub wheel: TimerWheel,
   pub resources: ResourceSlab,
-  pub(crate) io: Arc<IoDriver>,
+  /// Of `poll`; public only because specs read the other fields. Never exchange it.
+  pub io: Arc<IoDriver>,
   pub log: Ghost<Log>,
   pub free_rids: Vec<u64>,
   /// The timer deregistered last. It leaves the wheel at the next `park`, unless the next

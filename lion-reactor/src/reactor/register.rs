@@ -128,7 +128,7 @@ impl Reactor {
       let end_event = log_final[pre_end_log.len() as int];
       assert(log_final == pre_end_log.push(end_event));
 
-      match result {
+      match &result {
         IoResult::Ok(resource_id) => {
           let rid = resource_id@;
 
