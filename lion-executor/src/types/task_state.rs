@@ -364,7 +364,7 @@ impl InvariantPredicate<LocalInvKey, Local> for LocalInv {
   open spec fn inv(k: LocalInvKey, v: Local) -> bool {
     &&& v.agrees(k)
     &&& v.state.value() is Idle ==> v.live is Some
-    &&& v.state.value() is Finished ==> v.live is None
+    &&& v.state.value() is Finished || v.state.value() is BlockOn ==> v.live is None
     &&& v.listed is Some ==> v.live is Some
     &&& v.live is Some && v.state.value().has_ticket() ==>
           (v.holder.value() matches Some(Some(set)) && k.ids.has_queue(set))

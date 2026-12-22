@@ -87,9 +87,7 @@ theorems:
   that is running, or finished; and a task woken during its poll cannot go idle. A turn that
   ends with the task unfinished takes a proof (`Polled`) that `poll_future` ran in this very
   turn, after the step that forgets earlier wakes. A task
-  leaves the live set only after its future returned `Ready` or panicked, but no contract asks
-  for that: `LiveTasks::cancel` with `remove`, or the `BlockOn` state, would also end a live
-  task, and Verus would accept a wrong use. Not covered: a wake
+  leaves the live set only after its future returned `Ready` or panicked. Not covered: a wake
   that is never sent; a wake from another thread before `take_cross_thread_wakes` (a trusted
   channel, for which `WakeCtx::send` vouches); a spawned task in the injection channel, or
   one that `LiveTasks::insert` refuses; wakes of `block_on`'s own future (a flag); which of

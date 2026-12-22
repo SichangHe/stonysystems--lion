@@ -945,7 +945,7 @@ impl LiveTasks {
     -> Option<PanicPayload>
     requires
       0 <= i < old(self).tasks@.len(),
-      owner.wf(old(self).tasks@[i]),
+      owner.wf(old(self).tasks@[i]) && owner.future.finished(),
       owner.owner.value().1 == i,
       owner.header().ctx.ids() == old(self).ids(),
       old(self).here@@ == old(self).ids().thread,
