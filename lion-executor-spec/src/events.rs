@@ -24,7 +24,7 @@ pub enum OutboundCall {
     task_id: TID,
     task: Option<TaskView>,
     result: PollResult<()>,
-    // Ghost: how many queue entries this poll used up (see fifo_queue_at).
+    /// Queue entries this poll used up; see `fifo_queue_at`.
     consumed: nat,
   },
   Drain {

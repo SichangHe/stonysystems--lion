@@ -13,12 +13,8 @@ pub use crate::fifo_queue::{fifo_queue_at, fifo_queue_matches, poll_ok_at, drop_
 
 verus! {
 
-// FIFO_TASK_SELECTION (weakened for reusable exec IDs): the queue holds ghost
-// IDs in wake order, including entries of tasks that already finished. A
-// PollTask(tid) uses up the queue's first `consumed` (>= 1) entries: all but
-// the last belong to finished tasks (stale entries skipped silently); the last
-// is tid's own entry, or a finished task's entry (tid ran through a stale entry
-// whose exec ID it reuses). So every poll moves each waiting entry forward.
+// FIFO_TASK_SELECTION: Every PollTask uses up at least one entry from the front of
+// the FIFO queue, so it moves every waiting entry forward; see poll_ok_at.
 
 pub open spec fn action_fn(l: Log, i: int) -> bool {
   is_poll_task_at(l, i)

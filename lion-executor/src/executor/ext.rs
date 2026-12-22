@@ -3,17 +3,17 @@ use crate::tls;
 use crate::types::{create_waker, Duration, Instant, PollResult, Task, TaskId, IdPair, TID, TaskView, WakeSource};
 use crate::spec::log::*;
 use crate::proof::invariants::*;
-use crate::proof::helpers::*;
+use crate::spec::fifo_queue::*;
 use super::Executor;
+use super::inv::*;
 use super::poll_task::clear_task_notified;
 use vstd::prelude::*;
 
 // Ghost-log action macro: the ONE definition of the "ghost-log shape" trusted
 // on the executor side. Every expansion is an external_body method whose whole
 // contract is (a) append exactly the given event to the log and (b) leave every
-// other Executor field (local_queue / task_slab@ / task_slab.wf() / live_map / inv_map / ids /
-// ghost_queue / n_skipped)
-// unchanged. Auditing the frame clauses of all log actions reduces to auditing
+// other Executor field (local_queue, and those in same_tasks) unchanged.
+// Auditing the frame clauses of all log actions reduces to auditing
 // this macro body once.
 //
 // macro_rules! cannot live inside verus! (proc macro), so each expansion emits
@@ -36,13 +36,7 @@ macro_rules! executor_log_action {
           ensures
             final(self).log@ == old(self).log@.push($($event)*),
             final(self).local_queue@ == old(self).local_queue@,
-            final(self).ghost_queue == old(self).ghost_queue,
-            final(self).n_skipped == old(self).n_skipped,
-            final(self).task_slab@ == old(self).task_slab@,
-            final(self).task_slab.wf() == old(self).task_slab.wf(),
-            final(self).live_map == old(self).live_map,
-            final(self).inv_map == old(self).inv_map,
-            final(self).ids == old(self).ids,
+            final(self).same_tasks(*old(self)),
         { }
       }
     }
@@ -62,28 +56,28 @@ executor_log_action! {
 // Ghost-log shape trust only: appends the PollTask event recording what the
 // verified layer observed; touches nothing else.
 executor_log_action! {
-  fn log_poll_task_action(&mut self, task_id: TaskId, g: Ghost<nat>, c: Ghost<nat>, task: &Option<Task>, result: &PollResult<()>) =>
+  fn log_poll_task_action(&mut self, id: Ghost<TID>, consumed: Ghost<nat>, task: &Option<Task>, result: &PollResult<()>) =>
     ExecutorEvent::Outbound(OutboundCall::PollTask {
-      task_id: g@,
-      task: match *task { Some(t) => Some(TaskView { id: g@ }), None => None },
+      task_id: id@,
+      task: match *task { Some(t) => Some(TaskView { id: id@ }), None => None },
       result: *result,
-      consumed: c@,
+      consumed: consumed@,
     })
 }
 
 // Ghost-log shape trust only: appends the PopInjection event recording
 // exactly what the verified layer decided (accepted task or None).
 executor_log_action! {
-  fn log_pop_injection_action(&mut self, g: Ghost<nat>, task: &Option<Task>) =>
+  fn log_pop_injection_action(&mut self, task: Ghost<Option<TaskView>>) =>
     ExecutorEvent::Outbound(OutboundCall::PopInjection {
-      task: match *task { Some(t) => Some(TaskView { id: g@ }), None => None }
+      task: task@
     })
 }
 
 // Ghost-log shape trust only: append one Drain event recording exactly the
 // ids the verified layer kept.
 executor_log_action! {
-  fn log_drain_task_wake_action(&mut self, ids: Ghost<Seq<nat>>) =>
+  fn log_drain_task_wake_action(&mut self, ids: Ghost<Seq<TID>>) =>
     ExecutorEvent::Outbound(OutboundCall::Drain {
       source: DrainSource::TaskWake,
       task_ids: ids@,
@@ -91,7 +85,7 @@ executor_log_action! {
 }
 
 executor_log_action! {
-  fn log_drain_reactor_wake_action(&mut self, ids: Ghost<Seq<nat>>) =>
+  fn log_drain_reactor_wake_action(&mut self, ids: Ghost<Seq<TID>>) =>
     ExecutorEvent::Outbound(OutboundCall::Drain {
       source: DrainSource::ReactorWake,
       task_ids: ids@,
@@ -99,7 +93,7 @@ executor_log_action! {
 }
 
 executor_log_action! {
-  fn log_drain_deferred_action(&mut self, ids: Ghost<Seq<nat>>) =>
+  fn log_drain_deferred_action(&mut self, ids: Ghost<Seq<TID>>) =>
     ExecutorEvent::Outbound(OutboundCall::Drain {
       source: DrainSource::Deferred,
       task_ids: ids@,
@@ -139,31 +133,25 @@ impl Executor {
 
   // The old poll_task_action contract, now ASSEMBLED from the two pieces
   // above inside verified code (poll without executor access, then log).
-  pub fn poll_task_action(&mut self, pair: IdPair, c: Ghost<nat>, task: Option<Task>)
+  pub fn poll_task_action(&mut self, pair: IdPair, consumed: Ghost<nat>, task: Option<Task>)
     -> (ret: (PollResult<()>, Option<Task>))
     ensures final(self).log@ == old(self).log@.push(
       ExecutorEvent::Outbound(OutboundCall::PollTask {
-        task_id: pair@.1,
-        task: match ret.1 { Some(t) => Some(TaskView { id: pair@.1 }), None => None },
+        task_id: pair.ghost_id@,
+        task: match ret.1 { Some(t) => Some(TaskView { id: pair.ghost_id@ }), None => None },
         result: ret.0,
-        consumed: c@,
+        consumed: consumed@,
       })
     ),
     final(self).local_queue@ =~= old(self).local_queue@,
-    final(self).ghost_queue == old(self).ghost_queue,
-    final(self).n_skipped == old(self).n_skipped,
-    final(self).task_slab@ == old(self).task_slab@,
-    final(self).task_slab.wf() == old(self).task_slab.wf(),
-    final(self).live_map == old(self).live_map,
-    final(self).inv_map == old(self).inv_map,
-    final(self).ids == old(self).ids,
+    final(self).same_tasks(*old(self)),
     task.is_some() ==> ret.1.is_some(),
     task.is_some() ==> (ret.0 == PollResult::<()>::Ready(()) || ret.0 == PollResult::<()>::Pending),
     task.is_none() ==> ret.0 == PollResult::<()>::Pending && ret.1.is_none(),
   {
     let has_task = task.is_some();
     let (result, task_back) = Self::poll_future_raw(pair.exec_id, task);
-    self.log_poll_task_action(pair.exec_id, pair.ghost_id, c, &task_back, &result);
+    self.log_poll_task_action(pair.ghost_id, consumed, &task_back, &result);
     (result, task_back)
   }
 
@@ -175,61 +163,44 @@ impl Executor {
     rx.try_recv()
   }
 
-  // Pop one task from the injection channel. Exec IDs are NOT assumed to be
-  // fresh: a task whose exec ID is currently live (in the slab) is rejected
-  // (dropped, logged as an empty pop). An exec ID still named by stale queue
-  // entries may be reused. The rejection branch is dead in today's runtime
-  // (spawn allocates exec IDs from a monotone counter). An accepted task is logged under the counter's
-  // current value as its ghost ID, which is fresh against the whole log.
-  pub fn pop_injection_action(&mut self) -> (ret: Option<Task>)
+  /// Pops one task from the injection channel; if accepted, stores it under a
+  /// fresh ghost ID and queues it. A task whose exec ID is live is dropped and
+  /// logged as an empty pop. That branch is dead today: spawn allocates exec IDs
+  /// from a monotone counter.
+  pub fn pop_injection_action(&mut self) -> (accepted: bool)
     requires
-      inv_valid_task_polling(old(self).log@),
-      log_ghosts_below(old(self).log@, old(self).ids@.next()),
+      old(self).inv(),
     ensures
+      final(self).inv(),
+      !tid_was_injected_before(old(self).log@, old(self).log@.len() as int, old(self).ids@.next()),
       final(self).log@ == old(self).log@.push(
         ExecutorEvent::Outbound(OutboundCall::PopInjection {
-          task: match ret { Some(t) => Some(TaskView { id: old(self).ids@.next() }), None => None }
+          task: if accepted { Some(TaskView { id: old(self).ids@.next() }) } else { None }
         })
       ),
-      final(self).local_queue@ =~= old(self).local_queue@,
-      final(self).ghost_queue == old(self).ghost_queue,
-      final(self).n_skipped == old(self).n_skipped,
-      final(self).task_slab@ == old(self).task_slab@,
-      final(self).task_slab.wf() == old(self).task_slab.wf(),
-      final(self).live_map == old(self).live_map,
-      final(self).inv_map == old(self).inv_map,
-      final(self).ids == old(self).ids,
-      ret.is_some() ==> !old(self).task_slab@.contains_key(ret.unwrap()@.id),
-      ret.is_some() ==>
-        !tid_was_injected_before(old(self).log@, old(self).log@.len() as int, old(self).ids@.next()),
-      ret.is_some() ==>
-        !tid_returned_ready_before(old(self).log@, old(self).log@.len() as int, old(self).ids@.next()),
+      final(self).queue() == if accepted { old(self).queue().push(old(self).ids@.next()) } else { old(self).queue() },
+      accepted ==> has_live_entry(final(self).log@, final(self).log@.len() as int),
   {
-    let raw = Self::try_recv_raw(&self.injection_queue);
-    match raw {
-      None => {
-        let none: Option<Task> = None;
-        self.log_pop_injection_action(Ghost(0), &none);
-        None
-      }
-      Some(task) => {
-        let task_id = task.id();
-        let live = self.task_slab.get(task_id.0).is_some();
-        if live {
-          let none: Option<Task> = None;
-          self.log_pop_injection_action(Ghost(0), &none);
-          None
-        } else {
-          let some_task = Some(task);
-          self.log_pop_injection_action(Ghost(self.ids@.next()), &some_task);
-          proof {
-            log_ghosts_below_fresh(old(self).log@, old(self).ids@.next());
-            not_injected_implies_not_ready(old(self).log@, old(self).ids@.next());
-          }
-          some_task
+    if let Some(task) = Self::try_recv_raw(&self.injection_queue) {
+      let task_id = task.id();
+      if self.task_slab.get(task_id.0).is_none() {
+        let ghost id = self.ids@.next();
+        self.log_pop_injection_action(Ghost(Some(TaskView { id })));
+        self.task_slab.insert(task_id.0, task);
+        self.local_queue.push_back(task_id);
+        self.live_map = Ghost(self.live_map@.insert(task_id@, id));
+        proof {
+          self.ids.borrow_mut().take();
+          inv_after_injection(*old(self), *self, task_id@);
+          live_unfinished(*self, self.queue(), task_id@);
+          assert(self.queue().last() == id);
         }
+        return true;
       }
     }
+    self.log_pop_injection_action(Ghost(None));
+    proof { inv_after_event(*old(self), *self, self.log@.last(), old(self).queue()); }
+    false
   }
 
   #[verifier::external_body]
@@ -239,13 +210,7 @@ impl Executor {
         ExecutorEvent::Outbound(OutboundCall::Park)
       ),
       final(self).local_queue@ =~= old(self).local_queue@,
-      final(self).ghost_queue == old(self).ghost_queue,
-      final(self).n_skipped == old(self).n_skipped,
-      final(self).task_slab@ == old(self).task_slab@,
-      final(self).task_slab.wf() == old(self).task_slab.wf(),
-      final(self).live_map == old(self).live_map,
-      final(self).inv_map == old(self).inv_map,
-      final(self).ids == old(self).ids,
+      final(self).same_tasks(*old(self)),
   {
     let timeout = if require_timeout {
       Some(Duration::from_millis(100))
@@ -310,80 +275,39 @@ impl Executor {
     tls::take_deferred().into()
   }
 
-  // Verified half of every drain: wakers hand back only exec IDs. Keep the
-  // ones naming a live slot, enqueue them, and return (ghost) the ghost IDs
-  // they name now; those go into the Drain event.
-  fn filter_and_enqueue(&mut self, ids: Vec<TaskId>) -> (kept: Ghost<Seq<nat>>)
+  /// Verified half of every drain: keep the exec IDs that name a live task and
+  /// append them to the local queue. Returns the ghost IDs they name now.
+  fn filter_and_enqueue(&mut self, ids: Vec<TaskId>) -> (kept: Ghost<Seq<TID>>)
     requires
-      all_queue_tids_injected(old(self).log@, old(self).ghost_queue@),
-      slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
-      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@, old(self).ghost_queue@, old(self).n_skipped@),
+      old(self).inv(),
     ensures
       final(self).log == old(self).log,
-      final(self).task_slab@ == old(self).task_slab@,
-      final(self).task_slab.wf() == old(self).task_slab.wf(),
-      final(self).live_map == old(self).live_map,
-      final(self).inv_map == old(self).inv_map,
-      final(self).ids == old(self).ids,
-      final(self).n_skipped == old(self).n_skipped,
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@, final(self).ghost_queue@, final(self).n_skipped@),
-      final(self).ghost_queue@ =~= old(self).ghost_queue@ + kept@,
-      all_queue_tids_injected(final(self).log@, final(self).ghost_queue@),
+      final(self).same_tasks(*old(self)),
+      final(self).inv_with(old(self).queue() + kept@),
+      final(self).local_queue@.len() == old(self).local_queue@.len() + kept@.len(),
   {
-    let ghost mut kept: Seq<nat> = Seq::empty();
+    let ghost mut kept: Seq<TID> = Seq::empty();
     let mut i: usize = 0;
+    proof { assert(old(self).queue() + kept =~= old(self).queue()); }
     while i < ids.len()
       invariant
+        old(self).inv(),
         self.log == old(self).log,
-        self.task_slab@ == old(self).task_slab@,
-        self.task_slab.wf() == old(self).task_slab.wf(),
-        self.live_map == old(self).live_map,
-        self.inv_map == old(self).inv_map,
-        self.ids == old(self).ids,
-        self.n_skipped == old(self).n_skipped,
-        slab_matches_log(gslab(self.inv_map@), self.log@),
-        ghost_ids_wf(self.live_map@, self.inv_map@, self.ids@.next(), self.task_slab@),
-        queue_ok(self.live_map@, self.inv_map@, self.ids@.next(), self.local_queue@, self.ghost_queue@, self.n_skipped@),
-        all_queue_tids_injected(self.log@, self.ghost_queue@),
-        self.ghost_queue@ =~= old(self).ghost_queue@ + kept,
+        self.same_tasks(*old(self)),
+        self.inv_with(old(self).queue() + kept),
+        self.local_queue@.len() == old(self).local_queue@.len() + kept.len(),
       decreases ids@.len() - i,
     {
       let t = ids[i];
       if self.task_slab.get(t.0).is_some() {
-        let ghost g = self.live_map@[t@];
-        let ghost pre_q = self.local_queue@;
-        let ghost pre_ghost_queue = self.ghost_queue@;
-        let ghost pre_n_skipped = self.n_skipped@;
         self.local_queue.push_back(t);
-        self.ghost_queue = Ghost(self.ghost_queue@.push(g));
         proof {
-          kept = kept.push(g);
-          assert(self.live_map@.contains_key(t@));
-          assert(self.inv_map@.contains_key(g));
-          assert(self.inv_map@[g] == t@);
-          assert(gslab(self.inv_map@).contains_key(g));
-          assert(tid_was_injected_before(self.log@, self.log@.len() as int, g));
-          assert forall |k: int| 0 <= k < self.ghost_queue@.len() implies
-            tid_was_injected_before(self.log@, self.log@.len() as int, self.ghost_queue@[k])
-          by {
-            if k < pre_ghost_queue.len() { assert(self.ghost_queue@[k] == pre_ghost_queue[k]); }
-          }
-          assert forall |k: int| 0 <= k < self.ghost_queue@.len() implies #[trigger] self.ghost_queue@[k] < self.ids@.next()
-          by {
-            if k < pre_ghost_queue.len() { assert(self.ghost_queue@[k] == pre_ghost_queue[k]); }
-          }
-          assert forall |k: int| 0 <= k < pre_n_skipped implies !self.inv_map@.contains_key(#[trigger] self.ghost_queue@[k])
-          by { assert(self.ghost_queue@[k] == pre_ghost_queue[k]); }
-          assert forall |k: int| 0 <= k < self.local_queue@.len() &&
-            #[trigger] self.inv_map@.contains_key(self.ghost_queue@[pre_n_skipped + k]) implies
-            self.inv_map@[self.ghost_queue@[pre_n_skipped + k]] == self.local_queue@[k]
-          by {
-            if k < pre_q.len() {
-              assert(self.ghost_queue@[pre_n_skipped + k] == pre_ghost_queue[pre_n_skipped + k]);
-              assert(self.local_queue@[k] == pre_q[k]);
-            }
-          }
+          let id = self.live_map@[t@];
+          live_unfinished(*old(self), old(self).queue(), t@);
+          let queue = old(self).queue() + kept;
+          kept = kept.push(id);
+          assert(self.queue_ok(queue.push(id)));
+          assert(old(self).queue() + kept == queue.push(id));
         }
       } else {
         clear_task_notified(t);
@@ -395,113 +319,41 @@ impl Executor {
 
   pub fn drain_task_ready_into_local(&mut self)
     requires
-      all_queue_tids_injected(old(self).log@, old(self).ghost_queue@),
-      slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
-      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@, old(self).ghost_queue@, old(self).n_skipped@),
+      old(self).inv(),
     ensures
-      exists |task_ids: Seq<TID>| {
-        &&& final(self).log@ == old(self).log@.push(
-          ExecutorEvent::Outbound(OutboundCall::Drain {
-            source: DrainSource::TaskWake,
-            task_ids: task_ids,
-          })
-        )
-        &&& final(self).ghost_queue@ =~= old(self).ghost_queue@ + task_ids
-        &&& all_queue_tids_injected(final(self).log@, final(self).ghost_queue@)
-      },
-      final(self).task_slab@ == old(self).task_slab@,
-      final(self).task_slab.wf() == old(self).task_slab.wf(),
-      final(self).live_map == old(self).live_map,
-      final(self).inv_map == old(self).inv_map,
-      final(self).ids == old(self).ids,
-      final(self).n_skipped == old(self).n_skipped,
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@, final(self).ghost_queue@, final(self).n_skipped@),
+      final(self).drained(*old(self), DrainSource::TaskWake),
   {
     let ids = Self::take_task_ready_from_tls();
     let kept = self.filter_and_enqueue(ids);
-    let ghost mid_log = self.log@;
+    let ghost pre = *self;
     self.log_drain_task_wake_action(kept);
-    proof {
-      let tids = kept@;
-      assert(mid_log =~= self.log@.subrange(0, mid_log.len() as int));
-      data_inv_preserved_by_extension(mid_log, self.log@, self.ghost_queue@);
-      assert(self.ghost_queue@ =~= old(self).ghost_queue@ + tids);
-    }
+    proof { inv_after_event(pre, *self, self.log@.last(), old(self).queue() + kept@); }
   }
 
   pub fn drain_reactor_ready_into_local(&mut self)
     requires
-      all_queue_tids_injected(old(self).log@, old(self).ghost_queue@),
-      slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
-      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@, old(self).ghost_queue@, old(self).n_skipped@),
+      old(self).inv(),
     ensures
-      exists |task_ids: Seq<TID>| {
-        &&& final(self).log@ == old(self).log@.push(
-          ExecutorEvent::Outbound(OutboundCall::Drain {
-            source: DrainSource::ReactorWake,
-            task_ids: task_ids,
-          })
-        )
-        &&& final(self).ghost_queue@ =~= old(self).ghost_queue@ + task_ids
-        &&& all_queue_tids_injected(final(self).log@, final(self).ghost_queue@)
-      },
-      final(self).task_slab@ == old(self).task_slab@,
-      final(self).task_slab.wf() == old(self).task_slab.wf(),
-      final(self).live_map == old(self).live_map,
-      final(self).inv_map == old(self).inv_map,
-      final(self).ids == old(self).ids,
-      final(self).n_skipped == old(self).n_skipped,
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@, final(self).ghost_queue@, final(self).n_skipped@),
+      final(self).drained(*old(self), DrainSource::ReactorWake),
   {
     let ids = Self::take_reactor_ready_from_tls();
     let kept = self.filter_and_enqueue(ids);
-    let ghost mid_log = self.log@;
+    let ghost pre = *self;
     self.log_drain_reactor_wake_action(kept);
-    proof {
-      let tids = kept@;
-      assert(mid_log =~= self.log@.subrange(0, mid_log.len() as int));
-      data_inv_preserved_by_extension(mid_log, self.log@, self.ghost_queue@);
-      assert(self.ghost_queue@ =~= old(self).ghost_queue@ + tids);
-    }
+    proof { inv_after_event(pre, *self, self.log@.last(), old(self).queue() + kept@); }
   }
 
   pub fn drain_deferred_into_local(&mut self)
     requires
-      all_queue_tids_injected(old(self).log@, old(self).ghost_queue@),
-      slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
-      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@, old(self).ghost_queue@, old(self).n_skipped@),
+      old(self).inv(),
     ensures
-      exists |task_ids: Seq<TID>| {
-        &&& final(self).log@ == old(self).log@.push(
-          ExecutorEvent::Outbound(OutboundCall::Drain {
-            source: DrainSource::Deferred,
-            task_ids: task_ids,
-          })
-        )
-        &&& final(self).ghost_queue@ =~= old(self).ghost_queue@ + task_ids
-        &&& all_queue_tids_injected(final(self).log@, final(self).ghost_queue@)
-      },
-      final(self).task_slab@ == old(self).task_slab@,
-      final(self).task_slab.wf() == old(self).task_slab.wf(),
-      final(self).live_map == old(self).live_map,
-      final(self).inv_map == old(self).inv_map,
-      final(self).ids == old(self).ids,
-      final(self).n_skipped == old(self).n_skipped,
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@, final(self).ghost_queue@, final(self).n_skipped@),
+      final(self).drained(*old(self), DrainSource::Deferred),
   {
     let ids = Self::take_deferred_from_tls();
     let kept = self.filter_and_enqueue(ids);
-    let ghost mid_log = self.log@;
+    let ghost pre = *self;
     self.log_drain_deferred_action(kept);
-    proof {
-      let tids = kept@;
-      assert(mid_log =~= self.log@.subrange(0, mid_log.len() as int));
-      data_inv_preserved_by_extension(mid_log, self.log@, self.ghost_queue@);
-      assert(self.ghost_queue@ =~= old(self).ghost_queue@ + tids);
-    }
+    proof { inv_after_event(pre, *self, self.log@.last(), old(self).queue() + kept@); }
   }
 
 }

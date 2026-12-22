@@ -7,48 +7,8 @@ use lion_executor_spec::invariants::valid_task_polling::tid_returned_ready_befor
 
 verus! {
 
-pub proof fn fifo_queue_noop_event(l: Log, i: int)
-  requires
-    0 < i <= l.len(),
-    !is_pop_injection(l[i - 1]) || !get_pop_injection_task(l[i - 1]).is_some(),
-    !is_drain(l[i - 1]),
-    !is_poll_task(l[i - 1]),
-  ensures
-    fifo_queue_at(l, i) == fifo_queue_at(l, i - 1),
-{
-}
-
-pub proof fn fifo_queue_after_push_injection(l: Log, i: int, tid: TID)
-  requires
-    0 < i <= l.len(),
-    is_pop_injection(l[i - 1]),
-    get_pop_injection_task(l[i - 1]).is_some(),
-    get_pop_injection_task(l[i - 1]).unwrap().id == tid,
-  ensures
-    fifo_queue_at(l, i) == fifo_queue_at(l, i - 1).push(tid),
-{
-}
-
-pub proof fn fifo_queue_after_drain(l: Log, i: int)
-  requires
-    0 < i <= l.len(),
-    is_drain(l[i - 1]),
-  ensures
-    fifo_queue_at(l, i) == fifo_queue_at(l, i - 1) + get_drain_task_ids(l[i - 1]),
-{
-}
-
-pub proof fn fifo_queue_after_poll(l: Log, i: int)
-  requires
-    0 < i <= l.len(),
-    is_poll_task(l[i - 1]),
-  ensures
-    fifo_queue_at(l, i) == drop_n(fifo_queue_at(l, i - 1), get_poll_consumed(l[i - 1])),
-{
-}
-
-// With no PollTask in [i, j), the queue only grows and nothing finishes, so a
-// live entry at i is still a live entry at j.
+/// With no PollTask in [i, j), the queue only grows and nothing finishes, so a
+/// live entry at i is still a live entry at j.
 pub proof fn has_live_entry_no_poll(l: Log, i: int, j: int)
   requires
     0 <= i <= j <= l.len(),
@@ -70,16 +30,6 @@ pub proof fn has_live_entry_no_poll(l: Log, i: int, j: int)
       assert(m < j - 1);
     }
   }
-}
-
-pub proof fn fifo_queue_after_failed_injection(l: Log, i: int)
-  requires
-    0 < i <= l.len(),
-    is_pop_injection(l[i - 1]),
-    !get_pop_injection_task(l[i - 1]).is_some(),
-  ensures
-    fifo_queue_at(l, i) == fifo_queue_at(l, i - 1),
-{
 }
 
 pub proof fn fifo_head_preserved_after_poll(

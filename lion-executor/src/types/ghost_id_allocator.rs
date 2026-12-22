@@ -2,14 +2,13 @@ use vstd::prelude::*;
 
 verus! {
 
-// Hands out ghost IDs that are never reused. Ghost-only: it is held in a
-// `Tracked<..>` field, so it costs nothing at runtime.
+/// Hands out ghost IDs that are never reused.
 pub tracked struct GhostIdAllocator {
   ghost next: nat,
 }
 
 impl GhostIdAllocator {
-  // The next unused ghost ID. Every ghost ID handed out so far is below it.
+  /// The next unused ghost ID. Every ghost ID handed out so far is below it.
   pub closed spec fn next(&self) -> nat {
     self.next
   }
@@ -20,7 +19,6 @@ impl GhostIdAllocator {
     GhostIdAllocator { next: 0 }
   }
 
-  // Take the next ghost ID: returns the old `next`, and `next` goes up by one.
   pub proof fn take(tracked &mut self) -> (id: nat)
     ensures
       id == old(self).next(),

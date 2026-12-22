@@ -1,11 +1,12 @@
 use super::Executor;
+use super::inv::*;
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;
 use crate::proof::preservation::*;
 use crate::proof::helpers::*;
 use crate::proof::fifo_helpers::*;
-use crate::types::{PollResult, IdPair, TaskView};
+use crate::types::PollResult;
 use vstd::prelude::*;
 
 verus! {
@@ -20,14 +21,7 @@ impl Executor {
   #[verifier::exec_allows_no_decreases_clause]
   pub fn pop_injection(&mut self)
     requires
-      all_queue_tids_injected(old(self).log@, old(self).ghost_queue@),
-      fifo_queue_matches(old(self).log@, old(self).ghost_queue@),
-      slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
-      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@, old(self).ghost_queue@, old(self).n_skipped@),
-      log_ghosts_below(old(self).log@, old(self).ids@.next()),
-      old(self).task_slab.wf(),
-      inv_valid_task_polling(old(self).log@),
+      old(self).inv(),
     ensures
       final(self).log@.len() >= old(self).log@.len() + 1,
       old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
@@ -35,200 +29,31 @@ impl Executor {
         is_pop_injection(final(self).log@[k]) &&
         !is_tick_begin(final(self).log@[k]) && !is_tick_end(final(self).log@[k]) &&
         !is_park(final(self).log@[k]),
-      all_queue_tids_injected(final(self).log@, final(self).ghost_queue@),
-      final(self).ghost_queue@.len() >= old(self).ghost_queue@.len(),
-      final(self).ghost_queue@.len() == old(self).ghost_queue@.len() ==>
+      final(self).queue().len() >= old(self).queue().len(),
+      final(self).queue().len() == old(self).queue().len() ==>
         forall |k: int| old(self).log@.len() as int <= k < final(self).log@.len() as int &&
           is_pop_injection_at(final(self).log@, k) ==> !get_pop_injection_task(final(self).log@[k]).is_some(),
-      fifo_queue_matches(final(self).log@, final(self).ghost_queue@),
-      slab_matches_log(gslab(final(self).inv_map@), final(self).log@),
-      ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).task_slab@),
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@, final(self).ghost_queue@, final(self).n_skipped@),
-      log_ghosts_below(final(self).log@, final(self).ids@.next()),
-      final(self).task_slab.wf(),
-      inv_valid_task_polling(final(self).log@),
+      final(self).inv(),
   {
     let ghost entry_log = self.log@;
     let ghost entry_len = self.log@.len();
-    let ghost entry_queue = self.ghost_queue@;
-
-    let ghost pre_slab = self.task_slab@;
-    let task_opt = self.pop_injection_action();
-    proof {
-      assert(entry_log =~= self.log@.subrange(0, entry_len as int));
-      assert(!is_poll_task_at(self.log@, entry_len as int));
-      e4_recover_no_new_polls(entry_log, self.log@);
-    }
-    if let Some(task) = task_opt {
-      let task_id = task.id();
-      let ghost r = task_id@;
-      let ghost slab_v = task@;
-      let ghost gid_slab = self.task_slab@;
-      let ghost gid_map = self.live_map@;
-      let ghost gid_inv = self.inv_map@;
-      let ghost gid_next = self.ids@.next();
-      let ghost gid_q = self.local_queue@;
-      let ghost gid_ghost_queue = self.ghost_queue@;
-      let ghost tid = gid_next;
-      let ghost task_view = TaskView { id: tid };
-      self.task_slab.insert(task_id.0, task);
-      self.live_map = Ghost(self.live_map@.insert(r, gid_next));
-      self.inv_map = Ghost(self.inv_map@.insert(gid_next, r));
-      proof { let _id = self.ids.borrow_mut().take(); }
-      self.local_queue.push_back(task_id);
-      self.ghost_queue = Ghost(self.ghost_queue@.push(gid_next));
-      proof {
-        ghost_ids_insert_fresh(gid_map, gid_inv, gid_next, gid_slab, r, slab_v);
-        gslab_insert(gid_inv, gid_next, r);
-        log_ghosts_below_injection(entry_log, self.log@, gid_next);
-        queue_ok_push_fresh(gid_map, gid_inv, gid_next, gid_slab, gid_q, gid_ghost_queue, self.n_skipped@, r);
-        assert(self.ghost_queue@ =~= gid_ghost_queue.push(tid));
-      }
-
-      proof {
-        let inj_pos = entry_len as int;
-        assert(is_pop_injection_at(self.log@, inj_pos));
-        assert(get_pop_injection_task(self.log@[inj_pos]).is_some());
-        assert(task_view.id == tid);
-        assert(get_pop_injection_task(self.log@[inj_pos]).unwrap().id == tid);
-
-        slab_inv_preserved_by_injection(gslab(gid_inv), entry_log, self.log@, tid, task_view);
-
-        assert forall |k: int| 0 <= k < self.ghost_queue@.len() as int implies
-          tid_was_injected_before(self.log@, self.log@.len() as int, self.ghost_queue@[k])
-        by {
-          if k < entry_queue.len() as int {
-            assert(self.ghost_queue@[k] == entry_queue[k]);
-            assert(tid_was_injected_before(entry_log, entry_log.len() as int, entry_queue[k]));
-            let j = choose |j: int| 0 <= j < entry_log.len() as int &&
-              is_pop_injection_at(entry_log, j) &&
-              get_pop_injection_task(entry_log[j]).is_some() &&
-              get_pop_injection_task(entry_log[j]).unwrap().id == entry_queue[k];
-            assert(self.log@[j] == entry_log[j]);
-            assert(is_pop_injection_at(self.log@, j));
-          } else {
-            assert(self.ghost_queue@[k] == tid);
-            assert(get_pop_injection_task(self.log@[inj_pos]).unwrap().id == self.ghost_queue@[k]);
-          }
-        }
-
-        fifo_queue_prefix_preserved(entry_log, self.log@, entry_len as int);
-        fifo_queue_after_push_injection(self.log@, self.log@.len() as int, tid);
-        assert(fifo_queue_at(self.log@, self.log@.len() as int) =~= entry_queue.push(tid));
-        assert(self.ghost_queue@ =~= entry_queue.push(tid));
-      }
-    } else {
-      proof {
-        data_inv_preserved_by_extension(entry_log, self.log@, self.ghost_queue@);
-        assert forall |k: int| entry_len as int <= k < self.log@.len() as int &&
-          is_pop_injection_at(self.log@, k) implies
-          !get_pop_injection_task(self.log@[k]).is_some()
-        by {}
-
-        fifo_queue_prefix_preserved(entry_log, self.log@, entry_len as int);
-        fifo_queue_after_failed_injection(self.log@, self.log@.len() as int);
-        assert(fifo_queue_at(self.log@, self.log@.len() as int) =~= entry_queue);
-
-        slab_inv_preserved_by_non_slab_event(gslab(self.inv_map@), entry_log, self.log@);
-      }
-      return;
-    }
-
     loop
       invariant
-        self.log@.len() >= entry_len + 1,
+        entry_len <= self.log@.len(),
         entry_log =~= self.log@.subrange(0, entry_len as int),
         forall |k: int| entry_len as int <= k < self.log@.len() as int ==>
           is_pop_injection(self.log@[k]) &&
           !is_tick_begin(self.log@[k]) && !is_tick_end(self.log@[k]) &&
           !is_park(self.log@[k]),
-        all_queue_tids_injected(self.log@, self.ghost_queue@),
-        self.ghost_queue@.len() >= entry_queue.len() as int + 1,
-        fifo_queue_matches(self.log@, self.ghost_queue@),
-        slab_matches_log(gslab(self.inv_map@), self.log@),
-        ghost_ids_wf(self.live_map@, self.inv_map@, self.ids@.next(), self.task_slab@),
-        queue_ok(self.live_map@, self.inv_map@, self.ids@.next(), self.local_queue@, self.ghost_queue@, self.n_skipped@),
-        log_ghosts_below(self.log@, self.ids@.next()),
-        self.task_slab.wf(),
-        inv_valid_task_polling(self.log@),
+        self.queue().len() >= old(self).queue().len(),
+        self.queue().len() == old(self).queue().len() ==>
+          forall |k: int| entry_len as int <= k < self.log@.len() as int ==>
+            !get_pop_injection_task(self.log@[k]).is_some(),
+        self.inv(),
+      ensures
+        self.log@.len() >= entry_len + 1,
     {
-      let ghost pre_log = self.log@;
-      let ghost pre_queue = self.ghost_queue@;
-      let ghost pre_slab2 = self.task_slab@;
-      let task_opt = self.pop_injection_action();
-      proof {
-        prefix_transitive(entry_log, pre_log, self.log@);
-        assert(pre_log =~= self.log@.subrange(0, pre_log.len() as int));
-        assert(!is_poll_task_at(self.log@, pre_log.len() as int));
-        e4_recover_no_new_polls(pre_log, self.log@);
-      }
-      if let Some(task) = task_opt {
-        let task_id = task.id();
-        let ghost r = task_id@;
-        let ghost slab_v = task@;
-        let ghost gid_slab = self.task_slab@;
-        let ghost gid_map = self.live_map@;
-        let ghost gid_inv = self.inv_map@;
-        let ghost gid_next = self.ids@.next();
-        let ghost gid_q = self.local_queue@;
-        let ghost gid_ghost_queue = self.ghost_queue@;
-      let ghost gid_ghost_queue = self.ghost_queue@;
-        let ghost tid = gid_next;
-        let ghost task_view = TaskView { id: tid };
-          self.task_slab.insert(task_id.0, task);
-        self.live_map = Ghost(self.live_map@.insert(r, gid_next));
-        self.inv_map = Ghost(self.inv_map@.insert(gid_next, r));
-        proof { let _id = self.ids.borrow_mut().take(); }
-        self.local_queue.push_back(task_id);
-      self.ghost_queue = Ghost(self.ghost_queue@.push(gid_next));
-        proof {
-          ghost_ids_insert_fresh(gid_map, gid_inv, gid_next, gid_slab, r, slab_v);
-          gslab_insert(gid_inv, gid_next, r);
-          log_ghosts_below_injection(pre_log, self.log@, gid_next);
-          queue_ok_push_fresh(gid_map, gid_inv, gid_next, gid_slab, gid_q, gid_ghost_queue, self.n_skipped@, r);
-          assert(self.ghost_queue@ =~= gid_ghost_queue.push(tid));
-        }
-
-        proof {
-          let inj_pos = pre_log.len() as int;
-          assert(is_pop_injection_at(self.log@, inj_pos));
-          assert(get_pop_injection_task(self.log@[inj_pos]).is_some());
-          assert(task_view.id == tid);
-          assert(get_pop_injection_task(self.log@[inj_pos]).unwrap().id == tid);
-
-          slab_inv_preserved_by_injection(gslab(gid_inv), pre_log, self.log@, tid, task_view);
-
-          assert forall |k: int| 0 <= k < self.ghost_queue@.len() as int implies
-            tid_was_injected_before(self.log@, self.log@.len() as int, self.ghost_queue@[k])
-          by {
-            if k < pre_queue.len() as int {
-              assert(self.ghost_queue@[k] == pre_queue[k]);
-              assert(tid_was_injected_before(pre_log, pre_log.len() as int, pre_queue[k]));
-              let j = choose |j: int| 0 <= j < pre_log.len() as int &&
-                is_pop_injection_at(pre_log, j) &&
-                get_pop_injection_task(pre_log[j]).is_some() &&
-                get_pop_injection_task(pre_log[j]).unwrap().id == pre_queue[k];
-              assert(self.log@[j] == pre_log[j]);
-              assert(is_pop_injection_at(self.log@, j));
-            } else {
-              assert(self.ghost_queue@[k] == tid);
-              assert(get_pop_injection_task(self.log@[inj_pos]).unwrap().id == self.ghost_queue@[k]);
-            }
-          }
-
-          fifo_queue_prefix_preserved(pre_log, self.log@, pre_log.len() as int);
-          fifo_queue_after_push_injection(self.log@, self.log@.len() as int, tid);
-          assert(fifo_queue_at(self.log@, self.log@.len() as int) =~= pre_queue.push(tid));
-          assert(self.ghost_queue@ =~= pre_queue.push(tid));
-        }
-      } else {
-        proof {
-          data_inv_preserved_by_extension(pre_log, self.log@, self.ghost_queue@);
-          fifo_queue_prefix_preserved(pre_log, self.log@, pre_log.len() as int);
-          fifo_queue_after_failed_injection(self.log@, self.log@.len() as int);
-          assert(fifo_queue_at(self.log@, self.log@.len() as int) =~= pre_queue);
-          slab_inv_preserved_by_non_slab_event(gslab(self.inv_map@), pre_log, self.log@);
-        }
+      if !self.pop_injection_action() {
         break;
       }
     }
@@ -238,29 +63,15 @@ impl Executor {
   fn poll_loop(&mut self, event_interval: usize, count: &mut usize)
     requires
       *old(count) <= event_interval,
-      all_queue_tids_injected(old(self).log@, old(self).ghost_queue@),
-      fifo_queue_matches(old(self).log@, old(self).ghost_queue@),
-      slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
-      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@, old(self).ghost_queue@, old(self).n_skipped@),
-      log_ghosts_below(old(self).log@, old(self).ids@.next()),
-      old(self).task_slab.wf(),
-      inv_valid_task_polling(old(self).log@),
+      old(self).inv(),
     ensures
-      inv_valid_task_polling(final(self).log@),
       *final(count) <= event_interval,
       old(self).log@.len() <= final(self).log@.len(),
       old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
       forall |k: int| old(self).log@.len() as int <= k < final(self).log@.len() as int ==>
         !is_tick_begin(final(self).log@[k]) && !is_tick_end(final(self).log@[k]) &&
         !is_park(final(self).log@[k]),
-      all_queue_tids_injected(final(self).log@, final(self).ghost_queue@),
-      fifo_queue_matches(final(self).log@, final(self).ghost_queue@),
-      slab_matches_log(gslab(final(self).inv_map@), final(self).log@),
-      ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).task_slab@),
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@, final(self).ghost_queue@, final(self).n_skipped@),
-      log_ghosts_below(final(self).log@, final(self).ids@.next()),
-      final(self).task_slab.wf(),
+      final(self).inv(),
       forall |i: int| old(self).log@.len() as int <= i < final(self).log@.len() as int &&
         is_poll_task_at(final(self).log@, i) ==> {
         let tid = get_poll_task_id(final(self).log@[i]);
@@ -298,23 +109,19 @@ impl Executor {
         }
         let ghost mid = self.log@;
         let ghost poll_pos = mid.len() as int;
-        let ghost task_tid = task_id@.1;
+        let ghost task_tid = task_id.ghost_id@;
 
         self.poll_task(task_id, c);
         proof {
           prefix_transitive(entry_log, pre_first, mid);
           prefix_transitive(entry_log, mid, self.log@);
-          data_inv_preserved_by_extension(mid, self.log@, self.ghost_queue@);
           poll_witness = poll_pos;
           assert(is_poll_task_at(self.log@, poll_witness));
           assert(get_poll_task_id(self.log@[poll_pos]) == task_tid);
           e4_witness_survives_extension(mid, self.log@, poll_pos, task_tid);
-          e4_preserved_by_good_poll_push(mid, self.log@);
 
           fifo_queue_prefix_preserved(mid, self.log@, poll_pos);
           poll_ok_prefix(mid, self.log@, poll_pos, task_tid, c@);
-          fifo_queue_after_poll(self.log@, self.log@.len() as int);
-          assert(fifo_queue_at(self.log@, self.log@.len() as int) =~= self.ghost_queue@);
         }
         *count += 1;
       }
@@ -365,13 +172,7 @@ impl Executor {
         forall |k: int| entry_len as int <= k < self.log@.len() as int ==>
           !is_tick_begin(self.log@[k]) && !is_tick_end(self.log@[k]) &&
           !is_park(self.log@[k]),
-        all_queue_tids_injected(self.log@, self.ghost_queue@),
-        fifo_queue_matches(self.log@, self.ghost_queue@),
-        slab_matches_log(gslab(self.inv_map@), self.log@),
-        ghost_ids_wf(self.live_map@, self.inv_map@, self.ids@.next(), self.task_slab@),
-        queue_ok(self.live_map@, self.inv_map@, self.ids@.next(), self.local_queue@, self.ghost_queue@, self.n_skipped@),
-        log_ghosts_below(self.log@, self.ids@.next()),
-        self.task_slab.wf(),
+        self.inv(),
         forall |i: int| entry_len as int <= i < self.log@.len() as int &&
           is_poll_task_at(self.log@, i) ==> {
           let tid = get_poll_task_id(self.log@[i]);
@@ -384,7 +185,6 @@ impl Executor {
           poll_ok_at(self.log@, i, get_poll_task_id(self.log@[i]), get_poll_consumed(self.log@[i])),
         entry_len as int <= poll_witness && poll_witness < self.log@.len() as int,
         is_poll_task_at(self.log@, poll_witness),
-        inv_valid_task_polling(self.log@),
       decreases event_interval - *count,
     {
       let ghost pre = self.log@;
@@ -402,14 +202,12 @@ impl Executor {
         Some((task_id, c)) => {
           let ghost mid = self.log@;
           let ghost poll_pos = mid.len() as int;
-          let ghost task_tid = task_id@.1;
-
+          let ghost task_tid = task_id.ghost_id@;
 
           self.poll_task(task_id, c);
           proof {
             prefix_transitive(entry_log, pre, mid);
             prefix_transitive(entry_log, mid, self.log@);
-            data_inv_preserved_by_extension(mid, self.log@, self.ghost_queue@);
 
             assert forall |k: int| entry_len as int <= k < self.log@.len() as int implies
               !is_tick_begin(self.log@[k]) && !is_tick_end(self.log@[k]) && !is_park(self.log@[k])
@@ -420,12 +218,9 @@ impl Executor {
 
             assert(get_poll_task_id(self.log@[poll_pos]) == task_tid);
             e4_witness_survives_extension(mid, self.log@, poll_pos, task_tid);
-            e4_preserved_by_good_poll_push(mid, self.log@);
 
             fifo_queue_prefix_preserved(mid, self.log@, poll_pos);
             poll_ok_prefix(mid, self.log@, poll_pos, task_tid, c@);
-            fifo_queue_after_poll(self.log@, self.log@.len() as int);
-            assert(fifo_queue_at(self.log@, self.log@.len() as int) =~= self.ghost_queue@);
 
             assert forall |i: int| entry_len as int <= i < self.log@.len() as int &&
               is_poll_task_at(self.log@, i) implies ({
@@ -487,23 +282,11 @@ impl Executor {
   pub fn tick(&mut self)
     requires
       executor_inv(old(self).log@),
-      all_queue_tids_injected(old(self).log@, old(self).ghost_queue@),
-      fifo_queue_matches(old(self).log@, old(self).ghost_queue@),
-      slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
-      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@, old(self).ghost_queue@, old(self).n_skipped@),
-      log_ghosts_below(old(self).log@, old(self).ids@.next()),
       old(self).event_interval >= 1,
-      old(self).task_slab.wf(),
+      old(self).inv(),
     ensures
       executor_inv(final(self).log@),
-      all_queue_tids_injected(final(self).log@, final(self).ghost_queue@),
-      fifo_queue_matches(final(self).log@, final(self).ghost_queue@),
-      slab_matches_log(gslab(final(self).inv_map@), final(self).log@),
-      ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).task_slab@),
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@, final(self).ghost_queue@, final(self).n_skipped@),
-      log_ghosts_below(final(self).log@, final(self).ids@.next()),
-      final(self).task_slab.wf(),
+      final(self).inv(),
   {
     let ghost old_log = self.log@;
     let ghost tick_start = old_log.len() as int;
@@ -515,17 +298,10 @@ impl Executor {
 
     self.tick_begin_action();
     proof {
-      data_inv_preserved_by_extension(old_log, self.log@, self.ghost_queue@);
-      fifo_queue_prefix_preserved(old_log, self.log@, old_log.len() as int);
-      fifo_queue_noop_event(self.log@, self.log@.len() as int);
-      slab_inv_preserved_by_non_slab_event(gslab(self.inv_map@), old_log, self.log@);
-      assert(old_log =~= self.log@.subrange(0, old_log.len() as int));
-      assert(!is_poll_task_at(self.log@, old_log.len() as int));
-      e4_recover_no_new_polls(old_log, self.log@);
+      inv_after_event(*old(self), *self, self.log@.last(), old(self).queue());
     }
 
     let ghost after_tick_begin = self.log@;
-    let ghost queue_before_deferred = self.ghost_queue@;
 
     self.wake_deferred();
 
@@ -534,10 +310,6 @@ impl Executor {
       prefix_transitive(old_log, old_log.push(
         ExecutorEvent::Inbound(InboundCall::Tick { result: None })
       ), after_deferred);
-      assert(!is_poll_task_at(after_deferred, after_tick_begin.len() as int)) by {
-        drain_not_poll_task(after_deferred[after_tick_begin.len() as int]);
-      }
-      e4_recover_no_new_polls(after_tick_begin, after_deferred);
     }
 
     self.pop_injection();
@@ -545,7 +317,6 @@ impl Executor {
     proof { prefix_transitive(old_log, after_deferred, after_pop); }
 
     let mut count: usize = 0;
-    let ghost queue_before_loop1 = self.ghost_queue@;
 
     self.poll_loop(event_interval, &mut count);
     let ghost after_loop1 = self.log@;
@@ -558,29 +329,18 @@ impl Executor {
     let ghost drain_task_pos = after_loop1.len() as int + 2;
     proof {
       prefix_transitive(old_log, after_loop1, after_park);
-      assert forall |k: int| after_loop1.len() as int <= k < after_park.len() as int implies
-        !is_poll_task_at(after_park, k)
-      by {
-        if k == drain_reactor_pos || k == drain_task_pos {
-          drain_not_poll_task(after_park[k]);
-        }
-      }
-      e4_recover_no_new_polls(after_loop1, after_park);
     }
 
     self.poll_loop(event_interval, &mut count);
     let ghost after_loop2 = self.log@;
+    let ghost pre_end = *self;
     proof { prefix_transitive(old_log, after_park, after_loop2); }
 
     self.tick_end_action();
     let ghost tick_end_pos = after_loop2.len() as int;
     proof {
-      data_inv_preserved_by_extension(after_loop2, self.log@, self.ghost_queue@);
       prefix_transitive(old_log, after_loop2, self.log@);
-      slab_inv_preserved_by_non_slab_event(gslab(self.inv_map@), after_loop2, self.log@);
-
-      fifo_queue_prefix_preserved(after_loop2, self.log@, after_loop2.len() as int);
-      fifo_queue_noop_event(self.log@, self.log@.len() as int);
+      inv_after_event(pre_end, *self, self.log@.last(), pre_end.queue());
 
       let deferred_pos = tick_start + 1;
       let first_pop_pos = tick_start + 2;

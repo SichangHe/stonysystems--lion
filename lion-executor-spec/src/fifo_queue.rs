@@ -10,7 +10,7 @@ verus! {
 // FIFO queue model: the sequence of task IDs that have entered (via
 // PopInjection-with-Some or Drain) and not yet used up by a poll.
 
-// s without its first n elements.
+/// s without its first n elements.
 pub open spec fn drop_n(s: Seq<TID>, n: nat) -> Seq<TID> {
   if n <= s.len() { s.subrange(n as int, s.len() as int) } else { Seq::empty() }
 }
@@ -40,17 +40,17 @@ pub open spec fn fifo_queue_at(l: Log, i: int) -> Seq<TID>
   }
 }
 
-// The queue holds an entry of a task that has not finished (entries of
-// finished tasks are stale and may be skipped without a poll).
+/// The queue holds an entry of a task that has not finished (entries of
+/// finished tasks are stale and may be skipped without a poll).
 pub open spec fn has_live_entry(l: Log, i: int) -> bool {
   let q = fifo_queue_at(l, i);
   exists |k: int| 0 <= k < q.len() &&
     !tid_returned_ready_before(l, i, #[trigger] q[k])
 }
 
-// A PollTask of tid at log index i that uses up c queue entries is valid:
-// c >= 1, all but the last used-up entry belong to finished tasks, and the last
-// is tid's own entry or a finished task's entry (a run through a stale entry).
+/// A PollTask of tid at log index i that uses up c queue entries is valid:
+/// c >= 1, all but the last used-up entry belong to finished tasks, and the last
+/// is tid's own entry or a finished task's entry (a run through a stale entry).
 pub open spec fn poll_ok_at(l: Log, i: int, tid: TID, c: nat) -> bool {
   let q = fifo_queue_at(l, i);
   &&& 1 <= c <= q.len()
@@ -80,7 +80,7 @@ pub proof fn fifo_queue_prefix_preserved(old_log: Log, new_log: Log, i: int)
   }
 }
 
-// poll_ok_at at index i only reads the log before i.
+/// poll_ok_at at index i only reads the log before i.
 pub proof fn poll_ok_prefix(pre: Log, post: Log, i: int, tid: TID, c: nat)
   requires
     pre.len() <= post.len(),
@@ -118,7 +118,7 @@ pub proof fn returned_ready_prefix(pre: Log, post: Log, i: int, t: TID)
   }
 }
 
-// has_live_entry at index i only reads the log before i.
+/// has_live_entry at index i only reads the log before i.
 pub proof fn has_live_entry_prefix(pre: Log, post: Log, i: int)
   requires
     pre.len() <= post.len(),

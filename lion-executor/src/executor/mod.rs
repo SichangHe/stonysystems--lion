@@ -6,10 +6,11 @@ mod poll_task;
 mod park;
 mod wake_deferred;
 mod ext;
+mod inv;
 
-use crate::collections::{VecDeque, MpscReceiver, TaskSlab, TidLedger};
+use crate::collections::{VecDeque, MpscReceiver, TaskSlab};
 use crate::spec::log::Log;
-use crate::types::{GhostIdAllocator, Reactor, Task, TaskId, IdPair, TID};
+use crate::types::{GhostIdAllocator, Reactor, Task, TaskId, TID};
 use vstd::prelude::*;
 
 verus! {
@@ -21,17 +22,10 @@ pub struct Executor {
   pub reactor: Reactor,
   pub event_interval: usize,
   pub log: Ghost<Log>,
-  // Ghost task IDs: live_map sends each live task's exec ID to its ghost ID,
-  // inv_map is its inverse, ids hands out fresh ghost IDs. The log
-  // names tasks by ghost ID only.
-  pub live_map: Ghost<Map<TID, nat>>,
-  pub inv_map: Ghost<Map<nat, TID>>,
+  /// Exec ID to ghost ID, for live tasks. The log names tasks by ghost ID, which
+  /// is never reused; an exec ID may be reused once its task has finished.
+  pub live_map: Ghost<Map<TID, TID>>,
   pub ids: Tracked<GhostIdAllocator>,
-  // The spec's FIFO queue: the ghost ID each entry was enqueued under. Its first
-  // n_skipped entries were already popped from local_queue and skipped because
-  // their tasks had finished; the rest match local_queue one to one. See queue_ok.
-  pub ghost_queue: Ghost<Seq<nat>>,
-  pub n_skipped: Ghost<nat>,
 }
 
 }
