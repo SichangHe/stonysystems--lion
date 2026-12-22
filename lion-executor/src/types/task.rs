@@ -364,6 +364,7 @@ pub tracked struct OwnerToken {
   pub tracked shared: TaskShared,
   pub tracked owner: TaskSm::owner,
   pub tracked future: FuturePerm,
+  pub tracked turn: TaskSm::turn,
 }
 
 impl OwnerToken {
@@ -379,6 +380,7 @@ impl OwnerToken {
     &&& self.owner.value().0.ptr() == ptr
     &&& self.owner.value().0.is_init()
     &&& self.owner.instance_id() == self.shared.sm.id()
+    &&& self.turn.instance_id() == self.shared.sm.id()
     &&& self.shared.wf(self.owner.value().0)
     &&& self.future.fits(self.owner.value().0)
   }
@@ -398,7 +400,7 @@ pub(super) fn drop_owner(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToke
   requires
     token.wf(ptr),
 {
-  let tracked OwnerToken { shared, owner, mut future } = token;
+  let tracked OwnerToken { shared, owner, mut future, turn: _ } = token;
   let ghost (h, i) = owner.value();
   let panic = drop_future(ptr, Tracked(shared.sm.owner_guards_header(h, i, &owner)), Tracked(&mut future));
   let tracked token = shared.sm.retire(h, i, future, future, owner);
@@ -450,7 +452,7 @@ impl NewTask {
   }
 
   pub fn new<F: Future<Output = ()> + Send + 'static>(future: F, ctx: Arc<WakeCtx>) -> Self {
-    let tracked (Tracked(sm), Tracked(mut n_refs), _, _, Tracked(live_idx), Tracked(mut state), _, Tracked(mut holder)) =
+    let tracked (Tracked(sm), Tracked(mut n_refs), _, _, Tracked(live_idx), Tracked(mut state), _, Tracked(mut holder), Tracked(turn)) =
       TaskSm::Instance::initialize(None, None);
     let (c_n_refs, Tracked(n_refs_perm)) = PAtomicUsize::new(2);
     let (c_state, Tracked(state_perm)) = PCell::new(TaskState::Queued);
@@ -468,7 +470,7 @@ impl NewTask {
     );
     let tracked shared2 = shared.dup();
     NewTask {
-      live: LiveTask { ptr, token: Tracked(OwnerToken { shared: shared2, owner, future }) },
+      live: LiveTask { ptr, token: Tracked(OwnerToken { shared: shared2, owner, future, turn }) },
       task: TaskRef { ptr, token: Tracked(RefToken { shared, token: r }) },
       ticket: Tracked(ticket),
     }
@@ -793,8 +795,9 @@ impl LiveTasks {
       r@.sm_id() == token.sm_id(),
       r@.owner.value().1 == idx,
       r@.future == token.future,
+      r@.turn == token.turn,
   {
-    let tracked OwnerToken { shared, owner, future } = token;
+    let tracked OwnerToken { shared, owner, future, turn } = token;
     let ghost (h, i) = owner.value();
     let tracked mut moved = None;
     {
@@ -805,7 +808,7 @@ impl LiveTasks {
         proof { moved = Some(shared.sm.set_live_idx(h, i, idx, owner, &mut local.ghost_live_idx)); }
       });
     }
-    Tracked(OwnerToken { shared, owner: moved.tracked_unwrap(), future })
+    Tracked(OwnerToken { shared, owner: moved.tracked_unwrap(), future, turn })
   }
 
   /// For an executor that goes away: takes out all tasks, in order, and empties the wake
@@ -897,6 +900,7 @@ impl LiveTasks {
     let ghost i = self.lemma_index_of(ticket@);
     proof { self.lemma_same_task(ticket.task.token.borrow(), ticket.task.ptr, i); }
     assert(self.owner_ok(i));
+    let tracked mut owner = self.owners.borrow_mut().tracked_remove(i);
 
     let header = ticket.task.header();
     let tracked shared = &ticket.task.token.borrow().shared;
@@ -905,15 +909,15 @@ impl LiveTasks {
       header.state.write(Tracked(&mut local.state), TaskState::Running);
       proof {
         shared.sm.ticket_means_woken(ticket.holder(), &local.ghost_state, ticket.token.borrow(), &local.holder);
-        shared.sm.start_poll(&mut local.ghost_state);
+        shared.sm.start_poll(&mut local.ghost_state, &mut owner.turn);
       }
     });
 
-    let tracked mut owner = self.owners.borrow_mut().tracked_remove(i);
     assert forall |j: int| 0 <= j < self.tasks@.len() && j != i implies self.owner_ok(j) by {
       assert(old(self).owner_ok(j));
     }
-    let (result, panic) = poll_future(&ticket.task, Tracked(&mut owner.future));
+    let (result, panic, Tracked(polled)) =
+      poll_future(&ticket.task, Tracked(&mut owner.future), Tracked(&owner.turn));
     match result {
       PollResult::Ready(()) => {
         let task = ticket.finish(Tracked(&here), Tracked(set), Tracked(self.set.borrow_mut()), Tracked(&owner.future));
@@ -924,13 +928,13 @@ impl LiveTasks {
         (result, PanicPayload::first(panic, drop_panic))
       },
       _ => {
+        ticket.end_poll(Tracked(&here), Tracked(set), Tracked(&owner.turn), Tracked(polled));
         proof {
           self.owners.borrow_mut().tracked_insert(i, owner);
           assert forall |j: int| 0 <= j < self.tasks@.len() implies self.owner_ok(j) by {
             assert(old(self).owner_ok(j));
           }
         }
-        ticket.end_poll(Tracked(&here), Tracked(set));
         (result, panic)
       },
     }
@@ -1057,9 +1061,18 @@ impl Turn {
   }
 
   /// After a poll that returned `Pending`: waits for a wake, or queues the task again.
+  /// `polled` shows that there was one in this turn.
   #[inline(always)]
-  fn end_poll(self, Tracked(here): Tracked<&IsThread>, Tracked(set): Tracked<&mut TaskSet>)
+  fn end_poll(
+    self,
+    Tracked(here): Tracked<&IsThread>,
+    Tracked(set): Tracked<&mut TaskSet>,
+    Tracked(turn): Tracked<&TaskSm::turn>,
+    Tracked(polled): Tracked<Polled>,
+  )
     requires
+      turn.instance_id() == self.task.sm_id(),
+      polled.sm_id() == self.task.sm_id() && polled.turn() == turn.value(),
       here@ == self.task.spec_header().ctx.thread(),
       self.holder() == Some(old(set).id()),
     ensures

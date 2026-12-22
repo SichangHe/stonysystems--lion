@@ -81,6 +81,8 @@ TaskSm {
     #[sharding(option)] pub ticket: Option<Holder>,
     /// What the ticket says, for those who do not hold it.
     #[sharding(variable)] pub holder: Option<Holder>,
+    /// How many polls were started.
+    #[sharding(variable)] pub turn: nat,
   }
 
   #[invariant]
@@ -125,6 +127,7 @@ TaskSm {
       init state = TaskState::Idle;
       init ticket = None;
       init holder = None;
+      init turn = 0;
     }
   }
 
@@ -196,11 +199,13 @@ TaskSm {
     }
   }
 
-  /// The holder of the ticket polls the task. This forgets earlier wakes.
+  /// The holder of the ticket is about to poll the task. This forgets earlier wakes, so only
+  /// a poll that comes after it may end the turn.
   transition! {
     start_poll() {
       require(pre.state.has_ticket());
       update state = TaskState::Running;
+      update turn = pre.turn + 1;
     }
   }
 

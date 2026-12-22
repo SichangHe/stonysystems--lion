@@ -16,7 +16,7 @@ use vstd::raw_ptr::PointsTo;
 use vstd::tokens::InstanceId;
 use super::task::{drop_owner, drop_ref, LiveTask, OwnerToken, RefToken, TaskRef};
 use super::queues::WokenQueue;
-use super::task_state::{HeaderPerm, TaskState};
+use super::task_state::{HeaderPerm, TaskSm, TaskState};
 use super::waker::with_task_context;
 use super::{PollResult, WakeCtx};
 
@@ -128,26 +128,46 @@ pub fn drop_future(ptr: *mut TaskHeader, header: Tracked<&HeaderPerm>, future: T
   catch_unwind(AssertUnwindSafe(|| unsafe { ((*ptr).vtable.drop_future)(ptr) })).err().map(PanicPayload)
 }
 
+/// Shows that a task's future was polled during the task's turn number `turn()`. Only
+/// `poll_future` makes one.
+pub tracked struct Polled {
+  ghost sm_id: InstanceId,
+  ghost turn: nat,
+}
+
+impl Polled {
+  pub closed spec fn sm_id(self) -> InstanceId {
+    self.sm_id
+  }
+
+  pub closed spec fn turn(self) -> nat {
+    self.turn
+  }
+}
+
 /// Polls the future in place. Wakes and yields during the poll arrive through `task`'s own
 /// waker and thread-local storage. A panicking poll counts as finished.
 #[verifier::external_body]
-pub fn poll_future(task: &TaskRef, future: Tracked<&mut FuturePerm>)
-  -> (r: (PollResult<()>, Option<PanicPayload>))
+pub fn poll_future(task: &TaskRef, future: Tracked<&mut FuturePerm>, turn: Tracked<&TaskSm::turn>)
+  -> (r: (PollResult<()>, Option<PanicPayload>, Tracked<Polled>))
   requires
     old(future@).ptr() == task.ptr(),
     old(future@).vtable() == task.vtable(),
     old(future@).pollable(),
+    turn@.instance_id() == task.sm_id(),
   ensures
     final(future@).ptr() == task.ptr(),
     final(future@).vtable() == task.vtable(),
     r.0 == PollResult::<()>::Ready(()) && final(future@).finished()
       || r.0 == PollResult::<()>::Pending && final(future@).pollable(),
+    r.2@.sm_id() == task.sm_id(),
+    r.2@.turn() == turn@.value(),
 {
   let ptr = task.raw();
   let poll = || with_task_context(task, |cx| unsafe { ((*ptr).vtable.poll)(ptr, cx) });
   match catch_unwind(AssertUnwindSafe(poll)) {
-    Ok(result) => (result.into(), None),
-    Err(payload) => (PollResult::Ready(()), Some(PanicPayload(payload))),
+    Ok(result) => (result.into(), None, Tracked::assume_new()),
+    Err(payload) => (PollResult::Ready(()), Some(PanicPayload(payload)), Tracked::assume_new()),
   }
 }
 
