@@ -27,22 +27,22 @@ impl Executor {
       ledger_matches_log(old(self).ledger, old(self).log@),
       inv_valid_task_polling(old(self).log@),
     ensures
-      self.log@.len() >= old(self).log@.len() + 1,
-      old(self).log@ =~= self.log@.subrange(0, old(self).log@.len() as int),
-      forall |k: int| old(self).log@.len() as int <= k < self.log@.len() as int ==>
-        is_pop_injection(self.log@[k]) &&
-        !is_tick_begin(self.log@[k]) && !is_tick_end(self.log@[k]) &&
-        !is_park(self.log@[k]),
-      all_queue_tids_injected(self.log@, self.local_queue@),
-      self.local_queue@.len() >= old(self).local_queue@.len(),
-      self.local_queue@.len() == old(self).local_queue@.len() ==>
-        forall |k: int| old(self).log@.len() as int <= k < self.log@.len() as int &&
-          is_pop_injection_at(self.log@, k) ==> !get_pop_injection_task(self.log@[k]).is_some(),
-      fifo_queue_matches(self.log@, self.local_queue@),
-      slab_matches_log(self.task_slab@, self.log@),
-      self.task_slab.wf(),
-      ledger_matches_log(self.ledger, self.log@),
-      inv_valid_task_polling(self.log@),
+      final(self).log@.len() >= old(self).log@.len() + 1,
+      old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
+      forall |k: int| old(self).log@.len() as int <= k < final(self).log@.len() as int ==>
+        is_pop_injection(final(self).log@[k]) &&
+        !is_tick_begin(final(self).log@[k]) && !is_tick_end(final(self).log@[k]) &&
+        !is_park(final(self).log@[k]),
+      all_queue_tids_injected(final(self).log@, final(self).local_queue@),
+      final(self).local_queue@.len() >= old(self).local_queue@.len(),
+      final(self).local_queue@.len() == old(self).local_queue@.len() ==>
+        forall |k: int| old(self).log@.len() as int <= k < final(self).log@.len() as int &&
+          is_pop_injection_at(final(self).log@, k) ==> !get_pop_injection_task(final(self).log@[k]).is_some(),
+      fifo_queue_matches(final(self).log@, final(self).local_queue@),
+      slab_matches_log(final(self).task_slab@, final(self).log@),
+      final(self).task_slab.wf(),
+      ledger_matches_log(final(self).ledger, final(self).log@),
+      inv_valid_task_polling(final(self).log@),
   {
     let ghost entry_log = self.log@;
     let ghost entry_len = self.log@.len();
@@ -200,35 +200,35 @@ impl Executor {
       ledger_matches_log(old(self).ledger, old(self).log@),
       inv_valid_task_polling(old(self).log@),
     ensures
-      ledger_matches_log(self.ledger, self.log@),
-      inv_valid_task_polling(self.log@),
-      *count <= event_interval,
-      old(self).log@.len() <= self.log@.len(),
-      old(self).log@ =~= self.log@.subrange(0, old(self).log@.len() as int),
-      forall |k: int| old(self).log@.len() as int <= k < self.log@.len() as int ==>
-        !is_tick_begin(self.log@[k]) && !is_tick_end(self.log@[k]) &&
-        !is_park(self.log@[k]),
-      all_queue_tids_injected(self.log@, self.local_queue@),
-      fifo_queue_matches(self.log@, self.local_queue@),
-      slab_matches_log(self.task_slab@, self.log@),
-      self.task_slab.wf(),
-      forall |i: int| old(self).log@.len() as int <= i < self.log@.len() as int &&
-        is_poll_task_at(self.log@, i) ==> {
-        let tid = get_poll_task_id(self.log@[i]);
-        let result = get_poll_result(self.log@[i]);
-        tid_was_injected_before(self.log@, i, tid) &&
-        (result == PollResult::<()>::Invalid <==> tid_is_invalid(self.log@, i, tid))
+      ledger_matches_log(final(self).ledger, final(self).log@),
+      inv_valid_task_polling(final(self).log@),
+      *final(count) <= event_interval,
+      old(self).log@.len() <= final(self).log@.len(),
+      old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
+      forall |k: int| old(self).log@.len() as int <= k < final(self).log@.len() as int ==>
+        !is_tick_begin(final(self).log@[k]) && !is_tick_end(final(self).log@[k]) &&
+        !is_park(final(self).log@[k]),
+      all_queue_tids_injected(final(self).log@, final(self).local_queue@),
+      fifo_queue_matches(final(self).log@, final(self).local_queue@),
+      slab_matches_log(final(self).task_slab@, final(self).log@),
+      final(self).task_slab.wf(),
+      forall |i: int| old(self).log@.len() as int <= i < final(self).log@.len() as int &&
+        is_poll_task_at(final(self).log@, i) ==> {
+        let tid = get_poll_task_id(final(self).log@[i]);
+        let result = get_poll_result(final(self).log@[i]);
+        tid_was_injected_before(final(self).log@, i, tid) &&
+        (result == PollResult::<()>::Invalid <==> tid_is_invalid(final(self).log@, i, tid))
       },
-      forall |i: int| old(self).log@.len() as int <= i < self.log@.len() as int &&
-        is_poll_task_at(self.log@, i) ==>
-        is_fifo_head_at(self.log@, i, get_poll_task_id(self.log@[i])),
+      forall |i: int| old(self).log@.len() as int <= i < final(self).log@.len() as int &&
+        is_poll_task_at(final(self).log@, i) ==>
+        is_fifo_head_at(final(self).log@, i, get_poll_task_id(final(self).log@[i])),
       old(self).local_queue@.len() > 0 && *old(count) < event_interval ==>
-        (exists |q: int| #![auto] old(self).log@.len() as int <= q < self.log@.len() as int &&
-          is_poll_task_at(self.log@, q)),
-      forall |p: int| old(self).log@.len() as int <= p < self.log@.len() as int &&
-        is_pop_injection_at(self.log@, p) && get_pop_injection_task(self.log@[p]).is_some() ==>
-        (exists |q: int| #![auto] old(self).log@.len() as int <= q < self.log@.len() as int &&
-          is_poll_task_at(self.log@, q)),
+        (exists |q: int| #![auto] old(self).log@.len() as int <= q < final(self).log@.len() as int &&
+          is_poll_task_at(final(self).log@, q)),
+      forall |p: int| old(self).log@.len() as int <= p < final(self).log@.len() as int &&
+        is_pop_injection_at(final(self).log@, p) && get_pop_injection_task(final(self).log@[p]).is_some() ==>
+        (exists |q: int| #![auto] old(self).log@.len() as int <= q < final(self).log@.len() as int &&
+          is_poll_task_at(final(self).log@, q)),
   {
     let ghost entry_log = self.log@;
     let ghost entry_len = self.log@.len();
@@ -457,12 +457,12 @@ impl Executor {
       old(self).task_slab.wf(),
       ledger_matches_log(old(self).ledger, old(self).log@),
     ensures
-      executor_inv(self.log@),
-      all_queue_tids_injected(self.log@, self.local_queue@),
-      fifo_queue_matches(self.log@, self.local_queue@),
-      slab_matches_log(self.task_slab@, self.log@),
-      self.task_slab.wf(),
-      ledger_matches_log(self.ledger, self.log@),
+      executor_inv(final(self).log@),
+      all_queue_tids_injected(final(self).log@, final(self).local_queue@),
+      fifo_queue_matches(final(self).log@, final(self).local_queue@),
+      slab_matches_log(final(self).task_slab@, final(self).log@),
+      final(self).task_slab.wf(),
+      ledger_matches_log(final(self).ledger, final(self).log@),
   {
     let ghost old_log = self.log@;
     let ghost tick_start = old_log.len() as int;

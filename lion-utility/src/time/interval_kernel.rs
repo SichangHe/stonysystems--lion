@@ -37,12 +37,12 @@ impl IntervalKernel {
       old(self).period > 0,
       old(self).deadline as nat + old(self).period as nat <= u64::MAX as nat,
     ensures
-      iv_wf(*self),
-      self.deadline == old(self).deadline + old(self).period,
-      self.deadline > old(self).deadline,
-      self.period == old(self).period,
-      self.fires@ == old(self).fires@ + 1,
-      d == self.deadline,
+      iv_wf(*final(self)),
+      final(self).deadline == old(self).deadline + old(self).period,
+      final(self).deadline > old(self).deadline,
+      final(self).period == old(self).period,
+      final(self).fires@ == old(self).fires@ + 1,
+      d == final(self).deadline,
   {
     let ghost f = self.fires@;
     self.deadline = self.deadline + self.period;

@@ -105,9 +105,9 @@ impl WaiterKernel {
     requires
       well_formed(*old(self)),
     ensures
-      well_formed(*self),
+      well_formed(*final(self)),
       ok == (old(self).permit > 0),
-      self.log@ == if ok {
+      final(self).log@ == if ok {
         old(self).log@ + wait_segment(0, WaitOutcome::Ready)
       } else {
         old(self).log@
@@ -133,9 +133,9 @@ impl WaiterKernel {
     requires
       well_formed(*old(self)),
     ensures
-      well_formed(*self),
+      well_formed(*final(self)),
       (a is Ready) <==> (old(self).permit > 0),
-      self.log@ == old(self).log@ + wait_segment(id as int,
+      final(self).log@ == old(self).log@ + wait_segment(id as int,
         if a is Ready { WaitOutcome::Ready } else { WaitOutcome::Park }),
   {
     let ghost old_log = self.log@;
@@ -168,8 +168,8 @@ impl WaiterKernel {
       well_formed(*old(self)),
       old(self).permit < u64::MAX,
     ensures
-      well_formed(*self),
-      self.log@ == old(self).log@ + signal_segment(notifier as int,
+      well_formed(*final(self)),
+      final(self).log@ == old(self).log@ + signal_segment(notifier as int,
         match a { SignalAction::Woke(wid) => SignalOutcome::Woke(wid as int), SignalAction::Stored => SignalOutcome::Stored }),
   {
     let ghost old_log = self.log@;
@@ -207,13 +207,13 @@ impl WaiterKernel {
     requires
       well_formed(*old(self)),
     ensures
-      well_formed(*self),
+      well_formed(*final(self)),
       removed == old(self).queue@.contains(id),
-      !removed ==> *self == *old(self),
-      removed ==> self.log@ == old(self).log@.push(ev_cancel_waker(id as int)),
-      removed ==> queue_view(self.queue@) == remove_first(queue_view(old(self).queue@), id as int),
-      self.permit == old(self).permit,
-      self.init == old(self).init,
+      !removed ==> *final(self) == *old(self),
+      removed ==> final(self).log@ == old(self).log@.push(ev_cancel_waker(id as int)),
+      removed ==> queue_view(final(self).queue@) == remove_first(queue_view(old(self).queue@), id as int),
+      final(self).permit == old(self).permit,
+      final(self).init == old(self).init,
   {
     let ghost old_log = self.log@;
     let ghost old_q = self.queue@;

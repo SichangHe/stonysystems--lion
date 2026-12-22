@@ -100,7 +100,7 @@ impl Reactor {
       assert(timer_impl_inv(reactor.resources.timer_set_view(), reactor.resources.timer_map_view(), nrid));
 
       // slab_alloc_inv over the empty slab view.
-      assert(reactor.resources@ =~= Map::<nat, crate::spec::types::ResourceSlotView>::empty());
+      assert(reactor.resources@ =~= IMap::<nat, crate::spec::types::ResourceSlotView>::empty());
       assert(slab_alloc_inv(reactor.resources@, nrid));
 
       // free_rids_wf is closed — discharged by its dedicated empty lemma.

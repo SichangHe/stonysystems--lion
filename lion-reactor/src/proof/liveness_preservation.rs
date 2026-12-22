@@ -93,8 +93,8 @@ proof fn r16_antecedent_false_after_park(
   l_final: Log,
   gct_pos: int,
   now: InstantView,
-  timers: Set<(InstantView, ResourceIdView, int)>,
-  by_rid: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  timers: ISet<(InstantView, ResourceIdView, int)>,
+  by_rid: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   next_rid: nat,
   i: int,
 )
@@ -491,8 +491,8 @@ pub proof fn liveness_inv_after_park_error_path(
   l_final: Log,
   gct_pos: int,
   now: InstantView,
-  timers: Set<(InstantView, ResourceIdView, int)>,
-  by_rid: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  timers: ISet<(InstantView, ResourceIdView, int)>,
+  by_rid: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   next_rid: nat,
 )
   requires
@@ -583,7 +583,7 @@ proof fn r17a_new_trigger(
   l0: Log,
   l_pre_end: Log,
   l_final: Log,
-  read_wakers: Map<ResourceIdView, WakerView>,
+  read_wakers: IMap<ResourceIdView, WakerView>,
   i: int,
 )
   requires
@@ -672,7 +672,7 @@ proof fn r17b_new_trigger(
   l0: Log,
   l_pre_end: Log,
   l_final: Log,
-  write_wakers: Map<ResourceIdView, WakerView>,
+  write_wakers: IMap<ResourceIdView, WakerView>,
   i: int,
 )
   requires
@@ -760,7 +760,7 @@ proof fn has_valid_readable_implies_rw_has_key(
   l0: Log,
   l_pre_end: Log,
   l_final: Log,
-  read_wakers: Map<ResourceIdView, WakerView>,
+  read_wakers: IMap<ResourceIdView, WakerView>,
   i: int,
 )
   requires
@@ -829,7 +829,7 @@ proof fn has_valid_writable_implies_ww_has_key(
   l0: Log,
   l_pre_end: Log,
   l_final: Log,
-  write_wakers: Map<ResourceIdView, WakerView>,
+  write_wakers: IMap<ResourceIdView, WakerView>,
   i: int,
 )
   requires
@@ -901,11 +901,11 @@ pub proof fn liveness_inv_after_park_normal_path(
   l_final: Log,
   gct_pos: int,
   now: InstantView,
-  timers: Set<(InstantView, ResourceIdView, int)>,
-  by_rid: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  timers: ISet<(InstantView, ResourceIdView, int)>,
+  by_rid: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   next_rid: nat,
-  read_wakers: Map<ResourceIdView, WakerView>,
-  write_wakers: Map<ResourceIdView, WakerView>,
+  read_wakers: IMap<ResourceIdView, WakerView>,
+  write_wakers: IMap<ResourceIdView, WakerView>,
 )
   requires
     reactor_inv(l0),

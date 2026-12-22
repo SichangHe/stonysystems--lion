@@ -193,7 +193,7 @@ pub proof fn not_ready_in_old_from_new(old_log: Log, new_log: Log, t: TID)
 }
 
 pub proof fn slab_inv_preserved_by_non_slab_event(
-  slab: Map<TID, TaskView>, old_log: Log, new_log: Log,
+  slab: IMap<TID, TaskView>, old_log: Log, new_log: Log,
 )
   requires
     slab_matches_log(slab, old_log),
@@ -262,7 +262,7 @@ pub proof fn not_ready_extends(old_log: Log, new_log: Log, t: TID)
 }
 
 pub proof fn slab_inv_preserved_by_injection(
-  slab: Map<TID, TaskView>,
+  slab: IMap<TID, TaskView>,
   old_log: Log,
   new_log: Log,
   tid: TID,
@@ -356,7 +356,7 @@ pub proof fn e4_enhanced_survives_extension(old_log: Log, new_log: Log, i: int, 
 }
 
 pub proof fn slab_inv_preserved_by_poll_pending(
-  old_slab: Map<TID, TaskView>,
+  old_slab: IMap<TID, TaskView>,
   old_log: Log,
   new_log: Log,
   tid: TID,
@@ -409,7 +409,7 @@ pub proof fn slab_inv_preserved_by_poll_pending(
 }
 
 pub proof fn slab_inv_preserved_by_poll_ready(
-  old_slab: Map<TID, TaskView>,
+  old_slab: IMap<TID, TaskView>,
   old_log: Log,
   new_log: Log,
   tid: TID,
@@ -470,7 +470,7 @@ pub proof fn slab_inv_preserved_by_poll_ready(
 }
 
 pub proof fn slab_inv_preserved_by_poll_invalid(
-  slab: Map<TID, TaskView>,
+  slab: IMap<TID, TaskView>,
   old_log: Log,
   new_log: Log,
   tid: TID,

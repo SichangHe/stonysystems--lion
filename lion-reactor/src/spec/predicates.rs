@@ -24,8 +24,8 @@ verus! {
 // ============================================================================
 
 pub open spec fn timer_impl_inv(
-  timers_view: Set<(InstantView, ResourceIdView, int)>,
-  by_rid_view: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  timers_view: ISet<(InstantView, ResourceIdView, int)>,
+  by_rid_view: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   next_rid: nat,
 ) -> bool {
   timers_view.finite() &&
@@ -39,15 +39,15 @@ pub open spec fn timer_impl_inv(
 }
 
 pub open spec fn slab_alloc_inv(
-  slab_view: Map<nat, ResourceSlotView>,
+  slab_view: IMap<nat, ResourceSlotView>,
   next_rid: nat,
 ) -> bool {
   forall |k: nat| #![auto] slab_view.contains_key(k) ==> 1 <= k && k < next_rid
 }
 
 pub open spec fn wheel_slab_consistent(
-  wheel_view: Map<nat, int>,
-  timer_map: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  wheel_view: IMap<nat, int>,
+  timer_map: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
 ) -> bool {
   &&& forall |rid: nat| #![auto] wheel_view.contains_key(rid) <==> timer_map.contains_key(rid)
   &&& forall |rid: nat| #![auto] wheel_view.contains_key(rid) ==> wheel_view[rid] == timer_map[rid].0
@@ -178,7 +178,7 @@ pub proof fn wake_covered_by_deregister_vacuous(log: Log, rid: ResourceIdView, n
 pub closed spec fn free_rids_wf(
   free_rids: Seq<u64>,
   log: Log,
-  resources_view: Map<nat, super::types::ResourceSlotView>,
+  resources_view: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
 ) -> bool {
   &&& forall |i: int| #![trigger free_rids[i]] 0 <= i < free_rids.len() ==> {
@@ -200,7 +200,7 @@ pub closed spec fn free_rids_wf(
 pub proof fn free_rids_wf_pop(
   free_rids: Seq<u64>,
   log: Log,
-  resources_view: Map<nat, super::types::ResourceSlotView>,
+  resources_view: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
 )
   requires
@@ -247,7 +247,7 @@ pub proof fn free_rids_wf_preserved_by_append(
   free_rids: Seq<u64>,
   l: Log,
   e: ReactorEvent,
-  resources_view: Map<nat, super::types::ResourceSlotView>,
+  resources_view: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
 )
   requires
@@ -339,7 +339,7 @@ pub proof fn no_prior_io_api_reg_vacuous(l: Log, rid: ResourceIdView, next_rid: 
 #[verifier::rlimit(50)]
 pub proof fn free_rids_wf_empty(
   log: Log,
-  resources_view: Map<nat, super::types::ResourceSlotView>,
+  resources_view: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
 )
   ensures
@@ -352,7 +352,7 @@ pub proof fn free_rids_wf_empty(
 pub proof fn free_rids_wf_preserved_by_next_rid_increase(
   free_rids: Seq<u64>,
   log: Log,
-  resources_view: Map<nat, super::types::ResourceSlotView>,
+  resources_view: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
   new_next_rid: nat,
 )
@@ -371,7 +371,7 @@ pub proof fn free_rids_wf_preserved_by_register_timer(
   free_rids: Seq<u64>,
   l: Log,
   e: ReactorEvent,
-  resources_view: Map<nat, super::types::ResourceSlotView>,
+  resources_view: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
   new_rid: ResourceIdView,
 )
@@ -433,7 +433,7 @@ pub proof fn free_rids_wf_preserved_by_register_io(
   free_rids: Seq<u64>,
   l: Log,
   e: ReactorEvent,
-  resources_view: Map<nat, super::types::ResourceSlotView>,
+  resources_view: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
   new_rid: ResourceIdView,
 )
@@ -485,7 +485,7 @@ pub proof fn free_rids_wf_preserved_by_register_io(
 pub proof fn free_rids_wf_push_deregistered_timer(
   free_rids: Seq<u64>,
   log: Log,
-  resources_view: Map<nat, super::types::ResourceSlotView>,
+  resources_view: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
   rid_val: u64,
 )
@@ -537,8 +537,8 @@ pub proof fn free_rids_wf_push_deregistered_timer(
 pub proof fn free_rids_wf_preserved_by_resource_change(
   free_rids: Seq<u64>,
   log: Log,
-  old_resources: Map<nat, super::types::ResourceSlotView>,
-  new_resources: Map<nat, super::types::ResourceSlotView>,
+  old_resources: IMap<nat, super::types::ResourceSlotView>,
+  new_resources: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
 )
   requires
@@ -555,7 +555,7 @@ pub proof fn free_rids_wf_preserved_by_resource_change(
 pub proof fn free_rids_wf_preserved_by_resource_insert(
   free_rids: Seq<u64>,
   log: Log,
-  resources: Map<nat, super::types::ResourceSlotView>,
+  resources: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
   key: nat,
   val: super::types::ResourceSlotView,
@@ -573,7 +573,7 @@ pub proof fn free_rids_wf_preserved_by_resource_insert(
 pub proof fn free_rids_wf_preserved_by_resource_remove(
   free_rids: Seq<u64>,
   log: Log,
-  resources: Map<nat, super::types::ResourceSlotView>,
+  resources: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
   key: nat,
 )
@@ -589,7 +589,7 @@ pub proof fn free_rids_wf_preserved_by_resource_remove(
 pub proof fn free_rids_wf_not_contains_key(
   free_rids: Seq<u64>,
   log: Log,
-  resources: Map<nat, super::types::ResourceSlotView>,
+  resources: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
   i: int,
 )
@@ -606,8 +606,8 @@ pub proof fn free_rids_wf_not_contains_key(
 pub proof fn free_rids_wf_preserved_by_same_domain(
   free_rids: Seq<u64>,
   log: Log,
-  old_resources: Map<nat, super::types::ResourceSlotView>,
-  new_resources: Map<nat, super::types::ResourceSlotView>,
+  old_resources: IMap<nat, super::types::ResourceSlotView>,
+  new_resources: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
 )
   requires
@@ -624,7 +624,7 @@ pub proof fn free_rids_wf_preserved_by_same_domain(
 pub proof fn free_rids_wf_disjoint_from_key(
   free_rids: Seq<u64>,
   log: Log,
-  resources: Map<nat, super::types::ResourceSlotView>,
+  resources: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
   key: nat,
 )
@@ -643,8 +643,8 @@ pub proof fn free_rids_wf_after_deregister_timer_push(
   free_rids: Seq<u64>,
   l: Log,
   e: ReactorEvent,
-  old_resources: Map<nat, super::types::ResourceSlotView>,
-  new_resources: Map<nat, super::types::ResourceSlotView>,
+  old_resources: IMap<nat, super::types::ResourceSlotView>,
+  new_resources: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
   rid_val: u64,
 )
@@ -680,8 +680,8 @@ pub proof fn free_rids_wf_after_wake_timer_push(
   free_rids: Seq<u64>,
   l: Log,
   e: ReactorEvent,
-  old_resources: Map<nat, super::types::ResourceSlotView>,
-  new_resources: Map<nat, super::types::ResourceSlotView>,
+  old_resources: IMap<nat, super::types::ResourceSlotView>,
+  new_resources: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
   rid_val: u64,
 )
@@ -717,8 +717,8 @@ pub proof fn free_rids_wf_after_deregister_io_push(
   free_rids: Seq<u64>,
   l: Log,
   e: ReactorEvent,
-  old_resources: Map<nat, super::types::ResourceSlotView>,
-  new_resources: Map<nat, super::types::ResourceSlotView>,
+  old_resources: IMap<nat, super::types::ResourceSlotView>,
+  new_resources: IMap<nat, super::types::ResourceSlotView>,
   next_rid: nat,
   rid_val: u64,
 )

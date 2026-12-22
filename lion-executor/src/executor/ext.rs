@@ -32,11 +32,11 @@ macro_rules! executor_log_action {
         #[verifier::external_body]
         $vis fn $name(&mut self $(, $arg: $ty)*)
           ensures
-            self.log@ == old(self).log@.push($($event)*),
-            self.local_queue@ == old(self).local_queue@,
-            self.task_slab@ == old(self).task_slab@,
-            self.task_slab.wf() == old(self).task_slab.wf(),
-            self.ledger == old(self).ledger,
+            final(self).log@ == old(self).log@.push($($event)*),
+            final(self).local_queue@ == old(self).local_queue@,
+            final(self).task_slab@ == old(self).task_slab@,
+            final(self).task_slab.wf() == old(self).task_slab.wf(),
+            final(self).ledger == old(self).ledger,
         { }
       }
     }
@@ -134,17 +134,17 @@ impl Executor {
   // above inside verified code (poll without executor access, then log).
   pub fn poll_task_action(&mut self, task_id: TaskId, task: Option<Task>)
     -> (ret: (PollResult<()>, Option<Task>))
-    ensures self.log@ == old(self).log@.push(
+    ensures final(self).log@ == old(self).log@.push(
       ExecutorEvent::Outbound(OutboundCall::PollTask {
         task_id: task_id@,
         task: match ret.1 { Some(t) => Some(t@), None => None },
         result: ret.0,
       })
     ),
-    self.local_queue@ =~= old(self).local_queue@,
-    self.task_slab@ == old(self).task_slab@,
-    self.task_slab.wf() == old(self).task_slab.wf(),
-    self.ledger == old(self).ledger,
+    final(self).local_queue@ =~= old(self).local_queue@,
+    final(self).task_slab@ == old(self).task_slab@,
+    final(self).task_slab.wf() == old(self).task_slab.wf(),
+    final(self).ledger == old(self).ledger,
     task.is_some() ==> ret.1.is_some(),
     task.is_some() ==> (ret.0 == PollResult::<()>::Ready(()) || ret.0 == PollResult::<()>::Pending),
     task.is_none() ==> ret.0 == PollResult::<()>::Pending && ret.1.is_none(),
@@ -158,17 +158,17 @@ impl Executor {
   #[verifier::external_body]
   pub fn poll_task_invalid_action(&mut self, task_id: TaskId)
     ensures
-      self.log@ == old(self).log@.push(
+      final(self).log@ == old(self).log@.push(
         ExecutorEvent::Outbound(OutboundCall::PollTask {
           task_id: task_id@,
           task: None::<TaskView>,
           result: PollResult::<()>::Invalid,
         })
       ),
-      self.local_queue@ =~= old(self).local_queue@,
-      self.task_slab@ == old(self).task_slab@,
-      self.task_slab.wf() == old(self).task_slab.wf(),
-      self.ledger == old(self).ledger,
+      final(self).local_queue@ =~= old(self).local_queue@,
+      final(self).task_slab@ == old(self).task_slab@,
+      final(self).task_slab.wf() == old(self).task_slab.wf(),
+      final(self).ledger == old(self).ledger,
   { }
 
   // Raw channel pop. Takes only the receiver — no executor access, no ghost
@@ -191,15 +191,15 @@ impl Executor {
       ledger_matches_log(old(self).ledger, old(self).log@),
       inv_valid_task_polling(old(self).log@),
     ensures
-      self.log@ == old(self).log@.push(
+      final(self).log@ == old(self).log@.push(
         ExecutorEvent::Outbound(OutboundCall::PopInjection {
           task: match ret { Some(t) => Some(t@), None => None }
         })
       ),
-      self.local_queue@ =~= old(self).local_queue@,
-      self.task_slab@ == old(self).task_slab@,
-      self.task_slab.wf() == old(self).task_slab.wf(),
-      ledger_matches_log(self.ledger, self.log@),
+      final(self).local_queue@ =~= old(self).local_queue@,
+      final(self).task_slab@ == old(self).task_slab@,
+      final(self).task_slab.wf() == old(self).task_slab.wf(),
+      ledger_matches_log(final(self).ledger, final(self).log@),
       ret.is_some() ==>
         !tid_was_injected_before(old(self).log@, old(self).log@.len() as int, ret.unwrap()@.id),
       ret.is_some() ==>
@@ -245,13 +245,13 @@ impl Executor {
   #[verifier::external_body]
   pub fn park_action(&mut self, require_timeout: bool)
     ensures
-      self.log@ == old(self).log@.push(
+      final(self).log@ == old(self).log@.push(
         ExecutorEvent::Outbound(OutboundCall::Park)
       ),
-      self.local_queue@ =~= old(self).local_queue@,
-      self.task_slab@ == old(self).task_slab@,
-      self.task_slab.wf() == old(self).task_slab.wf(),
-      self.ledger == old(self).ledger,
+      final(self).local_queue@ =~= old(self).local_queue@,
+      final(self).task_slab@ == old(self).task_slab@,
+      final(self).task_slab.wf() == old(self).task_slab.wf(),
+      final(self).ledger == old(self).ledger,
   {
     let timeout = if require_timeout {
       Some(Duration::from_millis(100))
@@ -325,12 +325,12 @@ impl Executor {
       all_queue_tids_injected(old(self).log@, old(self).local_queue@),
       ledger_matches_log(old(self).ledger, old(self).log@),
     ensures
-      self.log == old(self).log,
-      self.task_slab@ == old(self).task_slab@,
-      self.task_slab.wf() == old(self).task_slab.wf(),
-      self.ledger == old(self).ledger,
-      self.local_queue@ =~= old(self).local_queue@ + kept@.map_values(|t: TaskId| t@),
-      all_queue_tids_injected(self.log@, self.local_queue@),
+      final(self).log == old(self).log,
+      final(self).task_slab@ == old(self).task_slab@,
+      final(self).task_slab.wf() == old(self).task_slab.wf(),
+      final(self).ledger == old(self).ledger,
+      final(self).local_queue@ =~= old(self).local_queue@ + kept@.map_values(|t: TaskId| t@),
+      all_queue_tids_injected(final(self).log@, final(self).local_queue@),
   {
     let mut kept: Vec<TaskId> = Vec::new();
     let mut i: usize = 0;
@@ -370,19 +370,19 @@ impl Executor {
       ledger_matches_log(old(self).ledger, old(self).log@),
     ensures
       exists |task_ids: Seq<TID>| {
-        &&& self.log@ == old(self).log@.push(
+        &&& final(self).log@ == old(self).log@.push(
           ExecutorEvent::Outbound(OutboundCall::Drain {
             source: DrainSource::TaskWake,
             task_ids: task_ids,
           })
         )
-        &&& self.local_queue@ =~= old(self).local_queue@ + task_ids
-        &&& all_queue_tids_injected(self.log@, self.local_queue@)
+        &&& final(self).local_queue@ =~= old(self).local_queue@ + task_ids
+        &&& all_queue_tids_injected(final(self).log@, final(self).local_queue@)
       },
-      self.task_slab@ == old(self).task_slab@,
-      self.task_slab.wf() == old(self).task_slab.wf(),
-      self.ledger == old(self).ledger,
-      ledger_matches_log(self.ledger, self.log@),
+      final(self).task_slab@ == old(self).task_slab@,
+      final(self).task_slab.wf() == old(self).task_slab.wf(),
+      final(self).ledger == old(self).ledger,
+      ledger_matches_log(final(self).ledger, final(self).log@),
   {
     let ids = Self::take_task_ready_from_tls();
     let kept = self.filter_and_enqueue(ids);
@@ -403,19 +403,19 @@ impl Executor {
       ledger_matches_log(old(self).ledger, old(self).log@),
     ensures
       exists |task_ids: Seq<TID>| {
-        &&& self.log@ == old(self).log@.push(
+        &&& final(self).log@ == old(self).log@.push(
           ExecutorEvent::Outbound(OutboundCall::Drain {
             source: DrainSource::ReactorWake,
             task_ids: task_ids,
           })
         )
-        &&& self.local_queue@ =~= old(self).local_queue@ + task_ids
-        &&& all_queue_tids_injected(self.log@, self.local_queue@)
+        &&& final(self).local_queue@ =~= old(self).local_queue@ + task_ids
+        &&& all_queue_tids_injected(final(self).log@, final(self).local_queue@)
       },
-      self.task_slab@ == old(self).task_slab@,
-      self.task_slab.wf() == old(self).task_slab.wf(),
-      self.ledger == old(self).ledger,
-      ledger_matches_log(self.ledger, self.log@),
+      final(self).task_slab@ == old(self).task_slab@,
+      final(self).task_slab.wf() == old(self).task_slab.wf(),
+      final(self).ledger == old(self).ledger,
+      ledger_matches_log(final(self).ledger, final(self).log@),
   {
     let ids = Self::take_reactor_ready_from_tls();
     let kept = self.filter_and_enqueue(ids);
@@ -436,19 +436,19 @@ impl Executor {
       ledger_matches_log(old(self).ledger, old(self).log@),
     ensures
       exists |task_ids: Seq<TID>| {
-        &&& self.log@ == old(self).log@.push(
+        &&& final(self).log@ == old(self).log@.push(
           ExecutorEvent::Outbound(OutboundCall::Drain {
             source: DrainSource::Deferred,
             task_ids: task_ids,
           })
         )
-        &&& self.local_queue@ =~= old(self).local_queue@ + task_ids
-        &&& all_queue_tids_injected(self.log@, self.local_queue@)
+        &&& final(self).local_queue@ =~= old(self).local_queue@ + task_ids
+        &&& all_queue_tids_injected(final(self).log@, final(self).local_queue@)
       },
-      self.task_slab@ == old(self).task_slab@,
-      self.task_slab.wf() == old(self).task_slab.wf(),
-      self.ledger == old(self).ledger,
-      ledger_matches_log(self.ledger, self.log@),
+      final(self).task_slab@ == old(self).task_slab@,
+      final(self).task_slab.wf() == old(self).task_slab.wf(),
+      final(self).ledger == old(self).ledger,
+      ledger_matches_log(final(self).ledger, final(self).log@),
   {
     let ids = Self::take_deferred_from_tls();
     let kept = self.filter_and_enqueue(ids);

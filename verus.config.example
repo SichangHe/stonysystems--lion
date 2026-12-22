@@ -9,8 +9,8 @@
 # This should point to the directory containing the 'verus' executable
 #
 # Examples for different platforms:
-# Linux:   VERUS_PATH=/home/username/verus-0.2025.11.15.db81a74-x86-linux/verus-x86-linux
-# macOS:   VERUS_PATH=/Users/username/verus-0.2025.11.15.db81a74-arm-macos/verus-arm-macos
-# Windows: VERUS_PATH=/c/Users/username/verus-0.2025.11.15.db81a74-x86-windows/verus-x86-windows
+# Linux:   VERUS_PATH=/home/username/verus-0.2026.12.20.7c69201-x86-linux/verus-x86-linux
+# macOS:   VERUS_PATH=/Users/username/verus-0.2026.12.20.7c69201-arm-macos/verus-arm-macos
+# Windows: VERUS_PATH=/c/Users/username/verus-0.2026.12.20.7c69201-x86-windows/verus-x86-windows
 
 VERUS_PATH=/path/to/your/verus/installation

@@ -7,7 +7,7 @@ description = "A single-threaded async I/O reactor for Lion runtime (v2: lion-li
 license = "MIT"
 
 [dependencies]
-vstd = { git = "https://github.com/verus-lang/verus", rev = "db81a74" }
+vstd = "=0.0.0-2026-12-20-0236"
 lion-framework-spec = { path = "../lion-framework-spec", package = "lion-framework-spec" }
 lion-reactor-spec = { path = "../lion-reactor-spec", package = "lion-reactor-spec" }
 lion-utility-spec = { path = "../lion-utility/lion-utility-spec", package = "lion-utility-spec" }

@@ -7,7 +7,7 @@ description = "Liveness verification specifications for Lion async runtime"
 license = "MIT"
 
 [dependencies]
-vstd = { git = "https://github.com/verus-lang/verus", rev = "db81a74" }
+vstd = "=0.0.0-2026-12-20-0236"
 lion-utility-spec = { path = "../lion-utility/lion-utility-spec", package = "lion-utility-spec" }
 lion-framework-spec = { path = "../lion-framework-spec", package = "lion-framework-spec" }
 lion-executor-spec = { path = "../lion-executor-spec", package = "lion-executor-spec" }

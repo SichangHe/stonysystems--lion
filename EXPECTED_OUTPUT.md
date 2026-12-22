@@ -44,19 +44,21 @@ verification results:: 206 verified, 0 errors
 ### [lion-reactor] PASSED
 ```
 
-The counts to expect, in the order `ci.sh` runs them:
+The excerpt above predates the Verus upgrade. With Verus 0.2026.12.20.7c69201,
+expect these counts for the crates that `ci.sh` runs directly. Dependencies
+can print their own results, including 18 verified for `lion-utility-spec`.
 
 | crate | verified |
 |---|---|
 | lion-framework-spec | 8 |
-| lion-executor-spec | 12 |
+| lion-executor-spec | 13 |
 | lion-slab | 5 |
-| lion-timer-wheel | 123 |
-| lion-reactor-spec | 57 |
-| lion-reactor | 206 |
-| lion-executor | 99 |
-| lion-utility | 90 |
-| lion-liveness | 556 |
+| lion-timer-wheel | 125 |
+| lion-reactor-spec | 63 |
+| lion-reactor | 226 |
+| lion-executor | 114 |
+| lion-utility | 94 |
+| lion-liveness | 564 |
 
 and the run ends with:
 

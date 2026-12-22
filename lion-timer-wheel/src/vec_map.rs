@@ -132,10 +132,10 @@ impl<V: View> VecMap<V> {
 }
 
 impl<V: View> View for VecMap<V> {
-  type V = Map<u64, V>;
+  type V = IMap<u64, V>;
 
-  open spec fn view(&self) -> Map<u64, V> {
-    Map::new(
+  open spec fn view(&self) -> IMap<u64, V> {
+    IMap::new(
       |k: u64| self.spec_contains(k),
       |k: u64| self.inner@[k as int - self.offset as int]->Some_0,
     )
@@ -146,14 +146,14 @@ impl<V: View + Copy> VecMap<V> {
 
   pub exec fn new() -> (result: Self)
     ensures
-      result@ == Map::<u64, V>::empty(),
+      result@ == IMap::<u64, V>::empty(),
       result.count_wf(),
   {
     let result = VecMap { inner: Vec::new(), offset: 0, count: 0 };
     proof {
       assert(result.inner@.len() == 0);
       assert(forall |k: u64| !result.spec_contains(k));
-      assert(result@ =~= Map::<u64, V>::empty());
+      assert(result@ =~= IMap::<u64, V>::empty());
       occupancy_all_none(result.inner@);
     }
     result
@@ -167,12 +167,12 @@ impl<V: View + Copy> VecMap<V> {
   fn grow_front(&mut self, key: u64)
     requires key < old(self).offset,
     ensures
-      self.offset == key,
-      self.count == old(self).count,
-      self.inner@.len() == old(self).inner@.len() + (old(self).offset - key),
-      forall |j: int| 0 <= j < (old(self).offset - key) ==> self.inner@[j] is None,
+      final(self).offset == key,
+      final(self).count == old(self).count,
+      final(self).inner@.len() == old(self).inner@.len() + (old(self).offset - key),
+      forall |j: int| 0 <= j < (old(self).offset - key) ==> final(self).inner@[j] is None,
       forall |j: int| 0 <= j < old(self).inner@.len() ==>
-        self.inner@[j + (old(self).offset - key)] == old(self).inner@[j],
+        final(self).inner@[j + (old(self).offset - key)] == old(self).inner@[j],
   {
     let extra = (self.offset - key) as usize;
     let mut new_inner = Vec::with_capacity(self.inner.len() + extra);
@@ -188,16 +188,16 @@ impl<V: View + Copy> VecMap<V> {
   #[verifier::external_body]
   fn ensure_slot(&mut self, rel: u64)
     ensures
-      self.offset == old(self).offset,
-      self.count == old(self).count,
-      (rel as int) < self.inner@.len(),
-      self.inner@.len() >= old(self).inner@.len(),
-      self.inner@.len() as int == if old(self).inner@.len() > rel as int
+      final(self).offset == old(self).offset,
+      final(self).count == old(self).count,
+      (rel as int) < final(self).inner@.len(),
+      final(self).inner@.len() >= old(self).inner@.len(),
+      final(self).inner@.len() as int == if old(self).inner@.len() > rel as int
         { old(self).inner@.len() as int } else { rel as int + 1 },
       forall |j: int| 0 <= j < old(self).inner@.len() ==>
-        self.inner@[j] == old(self).inner@[j],
-      forall |j: int| old(self).inner@.len() <= j < self.inner@.len() ==>
-        self.inner@[j] is None,
+        final(self).inner@[j] == old(self).inner@[j],
+      forall |j: int| old(self).inner@.len() <= j < final(self).inner@.len() ==>
+        final(self).inner@[j] is None,
   {
     let idx = rel as usize;
     if idx >= self.inner.len() {
@@ -213,9 +213,9 @@ impl<V: View + Copy> VecMap<V> {
   fn set_slot(&mut self, rel: u64, value: V)
     requires (rel as int) < old(self).inner@.len(),
     ensures
-      self.offset == old(self).offset,
-      self.inner@ == old(self).inner@.update(rel as int, Some(value)),
-      self.count as int == old(self).count as int
+      final(self).offset == old(self).offset,
+      final(self).inner@ == old(self).inner@.update(rel as int, Some(value)),
+      final(self).count as int == old(self).count as int
         + if old(self).inner@[rel as int] is Some { 0int } else { 1int },
   {
     let idx = rel as usize;
@@ -232,13 +232,13 @@ impl<V: View + Copy> VecMap<V> {
   fn take_at(&mut self, rel: u64) -> (result: Option<V>)
     requires (rel as int) < old(self).inner@.len(),
     ensures
-      self.offset == old(self).offset,
-      self.inner@.len() == old(self).inner@.len(),
-      self.inner@[rel as int] is None,
-      forall |j: int| 0 <= j < self.inner@.len() && j != rel as int ==>
-        self.inner@[j] == old(self).inner@[j],
+      final(self).offset == old(self).offset,
+      final(self).inner@.len() == old(self).inner@.len(),
+      final(self).inner@[rel as int] is None,
+      forall |j: int| 0 <= j < final(self).inner@.len() && j != rel as int ==>
+        final(self).inner@[j] == old(self).inner@[j],
       result == old(self).inner@[rel as int],
-      self.count as int == old(self).count as int
+      final(self).count as int == old(self).count as int
         - if old(self).inner@[rel as int] is Some { 1int } else { 0int },
   {
     let idx = rel as usize;
@@ -252,8 +252,8 @@ impl<V: View + Copy> VecMap<V> {
   #[inline(always)]
   pub exec fn insert(&mut self, key: u64, value: V)
     ensures
-      self@ == old(self)@.insert(key, value),
-      old(self).count_wf() ==> self.count_wf(),
+      final(self)@ == old(self)@.insert(key, value),
+      old(self).count_wf() ==> final(self).count_wf(),
   {
     let ghost old_view = old(self)@;
 
@@ -365,10 +365,10 @@ impl<V: View + Copy> VecMap<V> {
   #[inline(always)]
   pub exec fn remove(&mut self, key: &u64) -> (result: Option<V>)
     ensures
-      self@ == old(self)@.remove(*key),
+      final(self)@ == old(self)@.remove(*key),
       result.is_some() <==> old(self)@.contains_key(*key),
       result.is_some() ==> result.unwrap() == old(self)@[*key],
-      old(self).count_wf() ==> self.count_wf(),
+      old(self).count_wf() ==> final(self).count_wf(),
   {
     let key = *key;
     if key < self.offset {
@@ -429,14 +429,14 @@ impl<V: View + Copy> VecMap<V> {
   #[inline]
   pub exec fn is_empty(&self) -> (result: bool)
     requires self.count_wf(),
-    ensures result == (self@ == Map::<u64, V>::empty()),
+    ensures result == (self@ == IMap::<u64, V>::empty()),
   {
     let r = self.count == 0;
     proof {
       if r {
         occupancy_zero_all_none(self.inner@);
         assert(forall |k: u64| !self.spec_contains(k));
-        assert(self@ =~= Map::<u64, V>::empty());
+        assert(self@ =~= IMap::<u64, V>::empty());
       } else {
         assert(exists |j: int| 0 <= j < self.inner@.len() && self.inner@[j] is Some) by {
           if forall |j: int| 0 <= j < self.inner@.len() ==> self.inner@[j] is None {
@@ -449,7 +449,7 @@ impl<V: View + Copy> VecMap<V> {
         let k = ki as u64;
         assert(self.spec_contains(k));
         assert(self@.contains_key(k));
-        assert(!Map::<u64, V>::empty().contains_key(k));
+        assert(!IMap::<u64, V>::empty().contains_key(k));
       }
     }
     r

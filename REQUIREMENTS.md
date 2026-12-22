@@ -29,9 +29,9 @@ CPU. None of the four experiments is memory-bound on a host of that class (§4
 gives measured peaks), and the network ceiling that does bind the axum cross rows
 is pinned by the throughput arithmetic above rather than by the part number.
 
-**Toolchain versions are pinned, so they are not environment-dependent:** Rust
+The reference dataset predates the Verus upgrade. Its toolchain used Rust
 1.91.0, Verus 0.2025.11.15.db81a74 (bundling Z3 4.12.5), Dafny 3.4.0, .NET SDK
-6.0.
+6.0. See §3 for the current pins.
 
 Absolute performance numbers depend on the machine. See the README's "compare
 conclusions, not absolute numbers" for what is expected to reproduce.
@@ -63,8 +63,8 @@ see what will land on the machine before you run them.
 | Component | Version | Installed to |
 |---|---|---|
 | rustup | latest | `~/.rustup`, `~/.cargo` (only if absent) |
-| Rust toolchain | 1.91.0 (pinned by Verus) | `~/.rustup` |
-| Verus, bundling Z3 4.12.5 | 0.2025.11.15.db81a74 | `verus-toolchain/` in the repo |
+| Rust toolchain | 1.100.1 (pinned by Verus) | `~/.rustup` |
+| Verus, bundling Z3 4.16.0 | 0.2026.12.20.7c69201 | `verus-toolchain/` in the repo |
 
 Expects `curl` and `unzip` to already be present; writes `verus.config`.
 

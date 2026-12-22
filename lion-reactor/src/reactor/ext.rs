@@ -91,11 +91,11 @@ macro_rules! reactor_log_action {
         #[verifier::external_body]
         $vis fn $name(&mut self $(, $arg: $ty)*)
           ensures
-            self.log@ == old(self).log@.push($($event)*),
-            self.next_resource_id == old(self).next_resource_id,
-            self.wheel == old(self).wheel,
-            self.resources == old(self).resources,
-            self.free_rids == old(self).free_rids,
+            final(self).log@ == old(self).log@.push($($event)*),
+            final(self).next_resource_id == old(self).next_resource_id,
+            final(self).wheel == old(self).wheel,
+            final(self).resources == old(self).resources,
+            final(self).free_rids == old(self).free_rids,
         { }
       }
     }
@@ -204,14 +204,14 @@ impl Reactor {
     interest: Interest,
   ) -> (result: IoResult<()>)
     ensures
-      source@ == old(source)@,
-      self.log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::RegisterIoResource {
-        source: source@, resource_id: resource_id@, interest: interest@, result: result@,
+      final(source)@ == old(source)@,
+      final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::RegisterIoResource {
+        source: final(source)@, resource_id: resource_id@, interest: interest@, result: result@,
       })),
-      self.next_resource_id == old(self).next_resource_id,
-      self.wheel == old(self).wheel,
-      self.resources == old(self).resources,
-      self.free_rids == old(self).free_rids,
+      final(self).next_resource_id == old(self).next_resource_id,
+      final(self).wheel == old(self).wheel,
+      final(self).resources == old(self).resources,
+      final(self).free_rids == old(self).free_rids,
   {
     let registry = self.poll.inner.registry();
     let mio_token = mio::Token(encode_token_raw(resource_id.0));
@@ -229,14 +229,14 @@ impl Reactor {
     resource_id: ResourceId,
   ) -> (result: IoResult<()>)
     ensures
-      source@ == old(source)@,
-      self.log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::DeregisterIoResource {
-        source: source@, resource_id: resource_id@, result: result@,
+      final(source)@ == old(source)@,
+      final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::DeregisterIoResource {
+        source: final(source)@, resource_id: resource_id@, result: result@,
       })),
-      self.next_resource_id == old(self).next_resource_id,
-      self.wheel == old(self).wheel,
-      self.resources == old(self).resources,
-      self.free_rids == old(self).free_rids,
+      final(self).next_resource_id == old(self).next_resource_id,
+      final(self).wheel == old(self).wheel,
+      final(self).resources == old(self).resources,
+      final(self).free_rids == old(self).free_rids,
   {
     let registry = self.poll.inner.registry();
     match registry.deregister(source.inner) {
@@ -249,7 +249,7 @@ impl Reactor {
   pub fn poll_events_action(&mut self, timeout: Option<Duration>)
     -> (result: IoResult<Vec<IoEvent>>)
     ensures
-      self.log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::PollEvents {
+      final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::PollEvents {
         timeout: timeout.deep_view(),
         result: match result@ {
           crate::spec::types::IoResultView::Ok(_) => crate::spec::types::IoResultView::Ok(
@@ -261,10 +261,10 @@ impl Reactor {
           crate::spec::types::IoResultView::Err(e) => crate::spec::types::IoResultView::Err(e),
         },
       })),
-      self.next_resource_id == old(self).next_resource_id,
-      self.wheel == old(self).wheel,
-      self.resources == old(self).resources,
-      self.free_rids == old(self).free_rids,
+      final(self).next_resource_id == old(self).next_resource_id,
+      final(self).wheel == old(self).wheel,
+      final(self).resources == old(self).resources,
+      final(self).free_rids == old(self).free_rids,
   {
     let std_timeout = timeout.map(|d| std::time::Duration::from_millis(d.as_millis()));
     match self.poll.inner.poll(&mut self.events.inner, std_timeout) {
@@ -279,13 +279,13 @@ impl Reactor {
   #[verifier::external_body]
   pub fn io_event_ready_action(&mut self, event: &IoEvent)
     ensures
-      self.log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::IoEventReady {
+      final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::IoEventReady {
         event: event@,
       })),
-      self.next_resource_id == old(self).next_resource_id,
-      self.wheel == old(self).wheel,
-      self.resources == old(self).resources,
-      self.free_rids == old(self).free_rids,
+      final(self).next_resource_id == old(self).next_resource_id,
+      final(self).wheel == old(self).wheel,
+      final(self).resources == old(self).resources,
+      final(self).free_rids == old(self).free_rids,
   { }
 
   // Publishes the park-cycle clock observation to the thread-local cache in
@@ -306,13 +306,13 @@ impl Reactor {
   // timer liveness: never fires a timer early, never moves time backward).
   pub fn get_current_time_action(&mut self) -> (result: Instant)
     ensures
-      self.log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::GetCurrentTime {
+      final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::GetCurrentTime {
         timestamp: result@,
       })),
-      self.next_resource_id == old(self).next_resource_id,
-      self.wheel == old(self).wheel,
-      self.resources == old(self).resources,
-      self.free_rids == old(self).free_rids,
+      final(self).next_resource_id == old(self).next_resource_id,
+      final(self).wheel == old(self).wheel,
+      final(self).resources == old(self).resources,
+      final(self).free_rids == old(self).free_rids,
       result.inner >= old(self).wheel.elapsed,
   {
     let raw = Instant::now();
@@ -330,13 +330,13 @@ impl Reactor {
   #[verifier::external_body]
   pub fn wake_task_action(&mut self, waker: &Waker, source_rid: ResourceId)
     ensures
-      self.log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::WakeTask {
+      final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::WakeTask {
         waker: waker@, source_rid: source_rid@,
       })),
-      self.next_resource_id == old(self).next_resource_id,
-      self.wheel == old(self).wheel,
-      self.resources == old(self).resources,
-      self.free_rids == old(self).free_rids,
+      final(self).next_resource_id == old(self).next_resource_id,
+      final(self).wheel == old(self).wheel,
+      final(self).resources == old(self).resources,
+      final(self).free_rids == old(self).free_rids,
   {
     waker.inner.wake_by_ref();
   }

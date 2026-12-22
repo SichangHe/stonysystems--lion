@@ -18,17 +18,17 @@ impl Executor {
       old(self).task_slab.wf(),
       ledger_matches_log(old(self).ledger, old(self).log@),
     ensures
-      self.ledger == old(self).ledger,
-      ledger_matches_log(self.ledger, self.log@),
-      self.log@.len() == old(self).log@.len() + 3,
-      old(self).log@ =~= self.log@.subrange(0, old(self).log@.len() as int),
-      is_park_at(self.log@, old(self).log@.len() as int),
-      is_drain_reactor_wake_at(self.log@, (old(self).log@.len() + 1) as int),
-      is_drain_task_wake_at(self.log@, (old(self).log@.len() + 2) as int),
-      all_queue_tids_injected(self.log@, self.local_queue@),
-      fifo_queue_matches(self.log@, self.local_queue@),
-      slab_matches_log(self.task_slab@, self.log@),
-      self.task_slab.wf(),
+      final(self).ledger == old(self).ledger,
+      ledger_matches_log(final(self).ledger, final(self).log@),
+      final(self).log@.len() == old(self).log@.len() + 3,
+      old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
+      is_park_at(final(self).log@, old(self).log@.len() as int),
+      is_drain_reactor_wake_at(final(self).log@, (old(self).log@.len() + 1) as int),
+      is_drain_task_wake_at(final(self).log@, (old(self).log@.len() + 2) as int),
+      all_queue_tids_injected(final(self).log@, final(self).local_queue@),
+      fifo_queue_matches(final(self).log@, final(self).local_queue@),
+      slab_matches_log(final(self).task_slab@, final(self).log@),
+      final(self).task_slab.wf(),
   {
     let has_deferred = self.has_deferred_action();
     let has_reactor_ready = self.has_reactor_ready_action();

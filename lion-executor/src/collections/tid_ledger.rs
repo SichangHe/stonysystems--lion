@@ -67,7 +67,7 @@ impl TidLedger {
 
   pub fn mark(&mut self, tid: TaskId)
     ensures
-      forall |t: TID| self.spec_has(t) <==> (old(self).spec_has(t) || t == tid@),
+      forall |t: TID| final(self).spec_has(t) <==> (old(self).spec_has(t) || t == tid@),
   {
     let w64 = tid.0 / 64;
     let b = tid.0 % 64;

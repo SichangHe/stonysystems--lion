@@ -7,7 +7,7 @@ description = "Shared reactor event-log vocabulary for Lion crates (event enums,
 license = "MIT"
 
 [dependencies]
-vstd = { git = "https://github.com/verus-lang/verus", rev = "db81a74" }
+vstd = "=0.0.0-2026-12-20-0236"
 lion-framework-spec = { path = "../lion-framework-spec", package = "lion-framework-spec" }
 lion-utility-spec = { path = "../lion-utility/lion-utility-spec", package = "lion-utility-spec" }
 

@@ -67,7 +67,7 @@ impl SleepKernel {
   pub fn poll_step(&mut self, now: u64, reg: Option<u64>) -> (a: SleepAction)
     requires well_formed(*old(self)),
     ensures
-      well_formed(*self),
+      well_formed(*final(self)),
       (a is Complete) <==> (now >= old(self).deadline),
       (a is Suspend) <==> (now < old(self).deadline && reg is Some),
       (a is Fail) <==> (now < old(self).deadline && reg is None),
@@ -111,7 +111,7 @@ impl SleepKernel {
   // exec field, not mentioned by the invariant.
   pub fn reset_step(&mut self, new_deadline: u64)
     requires well_formed(*old(self)),
-    ensures well_formed(*self),
+    ensures well_formed(*final(self)),
   {
     let ghost old_log = self.log@;
     let ghost old_rid_view = opt_rid_view(self.rid);
@@ -126,7 +126,7 @@ impl SleepKernel {
   // Record dropping the sleep (deregister the held token), preserving invariant.
   pub fn drop_step(&mut self)
     requires well_formed(*old(self)),
-    ensures well_formed(*self),
+    ensures well_formed(*final(self)),
   {
     let ghost old_log = self.log@;
     let ghost old_rid_view = opt_rid_view(self.rid);
