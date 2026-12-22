@@ -222,10 +222,11 @@ impl Executor {
   }
 
   #[verifier::external_body]
-  pub fn reset_and_drain_cross_thread_action(&self)
+  pub fn reset_and_drain_cross_thread_action(&self) -> (was_interrupted: bool)
   {
-    tls::reset_interrupt();
+    let was_interrupted = tls::reset_interrupt();
     tls::drain_cross_thread();
+    was_interrupted
   }
 
   #[verifier::external_body]

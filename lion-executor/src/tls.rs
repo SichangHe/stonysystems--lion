@@ -203,12 +203,11 @@ pub(crate) fn drain_cross_thread() {
   });
 }
 
-pub(crate) fn reset_interrupt() {
+/// Returns whether there was an interrupt since the last reset.
+pub(crate) fn reset_interrupt() -> bool {
   CROSS_THREAD_CTX.with(|c| {
-    if let Some((_, interrupt, _)) = c.borrow().as_ref() {
-      interrupt.reset();
-    }
-  });
+    c.borrow().as_ref().is_some_and(|(_, interrupt, _)| interrupt.reset())
+  })
 }
 
 pub(crate) fn clear_cross_thread_ctx() {

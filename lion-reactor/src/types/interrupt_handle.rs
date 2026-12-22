@@ -24,8 +24,10 @@ impl InterruptHandleInner {
     }
   }
 
-  pub fn reset(&self) {
-    self.0.notified.store(false, Ordering::Release);
+  /// Returns whether `wake` was called since the last reset. What was sent before that call
+  /// is visible afterwards; a later call interrupts the next park.
+  pub fn reset(&self) -> bool {
+    self.0.notified.swap(false, Ordering::AcqRel)
   }
 }
 
@@ -61,7 +63,7 @@ impl InterruptHandle {
   }
 
   #[verifier::external_body]
-  pub fn reset(&self) {
+  pub fn reset(&self) -> bool {
     self.inner.reset()
   }
 }

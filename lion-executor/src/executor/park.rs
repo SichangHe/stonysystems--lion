@@ -24,12 +24,14 @@ impl Executor {
   {
     let has_deferred = self.has_deferred_action();
     let has_reactor_ready = self.has_reactor_ready_action();
-    self.reset_and_drain_cross_thread_action();
+    // Also true if a task was spawned since `pop_injection`: its `wake` interrupts no park if
+    // an earlier one set the flag already.
+    let was_interrupted = self.reset_and_drain_cross_thread_action();
     let has_task_ready = self.has_task_ready_action();
     let has_local_tasks = self.local_queue.len() > 0;
 
     let block_on_woken = self.take_block_on_woken_action();
-    let require_timeout = !block_on_woken && !has_deferred && !has_reactor_ready && !has_task_ready && !has_local_tasks;
+    let require_timeout = !was_interrupted && !block_on_woken && !has_deferred && !has_reactor_ready && !has_task_ready && !has_local_tasks;
 
     self.park_action(require_timeout);
     proof { inv_after_event(*old(self), *self, self.log@.last(), old(self).queue()); }
