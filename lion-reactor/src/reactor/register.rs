@@ -1,5 +1,5 @@
 use crate::reactor::Reactor;
-use crate::io_resource::IoResource;
+use crate::io_resource::{IoResource, Registration, Wakers};
 use crate::types::{Interest, IoResult, Source};
 use std::sync::Arc;
 use crate::invariants::*;
@@ -36,6 +36,7 @@ impl Reactor {
         old(self).log@,
       ),
       wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
+      old(self).wakers_held(),
     ensures
       final(self).resources.slab_wf(),
       reactor_wf(final(self).log@, final(self).next_resource_id as nat),
@@ -48,6 +49,8 @@ impl Reactor {
         final(self).log@,
       ),
       wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
+      final(self).wakers_held(),
+      result matches IoResult::Ok(r) ==> final(self).is_registered(*r),
   {
     let ghost old_log = self.log@;
     let ghost old_ts = self.resources.timer_set_view();
@@ -78,8 +81,8 @@ impl Reactor {
       IoResult::Ok(resource_id) => {
         let ghost rid = resource_id@;
 
-        let resource = self.new_io_resource(resource_id);
-        let os_result = self.register_io_source_action(source, &resource, interest);
+        let (resource, Tracked(wakers)) = IoResource::new(resource_id, self.io.clone());
+        let (os_result, Tracked(held)) = self.register_io_source_action(source, &resource, interest);
 
         let ghost log2 = self.log@;
 
@@ -101,6 +104,11 @@ impl Reactor {
           IoResult::Ok(()) => {
             proof {
               assert(!self.resources@.contains_key(rid));
+              self.resources.no_wakers(rid);
+              let tracked (reference, key) = held.tracked_unwrap();
+              let tracked registrations = self.registrations.borrow_mut();
+              registrations.refs.tracked_insert(rid, Registration { reference, wakers });
+              registrations.keys.tracked_insert(rid, key);
             }
             self.resources.v_insert_io_slot(Ghost(resource_id.0));
             proof {
@@ -207,11 +215,12 @@ impl Reactor {
     result
   }
 
+  /// Drop the returned wakers when nothing borrows the reactor: that can run any code.
   pub fn deregister_io_resource(
     &mut self,
     resource: &Arc<IoResource>,
     source: &mut Source,
-  ) -> (result: IoResult<()>)
+  ) -> (r: (IoResult<()>, Wakers))
     requires
       old(self).resources.slab_wf(),
       reactor_wf(old(self).log@, old(self).next_resource_id as nat),
@@ -225,7 +234,9 @@ impl Reactor {
       ),
       old(self).resources@.contains_key(resource@),
       old(self).resources@[resource@].is_io(),
+      old(self).is_registered(**resource),
       wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
+      old(self).wakers_held(),
     ensures
       final(self).resources.slab_wf(),
       reactor_wf(final(self).log@, final(self).next_resource_id as nat),
@@ -238,6 +249,7 @@ impl Reactor {
         final(self).log@,
       ),
       wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
+      final(self).wakers_held(),
   {
     let ghost old_log = self.log@;
     let ghost old_ts = self.resources.timer_set_view();
@@ -265,6 +277,10 @@ impl Reactor {
     let ghost pre_dereg_resources = self.resources@;
 
     self.resources.v_remove_io_slot(Ghost(resource_id.0));
+    let wakers = {
+      let tracked registration = self.registrations.borrow_mut().refs.tracked_borrow_mut(rid);
+      resource.clear_wakers(Tracked(&mut registration.wakers))
+    };
     // [RID-REUSE DISABLED — restore when generational ids are added]
     // self.free_rids.push(resource_id.0);
 
@@ -332,7 +348,8 @@ impl Reactor {
       }
     }
 
-    let result = self.deregister_io_source_action(source, resource);
+    let tracked key = self.registrations.borrow_mut().keys.tracked_remove(rid);
+    let result = self.deregister_io_source_action(source, resource, Tracked(key));
 
     let ghost log2 = self.log@;
 
@@ -386,7 +403,7 @@ impl Reactor {
       alloc_inv_preserved_by_non_registration(log2, end_event, old_next_rid);
       free_rids_wf_preserved_by_append(self.free_rids@, log2, end_event, self.resources@, old_next_rid);
     }
-    result
+    (result, wakers)
   }
 }
 
