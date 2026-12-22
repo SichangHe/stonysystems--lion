@@ -349,10 +349,12 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 - `Drop` for `TaskRef` and `LiveTask`: Verus lets no `drop` open an invariant, so each calls a
   verified function with the token of the value that is going away.
 - `Drop` for `Runtime` calls `Executor::shut_down`, trusting that `Executor::inv` holds, as it
-  does between any two steps and whenever a future's panic leaves the executor. An executor dropped without it would leak its tasks.
+  does between any two steps and whenever a future's panic leaves the executor. An executor
+  dropped without it would leak its tasks.
 - `unsafe impl Send` for `TaskRef` and `LiveTask`, and `Send` and `Sync` for `WokenQueue`. The
   plain cells in them belong to the owner thread; verified code reaches them only with a
-  proof of being on it.
+  proof of being on it. Plain Rust would not be asked for the proof, so `WakeCtx` and the
+  queues are private to the crate, and its unverified code must not call the queues' methods.
 - The `RawWaker` vtable and `CURRENT_TASK`: a data pointer stands for one `TaskRef`.
 - The vtable functions behind the leaves above, and `block_on`.
 

@@ -5,7 +5,7 @@ mod ghost_id_allocator;
 mod task;
 mod task_raw;
 mod task_state;
-pub mod waker;
+pub(crate) mod waker;
 mod queues;
 mod reactor;
 pub mod join_handle;
