@@ -1,4 +1,5 @@
 use crate::reactor::Reactor;
+use crate::io_resource::IoResource;
 use crate::types::{Interest, ResourceId, Waker};
 use crate::spec::types::ResourceIdView;
 use crate::invariants::*;
@@ -73,8 +74,15 @@ proof fn lift_io_currently_active_to_set_waker(
   assert(io_api_active_at_set_waker(log_final, rid, log_mid.len() as int));
 }
 
+// No `ensures`: that events find this waker is still to prove.
+#[verifier::external_body]
+#[inline]
+fn store_waker(resource: &IoResource, interest: Interest, waker: Waker) {
+  resource.set_waker(interest, waker);
+}
+
 impl Reactor {
-  pub fn set_waker(&mut self, resource_id: ResourceId, interest: Interest, waker: Waker)
+  pub fn set_waker(&mut self, resource: &IoResource, interest: Interest, waker: Waker)
     requires
       old(self).resources.slab_wf(),
       reactor_wf(old(self).log@, old(self).next_resource_id as nat),
@@ -86,9 +94,9 @@ impl Reactor {
         old(self).resources.timer_wakers_view(), old(self).resources.read_wakers_view(), old(self).resources.write_wakers_view(),
         old(self).log@,
       ),
-      io_currently_active(old(self).log@, resource_id@),
-      old(self).resources@.contains_key(resource_id@),
-      old(self).resources@[resource_id@].is_io(),
+      io_currently_active(old(self).log@, resource@),
+      old(self).resources@.contains_key(resource@),
+      old(self).resources@[resource@].is_io(),
       wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
     ensures
       final(self).resources.slab_wf(),
@@ -109,7 +117,8 @@ impl Reactor {
     let ghost old_tw = self.resources.timer_wakers_view();
     let ghost old_ts = self.resources.timer_set_view();
     let ghost old_tm = self.resources.timer_map_view();
-    let ghost rid = resource_id@;
+    let resource_id = resource.id();
+    let ghost rid = resource@;
     let ghost waker_val = waker@;
     let ghost readable = interest.readable;
     let ghost writable = interest.writable;
@@ -130,10 +139,10 @@ impl Reactor {
     }
 
     if interest.readable {
-      self.resources.v_set_read_waker(resource_id.0, waker.clone());
+      self.resources.v_set_read_waker(Ghost(resource_id.0), Ghost(waker@));
     }
     if interest.writable {
-      self.resources.v_set_write_waker(resource_id.0, waker.clone());
+      self.resources.v_set_write_waker(Ghost(resource_id.0), Ghost(waker@));
     }
 
     let ghost new_rw = self.resources.read_wakers_view();
@@ -145,6 +154,7 @@ impl Reactor {
     }
 
     self.set_waker_end_action(resource_id, interest, &waker);
+    store_waker(resource, interest, waker);
 
     let ghost log_final = self.log@;
 

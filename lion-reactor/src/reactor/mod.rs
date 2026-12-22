@@ -10,7 +10,9 @@ mod waker;
 
 use crate::resource_slab::ResourceSlab;
 use crate::spec::log::Log;
-use lion_timer_wheel::TimerWheel;
+use crate::io_resource::IoDriver;
+use lion_timer_wheel::{Timer, TimerWheel};
+use std::sync::Arc;
 use crate::types::{IoEventQueue, Poll, ResourceId, Waker};
 use vstd::prelude::*;
 
@@ -22,9 +24,18 @@ pub struct Reactor {
   pub events: IoEventQueue,
   pub wheel: TimerWheel,
   pub resources: ResourceSlab,
+  pub(crate) io: Arc<IoDriver>,
   pub log: Ghost<Log>,
   pub free_rids: Vec<u64>,
-  pub pending_deregister: Option<(u64, u64)>,
+  /// The timer deregistered last. It leaves the wheel at the next `park`, unless the next
+  /// registration takes it over.
+  pub pending_deregister: Option<(ResourceId, Arc<Timer>)>,
 }
 
+}
+
+impl Drop for Reactor {
+  fn drop(&mut self) {
+    self.io.close();
+  }
 }

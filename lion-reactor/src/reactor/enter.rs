@@ -30,3 +30,25 @@ where
   let mut reactor = reactor.try_borrow_mut().ok()?;
   Some(f(&mut reactor))
 }
+
+/// Makes a reactor the current one until it is dropped.
+#[cfg(test)]
+pub(crate) struct ReactorGuard {
+  previous: Shared,
+}
+
+#[cfg(test)]
+impl ReactorGuard {
+  pub(crate) fn new(reactor: &Rc<RefCell<Reactor>>) -> Self {
+    let previous = CURRENT_REACTOR.with(|current| current.borrow().clone());
+    set_current_reactor(Some(reactor.clone()));
+    ReactorGuard { previous }
+  }
+}
+
+#[cfg(test)]
+impl Drop for ReactorGuard {
+  fn drop(&mut self) {
+    set_current_reactor(self.previous.take());
+  }
+}

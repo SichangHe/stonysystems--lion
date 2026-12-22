@@ -1,4 +1,4 @@
-use super::ResourceId;
+use crate::io_resource::IoResourcePtr;
 use vstd::prelude::*;
 use crate::spec::types::IoEventView;
 
@@ -39,7 +39,7 @@ impl IoMode {
 }
 
 pub struct IoEvent {
-  pub resource_id: ResourceId,
+  pub resource: IoResourcePtr,
   pub mode: IoMode,
   pub error: bool,
   pub read_closed: bool,
@@ -51,7 +51,7 @@ impl View for IoEvent {
 
   open spec fn view(&self) -> IoEventView {
     IoEventView {
-      resource_id: self.resource_id@,
+      resource_id: self.resource@,
       readable: self.mode.spec_is_readable(),
       writable: self.mode.spec_is_writable(),
     }
@@ -63,7 +63,7 @@ impl DeepView for IoEvent {
 
   open spec fn deep_view(&self) -> IoEventView {
     IoEventView {
-      resource_id: self.resource_id@,
+      resource_id: self.resource@,
       readable: self.mode.spec_is_readable(),
       writable: self.mode.spec_is_writable(),
     }
