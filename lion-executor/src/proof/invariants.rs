@@ -381,10 +381,10 @@ pub open spec fn slab_matches_log(slab: IMap<TID, TaskView>, l: Log) -> bool {
        !tid_returned_ready_before(l, l.len() as int, tid))
 }
 
-// Ghost task names: (1) every live name is below the counter, (2) the live
+// Ghost task IDs: (1) every live ghost ID is below the counter, (2) the live
 // map's keys are exactly the slab's keys, (3) distinct live real IDs have
-// distinct names.
-pub open spec fn ghost_names_wf(live_map: Map<TID, nat>, next_ghost: nat, slab: IMap<TID, TaskView>) -> bool {
+// distinct ghost IDs.
+pub open spec fn ghost_ids_wf(live_map: Map<TID, nat>, next_ghost: nat, slab: IMap<TID, TaskView>) -> bool {
   &&& forall |r: TID| live_map.contains_key(r) ==> #[trigger] live_map[r] < next_ghost
   &&& forall |r: TID| #[trigger] live_map.contains_key(r) <==> slab.contains_key(r)
   &&& forall |r1: TID, r2: TID|
@@ -393,17 +393,17 @@ pub open spec fn ghost_names_wf(live_map: Map<TID, nat>, next_ghost: nat, slab: 
 }
 
 // Inserting a fresh task (not yet injected, hence not in the slab) under the
-// counter's current value, then bumping the counter, keeps ghost_names_wf.
-pub proof fn ghost_names_insert_fresh(
+// counter's current value, then bumping the counter, keeps ghost_ids_wf.
+pub proof fn ghost_ids_insert_fresh(
   live_map: Map<TID, nat>, next_ghost: nat, slab: IMap<TID, TaskView>,
   l: Log, tid: TID, v: TaskView,
 )
   requires
-    ghost_names_wf(live_map, next_ghost, slab),
+    ghost_ids_wf(live_map, next_ghost, slab),
     slab_matches_log(slab, l),
     !tid_was_injected_before(l, l.len() as int, tid),
   ensures
-    ghost_names_wf(live_map.insert(tid, next_ghost), next_ghost + 1, slab.insert(tid, v)),
+    ghost_ids_wf(live_map.insert(tid, next_ghost), next_ghost + 1, slab.insert(tid, v)),
 {
   assert(!slab.contains_key(tid));
   assert(!live_map.contains_key(tid));

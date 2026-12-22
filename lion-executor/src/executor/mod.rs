@@ -22,8 +22,8 @@ pub struct Executor {
   pub event_interval: usize,
   pub log: Ghost<Log>,
   pub ledger: TidLedger,
-  // Ghost task names (not yet used by any proof): the live map sends each
-  // live task's real ID to its ghost name; next_ghost is the next unused name.
+  // Ghost task IDs (not yet used by any proof): the live map sends each
+  // live task's real ID to its ghost ID; next_ghost is the next unused ghost ID.
   pub live_map: Ghost<Map<TID, nat>>,
   pub next_ghost: Ghost<nat>,
 }

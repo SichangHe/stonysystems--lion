@@ -16,7 +16,7 @@ impl Executor {
   ) -> (result: Self)
     ensures
       ledger_matches_log(result.ledger, result.log@),
-      ghost_names_wf(result.live_map@, result.next_ghost@, result.task_slab@),
+      ghost_ids_wf(result.live_map@, result.next_ghost@, result.task_slab@),
   {
   let result = Executor {
     task_slab: TaskSlab::new(),
