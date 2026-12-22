@@ -25,13 +25,15 @@ impl Executor {
     let tracked here = self.task_slab.here();
     let has_deferred = self.wake_ctx.queue(WakeQueue::Deferred).len(Tracked(here)) > 0;
     let has_reactor_ready = self.wake_ctx.queue(WakeQueue::Reactor).len(Tracked(here)) > 0;
-    self.reset_interrupt_action();
+    // Also true if a task was spawned since `pop_injection`: its `wake` interrupts no park if
+    // an earlier one set the flag already.
+    let was_interrupted = self.reset_interrupt_action();
     self.take_cross_thread_wakes();
     let has_task_ready = self.wake_ctx.queue(WakeQueue::Task).len(Tracked(here)) > 0;
     let has_local_tasks = self.local_queue.len() > 0;
 
     let block_on_woken = self.take_block_on_woken_action();
-    let require_timeout = !block_on_woken && !has_deferred && !has_reactor_ready && !has_task_ready && !has_local_tasks;
+    let require_timeout = !was_interrupted && !block_on_woken && !has_deferred && !has_reactor_ready && !has_task_ready && !has_local_tasks;
 
     self.park_action(require_timeout);
     proof { inv_after_event(*old(self), *self, self.log@.last(), old(self).queue()); }

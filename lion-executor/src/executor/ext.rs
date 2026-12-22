@@ -171,9 +171,9 @@ impl Executor {
   }
 
   #[verifier::external_body]
-  pub fn reset_interrupt_action(&self)
+  pub fn reset_interrupt_action(&self) -> (was_interrupted: bool)
   {
-    self.wake_ctx.interrupt.reset();
+    self.wake_ctx.interrupt.reset()
   }
 
   /// Turns the wakes that other threads sent into tickets.
