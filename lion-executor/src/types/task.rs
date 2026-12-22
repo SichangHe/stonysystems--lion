@@ -1,212 +1,889 @@
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
 //! 🧑 "we should put the task and the future in the same allocation"
-//! One system allocation per task, shared through a hand-written reference count.
+//! 🧑 "Some sort of arc thing by hand."
+//! One system allocation per task: a header with the reference count and the flags the
+//! executor needs, then the future.
 //!
-//! `TaskCell<F>` holds the count, the flags the executor needs, and the future.
-//! `TaskRef` is a thin counted pointer to it; queues, wakers, and the executor's
-//! live set all hold `TaskRef`s.
-//!
-//! Which thread may touch what:
-//! - `n_refs`: any thread, atomically.
-//! - `ctx`, `vtable`: immutable after construction.
-//! - `notified`, `live_idx`, `future`: only the owner thread (`ctx.thread_id`),
-//!   from injection until the future is dropped. A task that was never injected
-//!   has no waker, so its single `TaskRef` is the only access path.
-//! - deallocation: whichever thread drops the last `TaskRef`. The live set keeps one
-//!   until the future is dropped, so another thread never drops an injected future.
+//! `TaskRef` is a thin counted pointer to it, for wakers. `Ticket` is a `TaskRef` with the
+//! right to poll the task next, for queues. `LiveTasks` owns the futures.
+//! `task_state` says how these fit together, `task_raw` holds the trusted leaves.
 
-use std::cell::{Cell, UnsafeCell};
 use std::future::Future;
-use std::ops::Deref;
-use std::pin::Pin;
-use std::ptr::NonNull;
-use std::sync::atomic::{fence, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::task::{Context, Poll};
-use super::waker::{with_task_context, WakeCtx};
-use super::PollResult;
+use vstd::atomic::PAtomicUsize;
+use vstd::cell::pcell::PCell;
 use vstd::prelude::*;
+use vstd::raw_ptr::ptr_ref;
+use vstd::thread::{IsThread, ThreadId};
+use vstd::tokens::{InstanceId, UniqueValueToken, ValueToken, ElementToken};
+use vstd::{open_atomic_invariant, open_local_invariant};
+use super::task_raw::*;
+use super::task_state::*;
+use super::{PollResult, WakeCtx};
+use crate::tls;
 
 verus! {
 
-#[verifier::external_body]
-pub struct TaskRef {
-  pub(crate) ptr: NonNull<TaskHeader>,
+pub tracked struct RefToken {
+  pub tracked shared: TaskShared,
+  pub tracked token: TaskSm::refs,
 }
 
-// The allocation's address. Unique among tasks some `TaskRef` still points to;
-// the allocator may reuse it afterwards.
+impl RefToken {
+  pub open spec fn header(self) -> TaskHeader {
+    self.token.element().value()
+  }
+
+  pub open spec fn wf(self, ptr: *mut TaskHeader) -> bool {
+    &&& self.token.element().ptr() == ptr
+    &&& self.token.element().is_init()
+    &&& self.token.instance_id() == self.shared.sm.id()
+    &&& self.shared.wf(self.header())
+  }
+
+  pub proof fn header_perm(tracked &self) -> (tracked r: &HeaderPerm)
+    requires self.token.instance_id() == self.shared.sm.id(),
+    ensures *r == self.token.element(),
+  {
+    self.shared.sm.ref_guards_header(self.token.element(), &self.token)
+  }
+}
+
+/// One counted reference.
+pub struct TaskRef {
+  ptr: *mut TaskHeader,
+  token: Tracked<RefToken>,
+}
+
+/// The allocation's address, unique among tasks that some reference still points to.
 impl View for TaskRef {
   type V = nat;
 
-  uninterp spec fn view(&self) -> nat;
-}
-
-} // end verus!
-
-/// `live_idx` of a task outside every live set: not injected yet, finished, or
-/// the stand-in for `block_on`'s future.
-pub(crate) const NOT_LIVE: usize = usize::MAX;
-
-pub struct TaskHeader {
-  n_refs: AtomicUsize,
-  vtable: &'static TaskVTable,
-  pub(crate) ctx: Arc<WakeCtx>,
-  /// Set while a wake is queued, so that further wakes do not queue it again.
-  pub(crate) notified: Cell<bool>,
-  pub(crate) live_idx: Cell<usize>,
-}
-
-/// `header` must stay first: a `TaskHeader` pointer is also the `TaskCell` pointer.
-#[repr(C)]
-struct TaskCell<F> {
-  header: TaskHeader,
-  /// `None` once finished.
-  future: UnsafeCell<Option<F>>,
-}
-
-struct TaskVTable {
-  poll: unsafe fn(NonNull<TaskHeader>, &mut Context<'_>) -> Poll<()>,
-  drop_future: unsafe fn(NonNull<TaskHeader>),
-  dealloc: unsafe fn(NonNull<TaskHeader>),
-}
-
-impl<F: Future<Output = ()>> TaskCell<F> {
-  const VTABLE: TaskVTable = TaskVTable {
-    poll: Self::poll,
-    drop_future: Self::drop_future,
-    dealloc: Self::dealloc,
-  };
-
-  /// Safety: `ptr` is a live `TaskCell<F>`, and nothing else accesses its future
-  /// during the call. The future is never moved: it is only dropped in place.
-  unsafe fn poll(ptr: NonNull<TaskHeader>, cx: &mut Context<'_>) -> Poll<()> {
-    let future = unsafe { &mut *ptr.cast::<Self>().as_ref().future.get() };
-    unsafe { Pin::new_unchecked(future.as_mut().expect("polled a finished task")) }.poll(cx)
-  }
-
-  /// Safety: as for `poll`.
-  unsafe fn drop_future(ptr: NonNull<TaskHeader>) {
-    unsafe { *ptr.cast::<Self>().as_ref().future.get() = None }
-  }
-
-  /// Safety: `ptr` came from `TaskRef::new::<F>` and no `TaskRef` is left.
-  unsafe fn dealloc(ptr: NonNull<TaskHeader>) {
-    drop(unsafe { Box::from_raw(ptr.cast::<Self>().as_ptr()) })
+  closed spec fn view(&self) -> nat {
+    self.ptr@.addr as nat
   }
 }
-
-/// Safety: see the access rules at the top; `TaskRef::new` requires the future to be `Send`.
-unsafe impl Send for TaskRef {}
 
 impl TaskRef {
-  pub(crate) fn new<F: Future<Output = ()> + Send + 'static>(future: F, ctx: Arc<WakeCtx>) -> Self {
-    let cell = Box::new(TaskCell {
-      header: TaskHeader {
-        n_refs: AtomicUsize::new(1),
-        vtable: &TaskCell::<F>::VTABLE,
-        ctx,
-        notified: Cell::new(false),
-        live_idx: Cell::new(NOT_LIVE),
-      },
-      future: UnsafeCell::new(Some(future)),
-    });
-    TaskRef { ptr: NonNull::from(Box::leak(cell)).cast() }
+  #[verifier::type_invariant]
+  spec fn wf(self) -> bool {
+    self.token@.wf(self.ptr)
   }
-}
 
-impl Deref for TaskRef {
-  type Target = TaskHeader;
+  pub closed spec fn ptr(self) -> *mut TaskHeader {
+    self.ptr
+  }
 
-  fn deref(&self) -> &TaskHeader {
-    unsafe { self.ptr.as_ref() }
+  pub closed spec fn sm_id(self) -> InstanceId {
+    self.token@.token.instance_id()
+  }
+
+  closed spec fn spec_header(self) -> TaskHeader {
+    self.token@.header()
+  }
+
+  /// Trusted glue makes up the token: see `from_waker_data`.
+  pub(super) fn from_raw(ptr: *mut TaskHeader, token: Tracked<RefToken>) -> Self
+    requires
+      token@.wf(ptr),
+  {
+    TaskRef { ptr, token }
+  }
+
+  #[inline(always)]
+  pub(super) fn raw(&self) -> (r: *mut TaskHeader)
+    ensures r == self.ptr(),
+  {
+    self.ptr
+  }
+
+  #[inline(always)]
+  fn header(&self) -> (r: &TaskHeader)
+    ensures *r == self.spec_header(),
+  {
+    proof { use_type_invariant(self); }
+    ptr_ref(self.ptr, Tracked(self.token.borrow().header_perm()))
+  }
+
+  /// Wakes the task if this is its thread and nobody has woken it yet: returns whether the
+  /// caller now holds its ticket and must queue it.
+  #[inline(always)]
+  fn mark_woken(&self, Tracked(here): Tracked<&IsThread>) -> (r: (bool, Tracked<Option<TaskSm::ticket>>))
+    requires
+      here@ == self.spec_header().ctx.thread(),
+    ensures
+      r.0 ==> r.1@ is Some && r.1@->0.instance_id() == self.sm_id(),
+  {
+    proof { use_type_invariant(self); }
+    let header = self.header();
+    let tracked mut ticket = None;
+    let tracked shared = &self.token.borrow().shared;
+    let tracked inv = shared.local.borrow(*header, here);
+    let mut queue = false;
+    open_local_invariant!(inv => local => {
+      match header.state.read(Tracked(&local.state)) {
+        TaskState::Idle => {
+          header.state.write(Tracked(&mut local.state), TaskState::Queued);
+          proof { ticket = Some(shared.sm.wake(&mut local.ghost_state)); }
+          queue = true;
+        },
+        TaskState::Running | TaskState::RunningDeferred => {
+          header.state.write(Tracked(&mut local.state), TaskState::RunningWoken);
+          proof { shared.sm.keep_ticket(TaskState::RunningWoken, &mut local.ghost_state); }
+        },
+        TaskState::BlockOn => tls::set_block_on_woken(true),
+        TaskState::Queued | TaskState::RunningWoken | TaskState::Finished => { },
+      }
+    });
+    (queue, Tracked(ticket))
+  }
+
+  pub fn wake(self, from_reactor: bool) {
+    let (is_here, Tracked(here)) = self.header().ctx.is_here();
+    if is_here {
+      let (queue, Tracked(ticket)) = self.mark_woken(Tracked(&here));
+      if queue {
+        tls::push_ready(Ticket { task: self, token: Tracked(ticket.tracked_unwrap()) }, from_reactor);
+      }
+    } else {
+      self.header().ctx.send(self.clone());
+    }
+  }
+
+  pub fn wake_by_ref(&self, from_reactor: bool) {
+    let (is_here, Tracked(here)) = self.header().ctx.is_here();
+    if is_here {
+      let (queue, Tracked(ticket)) = self.mark_woken(Tracked(&here));
+      if queue {
+        tls::push_ready(Ticket { task: self.clone(), token: Tracked(ticket.tracked_unwrap()) }, from_reactor);
+      }
+    } else {
+      self.header().ctx.send(self.clone());
+    }
+  }
+
+  /// The task yields: its poll is about to return `Pending`, and it wants to run again after
+  /// the others.
+  pub fn defer(&self) {
+    let header = self.header();
+    let (is_here, Tracked(here)) = header.ctx.is_here();
+    if !is_here {
+      return;
+    }
+    proof { use_type_invariant(self); }
+    let tracked shared = &self.token.borrow().shared;
+    let tracked inv = shared.local.borrow(*header, &here);
+    open_local_invariant!(inv => local => {
+      match header.state.read(Tracked(&local.state)) {
+        TaskState::Running => {
+          header.state.write(Tracked(&mut local.state), TaskState::RunningDeferred);
+          proof { shared.sm.keep_ticket(TaskState::RunningDeferred, &mut local.ghost_state); }
+        },
+        TaskState::BlockOn => tls::set_block_on_woken(true),
+        _ => { },
+      }
+    });
   }
 }
 
 impl Clone for TaskRef {
-  fn clone(&self) -> Self {
-    let n_refs = self.n_refs.fetch_add(1, Ordering::Relaxed);
-    // As in `Arc`: leaked references must not overflow the count into a use after free.
-    if n_refs > isize::MAX as usize {
-      std::process::abort();
+  fn clone(&self) -> (r: Self)
+    ensures
+      r@ == self@,
+      r.sm_id() == self.sm_id(),
+  {
+    proof { use_type_invariant(self); }
+    let header = self.header();
+    let tracked token = self.token.borrow();
+    let tracked mut new_ref = None;
+    open_atomic_invariant!(token.shared.count.borrow() => count => {
+      count_new_ref(&header.n_refs, Tracked(&mut count.perm));
+      proof {
+        new_ref = Some(token.shared.sm.clone_ref(token.token.element(), &mut count.n_refs, &token.token));
+      }
+    });
+    TaskRef {
+      ptr: self.ptr,
+      token: Tracked(RefToken { shared: token.shared.dup(), token: new_ref.tracked_unwrap() }),
     }
-    TaskRef { ptr: self.ptr }
   }
 }
 
-impl Drop for TaskRef {
-  fn drop(&mut self) {
-    let n_refs = self.n_refs.fetch_sub(1, Ordering::Release);
-    if n_refs == 1 {
-      fence(Ordering::Acquire);
-      unsafe { (self.vtable.dealloc)(self.ptr) }
+/// Gives one reference back; the last one frees the task.
+pub(super) fn drop_ref(ptr: *mut TaskHeader, Tracked(token): Tracked<RefToken>)
+  requires
+    token.wf(ptr),
+{
+  let tracked RefToken { shared, token } = token;
+  let ghost h = token.element();
+  let tracked mut freed = None;
+  let n_refs;
+  {
+    let tracked perm = shared.sm.ref_guards_header(h, &token);
+    let header = ptr_ref(ptr, Tracked(perm));
+    open_atomic_invariant!(shared.count.borrow() => count => {
+      proof { shared.sm.ref_is_counted(h, &count.n_refs, &token); }
+      n_refs = header.n_refs.fetch_sub_wrapping(Tracked(&mut count.perm), 1);
+      proof {
+        if count.n_refs.value() < 2 {
+          let tracked (Tracked(header), Tracked(future)) = shared.sm.drop_last_ref(h, &mut count.n_refs, token);
+          freed = Some((header, future));
+        } else {
+          shared.sm.drop_ref(h, &mut count.n_refs, token);
+        }
+      }
+    });
+  }
+  if n_refs == 1 {
+    let tracked (header, future) = freed.tracked_unwrap();
+    deallocate(ptr, Tracked(header), Tracked(future));
+  }
+}
+
+/// The right to poll a woken task next. There is at most one per task.
+pub struct Ticket {
+  task: TaskRef,
+  token: Tracked<TaskSm::ticket>,
+}
+
+impl View for Ticket {
+  type V = nat;
+
+  closed spec fn view(&self) -> nat {
+    self.task@
+  }
+}
+
+impl Ticket {
+  #[verifier::type_invariant]
+  spec fn wf(self) -> bool {
+    self.token@.instance_id() == self.task.sm_id()
+  }
+
+  pub closed spec fn sm_id(self) -> InstanceId {
+    self.task.sm_id()
+  }
+
+  pub(super) fn split(self) -> (r: (TaskRef, Tracked<TaskSm::ticket>))
+    ensures
+      r.0@ == self@,
+      r.0.sm_id() == self.sm_id(),
+      r.1@.instance_id() == self.sm_id(),
+  {
+    proof { use_type_invariant(&self); }
+    (self.task, self.token)
+  }
+
+  pub(super) fn join(task: TaskRef, token: Tracked<TaskSm::ticket>) -> (r: Self)
+    requires
+      token@.instance_id() == task.sm_id(),
+    ensures
+      r@ == task@,
+      r.sm_id() == task.sm_id(),
+  {
+    Ticket { task, token }
+  }
+
+  /// Uses up the ticket of a task that is not to be polled here. The task can be woken again.
+  pub fn discard(self) {
+    let _task = self.exchange(TaskState::Idle);
+  }
+
+  /// Uses up the ticket for one of the states without. Does nothing on other threads.
+  fn exchange(self, state: TaskState) -> TaskRef
+    requires
+      !state.has_ticket(),
+  {
+    proof { use_type_invariant(&self); }
+    let Ticket { task, token: Tracked(token) } = self;
+    let (is_here, Tracked(here)) = task.header().ctx.is_here();
+    if is_here {
+      task.set_state_without_ticket(state, Tracked(token), Tracked(&here));
+    }
+    task
+  }
+}
+
+impl TaskRef {
+  #[inline(always)]
+  fn set_state_without_ticket(
+    &self,
+    state: TaskState,
+    Tracked(ticket): Tracked<TaskSm::ticket>,
+    Tracked(here): Tracked<&IsThread>,
+  )
+    requires
+      !state.has_ticket(),
+      ticket.instance_id() == self.sm_id(),
+      here@ == self.spec_header().ctx.thread(),
+  {
+    proof { use_type_invariant(self); }
+    let header = self.header();
+    let tracked shared = &self.token.borrow().shared;
+    let tracked inv = shared.local.borrow(*header, here);
+    open_local_invariant!(inv => local => {
+      header.state.write(Tracked(&mut local.state), state);
+      proof { shared.sm.use_up_ticket(state, &mut local.ghost_state, ticket); }
+    });
+  }
+}
+
+/// The live set's reference: counted like any other, and the only one that reaches the future.
+pub tracked struct OwnerToken {
+  pub tracked shared: TaskShared,
+  pub tracked owner: TaskSm::owner,
+  pub tracked future: FuturePerm,
+}
+
+impl OwnerToken {
+  pub open spec fn header(self) -> TaskHeader {
+    self.owner.value().0.value()
+  }
+
+  pub open spec fn sm_id(self) -> InstanceId {
+    self.owner.instance_id()
+  }
+
+  pub open spec fn wf(self, ptr: *mut TaskHeader) -> bool {
+    &&& self.owner.value().0.ptr() == ptr
+    &&& self.owner.value().0.is_init()
+    &&& self.owner.instance_id() == self.shared.sm.id()
+    &&& self.shared.wf(self.header())
+    &&& self.future.ptr() == ptr
+  }
+
+  pub proof fn header_perm(tracked &self) -> (tracked r: &HeaderPerm)
+    requires self.owner.instance_id() == self.shared.sm.id(),
+    ensures *r == self.owner.value().0,
+  {
+    self.shared.sm.owner_guards_header(self.owner.value().0, self.owner.value().1, &self.owner)
+  }
+}
+
+/// Gives the live set's reference back, dropping the future at once even if other references
+/// remain: a future that stores its own waker would otherwise keep itself alive.
+pub(super) fn drop_owner(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToken>)
+  requires
+    token.wf(ptr),
+{
+  let tracked OwnerToken { shared, owner, mut future } = token;
+  let ghost (h, i) = owner.value();
+  let panic = drop_future(ptr, Tracked(shared.sm.owner_guards_header(h, i, &owner)), Tracked(&mut future));
+  let tracked token = shared.sm.retire(h, i, future, future, owner);
+  drop_ref(ptr, Tracked(RefToken { shared, token }));
+  if let Some(payload) = panic {
+    payload.resume();
+  }
+}
+
+/// A task on its way into a live set.
+pub struct LiveTask {
+  pub(super) ptr: *mut TaskHeader,
+  pub(super) token: Tracked<OwnerToken>,
+}
+
+impl View for LiveTask {
+  type V = nat;
+
+  closed spec fn view(&self) -> nat {
+    self.ptr@.addr as nat
+  }
+}
+
+impl LiveTask {
+  #[verifier::type_invariant]
+  spec fn wf(self) -> bool {
+    self.token@.wf(self.ptr) && self.token@.future.pollable()
+  }
+
+  pub closed spec fn sm_id(self) -> InstanceId {
+    self.token@.sm_id()
+  }
+
+  closed spec fn spec_header(self) -> TaskHeader {
+    self.token@.header()
+  }
+}
+
+/// A new task starts out woken, so its first ticket comes with it.
+pub struct NewTask {
+  live: LiveTask,
+  ticket: Ticket,
+}
+
+impl NewTask {
+  #[verifier::type_invariant]
+  spec fn wf(self) -> bool {
+    self.live@ == self.ticket@ && self.live.sm_id() == self.ticket.sm_id()
+  }
+
+  pub fn new<F: Future<Output = ()> + Send + 'static>(future: F, ctx: Arc<WakeCtx>) -> Self {
+    let tracked (Tracked(sm), Tracked(mut n_refs), _, _, Tracked(live_idx), Tracked(mut state), _) =
+      TaskSm::Instance::initialize(None, None);
+    let (c_n_refs, Tracked(n_refs_perm)) = PAtomicUsize::new(2);
+    let (c_state, Tracked(state_perm)) = PCell::new(TaskState::Queued);
+    let (c_live_idx, Tracked(live_idx_perm)) = PCell::new(0usize);
+    let (ptr, Tracked(header), Tracked(future)) =
+      allocate(future, ctx, c_n_refs, c_state, c_live_idx, Ghost(sm.id()));
+    let ghost h = header;
+    let tracked (Tracked(r), Tracked(owner), Tracked(ticket)) =
+      sm.allocate(h, &mut n_refs, header, &live_idx, &mut state);
+    let tracked shared = TaskShared::new(
+      h.value(),
+      sm,
+      Count { perm: n_refs_perm, n_refs },
+      Local { state: state_perm, ghost_state: state, live_idx: live_idx_perm, ghost_live_idx: live_idx },
+    );
+    let tracked shared2 = shared.dup();
+    NewTask {
+      live: LiveTask { ptr, token: Tracked(OwnerToken { shared: shared2, owner, future }) },
+      ticket: Ticket {
+        task: TaskRef { ptr, token: Tracked(RefToken { shared, token: r }) },
+        token: Tracked(ticket),
+      },
     }
   }
 }
 
-/// The live set's reference to a task. Dropping it drops the task's future at once, even if
-/// other references remain: a future that stores its own waker would otherwise keep itself
-/// alive.
-struct LiveTask(TaskRef);
-
-impl Drop for LiveTask {
-  fn drop(&mut self) {
-    self.0.live_idx.set(NOT_LIVE);
-    // Safety: `LiveTasks` stays on the owner thread, and `&mut self` is needed both to
-    // poll and to drop its tasks.
-    unsafe { (self.0.vtable.drop_future)(self.0.ptr) }
+impl NewTask {
+  /// Turns the task into a stand-in for `block_on`'s future: it can be woken and deferred,
+  /// but never polled or queued.
+  pub fn into_block_on(self) -> TaskRef {
+    let NewTask { live: _, ticket } = self;
+    ticket.exchange(TaskState::BlockOn)
   }
 }
 
 /// The injected, unfinished tasks of one executor. Dropping it drops their futures.
 pub struct LiveTasks {
-  pub(crate) ctx: Arc<WakeCtx>,
   /// The task at index `i` has `live_idx == i`.
-  tasks: Vec<LiveTask>,
+  pub(super) tasks: Vec<*mut TaskHeader>,
+  owners: Tracked<Map<int, OwnerToken>>,
   /// Tasks may only be polled on the owner thread, so the executor must stay there.
-  _not_send: std::marker::PhantomData<*const ()>,
+  here: Tracked<IsThread>,
+}
+
+/// The addresses of the tasks.
+impl View for LiveTasks {
+  type V = Set<nat>;
+
+  closed spec fn view(&self) -> Set<nat> {
+    self.tasks@.map_values(|p: *mut TaskHeader| p@.addr as nat).to_set()
+  }
 }
 
 impl LiveTasks {
-  pub(crate) fn new(ctx: Arc<WakeCtx>) -> Self {
-    LiveTasks { ctx, tasks: Vec::new(), _not_send: std::marker::PhantomData }
+  pub closed spec fn wf(self) -> bool {
+    &&& forall |i: int| #[trigger] self.owners@.contains_key(i) <==> 0 <= i < self.tasks@.len()
+    &&& forall |i: int| 0 <= i < self.tasks@.len() ==> self.owner_ok(i)
+    &&& forall |i: int, j: int| 0 <= i < j < self.tasks@.len() ==>
+          #[trigger] self.tasks@[i]@.addr != #[trigger] self.tasks@[j]@.addr
+  }
+
+  spec fn index(self, r: nat) -> int {
+    choose |i: int| 0 <= i < self.tasks@.len() && self.tasks@[i]@.addr == r
+  }
+
+  /// Which allocation the address `r` stands for.
+  pub closed spec fn sm_id(self, r: nat) -> InstanceId {
+    self.owners@[self.index(r)].sm_id()
+  }
+
+  spec fn owner_ok(self, i: int) -> bool {
+    let owner = #[trigger] self.owners@[i];
+    &&& owner.wf(self.tasks@[i])
+    &&& owner.owner.value().1 == i
+    &&& owner.header().ctx.thread() == self.here@@
+    &&& owner.future.pollable()
+  }
+}
+
+
+impl LiveTasks {
+  pub fn new(Tracked(here): Tracked<IsThread>) -> (r: Self)
+    ensures
+      r.wf(),
+      r@ == Set::<nat>::empty(),
+  {
+    let r = LiveTasks { tasks: Vec::new(), owners: Tracked(Map::tracked_empty()), here: Tracked(here) };
+    assert(r@ =~= Set::<nat>::empty());
+    r
+  }
+
+  /// A contained address has an index.
+  proof fn lemma_index_of(&self, r: nat) -> (i: int)
+    requires self@.contains(r),
+    ensures 0 <= i < self.tasks@.len() && self.tasks@[i]@.addr == r,
+  {
+    let addrs = self.tasks@.map_values(|p: *mut TaskHeader| p@.addr as nat);
+    choose |i: int| 0 <= i < addrs.len() && addrs[i] == r
+  }
+
+  proof fn lemma_contains_index(&self, i: int)
+    requires 0 <= i < self.tasks@.len(),
+    ensures self@.contains(self.tasks@[i]@.addr as nat),
+  {
+    let addrs = self.tasks@.map_values(|p: *mut TaskHeader| p@.addr as nat);
+    assert(addrs[i] == self.tasks@[i]@.addr as nat);
+  }
+
+  /// A reference with the address of the live task at index `i` is to that very task.
+  proof fn lemma_same_task(tracked &self, tracked token: &RefToken, ptr: *mut TaskHeader, i: int)
+    requires
+      self.wf(),
+      0 <= i < self.tasks@.len(),
+      token.wf(ptr),
+      ptr@.addr == self.tasks@[i]@.addr,
+    ensures
+      token.token.instance_id() == self.owners@[i].sm_id(),
+      token.token.element() == self.owners@[i].owner.value().0,
+      ptr == self.tasks@[i],
+  {
+    assert(self.owner_ok(i));
+    let tracked owner = self.owners.borrow().tracked_borrow(i);
+    same_address_same_task(token.header_perm(), owner.header_perm());
+  }
+
+  /// A reference with the address of a live task is to that very task.
+  pub(super) proof fn lemma_same_sm(tracked &self, tracked task: &TaskRef)
+    requires
+      self.wf(),
+      self@.contains(task@),
+    ensures
+      task.sm_id() == self.sm_id(task@),
+  {
+    use_type_invariant(task);
+    self.lemma_index_of(task@);
+    self.lemma_same_task(task.token.borrow(), task.ptr, self.index(task@));
+  }
+
+  /// Where `task` is in the set, if it is.
+  fn index_of(&self, task: &TaskRef) -> (r: Option<usize>)
+    requires
+      self.wf(),
+    ensures
+      r is Some <==> self@.contains(task@),
+      r matches Some(i) ==> i < self.tasks@.len() && self.tasks@[i as int]@.addr == task@,
+  {
+    proof { use_type_invariant(task); }
+    let header = task.header();
+    let (is_here, Tracked(here)) = header.ctx.is_here();
+    let mut r = None;
+    let ghost mut j = 0;
+    proof {
+      if self@.contains(task@) {
+        j = self.lemma_index_of(task@);
+        assert(self.owner_ok(j));
+        self.lemma_same_task(task.token.borrow(), task.ptr, j);
+        here.agrees(*self.here.borrow());
+      }
+    }
+    if is_here {
+      let tracked inv = task.token.borrow().shared.local.borrow(*header, &here);
+      let i;
+      open_local_invariant!(inv => local => {
+        i = header.live_idx.read(Tracked(&local.live_idx));
+        proof {
+          if self@.contains(task@) {
+            let tracked owner = self.owners.borrow().tracked_borrow(j);
+            owner.shared.sm.owner_knows_live_idx(
+              owner.owner.value().0, owner.owner.value().1, &owner.owner, &local.ghost_live_idx);
+          }
+        }
+      });
+      if i < self.tasks.len() && self.tasks[i] as usize == task.ptr as usize {
+        proof { self.lemma_contains_index(i as int); }
+        r = Some(i);
+      }
+    }
+    r
   }
 
   /// False also for a live task of another executor on this thread, which can show up
   /// here because the wake queues are per thread.
-  pub(crate) fn contains(&self, task: &TaskRef) -> bool {
-    Arc::ptr_eq(&self.ctx, &task.ctx) && task.live_idx.get() != NOT_LIVE
+  pub fn contains(&self, task: &Ticket) -> (r: bool)
+    requires
+      self.wf(),
+    ensures
+      r == self@.contains(task@),
+      r ==> task.sm_id() == self.sm_id(task@),
+  {
+    proof {
+      if self@.contains(task@) { self.lemma_same_sm(&task.task); }
+    }
+    self.index_of(&task.task).is_some()
   }
 
-  pub(crate) fn insert(&mut self, task: TaskRef) {
-    debug_assert!(task.live_idx.get() == NOT_LIVE);
-    task.live_idx.set(self.tasks.len());
-    self.tasks.push(LiveTask(task));
-  }
-
-  /// Polls a contained task in place. `&mut self` keeps a poll from nesting inside another.
-  pub(crate) fn poll(&mut self, task: &TaskRef) -> PollResult<()> {
-    /// Finishes the task if its poll panics, so that it is never polled again.
-    struct FinishOnUnwind<'a>(&'a mut LiveTasks, &'a TaskRef);
-    impl Drop for FinishOnUnwind<'_> {
-      fn drop(&mut self) {
-        self.0.finish(self.1);
+  /// Takes in a new task and returns its ticket. The address cannot be in the set already:
+  /// two owner references cannot share one. Refuses a task made for another thread.
+  pub fn insert(&mut self, new: NewTask) -> (r: Option<Ticket>)
+    requires
+      old(self).wf(),
+    ensures
+      final(self).wf(),
+      r is None ==> *final(self) == *old(self),
+      r matches Some(ticket) ==> !old(self)@.contains(ticket@) && final(self)@ == old(self)@.insert(ticket@)
+        && ticket.sm_id() == final(self).sm_id(ticket@),
+      forall |r: nat| old(self)@.contains(r) ==> #[trigger] final(self).sm_id(r) == old(self).sm_id(r),
+  {
+    proof { use_type_invariant(&new); }
+    let NewTask { live, ticket } = new;
+    let (is_here, Tracked(here)) = ticket.task.header().ctx.is_here();
+    if !is_here {
+      return None;
+    }
+    proof { use_type_invariant(&live); }
+    proof { use_type_invariant(&ticket.task); }
+    let ghost addr = live@;
+    let (ptr, Tracked(mut token)) = live.into_parts();
+    proof {
+      same_address_same_task(ticket.task.token.borrow().header_perm(), token.header_perm());
+      here.agrees(*self.here.borrow());
+      if self@.contains(addr) {
+        let j = self.lemma_index_of(addr);
+        assert(self.owner_ok(j));
+        let tracked other = self.owners.borrow().tracked_borrow(j);
+        same_address_same_task(token.header_perm(), other.header_perm());
+        token.owner.unique(&other.owner);
       }
     }
-    assert!(self.contains(task));
-    let guard = FinishOnUnwind(self, task);
-    let result = with_task_context(task, |cx| unsafe { (task.vtable.poll)(task.ptr, cx) });
-    std::mem::forget(guard);
-    result.into()
+    let idx = self.tasks.len();
+    let Tracked(token) = Self::set_live_idx(ptr, Tracked(token), Tracked(&here), idx);
+    self.tasks.push(ptr);
+    proof {
+      let ghost old_tasks = old(self).tasks@;
+      self.owners.borrow_mut().tracked_insert(idx as int, token);
+      assert forall |i: int| 0 <= i < self.tasks@.len() implies self.owner_ok(i) by {
+        if i < idx { assert(old(self).owner_ok(i)); }
+      }
+      assert forall |i: int, j: int| 0 <= i < j < self.tasks@.len() implies
+        #[trigger] self.tasks@[i]@.addr != #[trigger] self.tasks@[j]@.addr by {
+        old(self).lemma_contains_index(i);
+        assert(self.tasks@[i] == old_tasks[i]);
+        if j < idx { assert(self.tasks@[j] == old_tasks[j]); }
+      }
+      assert(self@ =~= old(self)@.insert(addr)) by {
+        assert forall |r: nat| self@.contains(r) <==> r == addr || old(self)@.contains(r) by {
+          if self@.contains(r) {
+            let i = self.lemma_index_of(r);
+            if i < idx { old(self).lemma_contains_index(i); }
+          }
+          if old(self)@.contains(r) {
+            let i = old(self).lemma_index_of(r);
+            self.lemma_contains_index(i);
+          }
+          self.lemma_contains_index(idx as int);
+        }
+      }
+    }
+    proof {
+      assert(self.tasks@[idx as int]@.addr == addr);
+      assert(0 <= self.index(addr) < self.tasks@.len() && self.tasks@[self.index(addr)]@.addr == addr);
+      assert(self.index(addr) == idx);
+      assert forall |r: nat| old(self)@.contains(r) implies #[trigger] self.sm_id(r) == old(self).sm_id(r) by {
+        let i = old(self).lemma_index_of(r);
+        old(self).lemma_index_of(r);
+        self.lemma_contains_index(i);
+        self.lemma_index_of(r);
+        assert(self.index(r) == i && old(self).index(r) == i);
+      }
+    }
+    Some(ticket)
   }
 
-  /// Takes out a contained task and drops its future.
-  pub(crate) fn finish(&mut self, task: &TaskRef) {
-    assert!(self.contains(task));
-    let idx = task.live_idx.get();
-    let _finished = self.tasks.swap_remove(idx);
-    if let Some(moved) = self.tasks.get(idx) {
-      moved.0.live_idx.set(idx);
+  fn set_live_idx(
+    ptr: *mut TaskHeader,
+    Tracked(token): Tracked<OwnerToken>,
+    Tracked(here): Tracked<&IsThread>,
+    idx: usize,
+  ) -> (r: Tracked<OwnerToken>)
+    requires
+      token.wf(ptr),
+      token.header().ctx.thread() == here@,
+    ensures
+      r@.wf(ptr),
+      r@.header() == token.header(),
+      r@.sm_id() == token.sm_id(),
+      r@.owner.value().1 == idx,
+      r@.future == token.future,
+  {
+    let tracked OwnerToken { shared, owner, future } = token;
+    let ghost (h, i) = owner.value();
+    let tracked mut moved = None;
+    {
+      let header = ptr_ref(ptr, Tracked(shared.sm.owner_guards_header(h, i, &owner)));
+      let tracked inv = shared.local.borrow(*header, here);
+      open_local_invariant!(inv => local => {
+        header.live_idx.write(Tracked(&mut local.live_idx), idx);
+        proof { moved = Some(shared.sm.set_live_idx(h, i, idx, owner, &mut local.ghost_live_idx)); }
+      });
+    }
+    Tracked(OwnerToken { shared, owner: moved.tracked_unwrap(), future })
+  }
+
+  /// Polls a contained task and uses up its ticket. A finished task leaves the set and its
+  /// future is dropped; one that was woken or yielded during the poll is queued again.
+  /// If the poll panicked, the caller must continue the panic.
+  pub fn poll(&mut self, ticket: Ticket) -> (r: (PollResult<()>, Option<PanicPayload>))
+    requires
+      old(self).wf(),
+      old(self)@.contains(ticket@),
+    ensures
+      final(self).wf(),
+      r.0 == PollResult::<()>::Ready(()) && final(self)@ == old(self)@.remove(ticket@)
+        || r.0 == PollResult::<()>::Pending && final(self)@ == old(self)@,
+      forall |r: nat| final(self)@.contains(r) ==> #[trigger] final(self).sm_id(r) == old(self).sm_id(r),
+  {
+    proof { use_type_invariant(&ticket); }
+    proof { use_type_invariant(&ticket.task); }
+    let tracked here = *self.here.borrow();
+    let ghost i = self.lemma_index_of(ticket@);
+    proof { self.lemma_same_task(ticket.task.token.borrow(), ticket.task.ptr, i); }
+    assert(self.owner_ok(i));
+
+    let header = ticket.task.header();
+    let tracked shared = &ticket.task.token.borrow().shared;
+    let tracked inv = shared.local.borrow(*header, &here);
+    open_local_invariant!(inv => local => {
+      header.state.write(Tracked(&mut local.state), TaskState::Running);
+      proof {
+        shared.sm.ticket_means_woken(&local.ghost_state, ticket.token.borrow());
+        shared.sm.keep_ticket(TaskState::Running, &mut local.ghost_state);
+      }
+    });
+
+    let tracked mut owner = self.owners.borrow_mut().tracked_remove(i);
+    assert forall |j: int| 0 <= j < self.tasks@.len() && j != i implies self.owner_ok(j) by {
+      assert(old(self).owner_ok(j));
+    }
+    let (result, panic) = poll_future(&ticket.task, Tracked(&mut owner.future));
+    match result {
+      PollResult::Ready(()) => {
+        let Ticket { task, token } = ticket;
+        task.set_state_without_ticket(TaskState::Finished, token, Tracked(&here));
+        self.remove(task, Ghost(i), Tracked(owner));
+      },
+      _ => {
+        proof {
+          self.owners.borrow_mut().tracked_insert(i, owner);
+          assert forall |j: int| 0 <= j < self.tasks@.len() implies self.owner_ok(j) by {
+            assert(old(self).owner_ok(j));
+          }
+        }
+        ticket.end_poll(Tracked(&here));
+      },
+    }
+    (result, panic)
+  }
+
+  /// Takes out the task at index `i`, whose owner token is out already, and drops its future.
+  fn remove(&mut self, task: TaskRef, Ghost(i): Ghost<int>, Tracked(owner): Tracked<OwnerToken>)
+    requires
+      0 <= i < old(self).tasks@.len(),
+      owner.wf(old(self).tasks@[i]),
+      owner.owner.value().1 == i,
+      owner.header().ctx.thread() == old(self).here@@,
+      old(self).tasks@[i] == task.ptr,
+      task.sm_id() == owner.sm_id(),
+      forall |j: int| #[trigger] old(self).owners@.contains_key(j) <==> 0 <= j < old(self).tasks@.len() && j != i,
+      forall |j: int| 0 <= j < old(self).tasks@.len() && j != i ==> old(self).owner_ok(j),
+      forall |i: int, j: int| 0 <= i < j < old(self).tasks@.len() ==>
+        #[trigger] old(self).tasks@[i]@.addr != #[trigger] old(self).tasks@[j]@.addr,
+    ensures
+      final(self).wf(),
+      final(self)@ == old(self)@.remove(task@),
+      forall |r: nat| final(self)@.contains(r) ==> #[trigger] final(self).sm_id(r) == old(self).sm_id(r),
+  {
+    proof { use_type_invariant(&task); }
+    let tracked here = *self.here.borrow();
+    let ptr = task.ptr;
+    let idx;
+    {
+      let header = task.header();
+      proof { same_address_same_task(task.token.borrow().header_perm(), owner.header_perm()); }
+      let tracked inv = task.token.borrow().shared.local.borrow(*header, &here);
+      open_local_invariant!(inv => local => {
+        idx = header.live_idx.read(Tracked(&local.live_idx));
+        proof {
+          owner.shared.sm.owner_knows_live_idx(
+            owner.owner.value().0, owner.owner.value().1, &owner.owner, &local.ghost_live_idx);
+        }
+      });
+    }
+    let ghost last = self.tasks@.len() - 1;
+    let _ = self.tasks.swap_remove(idx);
+    if idx < self.tasks.len() {
+      assert(old(self).owner_ok(last));
+      let tracked moved = self.owners.borrow_mut().tracked_remove(last);
+      let Tracked(moved) = Self::set_live_idx(self.tasks[idx], Tracked(moved), Tracked(&here), idx);
+      proof { self.owners.borrow_mut().tracked_insert(i, moved); }
+    }
+    proof {
+      let old_tasks = old(self).tasks@;
+      assert forall |j: int| 0 <= j < self.tasks@.len() implies self.owner_ok(j) by {
+        assert(old(self).owner_ok(if j == i { last } else { j }));
+      }
+      assert(self@ =~= old(self)@.remove(task@)) by {
+        assert forall |r: nat| self@.contains(r) <==> r != task@ && old(self)@.contains(r) by {
+          if self@.contains(r) {
+            let j = self.lemma_index_of(r);
+            old(self).lemma_contains_index(if j == i { last } else { j });
+          }
+          if r != task@ && old(self)@.contains(r) {
+            let j = old(self).lemma_index_of(r);
+            self.lemma_contains_index(if j == last { i } else { j });
+          }
+        }
+      }
+    }
+    proof {
+      assert forall |r: nat| self@.contains(r) implies #[trigger] self.sm_id(r) == old(self).sm_id(r) by {
+        let j = self.lemma_index_of(r);
+        let k = if j == i { last } else { j };
+        old(self).lemma_contains_index(k);
+        old(self).lemma_index_of(r);
+        assert(self.index(r) == j && old(self).index(r) == k);
+      }
+    }
+    drop_owner(ptr, Tracked(owner));
+  }
+}
+
+impl Ticket {
+  /// After a poll that returned `Pending`: waits for a wake, or queues the task again.
+  #[inline(always)]
+  fn end_poll(self, Tracked(here): Tracked<&IsThread>)
+    requires
+      here@ == self.task.spec_header().ctx.thread(),
+  {
+    proof { use_type_invariant(&self); }
+    proof { use_type_invariant(&self.task); }
+    let Ticket { task, token: Tracked(token) } = self;
+    let tracked mut token = Some(token);
+    let state;
+    {
+      let header = task.header();
+      let tracked shared = &task.token.borrow().shared;
+      let tracked inv = shared.local.borrow(*header, here);
+      open_local_invariant!(inv => local => {
+        state = header.state.read(Tracked(&local.state));
+        if let TaskState::Running = state {
+          header.state.write(Tracked(&mut local.state), TaskState::Idle);
+          proof { shared.sm.use_up_ticket(TaskState::Idle, &mut local.ghost_state, token.tracked_take()); }
+        } else {
+          header.state.write(Tracked(&mut local.state), TaskState::Queued);
+          proof {
+            shared.sm.ticket_means_woken(&local.ghost_state, token.tracked_borrow());
+            shared.sm.keep_ticket(TaskState::Queued, &mut local.ghost_state);
+          }
+        }
+      });
+    }
+    match state {
+      TaskState::Running => { },
+      TaskState::RunningDeferred => tls::push_deferred(Ticket { task, token: Tracked(token.tracked_unwrap()) }),
+      _ => tls::push_ready(Ticket { task, token: Tracked(token.tracked_unwrap()) }, false),
     }
   }
+}
+
 }

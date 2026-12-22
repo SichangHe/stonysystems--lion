@@ -8,18 +8,20 @@ mod wake_deferred;
 mod ext;
 mod inv;
 
-use crate::collections::{VecDeque, MpscReceiver};
+use crate::collections::MpscReceiver;
 use crate::spec::log::Log;
-use crate::types::{GhostIdAllocator, LiveTasks, Reactor, TaskRef, TID};
+use crate::types::{GhostIdAllocator, LiveTasks, LocalQueue, NewTask, Reactor, TaskRef, WakeCtx, TID};
+use std::sync::Arc;
 use vstd::prelude::*;
 
 verus! {
 
 pub struct Executor {
   pub task_slab: LiveTasks,
-  pub local_queue: VecDeque<TaskRef>,
-  pub injection_queue: MpscReceiver<TaskRef>,
+  pub local_queue: LocalQueue,
+  pub injection_queue: MpscReceiver<NewTask>,
   pub cross_thread_wakes: MpscReceiver<TaskRef>,
+  pub wake_ctx: Arc<WakeCtx>,
   pub reactor: Reactor,
   pub event_interval: usize,
   pub log: Ghost<Log>,

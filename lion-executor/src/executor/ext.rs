@@ -1,12 +1,11 @@
 use crate::collections::VecDeque;
 use crate::tls;
-use crate::types::{Duration, PollResult, TaskRef, TID, TaskView};
+use crate::types::{Duration, NewTask, PollResult, Ticket, TID, TaskView};
 use crate::spec::log::*;
 use crate::proof::invariants::*;
 use crate::spec::fifo_queue::*;
 use super::Executor;
 use super::inv::*;
-use super::poll_task::clear_task_notified;
 use vstd::prelude::*;
 
 // Ghost-log action macro: the ONE definition of the "ghost-log shape" trusted
@@ -19,13 +18,6 @@ use vstd::prelude::*;
 // macro_rules! cannot live inside verus! (proc macro), so each expansion emits
 // its own `verus! { impl Executor { .. } }` block; the event is captured as raw
 // token trees because verus spec syntax (`@` etc.) is not plain rust expr.
-//
-// The local_queue frame clause uses `==` where the handwritten originals used
-// `=~=`: the `=~=` punct loses token jointness through macro_rules transcription
-// and the plain-cargo builtin_macros parser (vstd rev db81a74) rejects it
-// ("expected an expression" at `~`). As an ASSUMED external_body postcondition
-// the two are logically equivalent for Seq (`==` gives `=~=` by congruence;
-// `=~=` gives `==` by the extensionality axiom), and `==` is the direct form.
 macro_rules! executor_log_action {
   ($(#[$attr:meta])* $vis:vis fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?) => $($event:tt)*) => {
     verus! {
@@ -35,7 +27,7 @@ macro_rules! executor_log_action {
         $vis fn $name(&mut self $(, $arg: $ty)*)
           ensures
             final(self).log@ == old(self).log@.push($($event)*),
-            final(self).local_queue@ == old(self).local_queue@,
+            final(self).local_queue == old(self).local_queue,
             final(self).same_tasks(*old(self)),
         { }
       }
@@ -106,14 +98,14 @@ impl Executor {
   // Raw channel pop. Takes only the receiver — no executor access, no ghost
   // effects, no semantic claims about what comes out of the mpsc.
   #[verifier::external_body]
-  fn try_recv_raw(rx: &crate::collections::MpscReceiver<TaskRef>) -> Option<TaskRef>
+  fn try_recv_raw(rx: &crate::collections::MpscReceiver<NewTask>) -> Option<NewTask>
   {
     rx.try_recv()
   }
 
   /// Pops one task from the injection channel; if accepted, stores it under a
-  /// fresh ghost ID and queues it. It cannot already be live: `spawn` sends each new
-  /// allocation once, and the live set's reference keeps an address from being reused.
+  /// fresh ghost ID and queues it. A task made for another thread is dropped and logged
+  /// as an empty pop. That branch is dead today: `spawn` uses this executor's context.
   pub fn pop_injection_action(&mut self) -> (accepted: bool)
     requires
       old(self).inv(),
@@ -128,20 +120,22 @@ impl Executor {
       final(self).queue() == if accepted { old(self).queue().push(old(self).ids@.next()) } else { old(self).queue() },
       accepted ==> has_live_entry(final(self).log@, final(self).log@.len() as int),
   {
-    if let Some(task) = Self::try_recv_raw(&self.injection_queue) {
-      let ghost r = task@;
-      let ghost id = self.ids@.next();
-      self.log_pop_injection_action(Ghost(Some(TaskView { id })));
-      self.task_slab.insert(task.clone());
-      self.local_queue.push_back(task);
-      self.live_map = Ghost(self.live_map@.insert(r, id));
-      proof {
-        self.ids.borrow_mut().take();
-        inv_after_injection(*old(self), *self, r);
-        live_unfinished(*self, self.queue(), r);
-        assert(self.queue().last() == id);
+    if let Some(new) = Self::try_recv_raw(&self.injection_queue) {
+      if let Some(ticket) = self.task_slab.insert(new) {
+        let ghost r = ticket@;
+        let ghost id = self.ids@.next();
+        self.log_pop_injection_action(Ghost(Some(TaskView { id })));
+        proof { self.local_queue.lemma_live_changed(old(self).task_slab, self.task_slab); }
+        self.local_queue.push_back(ticket, Ghost(self.task_slab));
+        self.live_map = Ghost(self.live_map@.insert(r, id));
+        proof {
+          self.ids.borrow_mut().take();
+          inv_after_injection(*old(self), *self, r);
+          live_unfinished(*self, self.queue(), r);
+          assert(self.queue().last() == id);
+        }
+        return true;
       }
-      return true;
     }
     self.log_pop_injection_action(Ghost(None));
     proof { inv_after_event(*old(self), *self, self.log@.last(), old(self).queue()); }
@@ -154,7 +148,7 @@ impl Executor {
       final(self).log@ == old(self).log@.push(
         ExecutorEvent::Outbound(OutboundCall::Park)
       ),
-      final(self).local_queue@ =~= old(self).local_queue@,
+      final(self).local_queue == old(self).local_queue,
       final(self).same_tasks(*old(self)),
   {
     let timeout = if require_timeout {
@@ -169,9 +163,9 @@ impl Executor {
   #[verifier::external_body]
   pub fn reset_and_drain_cross_thread_action(&self)
   {
-    self.task_slab.ctx.interrupt.reset();
+    self.wake_ctx.interrupt.reset();
     while let Some(task) = self.cross_thread_wakes.try_recv() {
-      tls::push_ready(task, false);
+      task.wake(false);
     }
   }
 
@@ -204,29 +198,29 @@ impl Executor {
   // tasks are filtered by the verified layer below; lost wakes remain covered
   // by the model-side arrival assumptions.
   #[verifier::external_body]
-  fn take_task_ready_from_tls(&self) -> VecDeque<TaskRef>
+  fn take_task_ready_from_tls(&self) -> VecDeque<Ticket>
   {
     while let Some(task) = self.cross_thread_wakes.try_recv() {
-      tls::push_ready(task, false);
+      task.wake(false);
     }
     tls::take_task_ready()
   }
 
   #[verifier::external_body]
-  fn take_reactor_ready_from_tls() -> VecDeque<TaskRef>
+  fn take_reactor_ready_from_tls() -> VecDeque<Ticket>
   {
     tls::take_reactor_ready()
   }
 
   #[verifier::external_body]
-  fn take_deferred_from_tls() -> VecDeque<TaskRef>
+  fn take_deferred_from_tls() -> VecDeque<Ticket>
   {
     tls::take_deferred()
   }
 
   /// Verified half of every drain: keep the live tasks and append
   /// them to the local queue. Returns the ghost IDs they name now.
-  fn filter_and_enqueue(&mut self, mut woken: VecDeque<TaskRef>) -> (kept: Ghost<Seq<TID>>)
+  fn filter_and_enqueue(&mut self, mut woken: VecDeque<Ticket>) -> (kept: Ghost<Seq<TID>>)
     requires
       old(self).inv(),
     ensures
@@ -249,7 +243,7 @@ impl Executor {
       let Some(t) = woken.pop_front() else { break; };
       if self.task_slab.contains(&t) {
         let ghost r = t@;
-        self.local_queue.push_back(t);
+        self.local_queue.push_back(t, Ghost(self.task_slab));
         proof {
           let id = self.live_map@[r];
           live_unfinished(*old(self), old(self).queue(), r);
@@ -259,7 +253,7 @@ impl Executor {
           assert(old(self).queue() + kept == queue.push(id));
         }
       } else {
-        clear_task_notified(&t);
+        t.discard();
       }
     }
     Ghost(kept)

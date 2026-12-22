@@ -17,9 +17,10 @@ impl Executor {
     )
   }
 
-  /// `p` names a live task under its current ghost ID.
+  /// `p` names a live task under its current ghost ID, and its ticket has left the queue.
   pub open spec fn is_live(self, p: IdPair) -> bool {
-    self.live_map@.contains_key(p.exec_id@) && self.live_map@[p.exec_id@] == p.ghost_id@
+    &&& self.live_map@.contains_key(p.exec_id@) && self.live_map@[p.exec_id@] == p.ghost_id@
+    &&& !self.local_queue@.contains(p.exec_id@)
   }
 
   /// The FIFO queue of ghost IDs that the log implies.
@@ -27,22 +28,22 @@ impl Executor {
     fifo_queue_at(self.log@, self.log@.len() as int)
   }
 
-  /// `local_queue` holds the exec IDs of the last entries of `queue`. A live task's
-  /// entry is among those and sits at its exec ID; entries of finished tasks may
-  /// already be popped, or name an exec ID that a newer task reuses.
+  /// `local_queue` holds the exec IDs of the tasks in `queue`, all of them live.
   pub open spec fn queue_ok(self, queue: Seq<TID>) -> bool {
-    let n_skipped = queue.len() - self.local_queue@.len();
-    &&& n_skipped >= 0
-    &&& forall |k: int, r: TID| 0 <= k < queue.len() && #[trigger] self.live_map@.contains_key(r)
-          && self.live_map@[r] == #[trigger] queue[k] ==>
-          k >= n_skipped && self.local_queue@[k - n_skipped] == r
+    &&& self.local_queue.wf(self.task_slab)
+    &&& self.local_queue@.len() == queue.len()
+    &&& forall |k: int| 0 <= k < queue.len() ==> {
+      &&& self.live_map@.contains_key(#[trigger] self.local_queue@[k])
+      &&& self.live_map@[self.local_queue@[k]] == queue[k]
+    }
   }
 
   /// `inv`, with `queue` in place of the queue the log implies. They differ
   /// between a change to `local_queue` and the log event that records it.
   pub open spec fn inv_with(self, queue: Seq<TID>) -> bool {
     &&& self.task_slab.wf()
-    &&& forall |r: TID| #[trigger] self.live_map@.contains_key(r) <==> self.task_slab@.contains_key(r)
+    &&& forall |r: TID| #![trigger self.live_map@.contains_key(r)] #![trigger self.task_slab@.contains(r)]
+          self.live_map@.contains_key(r) <==> self.task_slab@.contains(r)
     &&& forall |r1: TID, r2: TID| #[trigger] self.live_map@.contains_key(r1)
           && #[trigger] self.live_map@.contains_key(r2)
           && self.live_map@[r1] == self.live_map@[r2] ==> r1 == r2
@@ -61,8 +62,7 @@ impl Executor {
 
   /// The set of live tasks and their IDs did not change.
   pub open spec fn same_tasks(self, old: Self) -> bool {
-    &&& self.task_slab@ == old.task_slab@
-    &&& self.task_slab.wf() == old.task_slab.wf()
+    &&& self.task_slab == old.task_slab
     &&& self.live_map == old.live_map
     &&& self.ids == old.ids
   }
@@ -114,7 +114,7 @@ pub proof fn inv_after_event(pre: Executor, post: Executor, e: ExecutorEvent, qu
     pre.inv_with(queue),
     queue == if is_drain(e) { pre.queue() + get_drain_task_ids(e) } else { pre.queue() },
     post.same_tasks(pre),
-    post.local_queue@ == pre.local_queue@,
+    post.local_queue == pre.local_queue,
     post.log@ == pre.log@.push(e),
     !is_poll_task(e),
     !(is_pop_injection(e) && get_pop_injection_task(e).is_some()),
@@ -130,18 +130,18 @@ pub proof fn inv_after_event(pre: Executor, post: Executor, e: ExecutorEvent, qu
     g < post.ids@.next() by { injected_after_push(pre.log@, e, g); }
 }
 
-/// Accepting a task under exec ID `r` and the next ghost ID keeps the invariant,
-/// even if finished tasks' queue entries still name `r`.
+/// Accepting a task under exec ID `r` and the next ghost ID keeps the invariant.
 pub proof fn inv_after_injection(pre: Executor, post: Executor, r: TID)
   requires
     pre.inv(),
-    !pre.task_slab@.contains_key(r),
+    !pre.task_slab@.contains(r),
     post.log@ == pre.log@.push(ExecutorEvent::Outbound(OutboundCall::PopInjection {
       task: Some(TaskView { id: pre.ids@.next() }) })),
     post.task_slab.wf(),
-    forall |x: TID| #[trigger] post.task_slab@.contains_key(x) <==> x == r || pre.task_slab@.contains_key(x),
+    forall |x: TID| #[trigger] post.task_slab@.contains(x) <==> x == r || pre.task_slab@.contains(x),
     post.live_map@ == pre.live_map@.insert(r, pre.ids@.next()),
     post.ids@.next() == pre.ids@.next() + 1,
+    post.local_queue.wf(post.task_slab),
     post.local_queue@ == pre.local_queue@.push(r),
   ensures
     post.inv(),
@@ -181,10 +181,12 @@ pub proof fn inv_after_poll(pre: Executor, post: Executor, p: IdPair, e: Executo
     get_poll_task_id(e) == p.ghost_id@,
     post.task_slab.wf(),
     post.ids == pre.ids,
-    post.local_queue@ == pre.local_queue@,
+    post.local_queue.wf(post.task_slab),
+    post.local_queue == pre.local_queue,
     get_poll_result(e) == PollResult::<()>::Pending && post.live_map@ == pre.live_map@
       || get_poll_result(e) == PollResult::<()>::Ready(()) && post.live_map@ == pre.live_map@.remove(p.exec_id@),
-    forall |x: TID| #[trigger] post.task_slab@.contains_key(x) <==> post.live_map@.contains_key(x),
+    forall |x: TID| #![trigger post.task_slab@.contains(x)] #![trigger post.live_map@.contains_key(x)]
+      post.task_slab@.contains(x) <==> post.live_map@.contains_key(x),
   ensures
     post.inv(),
     !tid_is_invalid(post.log@, pre.log@.len() as int, p.ghost_id@),
@@ -194,9 +196,26 @@ pub proof fn inv_after_poll(pre: Executor, post: Executor, p: IdPair, e: Executo
   assert(pre.live_tasks().contains_key(g));
   if get_poll_result(e) == PollResult::<()>::Pending {
     slab_inv_preserved_by_poll_pending(pre.live_tasks(), pre.log@, post.log@, g, TaskView { id: g });
+    assert(post.live_tasks() =~= pre.live_tasks().remove(g).insert(g, TaskView { id: g }));
   } else {
     assert(post.live_tasks() =~= pre.live_tasks().remove(g));
+    assert(post.log@[n] == e);
+    assert forall |x: TID| tid_returned_ready_before(post.log@, n + 1, x) <==>
+      x == g || tid_returned_ready_before(pre.log@, n, x) by {
+      if tid_returned_ready_before(pre.log@, n, x) {
+        let j = choose |j: int| #![trigger pre.log@[j]] 0 <= j < n && is_poll_task_at(pre.log@, j)
+          && get_poll_task_id(pre.log@[j]) == x && get_poll_result(pre.log@[j]) == PollResult::<()>::Ready(());
+        assert(post.log@[j] == pre.log@[j]);
+      }
+    }
+    assert forall |x: TID| post.live_tasks().contains_key(x) <==>
+      tid_was_injected_before(post.log@, n + 1, x) && !tid_returned_ready_before(post.log@, n + 1, x) by {
+      injected_after_push(pre.log@, e, x);
+      assert(pre.live_tasks().contains_key(x) <==>
+        tid_was_injected_before(pre.log@, n, x) && !tid_returned_ready_before(pre.log@, n, x));
+    }
   }
+  data_inv_preserved_by_extension(pre.log@, post.log@, queue);
   e4_witness_survives_extension(pre.log@, post.log@, n, g);
   e4_preserved_by_good_poll_push(pre.log@, post.log@);
   fifo_queue_prefix_preserved(pre.log@, post.log@, n);

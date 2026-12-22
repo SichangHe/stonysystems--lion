@@ -501,6 +501,7 @@ dependencies = [
  "lion-timer-wheel",
  "lion-utility-spec",
  "pin-project-lite",
+ "verus_state_machines_macros",
  "vstd",
 ]
 

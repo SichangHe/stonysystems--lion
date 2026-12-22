@@ -27,7 +27,7 @@ use lion_reactor::Reactor;
 use config::RuntimeConfig;
 use handle::InnerHandle;
 use collections::mpsc_queue;
-use types::{LiveTasks, ReactorGuard, TaskRef, WakeCtx};
+use types::{NewTask, ReactorGuard, WakeCtx};
 use executor::Executor;
 
 #[derive(Clone)]
@@ -68,18 +68,15 @@ impl Runtime {
   };
 
   let (cross_thread_tx, cross_thread_rx) = mpsc_queue();
-  let ctx = Arc::new(WakeCtx {
-    cross_thread_tx,
-    interrupt: interrupt_handle,
-    thread_id: tls::thread_id(),
-  });
+  let ctx = Arc::new(WakeCtx::new(cross_thread_tx, interrupt_handle));
 
   let (injection_sender, injection_receiver) = mpsc_queue();
   let mut executor = Box::new(Executor::new(
     reactor,
     injection_receiver,
-    LiveTasks::new(ctx.clone()),
+    ctx.is_here().1,
     cross_thread_rx,
+    ctx.clone(),
     config,
   ));
   let guard = executor.enter();
@@ -103,9 +100,8 @@ impl Runtime {
 
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
     let mut future = pin!(future);
-    // Stands in for `future`, which stays on this stack: it can be woken and deferred,
-    // but it is never live, so the executor skips it.
-    let task = TaskRef::new(std::future::ready(()), self.handle.inner.ctx.clone());
+    // Stands in for `future`, which stays on this stack.
+    let task = NewTask::new(std::future::ready(()), self.handle.inner.ctx.clone()).into_block_on();
 
     loop {
       tls::set_block_on_woken(false);
