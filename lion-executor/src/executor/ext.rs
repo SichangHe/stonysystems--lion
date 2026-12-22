@@ -58,10 +58,10 @@ executor_log_action! {
 // Ghost-log shape trust only: appends the PollTask event recording what the
 // verified layer observed; touches nothing else.
 executor_log_action! {
-  fn log_poll_task_action(&mut self, task_id: TaskId, task: &Option<Task>, result: &PollResult<()>) =>
+  fn log_poll_task_action(&mut self, task_id: TaskId, g: Ghost<nat>, task: &Option<Task>, result: &PollResult<()>) =>
     ExecutorEvent::Outbound(OutboundCall::PollTask {
-      task_id: task_id@,
-      task: match *task { Some(t) => Some(t@), None => None },
+      task_id: g@,
+      task: match *task { Some(t) => Some(TaskView { id: g@ }), None => None },
       result: *result,
     })
 }
@@ -69,35 +69,35 @@ executor_log_action! {
 // Ghost-log shape trust only: appends the PopInjection event recording
 // exactly what the verified layer decided (accepted task or None).
 executor_log_action! {
-  fn log_pop_injection_action(&mut self, task: &Option<Task>) =>
+  fn log_pop_injection_action(&mut self, g: Ghost<nat>, task: &Option<Task>) =>
     ExecutorEvent::Outbound(OutboundCall::PopInjection {
-      task: match *task { Some(t) => Some(t@), None => None }
+      task: match *task { Some(t) => Some(TaskView { id: g@ }), None => None }
     })
 }
 
 // Ghost-log shape trust only: append one Drain event recording exactly the
 // ids the verified layer kept.
 executor_log_action! {
-  fn log_drain_task_wake_action(&mut self, ids: &Vec<TaskId>) =>
+  fn log_drain_task_wake_action(&mut self, ids: &Vec<TaskId>, gs: Ghost<Seq<nat>>) =>
     ExecutorEvent::Outbound(OutboundCall::Drain {
       source: DrainSource::TaskWake,
-      task_ids: ids@.map_values(|t: TaskId| t@),
+      task_ids: gs@,
     })
 }
 
 executor_log_action! {
-  fn log_drain_reactor_wake_action(&mut self, ids: &Vec<TaskId>) =>
+  fn log_drain_reactor_wake_action(&mut self, ids: &Vec<TaskId>, gs: Ghost<Seq<nat>>) =>
     ExecutorEvent::Outbound(OutboundCall::Drain {
       source: DrainSource::ReactorWake,
-      task_ids: ids@.map_values(|t: TaskId| t@),
+      task_ids: gs@,
     })
 }
 
 executor_log_action! {
-  fn log_drain_deferred_action(&mut self, ids: &Vec<TaskId>) =>
+  fn log_drain_deferred_action(&mut self, ids: &Vec<TaskId>, gs: Ghost<Seq<nat>>) =>
     ExecutorEvent::Outbound(OutboundCall::Drain {
       source: DrainSource::Deferred,
-      task_ids: ids@.map_values(|t: TaskId| t@),
+      task_ids: gs@,
     })
 }
 
@@ -155,7 +155,7 @@ impl Executor {
   {
     let has_task = task.is_some();
     let (result, task_back) = Self::poll_future_raw(task_id, task);
-    self.log_poll_task_action(task_id, &task_back, &result);
+    self.log_poll_task_action(task_id, Ghost(self.live_map@[task_id@]), &task_back, &result);
     (result, task_back)
   }
 
@@ -217,7 +217,7 @@ impl Executor {
     match raw {
       None => {
         let none: Option<Task> = None;
-        self.log_pop_injection_action(&none);
+        self.log_pop_injection_action(Ghost(0), &none);
         proof {
           ledger_preserved_by_non_pop(self.ledger, old(self).log@, self.log@);
         }
@@ -227,7 +227,7 @@ impl Executor {
         let task_id = task.id();
         if self.ledger.contains(task_id) {
           let none: Option<Task> = None;
-          self.log_pop_injection_action(&none);
+          self.log_pop_injection_action(Ghost(0), &none);
           proof {
             ledger_preserved_by_non_pop(self.ledger, old(self).log@, self.log@);
           }
@@ -237,7 +237,7 @@ impl Executor {
           let ghost tid = task_id@;
           self.ledger.mark(task_id);
           let some_task = Some(task);
-          self.log_pop_injection_action(&some_task);
+          self.log_pop_injection_action(Ghost(self.next_ghost@), &some_task);
           proof {
             assert(!pre_ledger.spec_has(tid));
             assert(!tid_was_injected_before(old(self).log@, old(self).log@.len() as int, tid));
@@ -401,7 +401,7 @@ impl Executor {
     let ids = Self::take_task_ready_from_tls();
     let kept = self.filter_and_enqueue(ids);
     let ghost mid_log = self.log@;
-    self.log_drain_task_wake_action(&kept);
+    self.log_drain_task_wake_action(&kept, Ghost(kept@.map_values(|t: TaskId| self.live_map@[t@])));
     proof {
       let tids = kept@.map_values(|t: TaskId| t@);
       assert(mid_log =~= self.log@.subrange(0, mid_log.len() as int));
@@ -436,7 +436,7 @@ impl Executor {
     let ids = Self::take_reactor_ready_from_tls();
     let kept = self.filter_and_enqueue(ids);
     let ghost mid_log = self.log@;
-    self.log_drain_reactor_wake_action(&kept);
+    self.log_drain_reactor_wake_action(&kept, Ghost(kept@.map_values(|t: TaskId| self.live_map@[t@])));
     proof {
       let tids = kept@.map_values(|t: TaskId| t@);
       assert(mid_log =~= self.log@.subrange(0, mid_log.len() as int));
@@ -471,7 +471,7 @@ impl Executor {
     let ids = Self::take_deferred_from_tls();
     let kept = self.filter_and_enqueue(ids);
     let ghost mid_log = self.log@;
-    self.log_drain_deferred_action(&kept);
+    self.log_drain_deferred_action(&kept, Ghost(kept@.map_values(|t: TaskId| self.live_map@[t@])));
     proof {
       let tids = kept@.map_values(|t: TaskId| t@);
       assert(mid_log =~= self.log@.subrange(0, mid_log.len() as int));
