@@ -1,7 +1,6 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use std::sync::Arc;
-use std::sync::OnceLock;
 use std::task::{RawWaker, RawWakerVTable, Wake, Waker};
 use super::TaskId;
 use crate::tls;
@@ -16,57 +15,6 @@ pub enum WakeSource {
 }
 
 } // end verus!
-
-static GLOBAL_CTX: OnceLock<(Arc<tls::CrossThreadQueue>, lion_reactor::InterruptHandle, std::thread::ThreadId)> = OnceLock::new();
-
-pub(crate) fn init_global_ctx(
-  queue: Arc<tls::CrossThreadQueue>,
-  interrupt: lion_reactor::InterruptHandle,
-  thread_id: std::thread::ThreadId,
-) {
-  GLOBAL_CTX.set((queue, interrupt, thread_id)).ok();
-}
-
-static TASK_WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
-  task_raw_clone,
-  task_raw_wake,
-  task_raw_wake_by_ref,
-  raw_drop,
-);
-
-unsafe fn task_raw_clone(data: *const ()) -> RawWaker {
-  RawWaker::new(data, &TASK_WAKER_VTABLE)
-}
-
-unsafe fn task_raw_wake(data: *const ()) {
-  task_raw_wake_impl(data);
-}
-
-unsafe fn task_raw_wake_by_ref(data: *const ()) {
-  task_raw_wake_impl(data);
-}
-
-unsafe fn raw_drop(_data: *const ()) {}
-
-unsafe fn task_raw_wake_impl(data: *const ()) {
-  let task_id = TaskId(data as u64);
-  if let Some((_, _, executor_tid)) = GLOBAL_CTX.get() {
-    if std::thread::current().id() == *executor_tid {
-      tls::push_task_ready(task_id);
-      return;
-    }
-    let (queue, interrupt, _) = GLOBAL_CTX.get().unwrap();
-    queue.push(task_id);
-    interrupt.wake();
-  }
-}
-
-pub(crate) fn create_raw_task_waker(task_id: TaskId) -> Waker {
-  unsafe {
-    let data = task_id.0 as *const ();
-    Waker::from_raw(RawWaker::new(data, &TASK_WAKER_VTABLE))
-  }
-}
 
 static REACTOR_WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
   reactor_raw_clone,
@@ -91,6 +39,8 @@ unsafe fn reactor_raw_wake_impl(data: *const ()) {
   let task_id = TaskId(data as u64);
   tls::push_reactor_ready(task_id);
 }
+
+unsafe fn raw_drop(_data: *const ()) {}
 
 pub fn create_reactor_waker_for_current() -> Waker {
   let task_id = tls::get_current_task()
