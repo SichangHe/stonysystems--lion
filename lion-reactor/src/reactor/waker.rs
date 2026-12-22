@@ -1,5 +1,5 @@
 use crate::reactor::Reactor;
-use crate::io_resource::IoResource;
+use crate::io_resource::{IoResource, Wakers};
 use crate::types::{Interest, ResourceId, Waker};
 use crate::spec::types::ResourceIdView;
 use crate::invariants::*;
@@ -74,15 +74,10 @@ proof fn lift_io_currently_active_to_set_waker(
   assert(io_api_active_at_set_waker(log_final, rid, log_mid.len() as int));
 }
 
-// No `ensures`: that events find this waker is still to prove.
-#[verifier::external_body]
-#[inline]
-fn store_waker(resource: &IoResource, interest: Interest, waker: Waker) {
-  resource.set_waker(interest, waker);
-}
-
 impl Reactor {
-  pub fn set_waker(&mut self, resource: &IoResource, interest: Interest, waker: Waker)
+  /// Returns the wakers that this one replaces. Drop them when nothing borrows the reactor: that
+  /// can run any code.
+  pub fn set_waker(&mut self, resource: &IoResource, interest: Interest, waker: Waker) -> (old_wakers: Wakers)
     requires
       old(self).resources.slab_wf(),
       reactor_wf(old(self).log@, old(self).next_resource_id as nat),
@@ -98,6 +93,8 @@ impl Reactor {
       old(self).resources@.contains_key(resource@),
       old(self).resources@[resource@].is_io(),
       wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
+      old(self).wakers_held(),
+      old(self).is_registered(*resource),
     ensures
       final(self).resources.slab_wf(),
       reactor_wf(final(self).log@, final(self).next_resource_id as nat),
@@ -110,6 +107,8 @@ impl Reactor {
         final(self).log@,
       ),
       wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
+      final(self).wakers_held(),
+      final(self).is_registered(*resource),
   {
     let ghost old_log = self.log@;
     let ghost old_rw = self.resources.read_wakers_view();
@@ -154,7 +153,10 @@ impl Reactor {
     }
 
     self.set_waker_end_action(resource_id, interest, &waker);
-    store_waker(resource, interest, waker);
+    let old_wakers = {
+      let tracked registration = self.registrations.borrow_mut().refs.tracked_borrow_mut(rid);
+      resource.set_waker(interest, waker, Tracked(&mut registration.wakers))
+    };
 
     let ghost log_final = self.log@;
 
@@ -181,6 +183,7 @@ impl Reactor {
       assert(new_rw == if readable { old_rw.insert(rid, waker_val) } else { old_rw });
       assert(new_ww == if writable { old_ww.insert(rid, waker_val) } else { old_ww });
     }
+    old_wakers
   }
 }
 

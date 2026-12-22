@@ -41,6 +41,7 @@ impl Reactor {
       final(self).next_resource_id == old(self).next_resource_id,
       final(self).log@ == old(self).log@,
       final(self).free_rids == old(self).free_rids,
+      final(self).registrations == old(self).registrations,
       final(self).wheel.elapsed <= now.inner,
       result.is_none() ==> final(self).wheel.pending@.len() == 0,
       result.is_some() ==> {
@@ -145,6 +146,7 @@ impl Reactor {
       wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
       final(self).wakers_held(),
       final(self).next_resource_id == old(self).next_resource_id,
+      final(self).registrations == old(self).registrations,
       final(self).log@.len() >= old(self).log@.len(),
       forall |k: int| #![auto] 0 <= k < old(self).log@.len() ==> final(self).log@[k] == old(self).log@[k],
       forall |k: int| #![auto] old(self).log@.len() as int <= k < final(self).log@.len() ==>
@@ -194,6 +196,7 @@ impl Reactor {
         ),
         wheel_slab_consistent(self.wheel@, self.resources.timer_map_view()),
         self.wakers_held(),
+        self.registrations == old(self).registrations,
         self.next_resource_id == old_next_rid_u64,
         self.next_resource_id as nat == old_next_rid,
         self.log@.len() >= old_log.len(),
@@ -379,6 +382,7 @@ impl Reactor {
       current_park_start(old(self).log@, old(self).log@.len() as int) >= 0,
       wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
       old(self).wakers_held(),
+      forall |i: int| 0 <= i < io_events@.len() ==> old(self).has_ref(#[trigger] io_events@[i]),
     ensures
       final(self).wheel.full_wf(),
       final(self).wheel == old(self).wheel,
@@ -465,6 +469,9 @@ impl Reactor {
         ),
         self.wheel@ == old_wheel_view,
         self.wheel == old(self).wheel,
+        self.registrations == old(self).registrations,
+        self.wakers_held(),
+        forall |i: int| 0 <= i < io_events@.len() ==> self.has_ref(#[trigger] io_events@[i]),
         self.next_resource_id as nat == old_next_rid,
         self.resources.timer_set_view() == old_ts,
         self.resources.timer_map_view() == old_tm,
@@ -511,7 +518,7 @@ impl Reactor {
 
       self.io_event_ready_action(event);
       let ghost log_ier = self.log@;
-      let rid: Ghost<ResourceIdView> = Ghost(event.resource@);
+      let rid: Ghost<ResourceIdView> = Ghost(event.resource.resource()@);
 
       proof {
         let e1 = log_ier[pre_log.len() as int];
@@ -530,9 +537,11 @@ impl Reactor {
         assert(!is_poll_events_at(log_ier, ier_pos));
       }
 
+      let tracked registration = self.registrations.borrow().refs.tracked_borrow(rid@);
+      let resource = event.resource.get(Tracked(&registration.reference));
+      let waker_opt = resource.mark_ready(event.mode, Tracked(&registration.wakers));
       match event.mode {
         IoMode::Readable => {
-          let waker_opt = event.resource.mark_ready(IoMode::Readable);
           match waker_opt {
             Some(waker) => {
               self.wake_task_action(waker, rid);
@@ -724,7 +733,6 @@ impl Reactor {
           }
         }
         IoMode::Writable => {
-          let waker_opt = event.resource.mark_ready(IoMode::Writable);
           match waker_opt {
             Some(waker) => {
               self.wake_task_action(waker, rid);
@@ -1014,6 +1022,16 @@ impl Reactor {
         }
       }
       (t, None) => t,
+    };
+
+    // The events of the last poll are done with.
+    let ghost before = *self;
+    self.free_released();
+    assert(self.wakers_held()) by {
+      assert forall |id: nat| #[trigger] self.registrations@.refs.contains_key(id) implies
+        before.registrations@.refs.contains_key(id)
+          && before.registrations@.refs[id] == self.registrations@.refs[id]
+      by { assert(self.registrations@.refs.dom().contains(id)); };
     };
 
     // poll_events
