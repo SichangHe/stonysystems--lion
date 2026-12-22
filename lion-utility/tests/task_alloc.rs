@@ -43,6 +43,13 @@ impl Drop for CountDrop {
   }
 }
 
+struct PanicOnDrop;
+impl Drop for PanicOnDrop {
+  fn drop(&mut self) {
+    panic!("expected")
+  }
+}
+
 /// Stores its own task's waker inside the task, then waits until `done`.
 async fn hold_own_waker(_count: CountDrop, done: Arc<AtomicUsize>, out: Arc<Mutex<Vec<Waker>>>) {
   let mut own: Option<Waker> = None;
@@ -166,13 +173,22 @@ fn panicking_task_is_dropped_and_not_polled_again() {
 }
 
 #[test]
+fn runtime_works_after_a_destructor_panics_at_completion() {
+  let count = Arc::new(AtomicUsize::new(0));
+  let rt = Runtime::new().unwrap();
+  let p = PanicOnDrop;
+  drop(rt.handle().spawn(poll_fn(move |_| { let _p = &p; Poll::Ready(()) })));
+  drop(rt.handle().spawn(hold_own_waker(CountDrop(count.clone()), Arc::default(), Arc::default())));
+  let result = catch_unwind(AssertUnwindSafe(|| rt.block_on(std::future::pending::<()>())));
+  assert!(result.is_err());
+  assert_eq!(rt.block_on(async { spawn(async { 3 }).await.unwrap() }), 3);
+  assert_eq!(count.load(Ordering::SeqCst), 0);
+  drop(rt);
+  assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn a_panicking_destructor_does_not_keep_other_futures_alive() {
-  struct PanicOnDrop;
-  impl Drop for PanicOnDrop {
-    fn drop(&mut self) {
-      panic!("expected")
-    }
-  }
   let (count, done, out) = <(Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<Mutex<Vec<Waker>>>)>::default();
   let rt = Runtime::new().unwrap();
   rt.block_on(async {

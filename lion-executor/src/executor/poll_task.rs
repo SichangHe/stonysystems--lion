@@ -46,7 +46,7 @@ impl Executor {
       inv_after_poll(*old(self), *self, pair, self.log@.last(), drop_n(old(self).queue(), consumed@));
     }
     if let Some(payload) = panic {
-      payload.resume();
+      self.continue_panic(payload);
     }
   }
 }

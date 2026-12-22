@@ -354,7 +354,8 @@ impl OwnerToken {
 
 /// Gives the live set's reference back, dropping the future at once even if other references
 /// remain: a future that stores its own waker would otherwise keep itself alive.
-pub(super) fn drop_owner(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToken>)
+/// If the future's destructor panicked, the caller must continue the panic.
+pub(super) fn drop_owner(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToken>) -> Option<PanicPayload>
   requires
     token.wf(ptr),
 {
@@ -363,9 +364,7 @@ pub(super) fn drop_owner(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToke
   let panic = drop_future(ptr, Tracked(shared.sm.owner_guards_header(h, i, &owner)), Tracked(&mut future));
   let tracked token = shared.sm.retire(h, i, future, future, owner);
   drop_ref(ptr, Tracked(RefToken { shared, token }));
-  if let Some(payload) = panic {
-    payload.resume();
-  }
+  panic
 }
 
 /// A task on its way into a live set.
@@ -836,7 +835,7 @@ impl LiveTasks {
 
   /// Polls a contained task and uses up its ticket. A finished task leaves the set and its
   /// future is dropped; one that was woken or yielded during the poll is queued again.
-  /// If the poll panicked, the caller must continue the panic. `set` is the one that lists
+  /// If the poll or the future's destructor panicked, the caller must continue the panic. `set` is the one that lists
   /// the ticket.
   pub fn poll(&mut self, ticket: Turn, Tracked(set): Tracked<&mut TaskSet>)
     -> (r: (PollResult<()>, Option<PanicPayload>))
@@ -882,7 +881,8 @@ impl LiveTasks {
         assert forall |j: int| 0 <= j < self.tasks@.len() && j != i implies self.owner_ok(j) by {
           assert(old(self).owner_ok(j));
         }
-        self.remove(task, Ghost(i), Tracked(owner));
+        let drop_panic = self.remove(task, Ghost(i), Tracked(owner));
+        (result, PanicPayload::first(panic, drop_panic))
       },
       _ => {
         proof {
@@ -892,13 +892,14 @@ impl LiveTasks {
           }
         }
         ticket.end_poll(Tracked(&here), Tracked(set));
+        (result, panic)
       },
     }
-    (result, panic)
   }
 
   /// Takes out the task at index `i`, whose owner token is out already, and drops its future.
   fn remove(&mut self, task: TaskRef, Ghost(i): Ghost<int>, Tracked(owner): Tracked<OwnerToken>)
+    -> Option<PanicPayload>
     requires
       0 <= i < old(self).tasks@.len(),
       owner.wf(old(self).tasks@[i]),
@@ -970,7 +971,7 @@ impl LiveTasks {
         assert(self.index(r) == j && old(self).index(r) == k);
       }
     }
-    drop_owner(ptr, Tracked(owner));
+    drop_owner(ptr, Tracked(owner))
   }
 }
 

@@ -8,10 +8,10 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
-**Count**: 134 trusted `external_body` items — lion-reactor 57, lion-executor 62,
+**Count**: 135 trusted `external_body` items — lion-reactor 57, lion-executor 63,
 lion-timer-wheel 11, lion-slab 4, lion-utility 0. By trust kind: 41 `semantic`,
-25 `ghost-log`, 41 `raw`, 27 `view` (definitions in §3). The ghost-log families
-are macro-generated, so a raw grep undercounts (117 attribute lines for 134
+25 `ghost-log`, 42 `raw`, 27 `view` (definitions in §3). The ghost-log families
+are macro-generated, so a raw grep undercounts (118 attribute lines for 135
 items); the §3 tables plus the two macro-invocation lists are the authoritative
 inventory. Beyond these: one axiom and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
@@ -184,7 +184,7 @@ the single external_body attribute lives in the macro body (reactor ext.rs:91,
 executor ext.rs:32), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
 of this, `grep -rn "verifier::external_body"` is auxiliary only (117 attribute
-lines stand for the 134 items); the AUTHORITATIVE inventory is these tables plus
+lines stand for the 135 items); the AUTHORITATIVE inventory is these tables plus
 the two macro-invocation lists. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -201,7 +201,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 134 items = 41 semantic + 25 ghost-log + 41 raw + 27 view.
+Tally: 135 items = 41 semantic + 25 ghost-log + 42 raw + 27 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -271,7 +271,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/poll.rs:5 | `struct Poll` | view | opaque wrapper of `mio::Poll` |
 | src/types/poll.rs:13 | `Poll::view` | view | uninterpreted spec view (`int`) |
 
-### lion-executor (62 items)
+### lion-executor (63 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
@@ -313,10 +313,11 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/task_raw.rs:113 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
 | src/types/task_raw.rs:128 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again. A panic counts as Ready and is returned |
 | src/types/task_raw.rs:148 | `struct PanicPayload` | view | opaque panic payload |
-| src/types/task_raw.rs:153 | `PanicPayload::resume` | semantic | does not return |
-| src/types/task_raw.rs:164 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
-| src/types/task_raw.rs:183 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/task_raw.rs:183 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:153 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
+| src/executor/ext.rs:145 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
+| src/types/task_raw.rs:174 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
+| src/types/task_raw.rs:193 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:193 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
 | src/types/waker.rs:59 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
 | src/types/waker.rs:136 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
 | src/types/waker.rs:77 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |
@@ -332,10 +333,10 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/executor/ext.rs:79 | `Executor::log_drain_reactor_wake_action` | ghost-log | ghost log gains one `Drain{ReactorWake, ids@}`; state unchanged (macro-generated) |
 | src/executor/ext.rs:87 | `Executor::log_drain_deferred_action` | ghost-log | ghost log gains one `Drain{Deferred, ids@}`; state unchanged (macro-generated) |
 | src/executor/ext.rs:99 | `Executor::try_recv_raw` | raw | no ensures — plain mpsc `try_recv`, no executor access, no claims about what comes out; that an accepted task's address is not in use is proven |
-| src/executor/ext.rs:143 | `Executor::park_action` | ghost-log | log gains `Park`; local_queue and live tasks (`same_tasks`) unchanged (real effect: reactor flush + park) |
-| src/executor/ext.rs:161 | `Executor::reset_interrupt_action` | raw | no ensures (opaque effect) — resets the park interrupt |
-| src/executor/ext.rs:168 | `Executor::take_cross_thread_wakes` | raw | no ensures — wakes the tasks that other threads sent wakes for |
-| src/executor/ext.rs:176 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
+| src/executor/ext.rs:155 | `Executor::park_action` | ghost-log | log gains `Park`; local_queue and live tasks (`same_tasks`) unchanged (real effect: reactor flush + park) |
+| src/executor/ext.rs:173 | `Executor::reset_interrupt_action` | raw | no ensures (opaque effect) — resets the park interrupt |
+| src/executor/ext.rs:180 | `Executor::take_cross_thread_wakes` | raw | no ensures — wakes the tasks that other threads sent wakes for |
+| src/executor/ext.rs:188 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
 | src/executor/enter.rs:8 | `Executor::enter` | raw | no ensures (opaque effect) — installs reactor TLS context |
 
 One axiom, `same_address_same_task` (`src/types/task_raw.rs`): two permissions to task headers
@@ -348,7 +349,7 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 - `Drop` for `TaskRef` and `LiveTask`: Verus lets no `drop` open an invariant, so each calls a
   verified function with the token of the value that is going away.
 - `Drop` for `Runtime` calls `Executor::shut_down`, trusting that `Executor::inv` holds, as it
-  does between any two steps. An executor dropped without it would leak its tasks.
+  does between any two steps and whenever a future's panic leaves the executor. An executor dropped without it would leak its tasks.
 - `unsafe impl Send` for `TaskRef` and `LiveTask`, and `Send` and `Sync` for `WokenQueue`. The
   plain cells in them belong to the owner thread; verified code reaches them only with a
   proof of being on it.
@@ -406,7 +407,7 @@ trusted), `std::task::Waker` cloning/waking, plus the macro-generated ghost-log
 action family (each trusted to append exactly one history event and touch
 nothing else). `Reactor::new` is verified: only the mio handles are opaque.
 
-**lion-executor (62).** Scheduling plumbing: claim-free raw access to the
+**lion-executor (63).** Scheduling plumbing: claim-free raw access to the
 channels from other threads (`try_recv_raw`, `take_cross_thread_wakes`), the single point where arbitrary user code runs
 (`poll_future`, a free function with no executor access), the memory of
 a task and its `Drop` and waker glue, the

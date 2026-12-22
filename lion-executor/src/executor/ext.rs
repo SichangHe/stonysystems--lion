@@ -1,5 +1,5 @@
 use crate::tls;
-use crate::types::{Duration, NewTask, PollResult, TID, TaskView, WakeQueue};
+use crate::types::{Duration, NewTask, PanicPayload, PollResult, TID, TaskView, WakeQueue};
 use crate::spec::log::*;
 use crate::proof::invariants::*;
 use crate::spec::fifo_queue::*;
@@ -138,6 +138,18 @@ impl Executor {
     self.log_pop_injection_action(Ghost(None));
     proof { inv_after_event(*old(self), *self, self.log@.last(), old(self).queue()); }
     false
+  }
+
+  /// Continues a panic caught in a future. Whoever catches it may use or drop the runtime,
+  /// so the executor must be intact.
+  #[verifier::external_body]
+  pub(super) fn continue_panic(&self, payload: PanicPayload)
+    requires
+      self.inv(),
+    ensures
+      false,
+  {
+    payload.resume()
   }
 
   #[verifier::external_body]

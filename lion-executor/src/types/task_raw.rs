@@ -149,11 +149,21 @@ pub fn poll_future(task: &TaskRef, future: Tracked<&mut FuturePerm>)
 pub struct PanicPayload(Box<dyn std::any::Any + Send>);
 
 impl PanicPayload {
-  /// Continues a panic caught in a future.
+  /// The panic to continue if there may be two. Leaks the other one: dropping it could panic.
   #[verifier::external_body]
-  pub fn resume(self)
-    ensures false,
+  pub fn first(first: Option<Self>, second: Option<Self>) -> Option<Self>
   {
+    if first.is_some() {
+      std::mem::forget(second);
+      first
+    } else {
+      second
+    }
+  }
+
+  /// Continues a panic caught in a future. Verified code uses `Executor::continue_panic`.
+  #[verifier::external]
+  pub(crate) fn resume(self) -> ! {
     resume_unwind(self.0)
   }
 }
@@ -227,7 +237,9 @@ impl Drop for TaskRef {
 
 impl Drop for LiveTask {
   fn drop(&mut self) {
-    drop_owner(self.ptr, Tracked::assume_new())
+    if let Some(payload) = drop_owner(self.ptr, Tracked::assume_new()) {
+      payload.resume();
+    }
   }
 }
 
