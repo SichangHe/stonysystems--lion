@@ -1,6 +1,8 @@
 use crate::reactor::Reactor;
 use crate::resource_slab::ResourceSlab;
+use crate::io_resource::IoDriver;
 use lion_timer_wheel::TimerWheel;
+use std::sync::Arc;
 use crate::types::{InterruptHandle, InterruptHandleInner, IoError, IoEventQueue, IoResult, Poll};
 use crate::invariants::*;
 use crate::invariants::data_inv::*;
@@ -15,16 +17,21 @@ impl Reactor {
   // effect. Everything downstream of these handles is assembled and PROVEN in
   // `new` below.
   #[verifier::external_body]
-  fn mio_setup() -> (result: IoResult<(Poll, IoEventQueue, InterruptHandle)>)
+  fn mio_setup() -> (result: IoResult<(Poll, Arc<IoDriver>, IoEventQueue, InterruptHandle)>)
   {
     let poll = match mio::Poll::new() {
       Ok(p) => p,
       Err(e) => return IoResult::Err(IoError { inner: e }),
     };
 
+    let io = match IoDriver::new(&poll) {
+      Ok(io) => io,
+      Err(e) => return IoResult::Err(IoError { inner: e }),
+    };
+
     let events = mio::Events::with_capacity(1024);
 
-    let waker = match mio::Waker::new(poll.registry(), mio::Token(0)) {
+    let waker = match mio::Waker::new(poll.registry(), crate::reactor::ext::INTERRUPT) {
       Ok(w) => w,
       Err(e) => return IoResult::Err(IoError { inner: e }),
     };
@@ -35,6 +42,7 @@ impl Reactor {
 
     IoResult::Ok((
       Poll { inner: poll },
+      io,
       IoEventQueue { inner: events },
       interrupt_handle,
     ))
@@ -68,7 +76,7 @@ impl Reactor {
       IoResult::Ok(t) => t,
       IoResult::Err(e) => return IoResult::Err(e),
     };
-    let (poll, events, interrupt_handle) = handles;
+    let (poll, io, events, interrupt_handle) = handles;
 
     let wheel = TimerWheel::new();
     let resources = ResourceSlab::new();
@@ -79,6 +87,7 @@ impl Reactor {
       events,
       wheel,
       resources,
+      io,
       log: Ghost(Seq::empty()),
       free_rids: Vec::new(),
       pending_deregister: None,

@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 pub mod helpers;
-pub mod vec_map;
+pub mod timer;
 pub mod wheel;
-pub use wheel::TimerWheel;
+pub use timer::Timer;
+pub use wheel::{Entry, TimerWheel};

@@ -1,5 +1,7 @@
 use crate::reactor::Reactor;
-use crate::types::{Instant, IoResult, ResourceId, TimerEntry, Waker};
+use crate::types::{Instant, IoResult, ResourceId, Waker};
+use lion_timer_wheel::Timer;
+use std::sync::Arc;
 use crate::spec::types::{InstantView, ResourceIdView, WakerView};
 use crate::invariants::*;
 use crate::invariants::data_inv::*;
@@ -15,8 +17,28 @@ use vstd::prelude::*;
 verus! {
 
 impl Reactor {
+  // No `ensures` about the wakers: that a timer has the waker it was registered with is
+  // still to prove.
+
+  #[verifier::external_body]
   #[inline]
-  pub fn register_timer(&mut self, deadline: Instant, waker: Waker)
+  fn store_timer_waker(&mut self, timer: &Timer, waker: Waker)
+    ensures *final(self) == *old(self),
+  {
+    self.wheel.replace_waker(timer, waker.inner);
+  }
+
+  #[verifier::external_body]
+  #[inline]
+  pub(crate) fn take_timer_waker(&mut self, timer: &Timer) -> Option<Waker>
+    ensures *final(self) == *old(self),
+  {
+    self.wheel.take_waker(timer).map(Waker::from_std)
+  }
+
+  /// `timer` is a timer of this wheel, but not in it.
+  #[inline]
+  pub fn register_timer(&mut self, timer: &Arc<Timer>, deadline: Instant, waker: Waker)
     -> (result: IoResult<ResourceId>)
     requires
       old(self).wheel.full_wf(),
@@ -80,7 +102,7 @@ impl Reactor {
       IoResult::Ok(resource_id) => {
         let ghost rid = resource_id@;
         let log_index: Ghost<int> = Ghost(self.log@.len() as int);
-        let entry = TimerEntry { deadline, resource_id, log_index };
+        let ghost entry = (deadline@, rid, log_index@);
 
         proof {
           assert(!self.resources@.contains_key(rid));
@@ -91,8 +113,8 @@ impl Reactor {
           assert(!old_tm.contains_key(rid));
         }
 
-        self.resources.v_insert_timer_slot(resource_id.0, entry, waker.clone());
-        self.wheel.insert(resource_id.0, deadline.inner);
+        self.resources.v_insert_timer_slot(Ghost(resource_id.0), Ghost(entry), Ghost(waker@));
+        self.wheel.insert(timer.clone(), Ghost(resource_id.0), deadline.inner);
 
         proof {
           free_rids_wf_preserved_by_resource_insert(self.free_rids@, log_mid, old(self).resources@, new_next_rid, rid, self.resources@[rid]);
@@ -110,6 +132,7 @@ impl Reactor {
     let ghost pre_end_resources = self.resources@;
 
     self.register_timer_end_action(deadline, &waker, &result);
+    self.store_timer_waker(timer, waker);
 
     let ghost log_final = self.log@;
 
@@ -227,7 +250,7 @@ impl Reactor {
   }
 
   #[inline]
-  pub fn deregister_timer(&mut self, resource_id: ResourceId)
+  pub fn deregister_timer(&mut self, resource_id: ResourceId, timer: &Timer)
     requires
       old(self).wheel.full_wf(),
       old(self).resources.slab_wf(),
@@ -271,12 +294,12 @@ impl Reactor {
 
     let ghost log_after = self.log@;
 
-    self.wheel.remove(resource_id.0);
+    let _ = self.wheel.remove(timer, Ghost(resource_id.0));
     proof {
       assert(self.resources.timer_map_view() == old_tm);
       self.resources.timer_map_key_is_timer(rid);
     }
-    self.resources.v_remove_timer_slot(resource_id.0);
+    self.resources.v_remove_timer_slot(Ghost(resource_id.0));
     // [RID-REUSE DISABLED — restore when generational ids are added]
     // self.free_rids.push(resource_id.0);
 
@@ -425,11 +448,8 @@ impl Reactor {
   #[inline]
   pub fn flush_pending_deregister(&mut self)
   {
-    if let Some((rid, _)) = self.pending_deregister.take() {
-      self.wheel.remove(rid);
-      self.resources.v_remove_timer_slot(rid);
-      // [RID-REUSE DISABLED — restore when generational ids are added]
-      // self.free_rids.push(rid);
+    if let Some((resource_id, timer)) = self.pending_deregister.take() {
+      self.deregister_timer(resource_id, &timer);
     }
   }
 }

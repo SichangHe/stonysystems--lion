@@ -6,12 +6,8 @@ use vstd::prelude::*;
 verus! {
 
 impl Reactor {
-  // NOTE: the reactor does NOT recycle resource ids. `next_resource_id` is strictly
-  // monotonic and the free-list reuse path is disabled ([RID-REUSE DISABLED] markers),
-  // so each rid is handed out at most once. The ResourceSlab is indexed by rid, so its
-  // window grows with the max live rid ⟹ worst-case UNBOUNDED memory for long-running
-  // reactors. This is an accepted interim regression; bounded-memory recycling will be
-  // reintroduced via generational ids (index, gen) that keep handles logically unique.
+  // Resource ids are never used twice. They name resources in the ghost log; no table is
+  // indexed by them, so they cost no memory.
   #[verifier::rlimit(50)]
   pub fn alloc_resource_id(&mut self) -> (result: IoResult<ResourceId>)
     requires

@@ -8,18 +8,18 @@
 pub mod spec;
 pub mod types;
 pub mod collections;
-pub mod resource_slot;
-pub mod resource_slot_wrapper;
 pub mod resource_slab;
 pub mod reactor;
 pub mod handle;
-pub mod readiness;
+pub mod io_resource;
 pub mod framework;
 pub mod invariants;
 pub mod proof;
 pub mod alloc_verified;
 
 pub use handle::ReactorHandle;
+pub use io_resource::IoResource;
+pub use lion_timer_wheel::Timer;
 pub use reactor::enter::set_current_reactor;
 pub use reactor::Reactor;
 pub use types::{

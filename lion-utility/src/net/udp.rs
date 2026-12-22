@@ -10,18 +10,18 @@
 use crate::net::addr::ToSocketAddrs;
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
-use lion_reactor::readiness;
-use lion_reactor::{Interest, IoResult, ReactorHandle, ResourceId, Source, Waker};
+use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source, Waker};
 use std::cell::UnsafeCell;
 use std::future::Future;
 use std::io::{ErrorKind, Result};
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 pub struct UdpSocket {
   inner: mio::net::UdpSocket,
-  resource_id: ResourceId,
+  resource: Arc<IoResource>,
   kernel: UnsafeCell<IoKernel>,
 }
 
@@ -46,13 +46,12 @@ impl UdpSocket {
   fn new(mut socket: mio::net::UdpSocket) -> Result<UdpSocket> {
     let handle = ReactorHandle::new();
     let mut source = Source::new(&mut socket as &mut dyn mio::event::Source);
-    let resource_id = match handle.register_io_resource(&mut source, Interest::READABLE_WRITABLE) {
-      IoResult::Ok(id) => id,
+    let resource = match handle.register_io_resource(&mut source, Interest::READABLE_WRITABLE) {
+      IoResult::Ok(resource) => resource,
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
     };
-    readiness::init_readiness(resource_id);
-    let kernel = IoKernel::new(resource_id.0);
-    Ok(UdpSocket { inner: socket, resource_id, kernel: UnsafeCell::new(kernel) })
+    let kernel = IoKernel::new(resource.id().0);
+    Ok(UdpSocket { inner: socket, resource, kernel: UnsafeCell::new(kernel) })
   }
 
   pub fn from_std(socket: std::net::UdpSocket) -> Result<UdpSocket> {
@@ -84,9 +83,9 @@ impl<'a> Future for RecvFrom<'a> {
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
     let handle = ReactorHandle::new();
-    let rid = this.socket.resource_id;
+    let resource = &this.socket.resource;
 
-    let was_ready = readiness::is_readable(rid);
+    let was_ready = resource.is_readable();
     let mut would_block = false;
     let mut completed: Poll<Result<(usize, SocketAddr)>> = Poll::Pending;
     if was_ready {
@@ -94,7 +93,7 @@ impl<'a> Future for RecvFrom<'a> {
         Ok((n, addr)) => completed = Poll::Ready(Ok((n, addr))),
         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
           would_block = true;
-          readiness::clear_readable(rid);
+          resource.clear_readable();
         }
         Err(e) => completed = Poll::Ready(Err(e)),
       }
@@ -104,7 +103,7 @@ impl<'a> Future for RecvFrom<'a> {
     match kernel.poll_step(IoMethod::Read, was_ready, would_block) {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(rid, Interest::READABLE, waker);
+        handle.set_waker(resource, Interest::READABLE, waker);
         Poll::Pending
       }
       IoAction::Complete => completed,
@@ -124,9 +123,9 @@ impl<'a> Future for SendTo<'a> {
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
     let handle = ReactorHandle::new();
-    let rid = this.socket.resource_id;
+    let resource = &this.socket.resource;
 
-    let was_ready = readiness::is_writable(rid);
+    let was_ready = resource.is_writable();
     let mut would_block = false;
     let mut completed: Poll<Result<usize>> = Poll::Pending;
     if was_ready {
@@ -134,7 +133,7 @@ impl<'a> Future for SendTo<'a> {
         Ok(n) => completed = Poll::Ready(Ok(n)),
         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
           would_block = true;
-          readiness::clear_writable(rid);
+          resource.clear_writable();
         }
         Err(e) => completed = Poll::Ready(Err(e)),
       }
@@ -144,7 +143,7 @@ impl<'a> Future for SendTo<'a> {
     match kernel.poll_step(IoMethod::Write, was_ready, would_block) {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(rid, Interest::WRITABLE, waker);
+        handle.set_waker(resource, Interest::WRITABLE, waker);
         Poll::Pending
       }
       IoAction::Complete => completed,
@@ -156,7 +155,8 @@ impl Drop for UdpSocket {
   fn drop(&mut self) {
     let handle = ReactorHandle::new();
     let mut source = Source::new(&mut self.inner as &mut dyn mio::event::Source);
-    let _ = handle.deregister_io_resource(self.resource_id, &mut source);
+    // SAFETY: `inner` was registered with it, and is dropped only once.
+    let _ = unsafe { handle.deregister_io_resource(&self.resource, &mut source) };
     self.kernel.get_mut().drop_step();
   }
 }

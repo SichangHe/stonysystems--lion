@@ -2,8 +2,11 @@
 
 use crate::reactor::Reactor;
 use crate::reactor::enter::with_current_reactor;
+use crate::io_resource::IoResource;
 use crate::types::{Instant, Interest, IoResult, ResourceId, Source, Waker};
+use lion_timer_wheel::Timer;
 use std::cell::Cell;
+use std::sync::Arc;
 
 // Park-cycle clock cache. `get_current_time_action` (the reactor's one real
 // clock read per park cycle) stores its observation here; `cached_now()` lets
@@ -43,59 +46,83 @@ impl ReactorHandle {
     &self,
     source: &mut Source,
     interest: Interest,
-  ) -> IoResult<ResourceId> {
+  ) -> IoResult<Arc<IoResource>> {
     with_current_reactor(|reactor| reactor.register_io_resource(source, interest))
       .expect("ReactorHandle used outside reactor context")
   }
 
-  pub fn deregister_io_resource(
+  /// Also works where the resource's reactor is not the current one, or is gone.
+  ///
+  /// # Safety
+  ///
+  /// `source` must be what `resource` was registered with, and a resource can be deregistered
+  /// only once.
+  pub unsafe fn deregister_io_resource(
     &self,
-    resource_id: ResourceId,
+    resource: &Arc<IoResource>,
     source: &mut Source,
   ) -> IoResult<()> {
-    with_current_reactor(|reactor| reactor.deregister_io_resource(resource_id, source))
+    let result = with_current_reactor(|reactor| {
+      let ours = Arc::ptr_eq(&reactor.io, resource.driver());
+      ours.then(|| reactor.deregister_io_resource(resource, source))
+    });
+    // SAFETY: as this function's.
+    result.flatten().unwrap_or_else(|| unsafe { resource.deregister(source) })
+  }
+
+  pub fn set_waker(&self, resource: &IoResource, interest: Interest, waker: Waker) {
+    with_current_reactor(|reactor| reactor.set_waker(resource, interest, waker))
       .expect("ReactorHandle used outside reactor context")
   }
 
-  pub fn set_waker(&self, resource_id: ResourceId, interest: Interest, waker: Waker) {
-    with_current_reactor(|reactor| reactor.set_waker(resource_id, interest, waker))
-      .expect("ReactorHandle used outside reactor context")
-  }
-
+  /// Uses the allocation of the timer that was deregistered last, if it can.
   #[inline]
-  pub fn register_timer(&self, deadline: Instant, waker: Waker) -> IoResult<ResourceId> {
-    with_current_reactor(|reactor| {
-      if let Some((rid, old_deadline)) = reactor.pending_deregister.take() {
-        if old_deadline == deadline.inner && reactor.resources.contains(rid) {
-          reactor.resources.replace_timer_waker(rid, waker);
-          return IoResult::Ok(ResourceId(rid));
+  pub fn register_timer(
+    &self,
+    deadline: Instant,
+    waker: Waker,
+  ) -> IoResult<(ResourceId, Arc<Timer>)> {
+    let (result, _old_waker) = with_current_reactor(|reactor| {
+      let mut old_waker = None;
+      let timer = match reactor.pending_deregister.take() {
+        Some((id, timer)) => {
+          match reactor.wheel.get_deadline(&timer) {
+            Some(d) if d == deadline.inner => {
+              let old_waker = reactor.wheel.replace_waker(&timer, waker.inner);
+              return (IoResult::Ok((id, timer)), old_waker);
+            }
+            Some(_) => reactor.deregister_timer(id, &timer),
+            None => {}
+          }
+          old_waker = reactor.wheel.take_waker(&timer);
+          timer
         }
-        reactor.wheel.remove(rid);
-        reactor.resources.v_remove_timer_slot(rid);
-        // [RID-REUSE DISABLED — restore when generational ids are added]
-        // reactor.free_rids.push(rid);
-      }
-      reactor.register_timer(deadline, waker)
+        None => reactor.wheel.new_timer(),
+      };
+      let result = match reactor.register_timer(&timer, deadline, waker) {
+        IoResult::Ok(id) => IoResult::Ok((id, timer)),
+        IoResult::Err(e) => IoResult::Err(e),
+      };
+      (result, old_waker)
     })
-      .expect("ReactorHandle used outside reactor context")
+      .expect("ReactorHandle used outside reactor context");
+    result
   }
 
+  /// A timer of another reactor stays there until its time.
   #[inline]
-  pub fn deregister_timer(&self, resource_id: ResourceId) {
-    with_current_reactor(|reactor| {
-      if let Some((old_rid, _)) = reactor.pending_deregister.take() {
-        reactor.wheel.remove(old_rid);
-        reactor.resources.v_remove_timer_slot(old_rid);
-        // [RID-REUSE DISABLED — restore when generational ids are added]
-        // reactor.free_rids.push(old_rid);
+  pub fn deregister_timer(&self, id: ResourceId, timer: Arc<Timer>) {
+    // What this returns is dropped when nothing borrows the reactor: it may hold the last
+    // reference to a waker.
+    let _old = with_current_reactor(|reactor| {
+      if !reactor.wheel.owns(&timer) {
+        return Some(timer);
       }
-      if let Some(deadline) = reactor.wheel.get_deadline(resource_id.0) {
-        reactor.pending_deregister = Some((resource_id.0, deadline));
-      } else {
-        reactor.deregister_timer(resource_id);
+      let (id, timer) = reactor.pending_deregister.replace((id, timer))?;
+      if reactor.wheel.get_deadline(&timer).is_some() {
+        reactor.deregister_timer(id, &timer);
       }
-    })
-      .expect("ReactorHandle used outside reactor context")
+      Some(timer)
+    });
   }
 }
-
