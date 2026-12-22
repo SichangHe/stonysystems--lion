@@ -196,10 +196,18 @@ TaskSm {
     }
   }
 
-  /// The ticket stays where it is.
+  /// The holder of the ticket polls the task. This forgets earlier wakes.
+  transition! {
+    start_poll() {
+      require(pre.state.has_ticket());
+      update state = TaskState::Running;
+    }
+  }
+
+  /// The ticket stays where it is, and the task will be polled again.
   transition! {
     keep_ticket(s: TaskState) {
-      require(pre.state.has_ticket() && s.has_ticket());
+      require(pre.state.has_ticket() && s.has_ticket() && !(s is Running));
       update state = s;
     }
   }
@@ -216,6 +224,8 @@ TaskSm {
     use_up_ticket(s: TaskState) {
       remove ticket -= Some(None);
       require(!s.has_ticket());
+      // Not if it was woken since the poll started.
+      require(s is Idle ==> pre.state is Running);
       update state = s;
       update holder = None;
     }
@@ -285,6 +295,7 @@ TaskSm {
   #[inductive(retire)] fn retire_inductive(pre: Self, post: Self, h: HeaderPerm, i: usize, f: FuturePerm) { }
   #[inductive(set_live_idx)] fn set_live_idx_inductive(pre: Self, post: Self, h: HeaderPerm, i: usize, j: usize) { }
   #[inductive(wake)] fn wake_inductive(pre: Self, post: Self) { }
+  #[inductive(start_poll)] fn start_poll_inductive(pre: Self, post: Self) { }
   #[inductive(keep_ticket)] fn keep_ticket_inductive(pre: Self, post: Self, s: TaskState) { }
   #[inductive(move_ticket)] fn move_ticket_inductive(pre: Self, post: Self, from: Holder, to: Holder) { }
   #[inductive(use_up_ticket)] fn use_up_ticket_inductive(pre: Self, post: Self, s: TaskState) { }
@@ -319,6 +330,19 @@ pub tracked struct Local {
   pub tracked listed: Option<GhostSingleton<nat>>,
   /// The task's place in the `TaskSet` of its executor's `LiveTasks`.
   pub tracked live: Option<GhostSingleton<nat>>,
+}
+
+/// Shows that a wake of a task took effect: the task was seen queued, or due to be queued
+/// after the poll that is running, or finished. `block_on`'s stand-in is polled when its
+/// flag is set, which no proof covers. Only `Local::noted` and `WakeCtx::send` make one.
+pub tracked struct WakeNoted {
+  ghost sm_id: InstanceId,
+}
+
+impl WakeNoted {
+  pub closed spec fn sm_id(self) -> InstanceId {
+    self.sm_id
+  }
 }
 
 pub struct LocalInv;
@@ -358,6 +382,16 @@ impl Local {
       None => !(v.holder.value() matches Some(Some(_))),
     }
     &&& v.live matches Some(m) ==> m@ == k.addr && m.id() == k.ids.live
+  }
+
+  pub proof fn noted(tracked &self, k: LocalInvKey) -> (tracked r: WakeNoted)
+    requires
+      self.agrees(k),
+      !(self.state.value() is Idle) && !(self.state.value() is Running),
+    ensures
+      r.sm_id() == k.sm_id,
+  {
+    WakeNoted { sm_id: k.sm_id }
   }
 
   /// Lists an unlisted ticket in `set`.

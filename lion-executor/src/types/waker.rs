@@ -10,7 +10,7 @@ use vstd::resource::Loc;
 use vstd::thread::{thread_id, IsThread, ThreadId};
 use super::queues::{WokenKey, WokenQueue};
 use super::task::TaskRef;
-use super::task_state::TaskSet;
+use super::task_state::{TaskSet, WakeNoted};
 use crate::collections::MpscSender;
 use crate::tls;
 
@@ -152,9 +152,12 @@ impl WakeCtx {
 
   /// Hands a wake over to the executor's thread and interrupts its park.
   #[verifier::external_body]
-  pub fn send(&self, task: TaskRef) {
+  pub fn send(&self, task: TaskRef) -> (r: Tracked<WakeNoted>)
+    ensures r@.sm_id() == task.sm_id(),
+  {
     self.cross_thread_tx.send(task);
     self.interrupt.wake();
+    Tracked::assume_new()
   }
 }
 

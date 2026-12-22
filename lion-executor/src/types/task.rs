@@ -11,6 +11,7 @@ use std::future::Future;
 use std::sync::Arc;
 use vstd::atomic::PAtomicUsize;
 use vstd::cell::pcell::PCell;
+use vstd::invariant::InvariantPredicate;
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 use vstd::resource::set::GhostSingleton;
@@ -120,102 +121,140 @@ impl TaskRef {
     ptr_ref(self.ptr, Tracked(self.token.borrow().header_perm()))
   }
 
-  /// Notes a wake on the task's thread. Returns whether the task was idle, so that the
-  /// caller must queue it.
+  /// One step of a wake, with the task's invariant open. Returns whether the task was idle, so
+  /// that the caller must queue it.
   #[inline(always)]
-  fn mark_woken(&self, Tracked(here): Tracked<&IsThread>) -> bool
+  fn note_wake(
+    header: &TaskHeader,
+    Tracked(sm): Tracked<&TaskSm::Instance>,
+    Tracked(local): Tracked<&mut Local>,
+    Ghost(k): Ghost<LocalInvKey>,
+  ) -> (r: (bool, Tracked<Option<WakeNoted>>))
     requires
-      here@ == self.spec_header().ctx.thread(),
+      header.state.id() == k.state,
+      sm.id() == k.sm_id,
+      LocalInv::inv(k, *old(local)),
+    ensures
+      LocalInv::inv(k, *final(local)),
+      r.0 ==> *final(local) == *old(local) && old(local).state.value() is Idle,
+      !r.0 ==> (r.1@ matches Some(noted) && noted.sm_id() == k.sm_id),
+    opens_invariants none
+    no_unwind
   {
-    proof { use_type_invariant(self); }
-    let header = self.header();
-    let tracked shared = &self.token.borrow().shared;
-    let tracked inv = shared.local.borrow(here);
-    let mut is_idle = false;
-    open_local_invariant!(inv => local => {
-      match header.state.read(Tracked(&local.state)) {
-        TaskState::Idle => is_idle = true,
-        TaskState::Running | TaskState::RunningDeferred => {
-          header.state.write(Tracked(&mut local.state), TaskState::RunningWoken);
-          proof { shared.sm.keep_ticket(TaskState::RunningWoken, &mut local.ghost_state); }
-        },
-        TaskState::BlockOn => tls::set_block_on_woken(true),
-        TaskState::Queued | TaskState::RunningWoken | TaskState::Finished => { },
-      }
-    });
-    is_idle
+    match header.state.read(Tracked(&local.state)) {
+      TaskState::Idle => return (true, Tracked(None)),
+      TaskState::Running | TaskState::RunningDeferred => {
+        header.state.write(Tracked(&mut local.state), TaskState::RunningWoken);
+        proof { sm.keep_ticket(TaskState::RunningWoken, &mut local.ghost_state); }
+      },
+      TaskState::BlockOn => tls::set_block_on_woken(true),
+      TaskState::Queued | TaskState::RunningWoken | TaskState::Finished => { },
+    }
+    (false, Tracked(Some(local.noted(k))))
   }
 
-  /// Queues the task if it is idle.
+  /// Wakes the task on its own thread, handing this reference to the queue if it was idle.
   #[inline(always)]
-  fn queue_idle(self, to: WakeQueue, Tracked(here): Tracked<&IsThread>)
+  fn wake_here(self, to: WakeQueue, Tracked(here): Tracked<&IsThread>) -> (r: Tracked<WakeNoted>)
     requires
       here@ == self.spec_header().ctx.thread(),
+    ensures
+      r@.sm_id() == self.sm_id(),
   {
     let (ptr, Tracked(token)) = self.into_parts();
     let tracked shared = token.shared.dup();
     assert(shared.wf(token.token.element()));
     let tracked inv = shared.local.borrow(here);
     let tracked mut token = Some(token);
+    let tracked mut noted = None;
     let is_idle;
     open_local_invariant!(inv => local => {
       let header = ptr_ref(ptr, Tracked(token.tracked_borrow().header_perm()));
-      let state = header.state.read(Tracked(&local.state));
-      is_idle = matches!(state, TaskState::Idle);
+      let (idle, Tracked(n)) = Self::note_wake(header, Tracked(&shared.sm), Tracked(&mut local), Ghost(inv.constant()));
+      is_idle = idle;
       if is_idle {
         header.state.write(Tracked(&mut local.state), TaskState::Queued);
         let tracked ticket;
         proof {
           shared.sm.no_holder_without_ticket(&local.ghost_state, &local.holder);
           ticket = shared.sm.wake(&mut local.ghost_state, &mut local.holder);
+          noted = Some(local.noted(inv.constant()));
         }
         WokenQueue::push(ptr, Tracked(token.tracked_take()), Tracked(ticket), Tracked(&mut local), to, Tracked(here));
+      } else {
+        proof { noted = n; }
       }
     });
     if !is_idle {
       drop_ref(ptr, Tracked(token.tracked_unwrap()));
     }
+    Tracked(noted.tracked_unwrap())
   }
 
-  pub fn wake(self, queue: WakeQueue) {
+  pub fn wake(self, queue: WakeQueue) -> (r: Tracked<WakeNoted>)
+    ensures r@.sm_id() == self.sm_id(),
+  {
     let (is_here, Tracked(here)) = self.header().ctx.is_here();
-    if !is_here {
-      self.header().ctx.send(self.clone());
-    } else if self.mark_woken(Tracked(&here)) {
-      self.queue_idle(queue, Tracked(&here));
+    if is_here {
+      self.wake_here(queue, Tracked(&here))
+    } else {
+      self.header().ctx.send(self.clone())
     }
   }
 
-  pub fn wake_by_ref(&self, queue: WakeQueue) {
-    let (is_here, Tracked(here)) = self.header().ctx.is_here();
+  /// Counts a new reference only if the task was idle.
+  pub fn wake_by_ref(&self, queue: WakeQueue) -> (r: Tracked<WakeNoted>)
+    ensures r@.sm_id() == self.sm_id(),
+  {
+    proof { use_type_invariant(self); }
+    let header = self.header();
+    let (is_here, Tracked(here)) = header.ctx.is_here();
     if !is_here {
-      self.header().ctx.send(self.clone());
-    } else if self.mark_woken(Tracked(&here)) {
-      self.clone().queue_idle(queue, Tracked(&here));
+      return header.ctx.send(self.clone());
+    }
+    let tracked shared = &self.token.borrow().shared;
+    let tracked inv = shared.local.borrow(&here);
+    let step;
+    open_local_invariant!(inv => local => {
+      step = Self::note_wake(header, Tracked(&shared.sm), Tracked(&mut local), Ghost(inv.constant()));
+    });
+    let (is_idle, Tracked(noted)) = step;
+    if is_idle {
+      self.clone().wake_here(queue, Tracked(&here))
+    } else {
+      Tracked(noted.tracked_unwrap())
     }
   }
 
   /// The task yields: its poll is about to return `Pending`, and it wants to run again after
   /// the others.
-  pub fn defer(&self) {
+  pub fn defer(&self) -> (r: Tracked<WakeNoted>)
+    ensures r@.sm_id() == self.sm_id(),
+  {
+    proof { use_type_invariant(self); }
     let header = self.header();
     let (is_here, Tracked(here)) = header.ctx.is_here();
     if !is_here {
-      return;
+      return header.ctx.send(self.clone());
     }
-    proof { use_type_invariant(self); }
     let tracked shared = &self.token.borrow().shared;
     let tracked inv = shared.local.borrow(&here);
+    let step;
     open_local_invariant!(inv => local => {
-      match header.state.read(Tracked(&local.state)) {
-        TaskState::Running => {
-          header.state.write(Tracked(&mut local.state), TaskState::RunningDeferred);
-          proof { shared.sm.keep_ticket(TaskState::RunningDeferred, &mut local.ghost_state); }
-        },
-        TaskState::BlockOn => tls::set_block_on_woken(true),
-        _ => { },
+      if let TaskState::Running = header.state.read(Tracked(&local.state)) {
+        header.state.write(Tracked(&mut local.state), TaskState::RunningDeferred);
+        proof { shared.sm.keep_ticket(TaskState::RunningDeferred, &mut local.ghost_state); }
+        step = (false, Tracked(Some(local.noted(inv.constant()))));
+      } else {
+        step = Self::note_wake(header, Tracked(&shared.sm), Tracked(&mut local), Ghost(inv.constant()));
       }
     });
+    let (is_idle, Tracked(noted)) = step;
+    if is_idle {
+      self.clone().wake_here(WakeQueue::Deferred, Tracked(&here))
+    } else {
+      Tracked(noted.tracked_unwrap())
+    }
   }
 }
 
@@ -866,7 +905,7 @@ impl LiveTasks {
       header.state.write(Tracked(&mut local.state), TaskState::Running);
       proof {
         shared.sm.ticket_means_woken(ticket.holder(), &local.ghost_state, ticket.token.borrow(), &local.holder);
-        shared.sm.keep_ticket(TaskState::Running, &mut local.ghost_state);
+        shared.sm.start_poll(&mut local.ghost_state);
       }
     });
 
@@ -877,7 +916,7 @@ impl LiveTasks {
     let (result, panic) = poll_future(&ticket.task, Tracked(&mut owner.future));
     match result {
       PollResult::Ready(()) => {
-        let task = ticket.finish(Tracked(&here), Tracked(set), Tracked(self.set.borrow_mut()));
+        let task = ticket.finish(Tracked(&here), Tracked(set), Tracked(self.set.borrow_mut()), Tracked(&owner.future));
         assert forall |j: int| 0 <= j < self.tasks@.len() && j != i implies self.owner_ok(j) by {
           assert(old(self).owner_ok(j));
         }
@@ -983,8 +1022,10 @@ impl Turn {
     Tracked(here): Tracked<&IsThread>,
     Tracked(set): Tracked<&mut TaskSet>,
     Tracked(live): Tracked<&mut TaskSet>,
+    Tracked(future): Tracked<&FuturePerm>,
   ) -> (r: TaskRef)
     requires
+      future.ptr() == self.task.ptr() && future.finished(),
       here@ == self.task.spec_header().ctx.thread(),
       self.holder() == Some(old(set).id()),
       old(live).id() == self.task.spec_header().ctx.ids().live,

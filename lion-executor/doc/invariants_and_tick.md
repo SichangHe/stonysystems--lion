@@ -24,13 +24,15 @@ These tie the ghost `log@` to the concrete executor state (`local_queue@`, `task
 (`src/executor/{park,poll_task,next_task,wake_deferred,tick}.rs`). They are threaded step by
 step so the concrete state and the ghost log never drift apart.
 
-Four facts about each task hold between any two steps of any thread. They live in the tokens
+Five facts about each task hold between any two steps of any thread. They live in the tokens
 of `TaskSm` and in each task's own invariant (`src/types/task_state.rs`), not in `Executor::inv`, so that they need not change
 when a ticket moves to another worker:
 
 - a woken or running, unfinished task has exactly one ticket;
 - one of its executor's queues answers for that ticket, so dropping it does not verify
   (`LocalInv`, with `WokenInv` and `LocalQueue::no_turn` for the queues);
+- a task that was woken during its poll does not go idle afterwards (`use_up_ticket`), and
+  every wake shows that it took effect (`WakeNoted`);
 - the count equals the references held, and the last one frees the task;
 - a held reference keeps the address from being reused.
 

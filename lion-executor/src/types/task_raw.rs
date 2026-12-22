@@ -58,10 +58,15 @@ impl FuturePerm {
 
   /// The future is there and has not finished.
   pub uninterp spec fn pollable(&self) -> bool;
+
+  /// The future returned `Ready` or panicked.
+  pub uninterp spec fn finished(&self) -> bool;
 }
 
 /// Two permissions that coexist and have the same address are for the same allocation: the
-/// allocator hands out no address that is in use. (A header is not zero-sized.)
+/// allocator hands out no address that is in use. (A header is not zero-sized.) Equality
+/// includes the pointer's provenance. That is right for a permission that a `TaskSm` stores,
+/// which came from `allocate`, but not for one derived through `vstd::raw_ptr::ptr_ref2`.
 pub axiom fn same_address_same_task(tracked a: &HeaderPerm, tracked b: &HeaderPerm)
   requires
     a.ptr()@.addr == b.ptr()@.addr,
@@ -135,7 +140,8 @@ pub fn poll_future(task: &TaskRef, future: Tracked<&mut FuturePerm>)
   ensures
     final(future@).ptr() == task.ptr(),
     final(future@).vtable() == task.vtable(),
-    r.0 == PollResult::<()>::Ready(()) || r.0 == PollResult::<()>::Pending && final(future@).pollable(),
+    r.0 == PollResult::<()>::Ready(()) && final(future@).finished()
+      || r.0 == PollResult::<()>::Pending && final(future@).pollable(),
 {
   let ptr = task.raw();
   let poll = || with_task_context(task, |cx| unsafe { ((*ptr).vtable.poll)(ptr, cx) });
