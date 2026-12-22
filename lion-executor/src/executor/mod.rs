@@ -16,7 +16,7 @@ verus! {
 
 pub struct Executor {
   pub task_slab: TaskSlab,
-  pub local_queue: VecDeque<IdPair>,
+  pub local_queue: VecDeque<TaskId>,
   pub injection_queue: MpscReceiver<Task>,
   pub reactor: Reactor,
   pub event_interval: usize,
@@ -27,6 +27,9 @@ pub struct Executor {
   pub live_map: Ghost<Map<TID, nat>>,
   pub inv_map: Ghost<Map<nat, TID>>,
   pub ids: Tracked<GhostIdAllocator>,
+  // Ghost spec queue for local_queue; see queue_ok.
+  pub wq: Ghost<Seq<nat>>,
+  pub n_dead: Ghost<nat>,
 }
 
 }

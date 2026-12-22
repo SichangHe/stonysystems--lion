@@ -1,7 +1,8 @@
 use vstd::prelude::*;
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
-use crate::types::TID;
+use crate::types::{TID, PollResult};
+use lion_executor_spec::invariants::valid_task_polling::tid_returned_ready_before;
 
 verus! {
 
@@ -57,7 +58,7 @@ pub proof fn fifo_queue_after_poll(l: Log, i: int)
     0 < i <= l.len(),
     is_poll_task(l[i - 1]),
   ensures
-    fifo_queue_at(l, i) == remove_first_occurrence(fifo_queue_at(l, i - 1), get_poll_task_id(l[i - 1])),
+    fifo_queue_at(l, i) == drop_n(fifo_queue_at(l, i - 1), get_poll_consumed(l[i - 1])),
 {
 }
 
@@ -68,6 +69,92 @@ pub proof fn remove_first_occurrence_head(s: Seq<TID>, tid: TID)
   ensures
     remove_first_occurrence(s, tid) == s.subrange(1, s.len() as int),
 {
+}
+
+// poll_ok_at at index i only reads the log before i.
+pub proof fn poll_ok_prefix(pre: Log, post: Log, i: int, tid: TID, c: nat)
+  requires
+    pre.len() <= post.len(),
+    pre =~= post.subrange(0, pre.len() as int),
+    0 <= i <= pre.len(),
+    poll_ok_at(pre, i, tid, c),
+  ensures
+    poll_ok_at(post, i, tid, c),
+{
+  fifo_queue_prefix_preserved(pre, post, i);
+  assert forall |t: TID| tid_returned_ready_before(pre, i, t) implies
+    tid_returned_ready_before(post, i, t)
+  by {
+    let j = choose |j: int| 0 <= j < i && is_poll_task_at(pre, j) &&
+      get_poll_task_id(pre[j]) == t && get_poll_result(pre[j]) == PollResult::<()>::Ready(());
+    assert(post[j] == pre[j]);
+  }
+}
+
+pub proof fn returned_ready_prefix(pre: Log, post: Log, i: int, t: TID)
+  requires
+    pre.len() <= post.len(),
+    pre =~= post.subrange(0, pre.len() as int),
+    0 <= i <= pre.len(),
+  ensures
+    tid_returned_ready_before(pre, i, t) == tid_returned_ready_before(post, i, t),
+{
+  if tid_returned_ready_before(pre, i, t) {
+    let j = choose |j: int| 0 <= j < i && is_poll_task_at(pre, j) &&
+      get_poll_task_id(pre[j]) == t && get_poll_result(pre[j]) == PollResult::<()>::Ready(());
+    assert(post[j] == pre[j]);
+  }
+  if tid_returned_ready_before(post, i, t) {
+    let j = choose |j: int| 0 <= j < i && is_poll_task_at(post, j) &&
+      get_poll_task_id(post[j]) == t && get_poll_result(post[j]) == PollResult::<()>::Ready(());
+    assert(post[j] == pre[j]);
+  }
+}
+
+// has_live_entry at index i only reads the log before i.
+pub proof fn has_live_entry_prefix(pre: Log, post: Log, i: int)
+  requires
+    pre.len() <= post.len(),
+    pre =~= post.subrange(0, pre.len() as int),
+    0 <= i <= pre.len(),
+  ensures
+    has_live_entry(pre, i) == has_live_entry(post, i),
+{
+  fifo_queue_prefix_preserved(pre, post, i);
+  let q = fifo_queue_at(pre, i);
+  if has_live_entry(pre, i) {
+    let k = choose |k: int| 0 <= k < q.len() && !tid_returned_ready_before(pre, i, #[trigger] q[k]);
+    returned_ready_prefix(pre, post, i, q[k]);
+  }
+  if has_live_entry(post, i) {
+    let k = choose |k: int| 0 <= k < q.len() && !tid_returned_ready_before(post, i, #[trigger] q[k]);
+    returned_ready_prefix(pre, post, i, q[k]);
+  }
+}
+
+// With no PollTask in [i, j), the queue only grows and nothing finishes, so a
+// live entry at i is still a live entry at j.
+pub proof fn has_live_entry_no_poll(l: Log, i: int, j: int)
+  requires
+    0 <= i <= j <= l.len(),
+    forall |k: int| i <= k < j ==> !is_poll_task(#[trigger] l[k]),
+    has_live_entry(l, i),
+  ensures
+    has_live_entry(l, j),
+  decreases j - i,
+{
+  if i < j {
+    has_live_entry_no_poll(l, i, j - 1);
+    let q = fifo_queue_at(l, j - 1);
+    let q2 = fifo_queue_at(l, j);
+    let k = choose |k: int| 0 <= k < q.len() && !tid_returned_ready_before(l, j - 1, #[trigger] q[k]);
+    assert(q2.len() >= q.len() && q2[k] == q[k]);
+    if tid_returned_ready_before(l, j, q[k]) {
+      let m = choose |m: int| 0 <= m < j && is_poll_task_at(l, m) &&
+        get_poll_task_id(l[m]) == q[k] && get_poll_result(l[m]) == PollResult::<()>::Ready(());
+      assert(m < j - 1);
+    }
+  }
 }
 
 pub proof fn fifo_queue_after_failed_injection(l: Log, i: int)
@@ -98,28 +185,26 @@ pub proof fn fifo_head_preserved_after_poll(
     mid =~= post.subrange(0, mid.len() as int),
     is_poll_task_at(post, poll_pos),
     get_poll_task_id(post[poll_pos]) == task_tid,
-    is_fifo_head_at(post, poll_pos, task_tid),
+    poll_ok_at(post, poll_pos, task_tid, get_poll_consumed(post[poll_pos])),
     forall |k: int| pre.len() as int <= k < mid.len() as int ==>
       !is_poll_task(mid[k]),
     forall |i: int| entry_len <= i < pre.len() as int &&
       is_poll_task_at(pre, i) ==>
-      is_fifo_head_at(pre, i, get_poll_task_id(pre[i])),
+      poll_ok_at(pre, i, get_poll_task_id(pre[i]), get_poll_consumed(pre[i])),
   ensures
     forall |i: int| entry_len <= i < post.len() as int &&
       is_poll_task_at(post, i) ==>
-      is_fifo_head_at(post, i, get_poll_task_id(post[i])),
+      poll_ok_at(post, i, get_poll_task_id(post[i]), get_poll_consumed(post[i])),
 {
   assert forall |i: int| entry_len <= i < post.len() as int &&
     is_poll_task_at(post, i) implies
-    is_fifo_head_at(post, i, get_poll_task_id(post[i]))
+    poll_ok_at(post, i, get_poll_task_id(post[i]), get_poll_consumed(post[i]))
   by {
     if i < pre.len() as int {
       assert(pre[i] == post[i]);
       assert(is_poll_task_at(pre, i));
-      assert(is_fifo_head_at(pre, i, get_poll_task_id(pre[i])));
-      let tid_i = get_poll_task_id(pre[i]);
-      assert(get_poll_task_id(post[i]) == tid_i);
-      fifo_queue_prefix_preserved(pre, post, i);
+      assert(poll_ok_at(pre, i, get_poll_task_id(pre[i]), get_poll_consumed(pre[i])));
+      poll_ok_prefix(pre, post, i, get_poll_task_id(pre[i]), get_poll_consumed(pre[i]));
     } else if i < mid.len() as int {
       assert(mid[i] == post[i]);
       assert(!is_poll_task(mid[i]));
@@ -142,24 +227,23 @@ pub proof fn fifo_head_preserved_no_new_polls(
     pre =~= post.subrange(0, pre.len() as int),
     forall |i: int| entry_len <= i < pre.len() as int &&
       is_poll_task_at(pre, i) ==>
-      is_fifo_head_at(pre, i, get_poll_task_id(pre[i])),
+      poll_ok_at(pre, i, get_poll_task_id(pre[i]), get_poll_consumed(pre[i])),
     forall |k: int| pre.len() as int <= k < post.len() as int ==>
       !is_poll_task(post[k]),
   ensures
     forall |i: int| entry_len <= i < post.len() as int &&
       is_poll_task_at(post, i) ==>
-      is_fifo_head_at(post, i, get_poll_task_id(post[i])),
+      poll_ok_at(post, i, get_poll_task_id(post[i]), get_poll_consumed(post[i])),
 {
   assert forall |i: int| entry_len <= i < post.len() as int &&
     is_poll_task_at(post, i) implies
-    is_fifo_head_at(post, i, get_poll_task_id(post[i]))
+    poll_ok_at(post, i, get_poll_task_id(post[i]), get_poll_consumed(post[i]))
   by {
     if i < pre.len() as int {
       assert(pre[i] == post[i]);
       assert(is_poll_task_at(pre, i));
-      assert(is_fifo_head_at(pre, i, get_poll_task_id(pre[i])));
-      let tid_i = get_poll_task_id(pre[i]);
-      fifo_queue_prefix_preserved(pre, post, i);
+      assert(poll_ok_at(pre, i, get_poll_task_id(pre[i]), get_poll_consumed(pre[i])));
+      poll_ok_prefix(pre, post, i, get_poll_task_id(pre[i]), get_poll_consumed(pre[i]));
     }
   }
 }

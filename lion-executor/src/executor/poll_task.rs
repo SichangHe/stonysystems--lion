@@ -14,27 +14,30 @@ fn clear_task_notified(task_id: TaskId) {
 }
 
 impl Executor {
-  pub fn poll_task(&mut self, pair: IdPair)
+  pub fn poll_task(&mut self, pair: IdPair, c: Ghost<nat>)
     requires
       slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
       ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@),
+      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@, old(self).wq@, old(self).n_dead@),
       log_ghosts_below(old(self).log@, old(self).ids@.next()),
-      pair_ok(old(self).live_map@, old(self).inv_map@, pair@),
+      pair_live(old(self).live_map@, pair@),
       old(self).task_slab.wf(),
     ensures
       final(self).log@.len() == old(self).log@.len() + 1,
       old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
       is_poll_task_at(final(self).log@, old(self).log@.len() as int),
       get_poll_task_id(final(self).log@[old(self).log@.len() as int]) == pair@.1,
+      get_poll_consumed(final(self).log@[old(self).log@.len() as int]) == c@,
       !is_tick_begin(final(self).log@[old(self).log@.len() as int]),
       !is_tick_end(final(self).log@[old(self).log@.len() as int]),
       !is_park(final(self).log@[old(self).log@.len() as int]),
       final(self).local_queue@ =~= old(self).local_queue@,
+      final(self).wq == old(self).wq,
+      final(self).n_dead == old(self).n_dead,
       final(self).ids == old(self).ids,
       slab_matches_log(gslab(final(self).inv_map@), final(self).log@),
       ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).task_slab@),
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@),
+      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@, final(self).wq@, final(self).n_dead@),
       log_ghosts_below(final(self).log@, final(self).ids@.next()),
       final(self).task_slab.wf(),
       ({
@@ -62,7 +65,7 @@ impl Executor {
           assert(tid_was_injected_before(old_log, old_log.len() as int, tid));
           assert(!tid_returned_ready_before(old_log, old_log.len() as int, tid));
         }
-        let (result, task_back) = self.poll_task_action(pair, Some(task));
+        let (result, task_back) = self.poll_task_action(pair, c, Some(task));
         let ghost post_log = self.log@;
         let ghost pos = old_log.len() as int;
         proof {
@@ -91,12 +94,13 @@ impl Executor {
               slab_inv_preserved_by_poll_ready(gs, old_log, post_log, tid);
               gslab_remove(old_inv, tid);
               ghost_ids_remove(old_live, old_inv, self.ids@.next(), old_slab, r);
-              assert forall |k: int| 0 <= k < self.local_queue@.len() implies
-                (#[trigger] self.local_queue@[k]).1 < self.ids@.next() &&
-                pair_ok(self.live_map@, self.inv_map@, self.local_queue@[k])
-              by {
-                assert(pair_ok(old_live, old_inv, self.local_queue@[k]));
-              }
+              let nd = self.n_dead@;
+              assert forall |k: int| 0 <= k < nd implies !self.inv_map@.contains_key(#[trigger] self.wq@[k])
+              by { assert(!old_inv.contains_key(self.wq@[k])); }
+              assert forall |k: int| 0 <= k < self.local_queue@.len() &&
+                #[trigger] self.inv_map@.contains_key(self.wq@[nd + k]) implies
+                self.inv_map@[self.wq@[nd + k]] == self.local_queue@[k]
+              by { assert(old_inv.contains_key(self.wq@[nd + k])); }
             }
           }
           _ => {
@@ -112,27 +116,7 @@ impl Executor {
         }
       }
       None => {
-        proof {
-          assert(!old_live.contains_key(r));
-          assert(!gs.contains_key(tid)) by {
-            if old_inv.contains_key(tid) {
-              assert(old_inv[tid] == r);
-              assert(old_live.contains_key(old_inv[tid]));
-            }
-          }
-          assert(tid_is_invalid(old_log, old_log.len() as int, tid)) by {
-            if tid_was_injected_before(old_log, old_log.len() as int, tid) &&
-               !tid_returned_ready_before(old_log, old_log.len() as int, tid) {
-              assert(gs.contains_key(tid));
-            }
-          }
-        }
-        self.poll_task_invalid_action(pair);
-        proof {
-          log_ghosts_below_non_injection(old_log, self.log@, self.ids@.next());
-          tid_invalid_survives_one_step(old_log, self.log@, tid);
-          slab_inv_preserved_by_poll_invalid(gs, old_log, self.log@, tid);
-        }
+        proof { assert(old_live.contains_key(r)); }
       }
     }
   }

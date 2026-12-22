@@ -12,28 +12,28 @@ verus! {
 impl Executor {
   pub fn wake_deferred(&mut self)
     requires
-      all_queue_tids_injected(old(self).log@, gq(old(self).local_queue@)),
-      fifo_queue_matches(old(self).log@, gq(old(self).local_queue@)),
+      all_queue_tids_injected(old(self).log@, old(self).wq@),
+      fifo_queue_matches(old(self).log@, old(self).wq@),
       slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
       ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@),
+      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@, old(self).wq@, old(self).n_dead@),
       log_ghosts_below(old(self).log@, old(self).ids@.next()),
       old(self).task_slab.wf(),
     ensures
       final(self).log@.len() == old(self).log@.len() + 1,
       old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
       is_drain_deferred_at(final(self).log@, old(self).log@.len() as int),
-      all_queue_tids_injected(final(self).log@, gq(final(self).local_queue@)),
-      fifo_queue_matches(final(self).log@, gq(final(self).local_queue@)),
-      gq(final(self).local_queue@).len() >= gq(old(self).local_queue@).len(),
+      all_queue_tids_injected(final(self).log@, final(self).wq@),
+      fifo_queue_matches(final(self).log@, final(self).wq@),
+      final(self).wq@.len() >= old(self).wq@.len(),
       slab_matches_log(gslab(final(self).inv_map@), final(self).log@),
       ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).task_slab@),
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@),
+      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@, final(self).wq@, final(self).n_dead@),
       log_ghosts_below(final(self).log@, final(self).ids@.next()),
       final(self).task_slab.wf(),
   {
     let ghost pre_log = self.log@;
-    let ghost pre_queue = gq(self.local_queue@);
+    let ghost pre_queue = self.wq@;
     self.drain_deferred_into_local();
 
     proof {
@@ -44,8 +44,8 @@ impl Executor {
       // == pre_queue + task_ids
       // The external_body ensures: exists |task_ids| log == old.log.push(Drain{task_ids}) && queue == old.queue + task_ids
       // So get_drain_task_ids(self.log@[pre_log.len()]) == task_ids
-      // And gq(self.local_queue@) == pre_queue + task_ids
-      // Therefore fifo_queue_at(self.log@, self.log@.len()) == pre_queue + task_ids == gq(self.local_queue@)
+      // And self.wq@ == pre_queue + task_ids
+      // Therefore fifo_queue_at(self.log@, self.log@.len()) == pre_queue + task_ids == self.wq@
       let task_ids = choose |task_ids: Seq<crate::types::TID>| {
         self.log@ == pre_log.push(
           ExecutorEvent::Outbound(OutboundCall::Drain {
@@ -53,12 +53,12 @@ impl Executor {
             task_ids: task_ids,
           })
         ) &&
-        gq(self.local_queue@) =~= pre_queue + task_ids &&
-        all_queue_tids_injected(self.log@, gq(self.local_queue@))
+        self.wq@ =~= pre_queue + task_ids &&
+        all_queue_tids_injected(self.log@, self.wq@)
       };
       assert(get_drain_task_ids(self.log@[pre_log.len() as int]) == task_ids);
       assert(fifo_queue_at(self.log@, self.log@.len() as int) =~= pre_queue + task_ids);
-      assert(gq(self.local_queue@) =~= pre_queue + task_ids);
+      assert(self.wq@ =~= pre_queue + task_ids);
 
       assert(is_drain_deferred_at(self.log@, pre_log.len() as int));
       assert(!is_pop_injection(self.log@[pre_log.len() as int])) by {

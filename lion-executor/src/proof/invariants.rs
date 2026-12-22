@@ -55,7 +55,7 @@ pub open spec fn inv_park_drain_reactor_wake(l: Log) -> bool {
 // If the FIFO queue is non-empty at tick_begin, then a PollTask occurs before tick_end
 pub open spec fn inv_tick_polls_if_runnable(l: Log) -> bool {
   forall |i: int|
-    is_tick_begin_at(l, i) && fifo_queue_at(l, i).len() > 0 ==>
+    is_tick_begin_at(l, i) && has_live_entry(l, i) ==>
     exists |j: int| #![auto]
       j > i && is_poll_task_at(l, j) &&
       (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(l, k))
@@ -117,8 +117,7 @@ pub open spec fn inv_tick_has_drain_task_wake(l: Log) -> bool {
 // Every PollTask selects the FIFO head
 pub open spec fn inv_fifo_task_selection(l: Log) -> bool {
   forall |i: int| is_poll_task_at(l, i) ==> {
-    let tid = get_poll_task_id(l[i]);
-    is_fifo_head_at(l, i, tid)
+    poll_ok_at(l, i, get_poll_task_id(l[i]), get_poll_consumed(l[i]))
   }
 }
 
@@ -179,7 +178,7 @@ pub proof fn eq_tick_polls_if_runnable(l: Log)
 {
   let p = tick_polls_if_runnable();
   if local_liveness_satisfied(p, l) {
-    assert forall |i: int| is_tick_begin_at(l, i) && fifo_queue_at(l, i).len() > 0 implies
+    assert forall |i: int| is_tick_begin_at(l, i) && has_live_entry(l, i) implies
       (exists |j: int| #![auto] j > i && is_poll_task_at(l, j) &&
         (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(l, k))) by {
       assert((p.acceptance)(l, i));
@@ -191,7 +190,7 @@ pub proof fn eq_tick_polls_if_runnable(l: Log)
   if inv_tick_polls_if_runnable(l) {
     assert forall |i: int| #[trigger] (p.acceptance)(l, i) implies
       (exists |j: int| #![trigger (p.fulfillment)(l, i, j)] j > i && (p.fulfillment)(l, i, j) && (p.timely)(l, i, j)) by {
-      assert(is_tick_begin_at(l, i) && fifo_queue_at(l, i).len() > 0);
+      assert(is_tick_begin_at(l, i) && has_live_entry(l, i));
       let j = choose |j: int| #![auto] j > i && is_poll_task_at(l, j) &&
         (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(l, k));
       assert((p.fulfillment)(l, i, j));
@@ -323,7 +322,7 @@ pub proof fn eq_fifo_task_selection(l: Log)
   let p = fifo_task_selection();
   if action_safety_satisfied(p, l) {
     assert forall |i: int| is_poll_task_at(l, i) implies
-      is_fifo_head_at(l, i, get_poll_task_id(l[i])) by {
+      poll_ok_at(l, i, get_poll_task_id(l[i]), get_poll_consumed(l[i])) by {
       assert((p.acceptance)(l, i));
       assert((p.validity)(l, i));
     }
@@ -387,16 +386,6 @@ pub open spec fn slab_matches_log(slab: IMap<TID, TaskView>, l: Log) -> bool {
 // next_ghost: the next unused ghost ID.
 // The log names tasks by ghost ID only; nothing is assumed about real IDs.
 
-// The ghost IDs of a queue of (real, ghost) pairs.
-pub open spec fn gq(q: Seq<(nat, nat)>) -> Seq<TID> {
-  q.map_values(|p: (nat, nat)| p.1)
-}
-
-// The views of a sequence of IdPairs.
-pub open spec fn pv(s: Seq<crate::types::IdPair>) -> Seq<(nat, nat)> {
-  s.map_values(|p: crate::types::IdPair| p@)
-}
-
 // The slab as seen by the log: one entry per live ghost ID.
 pub open spec fn gslab(inv_map: Map<nat, TID>) -> IMap<TID, TaskView> {
   IMap::new(|g: TID| inv_map.contains_key(g), |g: TID| TaskView { id: g })
@@ -424,20 +413,78 @@ pub open spec fn log_ghosts_below(l: Log, next_ghost: nat) -> bool {
       get_pop_injection_task(l[j]).unwrap().id < next_ghost
 }
 
-// A (real, ghost) pair is consistent with the current live state: if its
-// ghost ID is live, it is live under this real ID; if its real ID is live, it
-// carries this ghost ID. A stale pair (task finished) satisfies both
-// vacuously as long as its real ID has not been reused.
-pub open spec fn pair_ok(live_map: Map<TID, nat>, inv_map: Map<nat, TID>, p: (nat, nat)) -> bool {
-  &&& inv_map.contains_key(p.1) ==> inv_map[p.1] == p.0
-  &&& live_map.contains_key(p.0) ==> live_map[p.0] == p.1
+// The pair names a live task under its current ghost ID.
+pub open spec fn pair_live(live_map: Map<TID, nat>, p: (nat, nat)) -> bool {
+  live_map.contains_key(p.0) && live_map[p.0] == p.1
 }
 
+// The local queue holds exec IDs only. Ghost `wq` is the spec queue: a prefix
+// of `n_dead` entries already skipped (all finished tasks), then one entry per
+// queued exec ID: the ghost ID it was enqueued under. An entry is stale when
+// its ghost ID is no longer live; a live one still names the same exec ID.
 pub open spec fn queue_ok(
-  live_map: Map<TID, nat>, inv_map: Map<nat, TID>, next_ghost: nat, q: Seq<(nat, nat)>,
+  live_map: Map<TID, nat>, inv_map: Map<nat, TID>, next_ghost: nat,
+  q: Seq<TID>, wq: Seq<nat>, n_dead: nat,
 ) -> bool {
-  forall |k: int| 0 <= k < q.len() ==>
-    (#[trigger] q[k]).1 < next_ghost && pair_ok(live_map, inv_map, q[k])
+  &&& wq.len() == n_dead + q.len()
+  &&& forall |k: int| 0 <= k < wq.len() ==> #[trigger] wq[k] < next_ghost
+  &&& forall |k: int| 0 <= k < n_dead ==> !inv_map.contains_key(#[trigger] wq[k])
+  &&& forall |k: int| 0 <= k < q.len() && #[trigger] inv_map.contains_key(wq[n_dead + k]) ==>
+        inv_map[wq[n_dead + k]] == q[k]
+}
+
+// Enqueueing a freshly inserted task (exec ID r, ghost ID next_ghost) keeps
+// queue_ok, even if r is still named by stale entries.
+pub proof fn queue_ok_push_fresh(
+  live_map: Map<TID, nat>, inv_map: Map<nat, TID>, next_ghost: nat, slab: IMap<TID, TaskView>,
+  q: Seq<TID>, wq: Seq<nat>, n_dead: nat, r: TID,
+)
+  requires
+    ghost_ids_wf(live_map, inv_map, next_ghost, slab),
+    queue_ok(live_map, inv_map, next_ghost, q, wq, n_dead),
+  ensures
+    queue_ok(live_map.insert(r, next_ghost), inv_map.insert(next_ghost, r), next_ghost + 1,
+      q.push(r), wq.push(next_ghost), n_dead),
+{
+  let inv2 = inv_map.insert(next_ghost, r);
+  let q2 = q.push(r);
+  let wq2 = wq.push(next_ghost);
+  assert(!inv_map.contains_key(next_ghost)) by {
+    if inv_map.contains_key(next_ghost) { assert(live_map[inv_map[next_ghost]] < next_ghost); }
+  }
+  assert forall |k: int| 0 <= k < wq2.len() implies #[trigger] wq2[k] < next_ghost + 1 by {
+    if k < wq.len() { assert(wq2[k] == wq[k]); }
+  }
+  assert forall |k: int| 0 <= k < n_dead implies !inv2.contains_key(#[trigger] wq2[k]) by {
+    assert(wq2[k] == wq[k]);
+    assert(wq[k] < next_ghost);
+  }
+  assert forall |k: int| 0 <= k < q2.len() && #[trigger] inv2.contains_key(wq2[n_dead + k]) implies
+    inv2[wq2[n_dead + k]] == q2[k]
+  by {
+    if k < q.len() {
+      assert(wq2[n_dead + k] == wq[n_dead + k]);
+      assert(wq[n_dead + k] < next_ghost);
+      assert(q2[k] == q[k]);
+    }
+  }
+}
+
+// A live pair's ghost ID is in the slab, hence was injected.
+pub proof fn live_pair_injected(
+  l: Log, live_map: Map<TID, nat>, inv_map: Map<nat, TID>, next_ghost: nat,
+  slab: IMap<TID, TaskView>, p: (nat, nat),
+)
+  requires
+    ghost_ids_wf(live_map, inv_map, next_ghost, slab),
+    slab_matches_log(gslab(inv_map), l),
+    pair_live(live_map, p),
+  ensures
+    tid_was_injected_before(l, l.len() as int, p.1),
+    !tid_returned_ready_before(l, l.len() as int, p.1),
+{
+  assert(inv_map.contains_key(p.1));
+  assert(gslab(inv_map).contains_key(p.1));
 }
 
 pub proof fn log_ghosts_below_fresh(l: Log, next_ghost: nat)

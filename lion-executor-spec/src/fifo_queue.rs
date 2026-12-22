@@ -21,6 +21,10 @@ pub open spec fn remove_first_occurrence(s: Seq<TID>, tid: TID) -> Seq<TID>
   }
 }
 
+pub open spec fn drop_n(s: Seq<TID>, n: nat) -> Seq<TID> {
+  if n <= s.len() { s.subrange(n as int, s.len() as int) } else { Seq::empty() }
+}
+
 // Compute the FIFO queue state at position i by scanning log [0, i)
 pub open spec fn fifo_queue_at(l: Log, i: int) -> Seq<TID>
   decreases i
@@ -38,13 +42,32 @@ pub open spec fn fifo_queue_at(l: Log, i: int) -> Seq<TID>
       let tids = get_drain_task_ids(e);
       prev_queue + tids
     } else if is_poll_task(e) {
-      // Task is removed from queue (polled)
-      let tid = get_poll_task_id(e);
-      remove_first_occurrence(prev_queue, tid)
+      // The poll used up its first `consumed` entries.
+      drop_n(prev_queue, get_poll_consumed(e))
     } else {
       prev_queue
     }
   }
+}
+
+// The queue holds an entry of a task that has not finished (entries of
+// finished tasks are stale and may be skipped without a poll).
+pub open spec fn has_live_entry(l: Log, i: int) -> bool {
+  let q = fifo_queue_at(l, i);
+  exists |k: int| 0 <= k < q.len() &&
+    !crate::invariants::valid_task_polling::tid_returned_ready_before(l, i, #[trigger] q[k])
+}
+
+// A PollTask of tid at log index i that uses up c queue entries is valid:
+// c >= 1, all but the last used-up entry belong to finished tasks, and the last
+// is tid's own entry or a finished task's entry (a run through a stale entry).
+pub open spec fn poll_ok_at(l: Log, i: int, tid: TID, c: nat) -> bool {
+  let q = fifo_queue_at(l, i);
+  &&& 1 <= c <= q.len()
+  &&& forall |k: int| 0 <= k < c - 1 ==>
+        crate::invariants::valid_task_polling::tid_returned_ready_before(l, i, #[trigger] q[k])
+  &&& (q[c - 1] == tid ||
+        crate::invariants::valid_task_polling::tid_returned_ready_before(l, i, q[c - 1]))
 }
 
 // Check if tid is at the head of the FIFO queue at position i

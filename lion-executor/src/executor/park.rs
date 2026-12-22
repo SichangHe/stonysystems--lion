@@ -12,11 +12,11 @@ verus! {
 impl Executor {
   pub fn park(&mut self)
     requires
-      all_queue_tids_injected(old(self).log@, gq(old(self).local_queue@)),
-      fifo_queue_matches(old(self).log@, gq(old(self).local_queue@)),
+      all_queue_tids_injected(old(self).log@, old(self).wq@),
+      fifo_queue_matches(old(self).log@, old(self).wq@),
       slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
       ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@),
+      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@, old(self).wq@, old(self).n_dead@),
       log_ghosts_below(old(self).log@, old(self).ids@.next()),
       old(self).task_slab.wf(),
     ensures
@@ -25,11 +25,11 @@ impl Executor {
       is_park_at(final(self).log@, old(self).log@.len() as int),
       is_drain_reactor_wake_at(final(self).log@, (old(self).log@.len() + 1) as int),
       is_drain_task_wake_at(final(self).log@, (old(self).log@.len() + 2) as int),
-      all_queue_tids_injected(final(self).log@, gq(final(self).local_queue@)),
-      fifo_queue_matches(final(self).log@, gq(final(self).local_queue@)),
+      all_queue_tids_injected(final(self).log@, final(self).wq@),
+      fifo_queue_matches(final(self).log@, final(self).wq@),
       slab_matches_log(gslab(final(self).inv_map@), final(self).log@),
       ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).task_slab@),
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@),
+      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@, final(self).wq@, final(self).n_dead@),
       log_ghosts_below(final(self).log@, final(self).ids@.next()),
       final(self).task_slab.wf(),
   {
@@ -43,14 +43,14 @@ impl Executor {
     let require_timeout = !block_on_yielded && !has_deferred && !has_reactor_ready && !has_task_ready && !has_local_tasks;
 
     let ghost pre_park_log = self.log@;
-    let ghost pre_park_queue = gq(self.local_queue@);
+    let ghost pre_park_queue = self.wq@;
     self.park_action(require_timeout);
 
     proof {
-      assert forall |k: int| 0 <= k < gq(self.local_queue@).len() as int implies
-        tid_was_injected_before(self.log@, self.log@.len() as int, gq(self.local_queue@)[k])
+      assert forall |k: int| 0 <= k < self.wq@.len() as int implies
+        tid_was_injected_before(self.log@, self.log@.len() as int, self.wq@[k])
       by {
-        assert(gq(self.local_queue@)[k] == pre_park_queue[k]);
+        assert(self.wq@[k] == pre_park_queue[k]);
         assert(tid_was_injected_before(pre_park_log, pre_park_log.len() as int, pre_park_queue[k]));
         let j = choose |j: int| 0 <= j < pre_park_log.len() &&
           is_pop_injection_at(pre_park_log, j) &&
@@ -67,10 +67,10 @@ impl Executor {
     }
 
     let ghost after_park_log = self.log@;
-    let ghost after_park_queue = gq(self.local_queue@);
+    let ghost after_park_queue = self.wq@;
     self.drain_reactor_ready_into_local();
     let ghost after_reactor_log = self.log@;
-    let ghost after_reactor_queue = gq(self.local_queue@);
+    let ghost after_reactor_queue = self.wq@;
 
     proof {
       fifo_queue_prefix_preserved(after_park_log, after_reactor_log, after_park_log.len() as int);
@@ -104,12 +104,12 @@ impl Executor {
             task_ids: task_ids,
           })
         ) &&
-        gq(self.local_queue@) =~= after_reactor_queue + task_ids &&
-        all_queue_tids_injected(self.log@, gq(self.local_queue@))
+        self.wq@ =~= after_reactor_queue + task_ids &&
+        all_queue_tids_injected(self.log@, self.wq@)
       };
       assert(get_drain_task_ids(self.log@[after_reactor_log.len() as int]) == task_tids);
       assert(fifo_queue_at(self.log@, self.log@.len() as int) =~= after_reactor_queue + task_tids);
-      assert(gq(self.local_queue@) =~= after_reactor_queue + task_tids);
+      assert(self.wq@ =~= after_reactor_queue + task_tids);
 
       slab_inv_preserved_by_non_slab_event(gslab(self.inv_map@), after_reactor_log, self.log@);
     }
