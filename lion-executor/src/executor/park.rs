@@ -1,4 +1,3 @@
-use crate::types::TaskId;
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;

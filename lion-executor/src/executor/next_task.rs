@@ -12,9 +12,8 @@ use vstd::prelude::*;
 verus! {
 
 impl Executor {
-  /// Pops exec IDs until one names a live slot. Returns the task now in that slot,
-  /// possibly a newer one that reuses the exec ID, and how many entries of `queue()`
-  /// its poll uses up: the skipped ones plus this one.
+  /// Pops tasks until one is live. Returns it and how many entries of `queue()` its
+  /// poll uses up: the skipped ones plus this one.
   fn pop_current(&mut self) -> (ret: Option<(IdPair, Ghost<nat>)>)
     requires
       old(self).inv(),
@@ -47,7 +46,7 @@ impl Executor {
         Some(e) => e,
         None => return None,
       };
-      if self.task_slab.get(e.0).is_some() {
+      if self.task_slab.contains(&e) {
         let ghost c = (n_skipped + 1) as nat;
         let ghost id = self.live_map@[e@];
         proof {
@@ -55,7 +54,7 @@ impl Executor {
         }
         return Some((IdPair { exec_id: e, ghost_id: Ghost(id) }, Ghost(c)));
       }
-      clear_task_notified(e);
+      clear_task_notified(&e);
     }
   }
 

@@ -1313,13 +1313,11 @@ dependencies = [
 name = "lion-executor"
 version = "0.1.0"
 dependencies = [
- "flume",
  "futures-task",
  "lion-executor-spec",
  "lion-framework-spec",
  "lion-reactor",
  "lion-reactor-spec",
- "lion-slab",
  "lion-timer-wheel",
  "lion-utility-spec",
  "pin-project-lite",

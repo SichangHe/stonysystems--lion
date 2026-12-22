@@ -1,21 +1,20 @@
-use crate::types::{TaskId, IdPair, PollResult, Task, TID, TaskView};
+use crate::types::{TaskRef, IdPair, PollResult, TID, TaskView};
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;
 use crate::proof::helpers::*;
-use crate::tls;
 use super::Executor;
 use super::inv::*;
 use vstd::prelude::*;
 
 verus! {
 
-/// The notified flag is keyed by exec ID and mutes further wakes while set. Clear
-/// it for every entry that leaves a wake queue, polled or not: a flag left by a
-/// finished task would mute the next task that reuses its exec ID.
+/// The notified flag lives in the task and mutes further wakes while set. Clear it for
+/// every entry that leaves a wake queue, polled or not: `block_on`'s stand-in task is
+/// never polled here, but must stay wakeable.
 #[verifier::external_body]
-pub(super) fn clear_task_notified(task_id: TaskId) {
-  tls::clear_notified(task_id);
+pub(super) fn clear_task_notified(task: &TaskRef) {
+  task.notified.set(false);
 }
 
 impl Executor {
@@ -42,19 +41,14 @@ impl Executor {
           tid_is_invalid(final(self).log@, pos, pair.ghost_id@)
       }),
   {
-    clear_task_notified(pair.exec_id);
-    if let Some(task) = self.task_slab.remove(pair.exec_id.0) {
-      let (result, task_back) = self.poll_task_action(pair, consumed, Some(task));
-      match result {
-        PollResult::Ready(()) => {
-          self.live_map = Ghost(self.live_map@.remove(pair.exec_id@));
-        }
-        _ => {
-          self.task_slab.insert(pair.exec_id.0, task_back.unwrap());
-        }
-      }
-      proof { inv_after_poll(*old(self), *self, pair, self.log@.last(), drop_n(old(self).queue(), consumed@)); }
+    clear_task_notified(&pair.exec_id);
+    let result = self.task_slab.poll(&pair.exec_id);
+    self.log_poll_task_action(pair.ghost_id, consumed, &result);
+    if let PollResult::Ready(()) = result {
+      self.task_slab.finish(&pair.exec_id);
+      self.live_map = Ghost(self.live_map@.remove(pair.exec_id@));
     }
+    proof { inv_after_poll(*old(self), *self, pair, self.log@.last(), drop_n(old(self).queue(), consumed@)); }
   }
 }
 

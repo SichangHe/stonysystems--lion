@@ -20,13 +20,14 @@ pub mod blocking;
 
 use std::future::Future;
 use std::pin::pin;
-use std::task::{Context, Poll};
+use std::task::Poll;
 use std::cell::RefCell;
+use std::sync::Arc;
 use lion_reactor::Reactor;
 use config::RuntimeConfig;
 use handle::InnerHandle;
 use collections::mpsc_queue;
-use types::{BoxedFuture, ReactorGuard, Task, TaskId, WakeSource};
+use types::{LiveTasks, ReactorGuard, TaskRef, WakeCtx};
 use executor::Executor;
 
 #[derive(Clone)]
@@ -66,17 +67,23 @@ impl Runtime {
     }
   };
 
-  let cross_thread_queue = tls::CrossThreadQueue::new();
-  tls::set_cross_thread_ctx(
-    cross_thread_queue,
-    interrupt_handle.clone(),
-    std::thread::current().id(),
-  );
+  let (cross_thread_tx, cross_thread_rx) = mpsc_queue();
+  let ctx = Arc::new(WakeCtx {
+    cross_thread_tx,
+    interrupt: interrupt_handle,
+    thread_id: tls::thread_id(),
+  });
 
   let (injection_sender, injection_receiver) = mpsc_queue();
-  let mut executor = Box::new(Executor::new(reactor, injection_receiver, config));
+  let mut executor = Box::new(Executor::new(
+    reactor,
+    injection_receiver,
+    LiveTasks::new(ctx.clone()),
+    cross_thread_rx,
+    config,
+  ));
   let guard = executor.enter();
-  let inner_handle = InnerHandle::new(injection_sender, interrupt_handle);
+  let inner_handle = InnerHandle::new(injection_sender, ctx);
   let handle = ExecutorHandle { inner: inner_handle };
 
   CURRENT_HANDLE.with(|h| {
@@ -96,15 +103,13 @@ impl Runtime {
 
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
     let mut future = pin!(future);
-    let block_on_task_id = TaskId(u64::MAX);
-    let waker = types::create_waker(block_on_task_id, WakeSource::Task, false);
-    let mut context = Context::from_waker(&waker);
+    // Stands in for `future`, which stays on this stack: it can be woken and deferred,
+    // but it is never live, so the executor skips it.
+    let task = TaskRef::new(std::future::ready(()), self.handle.inner.ctx.clone());
 
     loop {
       tls::set_block_on_woken(false);
-      tls::set_current_task(block_on_task_id);
-      let poll_result = future.as_mut().poll(&mut context);
-      tls::clear_current_task();
+      let poll_result = types::with_task_context(&task, |cx| future.as_mut().poll(cx));
       if let Poll::Ready(result) = poll_result {
         return result;
       }
@@ -119,7 +124,6 @@ impl Drop for Runtime {
   CURRENT_HANDLE.with(|h| {
     *h.borrow_mut() = None;
   });
-  tls::clear_cross_thread_ctx();
   }
 }
 

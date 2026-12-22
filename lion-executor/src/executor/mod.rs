@@ -8,22 +8,24 @@ mod wake_deferred;
 mod ext;
 mod inv;
 
-use crate::collections::{VecDeque, MpscReceiver, TaskSlab};
+use crate::collections::{VecDeque, MpscReceiver};
 use crate::spec::log::Log;
-use crate::types::{GhostIdAllocator, Reactor, Task, TaskId, TID};
+use crate::types::{GhostIdAllocator, LiveTasks, Reactor, TaskRef, TID};
 use vstd::prelude::*;
 
 verus! {
 
 pub struct Executor {
-  pub task_slab: TaskSlab,
-  pub local_queue: VecDeque<TaskId>,
-  pub injection_queue: MpscReceiver<Task>,
+  pub task_slab: LiveTasks,
+  pub local_queue: VecDeque<TaskRef>,
+  pub injection_queue: MpscReceiver<TaskRef>,
+  pub cross_thread_wakes: MpscReceiver<TaskRef>,
   pub reactor: Reactor,
   pub event_interval: usize,
   pub log: Ghost<Log>,
   /// Exec ID to ghost ID, for live tasks. The log names tasks by ghost ID, which
-  /// is never reused; an exec ID may be reused once its task has finished.
+  /// is never reused; an exec ID is the task's address, which may be reused once
+  /// no reference to the finished task is left.
   pub live_map: Ghost<Map<TID, TID>>,
   pub ids: Tracked<GhostIdAllocator>,
 }

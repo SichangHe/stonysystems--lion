@@ -1,20 +1,21 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use std::cell::{Cell, RefCell};
-use std::sync::Arc;
+use std::mem::ManuallyDrop;
+use std::ptr::NonNull;
+use std::thread::ThreadId;
 use crate::collections::VecDeque;
-use crate::types::TaskId;
-use lion_reactor::InterruptHandle;
+use crate::types::{TaskHeader, TaskRef, NOT_LIVE};
 
 thread_local! {
-  static REACTOR_READY_QUEUE: RefCell<VecDeque<TaskId>> = RefCell::new(VecDeque::new());
-  static TASK_READY_QUEUE: RefCell<VecDeque<TaskId>> = RefCell::new(VecDeque::new());
-  static DEFER_QUEUE: RefCell<VecDeque<TaskId>> = RefCell::new(VecDeque::new());
-  static CURRENT_TASK: Cell<Option<TaskId>> = const { Cell::new(None) };
-  static TASK_NOTIFIED: RefCell<Vec<bool>> = RefCell::new(Vec::new());
+  static REACTOR_READY_QUEUE: RefCell<VecDeque<TaskRef>> = RefCell::new(VecDeque::new());
+  static TASK_READY_QUEUE: RefCell<VecDeque<TaskRef>> = RefCell::new(VecDeque::new());
+  static DEFER_QUEUE: RefCell<VecDeque<TaskRef>> = RefCell::new(VecDeque::new());
+  pub(crate) static CURRENT_TASK: Cell<Option<NonNull<TaskHeader>>> = const { Cell::new(None) };
   /// `block_on`'s own future was woken or deferred since its last poll. It is no task, so its
   /// wakes enter no queue; while this is set, the executor must not sleep.
   static BLOCK_ON_WOKEN: Cell<bool> = const { Cell::new(false) };
+  static THREAD_ID: ThreadId = std::thread::current().id();
 }
 
 pub(crate) fn set_block_on_woken(v: bool) {
@@ -29,101 +30,56 @@ pub(crate) fn take_block_on_woken() -> bool {
   })
 }
 
-/// Whether a woken task must be queued: not if it is queued already, or is `block_on`'s future.
-fn set_notified(task_id: TaskId) -> bool {
-  if task_id.0 == u64::MAX {
+pub(crate) fn push_ready(task: TaskRef, from_reactor: bool) {
+  if task.live_idx.get() == NOT_LIVE {
+    // `block_on`'s stand-in, or a finished task, for which the flag does no harm.
     set_block_on_woken(true);
-    return false;
-  }
-  TASK_NOTIFIED.with(|n| {
-    let mut v = n.borrow_mut();
-    let idx = task_id.0 as usize;
-    if idx >= v.len() {
-      v.resize(idx + 1, false);
-    }
-    if v[idx] {
-      return false;
-    }
-    v[idx] = true;
-    true
-  })
-}
-
-pub(crate) fn clear_notified(task_id: TaskId) {
-  TASK_NOTIFIED.with(|n| {
-    let mut v = n.borrow_mut();
-    let idx = task_id.0 as usize;
-    if idx < v.len() {
-      v[idx] = false;
-    }
-  });
-}
-
-pub(crate) fn push_reactor_ready(task_id: TaskId) {
-  if set_notified(task_id) {
-    REACTOR_READY_QUEUE.with(|q| {
-      q.borrow_mut().push_back(task_id);
-    });
+  } else if !task.notified.replace(true) {
+    let queue = if from_reactor { &REACTOR_READY_QUEUE } else { &TASK_READY_QUEUE };
+    queue.with(|q| q.borrow_mut().push_back(task));
   }
 }
 
-pub(crate) fn push_task_ready(task_id: TaskId) {
-  if set_notified(task_id) {
-    TASK_READY_QUEUE.with(|q| {
-      q.borrow_mut().push_back(task_id);
-    });
-  }
-}
-
-pub(crate) fn push_deferred(task_id: TaskId) {
+pub(crate) fn push_deferred(task: TaskRef) {
   DEFER_QUEUE.with(|q| {
-  q.borrow_mut().push_back(task_id);
+  q.borrow_mut().push_back(task);
   });
 }
 
 
-pub(crate) fn take_reactor_ready() -> VecDeque<TaskId> {
+pub(crate) fn take_reactor_ready() -> VecDeque<TaskRef> {
   REACTOR_READY_QUEUE.with(|q| {
   std::mem::take(&mut *q.borrow_mut())
   })
 }
 
-pub(crate) fn take_task_ready() -> VecDeque<TaskId> {
+pub(crate) fn take_task_ready() -> VecDeque<TaskRef> {
   TASK_READY_QUEUE.with(|q| {
   std::mem::take(&mut *q.borrow_mut())
   })
 }
 
-pub(crate) fn take_deferred() -> VecDeque<TaskId> {
+pub(crate) fn take_deferred() -> VecDeque<TaskRef> {
   DEFER_QUEUE.with(|q| {
   std::mem::take(&mut *q.borrow_mut())
   })
 }
 
-pub fn set_current_task(task_id: TaskId) {
-  CURRENT_TASK.with(|c| c.set(Some(task_id)));
-}
-
-pub fn clear_current_task() {
-  CURRENT_TASK.with(|c| c.set(None));
-}
-
-pub fn get_current_task() -> Option<TaskId> {
-  CURRENT_TASK.with(|c| c.get())
+pub(crate) fn current_task() -> Option<TaskRef> {
+  CURRENT_TASK.with(|c| c.get()).map(|ptr| {
+    // Safety: `with_task_context` borrows the task for as long as the pointer is set.
+    let task = ManuallyDrop::new(TaskRef { ptr });
+    TaskRef::clone(&task)
+  })
 }
 
 pub fn defer_current() {
-  CURRENT_TASK.with(|c| {
-  if let Some(task_id) = c.get() {
-    if task_id.0 == u64::MAX {
-      set_block_on_woken(true);
-    } else {
-      push_deferred(task_id);
-    }
+  let task = current_task().expect("defer_current called outside of task context");
+  if task.live_idx.get() == NOT_LIVE {
+    set_block_on_woken(true);
   } else {
-    panic!("defer_current called outside of task context");
+    push_deferred(task);
   }
-  });
 }
 
 pub(crate) fn has_deferred() -> bool {
@@ -138,79 +94,6 @@ pub(crate) fn has_task_ready() -> bool {
   TASK_READY_QUEUE.with(|q| !q.borrow().is_empty())
 }
 
-pub(crate) fn drain_task_ready_into(target: &mut VecDeque<TaskId>) {
-  TASK_READY_QUEUE.with(|q| {
-    let mut source = q.borrow_mut();
-    while let Some(task_id) = source.pop_front() {
-      target.push_back(task_id);
-    }
-  });
-}
-
-pub(crate) fn drain_reactor_ready_into(target: &mut VecDeque<TaskId>) {
-  REACTOR_READY_QUEUE.with(|q| {
-    let mut source = q.borrow_mut();
-    while let Some(task_id) = source.pop_front() {
-      target.push_back(task_id);
-    }
-  });
-}
-
-pub(crate) fn drain_deferred_into(target: &mut VecDeque<TaskId>) {
-  DEFER_QUEUE.with(|q| {
-    let mut source = q.borrow_mut();
-    while let Some(task_id) = source.pop_front() {
-      target.push_back(task_id);
-    }
-  });
-}
-
-pub(crate) struct CrossThreadQueue {
-  inner: flume::Sender<TaskId>,
-  receiver: flume::Receiver<TaskId>,
-}
-
-impl CrossThreadQueue {
-  pub fn new() -> Arc<Self> {
-    let (tx, rx) = flume::unbounded();
-    Arc::new(Self { inner: tx, receiver: rx })
-  }
-
-  pub fn push(&self, task_id: TaskId) {
-    self.inner.send(task_id).ok();
-  }
-}
-
-thread_local! {
-  static CROSS_THREAD_CTX: RefCell<Option<(Arc<CrossThreadQueue>, InterruptHandle, std::thread::ThreadId)>> = RefCell::new(None);
-}
-
-pub(crate) fn set_cross_thread_ctx(queue: Arc<CrossThreadQueue>, interrupt: InterruptHandle, thread_id: std::thread::ThreadId) {
-  CROSS_THREAD_CTX.with(|c| *c.borrow_mut() = Some((queue, interrupt, thread_id)));
-}
-
-pub(crate) fn get_cross_thread_ctx() -> (Arc<CrossThreadQueue>, InterruptHandle, std::thread::ThreadId) {
-  CROSS_THREAD_CTX.with(|c| c.borrow().as_ref().expect("cross-thread context not set").clone())
-}
-
-pub(crate) fn drain_cross_thread() {
-  CROSS_THREAD_CTX.with(|c| {
-    if let Some((queue, _, _)) = c.borrow().as_ref() {
-      while let Ok(tid) = queue.receiver.try_recv() {
-        push_task_ready(tid);
-      }
-    }
-  });
-}
-
-pub(crate) fn reset_interrupt() {
-  CROSS_THREAD_CTX.with(|c| {
-    if let Some((_, interrupt, _)) = c.borrow().as_ref() {
-      interrupt.reset();
-    }
-  });
-}
-
-pub(crate) fn clear_cross_thread_ctx() {
-  CROSS_THREAD_CTX.with(|c| *c.borrow_mut() = None);
+pub(crate) fn thread_id() -> ThreadId {
+  THREAD_ID.with(|id| *id)
 }
