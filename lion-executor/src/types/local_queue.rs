@@ -1,9 +1,10 @@
-//! The executor's own queue of tickets, for tasks in its live set only.
+//! The executor's own queue of tickets, for tasks in its live set only. It answers for every
+//! ticket it took in until the task's poll has ended.
 
 use vstd::prelude::*;
 use vstd::tokens::{InstanceId, UniqueValueToken, ValueToken};
-use super::task::{LiveTasks, TaskRef, Ticket};
-use super::task_state::TaskSm;
+use super::task::{LiveTasks, TaskRef, Ticket, Turn};
+use super::task_state::{Holder, TaskSm, TicketSet};
 use crate::collections::VecDeque;
 
 verus! {
@@ -12,6 +13,8 @@ pub struct LocalQueue {
   queue: VecDeque<TaskRef>,
   /// The ticket of each entry, by address.
   tickets: Tracked<Map<nat, TaskSm::ticket>>,
+  /// The tasks in `queue`, and the one being polled.
+  set: Tracked<TicketSet>,
 }
 
 /// The addresses of the tasks.
@@ -30,6 +33,41 @@ impl LocalQueue {
     &&& forall |r: nat| #[trigger] self.tickets@.contains_key(r) <==> self@.contains(r)
     &&& forall |r: nat| #[trigger] self.tickets@.contains_key(r) ==>
           live@.contains(r) && self.tickets@[r].instance_id() == live.sm_id(r)
+          && self.tickets@[r].value() == self.holder()
+    &&& forall |r: nat| #[trigger] self@.contains(r) ==> self.set@@.contains(r)
+  }
+
+  /// What the tickets of this queue say.
+  pub closed spec fn holder(self) -> Holder {
+    Some(self.set@.id())
+  }
+
+  /// Every ticket taken in is still here or used up.
+  pub closed spec fn no_turn(self) -> bool {
+    forall |r: nat| #[trigger] self.set@@.contains(r) ==> self@.contains(r)
+  }
+
+  /// The same, but for the ticket of `r`, which is out for a poll.
+  pub closed spec fn has_turn(self, r: nat) -> bool {
+    &&& !self@.contains(r)
+    &&& forall |x: nat| #[trigger] self.set@@.contains(x) ==> x == r || self@.contains(x)
+  }
+
+  /// Lends out the set for the poll of `r`, which must take `r` off it.
+  #[inline(always)]
+  pub fn lend_set(&mut self, live: Ghost<LiveTasks>, r: Ghost<nat>) -> (set: Tracked<&mut TicketSet>)
+    requires
+      old(self).wf(live@),
+      old(self).has_turn(r@),
+    ensures
+      Some(set@.id()) == old(self).holder(),
+      final(set@).id() == set@.id() && final(set@)@ == set@@.remove(r@) ==> {
+        &&& final(self).wf(live@)
+        &&& final(self).no_turn()
+        &&& final(self)@ == old(self)@
+      },
+  {
+    Tracked(self.set.borrow_mut())
   }
 
   pub proof fn lemma_live(self, live: LiveTasks)
@@ -54,7 +92,8 @@ impl LocalQueue {
       self.wf(live),
   {
     assert forall |r: nat| #[trigger] self.tickets@.contains_key(r) implies
-      live@.contains(r) && self.tickets@[r].instance_id() == live.sm_id(r) by {
+      live@.contains(r) && self.tickets@[r].instance_id() == live.sm_id(r)
+      && self.tickets@[r].value() == self.holder() by {
       assert(self@.contains(r) && old_live@.contains(r));
     }
   }
@@ -63,8 +102,10 @@ impl LocalQueue {
     ensures
       r.wf(live@),
       r@ == Seq::<nat>::empty(),
+      r.no_turn(),
   {
-    LocalQueue { queue: VecDeque::new(), tickets: Tracked(Map::tracked_empty()) }
+    let tracked (set, _) = TicketSet::new(Set::empty());
+    LocalQueue { queue: VecDeque::new(), tickets: Tracked(Map::tracked_empty()), set: Tracked(set) }
   }
 
   pub fn len(&self) -> (r: usize)
@@ -73,13 +114,16 @@ impl LocalQueue {
     self.queue.len()
   }
 
-  pub fn push_back(&mut self, ticket: Ticket, live: Ghost<LiveTasks>)
+  pub fn push_back(&mut self, ticket: Ticket, live: &LiveTasks)
     requires
-      old(self).wf(live@),
-      live@@.contains(ticket@),
-      ticket.sm_id() == live@.sm_id(ticket@),
+      live.wf(),
+      old(self).wf(*live),
+      old(self).no_turn(),
+      live@.contains(ticket@),
+      ticket.sm_id() == live.sm_id(ticket@),
     ensures
-      final(self).wf(live@),
+      final(self).wf(*live),
+      final(self).no_turn(),
       final(self)@ == old(self)@.push(ticket@),
   {
     let ghost r = ticket@;
@@ -88,8 +132,9 @@ impl LocalQueue {
       if self.tickets@.contains_key(r) {
         token.unique(self.tickets.borrow().tracked_borrow(r));
       }
-      self.tickets.borrow_mut().tracked_insert(r, token);
     }
+    let Tracked(token) = live.list_ticket(&task, Tracked(token), Tracked(self.set.borrow_mut()));
+    proof { self.tickets.borrow_mut().tracked_insert(r, token); }
     self.queue.push_back(task);
     proof {
       let (q, q0) = (self@, old(self)@);
@@ -109,10 +154,11 @@ impl LocalQueue {
     }
   }
 
-  pub fn pop_front(&mut self, live: &LiveTasks) -> (r: Option<Ticket>)
+  pub fn pop_front(&mut self, live: &LiveTasks) -> (r: Option<Turn>)
     requires
       live.wf(),
       old(self).wf(*live),
+      old(self).no_turn(),
     ensures
       final(self).wf(*live),
       match r {
@@ -120,6 +166,8 @@ impl LocalQueue {
           && ticket@ == old(self)@[0]
           && final(self)@ == old(self)@.subrange(1, old(self)@.len() as int)
           && !final(self)@.contains(ticket@)
+          && final(self).has_turn(ticket@)
+          && ticket.holder() == final(self).holder()
           && live@.contains(ticket@),
         None => old(self)@.len() == 0 && *final(self) == *old(self),
       },
@@ -146,7 +194,7 @@ impl LocalQueue {
         }
       }
     }
-    Some(Ticket::join(task, Tracked(token)))
+    Some(Turn::new(task, Tracked(token)))
   }
 }
 

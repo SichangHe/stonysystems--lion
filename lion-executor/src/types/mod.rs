@@ -16,7 +16,7 @@ pub(crate) use instant::Instant;
 pub(crate) use id_pair::IdPair;
 pub(crate) use ghost_id_allocator::GhostIdAllocator;
 pub(crate) use local_queue::LocalQueue;
-pub(crate) use task::{LiveTasks, NewTask, TaskRef, Ticket};
+pub(crate) use task::{LiveTasks, NewTask, TaskRef, Ticket, Turn};
 pub(crate) use lion_executor_spec::types::TaskView;
 pub(crate) use waker::{with_task_context, WakeCtx};
 pub(crate) use reactor::{Reactor, ReactorGuard};

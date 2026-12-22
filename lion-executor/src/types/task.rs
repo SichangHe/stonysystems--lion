@@ -37,7 +37,7 @@ impl RefToken {
     &&& self.token.element().ptr() == ptr
     &&& self.token.element().is_init()
     &&& self.token.instance_id() == self.shared.sm.id()
-    &&& self.shared.wf(self.header())
+    &&& self.shared.wf(self.token.element())
   }
 
   pub proof fn header_perm(tracked &self) -> (tracked r: &HeaderPerm)
@@ -115,7 +115,7 @@ impl TaskRef {
     requires
       here@ == self.spec_header().ctx.thread(),
     ensures
-      r.0 ==> r.1@ is Some && r.1@->0.instance_id() == self.sm_id(),
+      r.0 ==> r.1@ is Some && r.1@->0.instance_id() == self.sm_id() && r.1@->0.value() is None,
   {
     proof { use_type_invariant(self); }
     let header = self.header();
@@ -127,7 +127,10 @@ impl TaskRef {
       match header.state.read(Tracked(&local.state)) {
         TaskState::Idle => {
           header.state.write(Tracked(&mut local.state), TaskState::Queued);
-          proof { ticket = Some(shared.sm.wake(&mut local.ghost_state)); }
+          proof {
+            shared.sm.no_holder_without_ticket(&local.ghost_state, &local.holder);
+            ticket = Some(shared.sm.wake(&mut local.ghost_state, &mut local.holder));
+          }
           queue = true;
         },
         TaskState::Running | TaskState::RunningDeferred => {
@@ -243,7 +246,8 @@ pub(super) fn drop_ref(ptr: *mut TaskHeader, Tracked(token): Tracked<RefToken>)
   }
 }
 
-/// The right to poll a woken task next. There is at most one per task.
+/// The right to poll a woken task next. There is at most one per task. No `TicketSet` lists
+/// this one, so nothing notices if it gets lost.
 pub struct Ticket {
   task: TaskRef,
   token: Tracked<TaskSm::ticket>,
@@ -260,7 +264,7 @@ impl View for Ticket {
 impl Ticket {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    self.token@.instance_id() == self.task.sm_id()
+    self.token@.instance_id() == self.task.sm_id() && self.token@.value() is None
   }
 
   pub closed spec fn sm_id(self) -> InstanceId {
@@ -272,19 +276,10 @@ impl Ticket {
       r.0@ == self@,
       r.0.sm_id() == self.sm_id(),
       r.1@.instance_id() == self.sm_id(),
+      r.1@.value() is None,
   {
     proof { use_type_invariant(&self); }
     (self.task, self.token)
-  }
-
-  pub(super) fn join(task: TaskRef, token: Tracked<TaskSm::ticket>) -> (r: Self)
-    requires
-      token@.instance_id() == task.sm_id(),
-    ensures
-      r@ == task@,
-      r.sm_id() == task.sm_id(),
-  {
-    Ticket { task, token }
   }
 
   /// Uses up the ticket of a task that is not to be polled here. The task can be woken again.
@@ -307,6 +302,42 @@ impl Ticket {
   }
 }
 
+/// A task popped from the local queue, to be polled now. The queue's set lists its ticket
+/// until the poll ends.
+pub struct Turn {
+  task: TaskRef,
+  token: Tracked<TaskSm::ticket>,
+}
+
+impl View for Turn {
+  type V = nat;
+
+  closed spec fn view(&self) -> nat {
+    self.task@
+  }
+}
+
+impl Turn {
+  #[verifier::type_invariant]
+  spec fn wf(self) -> bool {
+    self.token@.instance_id() == self.task.sm_id()
+  }
+
+  pub closed spec fn holder(self) -> Holder {
+    self.token@.value()
+  }
+
+  pub(super) fn new(task: TaskRef, token: Tracked<TaskSm::ticket>) -> (r: Self)
+    requires
+      token@.instance_id() == task.sm_id(),
+    ensures
+      r@ == task@,
+      r.holder() == token@.value(),
+  {
+    Turn { task, token }
+  }
+}
+
 impl TaskRef {
   #[inline(always)]
   fn set_state_without_ticket(
@@ -318,6 +349,7 @@ impl TaskRef {
     requires
       !state.has_ticket(),
       ticket.instance_id() == self.sm_id(),
+      ticket.value() is None,
       here@ == self.spec_header().ctx.thread(),
   {
     proof { use_type_invariant(self); }
@@ -326,7 +358,10 @@ impl TaskRef {
     let tracked inv = shared.local.borrow(here);
     open_local_invariant!(inv => local => {
       header.state.write(Tracked(&mut local.state), state);
-      proof { shared.sm.use_up_ticket(state, &mut local.ghost_state, ticket); }
+      proof {
+        shared.sm.ticket_means_woken(None, &local.ghost_state, &ticket, &local.holder);
+        shared.sm.use_up_ticket(state, &mut local.ghost_state, ticket, &mut local.holder);
+      }
     });
   }
 }
@@ -351,7 +386,7 @@ impl OwnerToken {
     &&& self.owner.value().0.ptr() == ptr
     &&& self.owner.value().0.is_init()
     &&& self.owner.instance_id() == self.shared.sm.id()
-    &&& self.shared.wf(self.header())
+    &&& self.shared.wf(self.owner.value().0)
     &&& self.future.fits(self.owner.value().0)
   }
 
@@ -421,7 +456,7 @@ impl NewTask {
   }
 
   pub fn new<F: Future<Output = ()> + Send + 'static>(future: F, ctx: Arc<WakeCtx>) -> Self {
-    let tracked (Tracked(sm), Tracked(mut n_refs), _, _, Tracked(live_idx), Tracked(mut state), _) =
+    let tracked (Tracked(sm), Tracked(mut n_refs), _, _, Tracked(live_idx), Tracked(mut state), _, Tracked(mut holder)) =
       TaskSm::Instance::initialize(None, None);
     let (c_n_refs, Tracked(n_refs_perm)) = PAtomicUsize::new(2);
     let (c_state, Tracked(state_perm)) = PCell::new(TaskState::Queued);
@@ -430,12 +465,12 @@ impl NewTask {
       allocate(future, ctx, c_n_refs, c_state, c_live_idx, Ghost(sm.id()));
     let ghost h = header;
     let tracked (Tracked(r), Tracked(owner), Tracked(ticket)) =
-      sm.allocate(h, &mut n_refs, header, &live_idx, &mut state);
+      sm.allocate(h, &mut n_refs, header, &live_idx, &mut state, &mut holder);
     let tracked shared = TaskShared::new(
-      h.value(),
+      h,
       sm,
       Count { perm: n_refs_perm, n_refs },
-      Local { state: state_perm, ghost_state: state, live_idx: live_idx_perm, ghost_live_idx: live_idx },
+      Local { state: state_perm, ghost_state: state, live_idx: live_idx_perm, ghost_live_idx: live_idx, holder, member: None },
     );
     let tracked shared2 = shared.dup();
     NewTask {
@@ -724,6 +759,40 @@ impl LiveTasks {
     Tracked(OwnerToken { shared, owner: moved.tracked_unwrap(), future })
   }
 
+  /// Lists the ticket of a contained task in `set`.
+  pub(super) fn list_ticket(
+    &self,
+    task: &TaskRef,
+    Tracked(ticket): Tracked<TaskSm::ticket>,
+    Tracked(set): Tracked<&mut TicketSet>,
+  ) -> (r: Tracked<TaskSm::ticket>)
+    requires
+      self.wf(),
+      self@.contains(task@),
+      ticket.instance_id() == task.sm_id(),
+      ticket.value() is None,
+      !old(set)@.contains(task@),
+    ensures
+      r@.instance_id() == task.sm_id(),
+      r@.value() == Some(final(set).id()),
+      final(set).id() == old(set).id(),
+      final(set)@ == old(set)@.insert(task@),
+  {
+    proof {
+      use_type_invariant(task);
+      let i = self.lemma_index_of(task@);
+      self.lemma_same_task(task.token.borrow(), task.ptr, i);
+      assert(self.owner_ok(i));
+    }
+    let tracked shared = &task.token.borrow().shared;
+    let tracked inv = shared.local.borrow(self.here.borrow());
+    let tracked mut listed = None;
+    open_local_invariant!(inv => local => {
+      proof { listed = Some(local.enter(inv.constant(), &shared.sm, ticket, set)); }
+    });
+    Tracked(listed.tracked_unwrap())
+  }
+
   /// Takes out all tasks, in order. A wake of one that waits for a wake does nothing from
   /// now on: no executor would take the ticket out of its queue.
   pub(super) fn take_all(&mut self) -> (r: Vec<LiveTask>)
@@ -774,13 +843,18 @@ impl LiveTasks {
 
   /// Polls a contained task and uses up its ticket. A finished task leaves the set and its
   /// future is dropped; one that was woken or yielded during the poll is queued again.
-  /// If the poll panicked, the caller must continue the panic.
-  pub fn poll(&mut self, ticket: Ticket) -> (r: (PollResult<()>, Option<PanicPayload>))
+  /// If the poll panicked, the caller must continue the panic. `set` is the one that lists
+  /// the ticket.
+  pub fn poll(&mut self, ticket: Turn, Tracked(set): Tracked<&mut TicketSet>)
+    -> (r: (PollResult<()>, Option<PanicPayload>))
     requires
       old(self).wf(),
       old(self)@.contains(ticket@),
+      ticket.holder() == Some(old(set).id()),
     ensures
       final(self).wf(),
+      final(set).id() == old(set).id(),
+      final(set)@ == old(set)@.remove(ticket@),
       r.0 == PollResult::<()>::Ready(()) && final(self)@ == old(self)@.remove(ticket@)
         || r.0 == PollResult::<()>::Pending && final(self)@ == old(self)@,
       forall |r: nat| final(self)@.contains(r) ==> #[trigger] final(self).sm_id(r) == old(self).sm_id(r),
@@ -798,7 +872,7 @@ impl LiveTasks {
     open_local_invariant!(inv => local => {
       header.state.write(Tracked(&mut local.state), TaskState::Running);
       proof {
-        shared.sm.ticket_means_woken(&local.ghost_state, ticket.token.borrow());
+        shared.sm.ticket_means_woken(ticket.holder(), &local.ghost_state, ticket.token.borrow(), &local.holder);
         shared.sm.keep_ticket(TaskState::Running, &mut local.ghost_state);
       }
     });
@@ -810,8 +884,7 @@ impl LiveTasks {
     let (result, panic) = poll_future(&ticket.task, Tracked(&mut owner.future));
     match result {
       PollResult::Ready(()) => {
-        let Ticket { task, token } = ticket;
-        task.set_state_without_ticket(TaskState::Finished, token, Tracked(&here));
+        let task = ticket.finish(Tracked(&here), Tracked(set));
         self.remove(task, Ghost(i), Tracked(owner));
       },
       _ => {
@@ -821,7 +894,7 @@ impl LiveTasks {
             assert(old(self).owner_ok(j));
           }
         }
-        ticket.end_poll(Tracked(&here));
+        ticket.end_poll(Tracked(&here), Tracked(set));
       },
     }
     (result, panic)
@@ -900,16 +973,52 @@ impl LiveTasks {
   }
 }
 
-impl Ticket {
-  /// After a poll that returned `Pending`: waits for a wake, or queues the task again.
+impl Turn {
+  /// After the last poll.
   #[inline(always)]
-  fn end_poll(self, Tracked(here): Tracked<&IsThread>)
+  fn finish(self, Tracked(here): Tracked<&IsThread>, Tracked(set): Tracked<&mut TicketSet>) -> (r: TaskRef)
     requires
       here@ == self.task.spec_header().ctx.thread(),
+      self.holder() == Some(old(set).id()),
+    ensures
+      r == self.task,
+      final(set).id() == old(set).id(),
+      final(set)@ == old(set)@.remove(self@),
   {
     proof { use_type_invariant(&self); }
     proof { use_type_invariant(&self.task); }
-    let Ticket { task, token: Tracked(token) } = self;
+    let Turn { task, token: Tracked(token) } = self;
+    {
+      let header = task.header();
+      let tracked shared = &task.token.borrow().shared;
+      let tracked inv = shared.local.borrow(here);
+      open_local_invariant!(inv => local => {
+        header.state.write(Tracked(&mut local.state), TaskState::Finished);
+        proof {
+          // The cell is ahead of the ghost state for a moment, so `leave` cannot be used.
+          shared.sm.ticket_means_woken(token.value(), &local.ghost_state, &token, &local.holder);
+          set.delete_singleton(local.member.tracked_take());
+          let tracked token = shared.sm.move_ticket(token.value(), None, token, &mut local.holder);
+          shared.sm.use_up_ticket(TaskState::Finished, &mut local.ghost_state, token, &mut local.holder);
+        }
+      });
+    }
+    task
+  }
+
+  /// After a poll that returned `Pending`: waits for a wake, or queues the task again.
+  #[inline(always)]
+  fn end_poll(self, Tracked(here): Tracked<&IsThread>, Tracked(set): Tracked<&mut TicketSet>)
+    requires
+      here@ == self.task.spec_header().ctx.thread(),
+      self.holder() == Some(old(set).id()),
+    ensures
+      final(set).id() == old(set).id(),
+      final(set)@ == old(set)@.remove(self@),
+  {
+    proof { use_type_invariant(&self); }
+    proof { use_type_invariant(&self.task); }
+    let Turn { task, token: Tracked(token) } = self;
     let tracked mut token = Some(token);
     let state;
     {
@@ -917,14 +1026,15 @@ impl Ticket {
       let tracked shared = &task.token.borrow().shared;
       let tracked inv = shared.local.borrow(here);
       open_local_invariant!(inv => local => {
+        proof { token = Some(local.leave(inv.constant(), &shared.sm, token.tracked_take(), set)); }
         state = header.state.read(Tracked(&local.state));
         if let TaskState::Running = state {
           header.state.write(Tracked(&mut local.state), TaskState::Idle);
-          proof { shared.sm.use_up_ticket(TaskState::Idle, &mut local.ghost_state, token.tracked_take()); }
+          proof { shared.sm.use_up_ticket(TaskState::Idle, &mut local.ghost_state, token.tracked_take(), &mut local.holder); }
         } else {
           header.state.write(Tracked(&mut local.state), TaskState::Queued);
           proof {
-            shared.sm.ticket_means_woken(&local.ghost_state, token.tracked_borrow());
+            shared.sm.ticket_means_woken(None, &local.ghost_state, token.tracked_borrow(), &local.holder);
             shared.sm.keep_ticket(TaskState::Queued, &mut local.ghost_state);
           }
         }

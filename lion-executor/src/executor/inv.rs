@@ -17,10 +17,11 @@ impl Executor {
     )
   }
 
-  /// `p` names a live task under its current ghost ID, and its ticket has left the queue.
+  /// `p` names a live task under its current ghost ID, whose ticket the queue gave out.
   pub open spec fn is_live(self, p: IdPair) -> bool {
     &&& self.live_map@.contains_key(p.exec_id@) && self.live_map@[p.exec_id@] == p.ghost_id@
     &&& !self.local_queue@.contains(p.exec_id@)
+    &&& self.local_queue.has_turn(p.exec_id@) && p.exec_id.holder() == self.local_queue.holder()
   }
 
   /// The FIFO queue of ghost IDs that the log implies.
@@ -57,7 +58,7 @@ impl Executor {
 
   /// Holds between any two steps of the executor.
   pub open spec fn inv(self) -> bool {
-    self.inv_with(self.queue())
+    self.inv_with(self.queue()) && self.local_queue.no_turn()
   }
 
   /// The set of live tasks and their IDs did not change.
@@ -112,6 +113,7 @@ proof fn injected_after_push(l: Log, e: ExecutorEvent, g: TID)
 pub proof fn inv_after_event(pre: Executor, post: Executor, e: ExecutorEvent, queue: Seq<TID>)
   requires
     pre.inv_with(queue),
+    pre.local_queue.no_turn(),
     queue == if is_drain(e) { pre.queue() + get_drain_task_ids(e) } else { pre.queue() },
     post.same_tasks(pre),
     post.local_queue == pre.local_queue,
@@ -142,6 +144,7 @@ pub proof fn inv_after_injection(pre: Executor, post: Executor, r: TID)
     post.live_map@ == pre.live_map@.insert(r, pre.ids@.next()),
     post.ids@.next() == pre.ids@.next() + 1,
     post.local_queue.wf(post.task_slab),
+    post.local_queue.no_turn(),
     post.local_queue@ == pre.local_queue@.push(r),
   ensures
     post.inv(),
@@ -182,7 +185,8 @@ pub proof fn inv_after_poll(pre: Executor, post: Executor, p: IdPair, e: Executo
     post.task_slab.wf(),
     post.ids == pre.ids,
     post.local_queue.wf(post.task_slab),
-    post.local_queue == pre.local_queue,
+    post.local_queue.no_turn(),
+    post.local_queue@ == pre.local_queue@,
     get_poll_result(e) == PollResult::<()>::Pending && post.live_map@ == pre.live_map@
       || get_poll_result(e) == PollResult::<()>::Ready(()) && post.live_map@ == pre.live_map@.remove(p.exec_id@),
     forall |x: TID| #![trigger post.task_slab@.contains(x)] #![trigger post.live_map@.contains_key(x)]

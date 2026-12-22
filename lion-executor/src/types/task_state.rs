@@ -5,6 +5,10 @@
 //! - A task has exactly one `ticket` while it is woken or being polled, and none otherwise.
 //!   The ticket is a linear value: a single queue or the worker polling the task holds it.
 //!   Nothing here depends on which thread that is, so that a ticket may later be stolen.
+//! - Verus lets code drop any proof value, so a queue also owns a `TicketSet`: the tasks
+//!   whose tickets it must be able to show. A task's membership is locked inside the task's
+//!   own invariant, and comes out only when the ticket is used up or moves on. A dropped
+//!   ticket thus leaves a set that names a task its queue does not have.
 
 use verus_state_machines_macros::tokenized_state_machine;
 use vstd::cell::{pcell, CellId};
@@ -13,6 +17,8 @@ use vstd::atomic::PermissionUsize;
 use vstd::multiset::Multiset;
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
+use vstd::resource::Loc;
+use vstd::resource::set::{GhostSetAuth, GhostSingleton};
 use vstd::thread::{IsThread, ThreadId};
 use vstd::tokens::InstanceId;
 use super::task_raw::{FuturePerm, TaskHeader};
@@ -50,6 +56,12 @@ impl TaskState {
 
 pub type HeaderPerm = PointsTo<TaskHeader>;
 
+/// The addresses of the tasks whose tickets one queue answers for.
+pub type TicketSet = GhostSetAuth<nat>;
+
+/// Which `TicketSet` lists a ticket, if any.
+pub type Holder = Option<Loc>;
+
 tokenized_state_machine! {
 TaskSm {
   fields {
@@ -62,7 +74,9 @@ TaskSm {
     #[sharding(option)] pub owner: Option<(HeaderPerm, usize)>,
     #[sharding(variable)] pub live_idx: usize,
     #[sharding(variable)] pub state: TaskState,
-    #[sharding(option)] pub ticket: Option<()>,
+    #[sharding(option)] pub ticket: Option<Holder>,
+    /// What the ticket says, for those who do not hold it.
+    #[sharding(variable)] pub holder: Option<Holder>,
   }
 
   #[invariant]
@@ -92,7 +106,8 @@ TaskSm {
 
   #[invariant]
   pub fn one_ticket_while_woken(&self) -> bool {
-    self.ticket is Some <==> self.state.has_ticket()
+    &&& self.ticket is Some <==> self.state.has_ticket()
+    &&& self.ticket == self.holder
   }
 
   init! {
@@ -105,6 +120,7 @@ TaskSm {
       init live_idx = 0;
       init state = TaskState::Idle;
       init ticket = None;
+      init holder = None;
     }
   }
 
@@ -117,7 +133,8 @@ TaskSm {
       deposit header += Some(h);
       add refs += {h};
       add owner += Some((h, pre.live_idx));
-      add ticket += Some(());
+      add ticket += Some(None);
+      update holder = Some(None);
     }
   }
 
@@ -170,7 +187,8 @@ TaskSm {
     wake() {
       require(pre.state is Idle);
       update state = TaskState::Queued;
-      add ticket += Some(());
+      add ticket += Some(None);
+      update holder = Some(None);
     }
   }
 
@@ -183,10 +201,19 @@ TaskSm {
   }
 
   transition! {
+    move_ticket(from: Holder, to: Holder) {
+      remove ticket -= Some(from);
+      add ticket += Some(to);
+      update holder = Some(to);
+    }
+  }
+
+  transition! {
     use_up_ticket(s: TaskState) {
-      remove ticket -= Some(());
+      remove ticket -= Some(None);
       require(!s.has_ticket());
       update state = s;
+      update holder = None;
     }
   }
 
@@ -227,9 +254,16 @@ TaskSm {
   }
 
   property! {
-    ticket_means_woken() {
-      have ticket >= Some(());
+    ticket_means_woken(holder: Holder) {
+      have ticket >= Some(holder);
       assert(pre.state.has_ticket());
+      assert(pre.holder == Some(holder));
+    }
+  }
+
+  property! {
+    no_holder_without_ticket() {
+      assert(pre.holder is Some <==> pre.state.has_ticket());
     }
   }
 
@@ -248,6 +282,7 @@ TaskSm {
   #[inductive(set_live_idx)] fn set_live_idx_inductive(pre: Self, post: Self, h: HeaderPerm, i: usize, j: usize) { }
   #[inductive(wake)] fn wake_inductive(pre: Self, post: Self) { }
   #[inductive(keep_ticket)] fn keep_ticket_inductive(pre: Self, post: Self, s: TaskState) { }
+  #[inductive(move_ticket)] fn move_ticket_inductive(pre: Self, post: Self, from: Holder, to: Holder) { }
   #[inductive(use_up_ticket)] fn use_up_ticket_inductive(pre: Self, post: Self, s: TaskState) { }
   #[inductive(cancel)] fn cancel_inductive(pre: Self, post: Self) { }
 }
@@ -275,22 +310,92 @@ pub tracked struct Local {
   pub tracked ghost_state: TaskSm::state,
   pub tracked live_idx: pcell::PointsTo<usize>,
   pub tracked ghost_live_idx: TaskSm::live_idx,
+  pub tracked holder: TaskSm::holder,
+  /// The task's place in the `TicketSet` that `holder` names.
+  pub tracked member: Option<GhostSingleton<nat>>,
 }
 
 pub struct LocalInv;
 
-impl InvariantPredicate<(CellId, CellId, InstanceId), Local> for LocalInv {
-  open spec fn inv(k: (CellId, CellId, InstanceId), v: Local) -> bool {
-    &&& v.state.id() == k.0
-    &&& v.live_idx.id() == k.1
-    &&& v.ghost_state.instance_id() == k.2
-    &&& v.ghost_live_idx.instance_id() == k.2
+pub ghost struct LocalInvKey {
+  pub state: CellId,
+  pub live_idx: CellId,
+  pub sm_id: InstanceId,
+  pub addr: nat,
+}
+
+impl InvariantPredicate<LocalInvKey, Local> for LocalInv {
+  open spec fn inv(k: LocalInvKey, v: Local) -> bool {
+    &&& v.state.id() == k.state
+    &&& v.live_idx.id() == k.live_idx
+    &&& v.ghost_state.instance_id() == k.sm_id
+    &&& v.ghost_live_idx.instance_id() == k.sm_id
+    &&& v.holder.instance_id() == k.sm_id
     &&& *v.state.value() == v.ghost_state.value()
     &&& *v.live_idx.value() == v.ghost_live_idx.value()
+    &&& match v.member {
+      Some(m) => m@ == k.addr && v.holder.value() == Some(Some(m.id())),
+      None => !(v.holder.value() matches Some(Some(_))),
+    }
   }
 }
 
-pub type LocalInvKey = (CellId, CellId, InstanceId);
+impl Local {
+  /// Lists an unlisted ticket in `set`.
+  pub proof fn enter(
+    tracked &mut self,
+    k: LocalInvKey,
+    tracked sm: &TaskSm::Instance,
+    tracked ticket: TaskSm::ticket,
+    tracked set: &mut TicketSet,
+  ) -> (tracked r: TaskSm::ticket)
+    requires
+      LocalInv::inv(k, *old(self)),
+      sm.id() == k.sm_id,
+      ticket.instance_id() == k.sm_id,
+      ticket.value() is None,
+      !old(set)@.contains(k.addr),
+    ensures
+      LocalInv::inv(k, *final(self)),
+      final(self).state == old(self).state,
+      final(self).live_idx == old(self).live_idx,
+      r.instance_id() == k.sm_id,
+      r.value() == Some(final(set).id()),
+      final(set).id() == old(set).id(),
+      final(set)@ == old(set)@.insert(k.addr),
+  {
+    self.member = Some(set.insert(k.addr));
+    sm.move_ticket(None, Some(set.id()), ticket, &mut self.holder)
+  }
+
+  /// Takes a ticket off `set`, which listed it.
+  pub proof fn leave(
+    tracked &mut self,
+    k: LocalInvKey,
+    tracked sm: &TaskSm::Instance,
+    tracked ticket: TaskSm::ticket,
+    tracked set: &mut TicketSet,
+  ) -> (tracked r: TaskSm::ticket)
+    requires
+      LocalInv::inv(k, *old(self)),
+      sm.id() == k.sm_id,
+      ticket.instance_id() == k.sm_id,
+      ticket.value() == Some(old(set).id()),
+    ensures
+      LocalInv::inv(k, *final(self)),
+      final(self).state == old(self).state,
+      final(self).live_idx == old(self).live_idx,
+      r.instance_id() == k.sm_id,
+      r.value() is None,
+      final(self).member is None,
+      final(set).id() == old(set).id(),
+      final(set)@ == old(set)@.remove(k.addr),
+  {
+    sm.ticket_means_woken(ticket.value(), &self.ghost_state, &ticket, &self.holder);
+    set.delete_singleton(self.member.tracked_take());
+    sm.move_ticket(ticket.value(), None, ticket, &mut self.holder)
+  }
+}
 
 /// Yields the invariant for the plain cells only on the owner thread.
 pub tracked struct OwnerThreadOnly {
@@ -327,38 +432,47 @@ pub tracked struct TaskShared {
 }
 
 impl TaskShared {
-  pub open spec fn wf(self, header: TaskHeader) -> bool {
-    &&& self.sm.id() == header.sm_id@
-    &&& self.count@.constant() == (header.n_refs.id(), self.sm.id())
-    &&& self.local.constant() == (header.state.id(), header.live_idx.id(), self.sm.id())
-    &&& self.local.thread() == header.ctx.thread()
+  pub open spec fn wf(self, h: HeaderPerm) -> bool {
+    &&& self.sm.id() == h.value().sm_id@
+    &&& self.count@.constant() == (h.value().n_refs.id(), self.sm.id())
+    &&& self.local.constant() == Self::local_key(h, self.sm.id())
+    &&& self.local.thread() == h.value().ctx.thread()
+  }
+
+  pub open spec fn local_key(h: HeaderPerm, sm_id: InstanceId) -> LocalInvKey {
+    LocalInvKey {
+      state: h.value().state.id(),
+      live_idx: h.value().live_idx.id(),
+      sm_id,
+      addr: h.ptr()@.addr as nat,
+    }
   }
 
   pub proof fn new(
-    header: TaskHeader,
+    h: HeaderPerm,
     tracked sm: TaskSm::Instance,
     tracked count: Count,
     tracked local: Local,
   ) -> (tracked r: Self)
     requires
-      sm.id() == header.sm_id@,
-      CountInv::inv((header.n_refs.id(), sm.id()), count),
-      LocalInv::inv((header.state.id(), header.live_idx.id(), sm.id()), local),
+      sm.id() == h.value().sm_id@,
+      CountInv::inv((h.value().n_refs.id(), sm.id()), count),
+      LocalInv::inv(Self::local_key(h, sm.id()), local),
     ensures
-      r.wf(header),
+      r.wf(h),
       r.sm == sm,
   {
-    let tracked local = LocalInvariant::new((header.state.id(), header.live_idx.id(), sm.id()), local, 1);
+    let tracked local = LocalInvariant::new(Self::local_key(h, sm.id()), local, 1);
     TaskShared {
       sm,
-      count: Shared::new(AtomicInvariant::new((header.n_refs.id(), sm.id()), count, 0)),
-      local: OwnerThreadOnly { thread: header.ctx.thread(), inv: Shared::new(local) },
+      count: Shared::new(AtomicInvariant::new((h.value().n_refs.id(), sm.id()), count, 0)),
+      local: OwnerThreadOnly { thread: h.value().ctx.thread(), inv: Shared::new(local) },
     }
   }
 
   pub proof fn dup(tracked &self) -> (tracked r: Self)
     ensures
-      forall |h: TaskHeader| self.wf(h) ==> #[trigger] r.wf(h),
+      forall |h: HeaderPerm| self.wf(h) ==> #[trigger] r.wf(h),
       r.sm == self.sm,
   {
     TaskShared {

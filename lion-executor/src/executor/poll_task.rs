@@ -35,7 +35,8 @@ impl Executor {
   {
     let IdPair { exec_id: ticket, ghost_id } = pair;
     let ghost r = ticket@;
-    let (result, panic) = self.task_slab.poll(ticket);
+    let set = self.local_queue.lend_set(Ghost(self.task_slab), Ghost(r));
+    let (result, panic) = self.task_slab.poll(ticket, set);
     self.log_poll_task_action(ghost_id, consumed, &result);
     if let PollResult::Ready(()) = result {
       self.live_map = Ghost(self.live_map@.remove(r));

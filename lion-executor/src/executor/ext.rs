@@ -126,7 +126,7 @@ impl Executor {
         let ghost id = self.ids@.next();
         self.log_pop_injection_action(Ghost(Some(TaskView { id })));
         proof { self.local_queue.lemma_live_changed(old(self).task_slab, self.task_slab); }
-        self.local_queue.push_back(ticket, Ghost(self.task_slab));
+        self.local_queue.push_back(ticket, &self.task_slab);
         self.live_map = Ghost(self.live_map@.insert(r, id));
         proof {
           self.ids.borrow_mut().take();
@@ -227,6 +227,7 @@ impl Executor {
       final(self).log == old(self).log,
       final(self).same_tasks(*old(self)),
       final(self).inv_with(old(self).queue() + kept@),
+      final(self).local_queue.no_turn(),
       final(self).local_queue@.len() == old(self).local_queue@.len() + kept@.len(),
   {
     let ghost mut kept: Seq<TID> = Seq::empty();
@@ -237,13 +238,14 @@ impl Executor {
         self.log == old(self).log,
         self.same_tasks(*old(self)),
         self.inv_with(old(self).queue() + kept),
+        self.local_queue.no_turn(),
         self.local_queue@.len() == old(self).local_queue@.len() + kept.len(),
       decreases woken@.len(),
     {
       let Some(t) = woken.pop_front() else { break; };
       if self.task_slab.contains(&t) {
         let ghost r = t@;
-        self.local_queue.push_back(t, Ghost(self.task_slab));
+        self.local_queue.push_back(t, &self.task_slab);
         proof {
           let id = self.live_map@[r];
           live_unfinished(*old(self), old(self).queue(), r);
