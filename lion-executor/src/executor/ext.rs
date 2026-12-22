@@ -1,6 +1,5 @@
-use crate::collections::VecDeque;
 use crate::tls;
-use crate::types::{Duration, NewTask, PollResult, Ticket, TID, TaskView};
+use crate::types::{Duration, NewTask, PollResult, TID, TaskView, WakeQueue};
 use crate::spec::log::*;
 use crate::proof::invariants::*;
 use crate::spec::fifo_queue::*;
@@ -161,30 +160,18 @@ impl Executor {
   }
 
   #[verifier::external_body]
-  pub fn reset_and_drain_cross_thread_action(&self)
+  pub fn reset_interrupt_action(&self)
   {
     self.wake_ctx.interrupt.reset();
+  }
+
+  /// Turns the wakes that other threads sent into tickets.
+  #[verifier::external_body]
+  pub fn take_cross_thread_wakes(&self)
+  {
     while let Some(task) = self.cross_thread_wakes.try_recv() {
-      task.wake(false);
+      task.wake(WakeQueue::Task);
     }
-  }
-
-  #[verifier::external_body]
-  pub fn has_deferred_action(&self) -> (ret: bool)
-  {
-    tls::has_deferred()
-  }
-
-  #[verifier::external_body]
-  pub fn has_reactor_ready_action(&self) -> (ret: bool)
-  {
-    tls::has_reactor_ready()
-  }
-
-  #[verifier::external_body]
-  pub fn has_task_ready_action(&self) -> (ret: bool)
-  {
-    tls::has_task_ready()
   }
 
   #[verifier::external_body]
@@ -193,34 +180,8 @@ impl Executor {
     tls::take_block_on_woken()
   }
 
-  // Raw TLS takers: hand over whatever the wake path pushed.
-  // No executor access, no ghost effects, no semantic claims — finished
-  // tasks are filtered by the verified layer below; lost wakes remain covered
-  // by the model-side arrival assumptions.
-  #[verifier::external_body]
-  fn take_task_ready_from_tls(&self) -> VecDeque<Ticket>
-  {
-    while let Some(task) = self.cross_thread_wakes.try_recv() {
-      task.wake(false);
-    }
-    tls::take_task_ready()
-  }
-
-  #[verifier::external_body]
-  fn take_reactor_ready_from_tls() -> VecDeque<Ticket>
-  {
-    tls::take_reactor_ready()
-  }
-
-  #[verifier::external_body]
-  fn take_deferred_from_tls() -> VecDeque<Ticket>
-  {
-    tls::take_deferred()
-  }
-
-  /// Verified half of every drain: keep the live tasks and append
-  /// them to the local queue. Returns the ghost IDs they name now.
-  fn filter_and_enqueue(&mut self, mut woken: VecDeque<Ticket>) -> (kept: Ghost<Seq<TID>>)
+  /// Moves the woken tasks into the local queue. Returns the ghost IDs they name now.
+  fn drain(&mut self, queue: WakeQueue) -> (kept: Ghost<Seq<TID>>)
     requires
       old(self).inv(),
     ensures
@@ -232,7 +193,7 @@ impl Executor {
   {
     let ghost mut kept: Seq<TID> = Seq::empty();
     proof { assert(old(self).queue() + kept =~= old(self).queue()); }
-    loop
+    for _ in 0..self.wake_ctx.n_woken(queue)
       invariant
         old(self).inv(),
         self.log == old(self).log,
@@ -240,9 +201,8 @@ impl Executor {
         self.inv_with(old(self).queue() + kept),
         self.local_queue.no_turn(),
         self.local_queue@.len() == old(self).local_queue@.len() + kept.len(),
-      decreases woken@.len(),
     {
-      let Some(t) = woken.pop_front() else { break; };
+      let Some(t) = self.wake_ctx.pop_woken(queue) else { break; };
       if self.task_slab.contains(&t) {
         let ghost r = t@;
         self.local_queue.push_back(t, &self.task_slab);
@@ -267,8 +227,8 @@ impl Executor {
     ensures
       final(self).drained(*old(self), DrainSource::TaskWake),
   {
-    let ids = self.take_task_ready_from_tls();
-    let kept = self.filter_and_enqueue(ids);
+    self.take_cross_thread_wakes();
+    let kept = self.drain(WakeQueue::Task);
     let ghost pre = *self;
     self.log_drain_task_wake_action(kept);
     proof { inv_after_event(pre, *self, self.log@.last(), old(self).queue() + kept@); }
@@ -280,8 +240,7 @@ impl Executor {
     ensures
       final(self).drained(*old(self), DrainSource::ReactorWake),
   {
-    let ids = Self::take_reactor_ready_from_tls();
-    let kept = self.filter_and_enqueue(ids);
+    let kept = self.drain(WakeQueue::Reactor);
     let ghost pre = *self;
     self.log_drain_reactor_wake_action(kept);
     proof { inv_after_event(pre, *self, self.log@.last(), old(self).queue() + kept@); }
@@ -293,14 +252,22 @@ impl Executor {
     ensures
       final(self).drained(*old(self), DrainSource::Deferred),
   {
-    let ids = Self::take_deferred_from_tls();
-    let kept = self.filter_and_enqueue(ids);
+    let kept = self.drain(WakeQueue::Deferred);
     let ghost pre = *self;
     self.log_drain_deferred_action(kept);
     proof { inv_after_event(pre, *self, self.log@.last(), old(self).queue() + kept@); }
   }
 
+  /// Before the executor goes away: drops the tasks, and empties the wake queues, which would
+  /// otherwise keep them and `wake_ctx` alive. No wake can fill them again.
+  pub fn shut_down(&mut self)
+    requires
+      old(self).inv(),
+  {
+    // Dropped last: destructors of futures run user code, which may panic.
+    let _tasks = self.task_slab.take_all();
+    self.wake_ctx.clear_woken();
+  }
 }
 
 } // end verus!
-

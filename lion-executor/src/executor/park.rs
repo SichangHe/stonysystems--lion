@@ -3,6 +3,7 @@ use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;
 use crate::proof::helpers::*;
 use crate::proof::fifo_helpers::*;
+use crate::types::WakeQueue;
 use super::Executor;
 use super::inv::*;
 use vstd::prelude::*;
@@ -21,10 +22,11 @@ impl Executor {
       is_drain_reactor_wake_at(final(self).log@, (old(self).log@.len() + 1) as int),
       is_drain_task_wake_at(final(self).log@, (old(self).log@.len() + 2) as int),
   {
-    let has_deferred = self.has_deferred_action();
-    let has_reactor_ready = self.has_reactor_ready_action();
-    self.reset_and_drain_cross_thread_action();
-    let has_task_ready = self.has_task_ready_action();
+    let has_deferred = self.wake_ctx.has_woken(WakeQueue::Deferred);
+    let has_reactor_ready = self.wake_ctx.has_woken(WakeQueue::Reactor);
+    self.reset_interrupt_action();
+    self.take_cross_thread_wakes();
+    let has_task_ready = self.wake_ctx.has_woken(WakeQueue::Task);
     let has_local_tasks = self.local_queue.len() > 0;
 
     let block_on_woken = self.take_block_on_woken_action();

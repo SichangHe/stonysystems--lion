@@ -3,13 +3,23 @@
 use std::mem::ManuallyDrop;
 use std::task::{Context, RawWaker, RawWakerVTable, Waker};
 use lion_reactor::InterruptHandle;
+use vstd::cell::pcell::PCell;
 use vstd::prelude::*;
 use vstd::thread::{IsThread, ThreadId};
-use super::task::TaskRef;
-use crate::collections::MpscSender;
+use super::task::{TaskRef, Ticket};
+use crate::collections::{MpscSender, VecDeque};
 use crate::tls;
 
 verus! {
+
+/// Where a woken task waits until its executor looks for wakes.
+#[derive(Clone, Copy)]
+pub enum WakeQueue {
+  Task,
+  Reactor,
+  /// Tasks that yielded, to run after the others.
+  Deferred,
+}
 
 /// What waking a task needs to know about its executor. Shared by all tasks of
 /// one executor. The receiving end of `cross_thread_tx` belongs to the executor, not to
@@ -19,6 +29,9 @@ pub struct WakeCtx {
   cross_thread_tx: MpscSender<TaskRef>,
   pub(crate) interrupt: InterruptHandle,
   thread_id: std::thread::ThreadId,
+  /// By `WakeQueue`. Only `thread_id` may use these cells. Queued tasks keep this struct
+  /// alive and it them, until `Executor::shut_down` empties the queues.
+  queues: [PCell<VecDeque<Ticket>>; 3],
 }
 
 impl WakeCtx {
@@ -35,6 +48,31 @@ impl WakeCtx {
     (tls::thread_id() == self.thread_id, Tracked::assume_new())
   }
 
+  #[inline(always)]
+  pub fn has_woken(&self, queue: WakeQueue) -> bool {
+    self.n_woken(queue) > 0
+  }
+
+  #[verifier::external_body]
+  #[inline(always)]
+  pub fn n_woken(&self, queue: WakeQueue) -> usize {
+    self.queues[queue as usize].borrow(Tracked::assume_new()).len()
+  }
+
+  #[verifier::external_body]
+  #[inline(always)]
+  pub fn pop_woken(&self, queue: WakeQueue) -> Option<Ticket> {
+    self.queues[queue as usize].borrow_mut(Tracked::assume_new()).pop_front()
+  }
+
+  /// Takes the queues' memory out too, which a `PCell` does not free.
+  #[verifier::external_body]
+  pub fn clear_woken(&self) {
+    for queue in &self.queues {
+      drop(queue.replace(Tracked::assume_new(), VecDeque::new()));
+    }
+  }
+
   /// Hands a wake over to the executor's thread and interrupts its park.
   #[verifier::external_body]
   pub fn send(&self, task: TaskRef) {
@@ -43,11 +81,22 @@ impl WakeCtx {
   }
 }
 
+/// Queues a woken task with its executor, whose thread this must be.
+#[verifier::external_body]
+#[inline(always)]
+pub(super) fn push_woken(ticket: Ticket, queue: WakeQueue) {
+  // The ticket keeps the context alive, also from inside the queue.
+  let ctx = std::sync::Arc::as_ptr(ticket.ctx());
+  let queue = unsafe { &(*ctx).queues[queue as usize] };
+  queue.borrow_mut(Tracked::assume_new()).push_back(ticket);
+}
+
 } // end verus!
 
 impl WakeCtx {
   pub(crate) fn new(cross_thread_tx: MpscSender<TaskRef>, interrupt: InterruptHandle) -> Self {
-    WakeCtx { cross_thread_tx, interrupt, thread_id: tls::thread_id() }
+    let queues = std::array::from_fn(|_| PCell::new(VecDeque::new()).0);
+    WakeCtx { cross_thread_tx, interrupt, thread_id: tls::thread_id(), queues }
   }
 }
 
@@ -55,6 +104,7 @@ impl WakeCtx {
 struct TaskWaker<const FROM_REACTOR: bool>;
 
 impl<const FROM_REACTOR: bool> TaskWaker<FROM_REACTOR> {
+  const QUEUE: WakeQueue = if FROM_REACTOR { WakeQueue::Reactor } else { WakeQueue::Task };
   const VTABLE: &'static RawWakerVTable =
     &RawWakerVTable::new(Self::clone, Self::wake, Self::wake_by_ref, Self::drop);
 
@@ -65,11 +115,11 @@ impl<const FROM_REACTOR: bool> TaskWaker<FROM_REACTOR> {
   }
 
   unsafe fn wake(data: *const ()) {
-    unsafe { TaskRef::from_waker_data(data) }.wake(FROM_REACTOR);
+    unsafe { TaskRef::from_waker_data(data) }.wake(Self::QUEUE);
   }
 
   unsafe fn wake_by_ref(data: *const ()) {
-    ManuallyDrop::new(unsafe { TaskRef::from_waker_data(data) }).wake_by_ref(FROM_REACTOR);
+    ManuallyDrop::new(unsafe { TaskRef::from_waker_data(data) }).wake_by_ref(Self::QUEUE);
   }
 
   unsafe fn drop(data: *const ()) {

@@ -18,6 +18,7 @@ use vstd::tokens::{InstanceId, UniqueValueToken, ValueToken, ElementToken};
 use vstd::{open_atomic_invariant, open_local_invariant};
 use super::task_raw::*;
 use super::task_state::*;
+use super::waker::{push_woken, WakeQueue};
 use super::{PollResult, WakeCtx};
 use crate::tls;
 
@@ -144,24 +145,24 @@ impl TaskRef {
     (queue, Tracked(ticket))
   }
 
-  pub fn wake(self, from_reactor: bool) {
+  pub fn wake(self, queue: WakeQueue) {
     let (is_here, Tracked(here)) = self.header().ctx.is_here();
     if is_here {
-      let (queue, Tracked(ticket)) = self.mark_woken(Tracked(&here));
-      if queue {
-        tls::push_ready(Ticket { task: self, token: Tracked(ticket.tracked_unwrap()) }, from_reactor);
+      let (is_new, Tracked(ticket)) = self.mark_woken(Tracked(&here));
+      if is_new {
+        push_woken(Ticket { task: self, token: Tracked(ticket.tracked_unwrap()) }, queue);
       }
     } else {
       self.header().ctx.send(self.clone());
     }
   }
 
-  pub fn wake_by_ref(&self, from_reactor: bool) {
+  pub fn wake_by_ref(&self, queue: WakeQueue) {
     let (is_here, Tracked(here)) = self.header().ctx.is_here();
     if is_here {
-      let (queue, Tracked(ticket)) = self.mark_woken(Tracked(&here));
-      if queue {
-        tls::push_ready(Ticket { task: self.clone(), token: Tracked(ticket.tracked_unwrap()) }, from_reactor);
+      let (is_new, Tracked(ticket)) = self.mark_woken(Tracked(&here));
+      if is_new {
+        push_woken(Ticket { task: self.clone(), token: Tracked(ticket.tracked_unwrap()) }, queue);
       }
     } else {
       self.header().ctx.send(self.clone());
@@ -269,6 +270,10 @@ impl Ticket {
 
   pub closed spec fn sm_id(self) -> InstanceId {
     self.task.sm_id()
+  }
+
+  pub(super) fn ctx(&self) -> &Arc<WakeCtx> {
+    &self.task.header().ctx
   }
 
   pub(super) fn split(self) -> (r: (TaskRef, Tracked<TaskSm::ticket>))
@@ -795,7 +800,7 @@ impl LiveTasks {
 
   /// Takes out all tasks, in order. A wake of one that waits for a wake does nothing from
   /// now on: no executor would take the ticket out of its queue.
-  pub(super) fn take_all(&mut self) -> (r: Vec<LiveTask>)
+  pub(crate) fn take_all(&mut self) -> (r: Vec<LiveTask>)
     requires
       old(self).wf(),
     ensures
@@ -1042,8 +1047,9 @@ impl Turn {
     }
     match state {
       TaskState::Running => { },
-      TaskState::RunningDeferred => tls::push_deferred(Ticket { task, token: Tracked(token.tracked_unwrap()) }),
-      _ => tls::push_ready(Ticket { task, token: Tracked(token.tracked_unwrap()) }, false),
+      TaskState::RunningDeferred =>
+        push_woken(Ticket { task, token: Tracked(token.tracked_unwrap()) }, WakeQueue::Deferred),
+      _ => push_woken(Ticket { task, token: Tracked(token.tracked_unwrap()) }, WakeQueue::Task),
     }
   }
 }

@@ -121,6 +121,7 @@ impl Drop for Runtime {
   fn drop(&mut self) {
   // A runtime kept in a thread-local may outlive this one.
   let _ = CURRENT_HANDLE.try_with(|h| h.take());
+  self.executor.get_mut().shut_down();
   }
 }
 

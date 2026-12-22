@@ -231,3 +231,32 @@ fn late_wake_after_shutdown_releases_allocation() {
   let released = before - LIVE_BYTES.get();
   assert!(released >= 8 * 4096, "late wakes released only {released} bytes; task storage remains in TLS");
 }
+
+/// The context holds its queues, a queued task holds the context.
+#[test]
+fn runtime_dropped_with_queued_tasks_frees_them() {
+  let round = || {
+    let rt = Runtime::new().unwrap();
+    let out = Arc::new(Mutex::new(Vec::<Waker>::new()));
+    for _ in 0..8 {
+      let out = out.clone();
+      let padding = [7u8; 4096];
+      drop(rt.handle().spawn(async move {
+        poll_fn(|cx| {
+          out.lock().unwrap().push(cx.waker().clone());
+          Poll::<()>::Pending
+        }).await;
+        std::hint::black_box(padding);
+      }));
+    }
+    rt.block_on(yield_now());
+    let wakers = std::mem::take(&mut *out.lock().unwrap());
+    assert_eq!(wakers.len(), 8);
+    wakers.into_iter().for_each(Waker::wake);
+  };
+  round();
+  let before = LIVE_BYTES.get();
+  round();
+  let kept = LIVE_BYTES.get() - before;
+  assert!(kept <= 0, "a dropped runtime kept {kept} bytes");
+}
