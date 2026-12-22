@@ -178,14 +178,19 @@ theorems:
   deadline); weakening it to non-decreasing would require a replacement
   progress source (e.g. a time-advances-across-park clause) and is left as
   future work.
-- **Two exec loops are exempt from termination checking** (implicit assumption):
+- **Three exec loops are exempt from termination checking** (implicit assumptions):
   `Executor::pop_injection` (lion-executor `src/executor/tick.rs`) carries
   `#[verifier::exec_allows_no_decreases_clause]` — its drain loop over the
   injection channel is not proven terminating. Termination rests on the
   injection queue being finite at each tick (the same finite-arrival modeling
   the injection schedule makes explicit); a hostile unbounded producer could
-  starve the tick. The other is the same for wakes from other threads, `take_cross_thread_wakes`
-  (`ext.rs`), which was trusted as a whole before. There are no more such exemptions in the repository.
+  starve the tick. The second is the same for wakes from other threads, `take_cross_thread_wakes`
+  (`ext.rs`), which was trusted as a whole before.
+  The third is in `lion-timer-wheel/src/timer.rs::TimerPlaces::new`, which runs once per
+  runtime and takes the wheel's number from a static counter by compare-and-exchange. A try
+  fails if another thread takes a number at that moment, and may fail for no reason, so no
+  bound on the tries can be proven. `fetch_add` has no loop but wraps, and then two wheels
+  could have one number. If all 2^64 numbers were used, the loop would never end.
 - **SMT resource-limit (`rlimit`) debt**: the project policy is
   `#[verifier::rlimit(N)]` with N ≤ 50 for new proofs. A legacy corpus of ~68
   items exceeds 50, concentrated where quantifier density is inherent:
