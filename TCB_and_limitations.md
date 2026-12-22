@@ -193,7 +193,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 126 items = 30 semantic + 26 ghost-log + 45 raw + 25 view.
+Tally: 125 items = 30 semantic + 25 ghost-log + 45 raw + 25 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the

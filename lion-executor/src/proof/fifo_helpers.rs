@@ -2,6 +2,7 @@ use vstd::prelude::*;
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
 use crate::types::{TID, PollResult};
+#[cfg(verus_keep_ghost)]
 use lion_executor_spec::invariants::valid_task_polling::tid_returned_ready_before;
 
 verus! {

@@ -1,5 +1,6 @@
 use vstd::prelude::*;
 use crate::types::{TID, PollResult};
+#[cfg(verus_keep_ghost)]
 use crate::invariants::valid_task_polling::tid_returned_ready_before;
 use crate::log::*;
 use crate::events::*;
