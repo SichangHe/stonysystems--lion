@@ -26,7 +26,7 @@ impl Reactor {
       match result {
         IoResult::Ok(id) => {
           &&& id@ >= 1
-          &&& id@ < final(self).next_resource_id as nat
+          &&& old(self).next_resource_id <= id@ < final(self).next_resource_id as nat
           &&& !final(self).resources@.contains_key(id@)
           &&& no_prior_timer_registration(final(self).log@, id@, final(self).log@.len() as int)
           &&& no_prior_io_api_registration(final(self).log@, id@, final(self).log@.len() as int)

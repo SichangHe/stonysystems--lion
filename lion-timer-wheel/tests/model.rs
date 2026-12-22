@@ -19,6 +19,13 @@ fn random(state: &mut u64) -> u64 {
   *state
 }
 
+fn check(wheel: &TimerWheel, timer: &Arc<Timer>, deadline: u64, token: &Arc<Token>) {
+  let entry = wheel.get(timer).unwrap();
+  assert!(Arc::ptr_eq(&entry.timer, timer));
+  assert_eq!(entry.deadline, deadline);
+  assert!(entry.waker.will_wake(&Waker::from(token.clone())));
+}
+
 fn run(seed: u64, steps: usize) {
   let mut state = seed;
   let mut wheel = TimerWheel::new();
@@ -32,16 +39,18 @@ fn run(seed: u64, steps: usize) {
         let deadline = now + 1 + random(&mut state) % (1 << bits);
         let timer = wheel.new_timer();
         let token = Arc::new(Token);
-        assert!(wheel.replace_waker(&timer, Waker::from(token.clone())).is_none());
-        wheel.insert(timer.clone(), Ghost::assume_new(), deadline);
-        assert_eq!(wheel.get_deadline(&timer), Some(deadline));
+        let waker = Waker::from(token.clone());
+        assert!(wheel.insert(timer.clone(), Ghost::assume_new(), deadline, waker).is_none());
+        check(&wheel, &timer, deadline, &token);
         live.insert(step, (deadline, timer, token));
       }
       5..=6 => {
         let from = random(&mut state) as usize % (step + 1);
         let Some(key) = live.range(from..).next().map(|(k, _)| *k) else { continue };
         let (deadline, timer, token) = live.remove(&key).unwrap();
+        check(&wheel, &timer, deadline, &token);
         assert_eq!(wheel.remove(&timer, Ghost::assume_new()).unwrap().deadline, deadline);
+        assert!(!wheel.contains(&timer));
         assert!(wheel.remove(&timer, Ghost::assume_new()).is_none());
         assert_eq!(Arc::strong_count(&timer), 1);
         drop(timer);
@@ -52,9 +61,11 @@ fn run(seed: u64, steps: usize) {
         now += random(&mut state) % (1 << bits);
         while let Some(entry) = wheel.try_pop_expired(now) {
           assert!(entry.deadline <= now);
-          assert_eq!(wheel.get_deadline(&entry.timer), None);
+          assert!(!wheel.contains(&entry.timer));
           let key = live.iter().find(|(_, t)| Arc::ptr_eq(&t.1, &entry.timer)).map(|(k, _)| *k);
-          assert_eq!(live.remove(&key.unwrap()).unwrap().0, entry.deadline);
+          let (deadline, _, token) = live.remove(&key.unwrap()).unwrap();
+          assert_eq!(entry.deadline, deadline);
+          assert!(entry.waker.will_wake(&Waker::from(token)));
         }
       }
     }
@@ -80,7 +91,7 @@ fn many_timers_in_one_slot() {
   let mut wheel = TimerWheel::new();
   let mut timers: Vec<_> = (0..if cfg!(miri) { 200 } else { 5000 }).map(|_| wheel.new_timer()).collect();
   for timer in &timers {
-    wheel.insert(timer.clone(), Ghost::assume_new(), 100);
+    wheel.insert(timer.clone(), Ghost::assume_new(), 100, Waker::noop().clone());
   }
   let mut state = 7;
   while timers.len() > 10 {
@@ -96,13 +107,12 @@ fn many_timers_in_one_slot() {
 }
 
 #[test]
-fn a_timer_of_another_wheel_is_left_alone() {
-  let mut first = TimerWheel::new();
-  let mut second = TimerWheel::new();
-  let (a, b) = (first.new_timer(), second.new_timer());
-  first.insert(a.clone(), Ghost::assume_new(), 5);
-  second.insert(b, Ghost::assume_new(), 5);
-  assert!(!second.owns(&a));
-  assert!(second.remove(&a, Ghost::assume_new()).is_none());
-  assert_eq!(first.get_deadline(&a), Some(5));
+fn a_wheel_knows_its_timers() {
+  let mut wheels: Vec<_> = (0..5).map(|_| TimerWheel::new()).collect();
+  let timers: Vec<_> = wheels.iter_mut().map(|w| w.new_timer()).collect();
+  for (i, wheel) in wheels.iter().enumerate() {
+    for (j, timer) in timers.iter().enumerate() {
+      assert_eq!(wheel.owns(timer), i == j);
+    }
+  }
 }
