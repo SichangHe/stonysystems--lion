@@ -1,13 +1,12 @@
 diff --git a/lion-timer-wheel/src/wheel.rs b/lion-timer-wheel/src/wheel.rs
-index cb62aa9d..23139a1a 100644
 --- a/lion-timer-wheel/src/wheel.rs
 +++ b/lion-timer-wheel/src/wheel.rs
-@@ -2781,7 +2781,7 @@ impl TimerWheel {
-         #[trigger] self.deadlines@.contains_key(rid) implies self.deadlines@[rid] <= now
+@@ -3326,7 +3326,7 @@
        by {};
      }
+     let ghost before = *self;
 -    self.elapsed = now;
 +    // M01: elapsed update removed
      proof {
+       self.same_timers(before);
        reveal(TimerWheel::cached_min_valid);
-       // structural_wf: levels unchanged
