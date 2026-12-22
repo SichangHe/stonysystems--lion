@@ -199,8 +199,13 @@ theorems:
   deadline); weakening it to non-decreasing would require a replacement
   progress source (e.g. a time-advances-across-park clause) and is left as
   future work.
-- **All loops are proven to end.** No `exec_allows_no_decreases_clause` is left. A tick has a
-  fixed number of turns, however many tasks other threads add.
+- **One loop is not proven to end** (`exec_allows_no_decreases_clause`):
+  `lion-timer-wheel/src/timer.rs::TimerPlaces::new`, which runs once per
+  runtime and takes the wheel's number from a static counter by compare-and-exchange. A try
+  fails if another thread takes a number at that moment, and may fail for no reason, so no
+  bound on the tries can be proven. `fetch_add` has no loop but wraps, and then two wheels
+  could have one number. If all 2^64 numbers were used, the loop would never end. All others
+  are proven to end: a tick has a fixed number of turns, however many tasks other threads add.
 - **SMT resource-limit (`rlimit`) debt**: the project policy is
   `#[verifier::rlimit(N)]` with N ≤ 50 for new proofs. A legacy corpus of ~68
   items exceeds 50, concentrated where quantifier density is inherent:
