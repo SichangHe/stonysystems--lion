@@ -92,6 +92,10 @@ theorems:
   the executor's queues a wake goes to; whether a queue is drained in time, or at all; and
   that shutdown and the last reference free everything (tests under Miri check that). The
   model-side arrival assumptions remain.
+- **What was reviewed**: agents other than the author reviewed lion-executor's code at
+  9d834d9: its trusted functions and axiom, `Send` and `Sync`, shutdown and panics, reference
+  cycles, and what the ticket proof rules out. The commits after it up to 9c0c605 are the
+  fixes; nobody has reviewed those.
 - **The top theorem is a bounded, filtered (□env ⇒ ◇goal) statement** (theorem statement scope): it quantifies
   over runs that maintain the environment assumptions at every state, and does not
   itself assert such runs exist from every qualifying state. Non-vacuity is
