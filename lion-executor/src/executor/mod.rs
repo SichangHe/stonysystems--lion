@@ -21,15 +21,17 @@ pub struct Executor {
   pub reactor: Reactor,
   pub event_interval: usize,
   pub log: Ghost<Log>,
-  // Ghost task IDs: live_map sends each live task's real ID to its ghost ID,
+  // Ghost task IDs: live_map sends each live task's exec ID to its ghost ID,
   // inv_map is its inverse, ids hands out fresh ghost IDs. The log
   // names tasks by ghost ID only.
   pub live_map: Ghost<Map<TID, nat>>,
   pub inv_map: Ghost<Map<nat, TID>>,
   pub ids: Tracked<GhostIdAllocator>,
-  // Ghost spec queue for local_queue; see queue_ok.
-  pub wq: Ghost<Seq<nat>>,
-  pub n_dead: Ghost<nat>,
+  // The spec's FIFO queue: the ghost ID each entry was enqueued under. Its first
+  // n_skipped entries were already popped from local_queue and skipped because
+  // their tasks had finished; the rest match local_queue one to one. See queue_ok.
+  pub ghost_queue: Ghost<Seq<nat>>,
+  pub n_skipped: Ghost<nat>,
 }
 
 }

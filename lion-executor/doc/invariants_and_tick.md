@@ -14,7 +14,8 @@ These tie the ghost `log@` to the concrete executor state (`local_queue@`, `task
 
 | Invariant | Definition | Meaning |
 |---|---|---|
-| `fifo_queue_matches(l, queue)` | `src/spec/fifo_queue.rs:46` | the ghost FIFO derived from `l` equals the exec `local_queue` |
+| `fifo_queue_matches(l, queue)` | `src/spec/fifo_queue.rs:46` | the FIFO derived from `l` equals `ghost_queue` (ghost IDs) |
+| `queue_ok(...)` | `src/proof/invariants.rs` | `ghost_queue` = `n_skipped` entries of finished tasks, then one entry per exec ID in `local_queue` |
 | `all_queue_tids_injected(l, queue)` | `src/proof/invariants.rs:442` | every tid in the local queue was popped from injection |
 | `slab_matches_log(slab, l)` | `src/proof/invariants.rs:449` | the exec `task_slab` matches what the log records |
 | `task_slab.wf()` | (slab type) | the slab is internally well-formed |

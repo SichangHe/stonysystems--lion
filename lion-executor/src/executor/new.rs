@@ -17,7 +17,7 @@ impl Executor {
     ensures
       slab_matches_log(gslab(result.inv_map@), result.log@),
       ghost_ids_wf(result.live_map@, result.inv_map@, result.ids@.next(), result.task_slab@),
-      queue_ok(result.live_map@, result.inv_map@, result.ids@.next(), result.local_queue@, result.wq@, result.n_dead@),
+      queue_ok(result.live_map@, result.inv_map@, result.ids@.next(), result.local_queue@, result.ghost_queue@, result.n_skipped@),
       log_ghosts_below(result.log@, result.ids@.next()),
   {
   let result = Executor {
@@ -30,8 +30,8 @@ impl Executor {
     live_map: Ghost(Map::empty()),
     inv_map: Ghost(Map::empty()),
     ids: Tracked(GhostIdAllocator::new()),
-    wq: Ghost(Seq::empty()),
-    n_dead: Ghost(0),
+    ghost_queue: Ghost(Seq::empty()),
+    n_skipped: Ghost(0),
   };
   proof {
     assert(result.log@.len() == 0);

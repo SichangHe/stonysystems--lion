@@ -114,7 +114,8 @@ pub open spec fn inv_tick_has_drain_task_wake(l: Log) -> bool {
 }
 
 // E9: FIFO_TASK_SELECTION
-// Every PollTask selects the FIFO head
+// Every PollTask uses up queue entries from the front: entries of finished tasks,
+// then its own entry or a stale one (see poll_ok_at).
 pub open spec fn inv_fifo_task_selection(l: Log) -> bool {
   forall |i: int| is_poll_task_at(l, i) ==> {
     poll_ok_at(l, i, get_poll_task_id(l[i]), get_poll_consumed(l[i]))
@@ -381,10 +382,10 @@ pub open spec fn slab_matches_log(slab: IMap<TID, TaskView>, l: Log) -> bool {
 }
 
 // ===== Ghost task IDs =====
-// live_map: real ID -> ghost ID, for live tasks only.
-// inv_map:  ghost ID -> real ID, its inverse.
+// live_map: exec ID -> ghost ID, for live tasks only.
+// inv_map:  ghost ID -> exec ID, its inverse.
 // next_ghost: the next unused ghost ID.
-// The log names tasks by ghost ID only; nothing is assumed about real IDs.
+// The log names tasks by ghost ID only; nothing is assumed about exec IDs.
 
 // The slab as seen by the log: one entry per live ghost ID.
 pub open spec fn gslab(inv_map: Map<nat, TID>) -> IMap<TID, TaskView> {
@@ -393,7 +394,7 @@ pub open spec fn gslab(inv_map: Map<nat, TID>) -> IMap<TID, TaskView> {
 
 // (1) every live ghost ID is below the counter, (2) live_map's keys are
 // exactly the slab's keys, (3)-(4) inv_map is live_map's inverse (so distinct
-// live real IDs have distinct ghost IDs).
+// live exec IDs have distinct ghost IDs).
 pub open spec fn ghost_ids_wf(
   live_map: Map<TID, nat>, inv_map: Map<nat, TID>, next_ghost: nat, slab: IMap<TID, TaskView>,
 ) -> bool {
@@ -418,53 +419,53 @@ pub open spec fn pair_live(live_map: Map<TID, nat>, p: (nat, nat)) -> bool {
   live_map.contains_key(p.0) && live_map[p.0] == p.1
 }
 
-// The local queue holds exec IDs only. Ghost `wq` is the spec queue: a prefix
-// of `n_dead` entries already skipped (all finished tasks), then one entry per
+// The local queue holds exec IDs only. Ghost `ghost_queue` is the spec queue: a prefix
+// of `n_skipped` entries already skipped (all finished tasks), then one entry per
 // queued exec ID: the ghost ID it was enqueued under. An entry is stale when
 // its ghost ID is no longer live; a live one still names the same exec ID.
 pub open spec fn queue_ok(
   live_map: Map<TID, nat>, inv_map: Map<nat, TID>, next_ghost: nat,
-  q: Seq<TID>, wq: Seq<nat>, n_dead: nat,
+  q: Seq<TID>, ghost_queue: Seq<nat>, n_skipped: nat,
 ) -> bool {
-  &&& wq.len() == n_dead + q.len()
-  &&& forall |k: int| 0 <= k < wq.len() ==> #[trigger] wq[k] < next_ghost
-  &&& forall |k: int| 0 <= k < n_dead ==> !inv_map.contains_key(#[trigger] wq[k])
-  &&& forall |k: int| 0 <= k < q.len() && #[trigger] inv_map.contains_key(wq[n_dead + k]) ==>
-        inv_map[wq[n_dead + k]] == q[k]
+  &&& ghost_queue.len() == n_skipped + q.len()
+  &&& forall |k: int| 0 <= k < ghost_queue.len() ==> #[trigger] ghost_queue[k] < next_ghost
+  &&& forall |k: int| 0 <= k < n_skipped ==> !inv_map.contains_key(#[trigger] ghost_queue[k])
+  &&& forall |k: int| 0 <= k < q.len() && #[trigger] inv_map.contains_key(ghost_queue[n_skipped + k]) ==>
+        inv_map[ghost_queue[n_skipped + k]] == q[k]
 }
 
 // Enqueueing a freshly inserted task (exec ID r, ghost ID next_ghost) keeps
 // queue_ok, even if r is still named by stale entries.
 pub proof fn queue_ok_push_fresh(
   live_map: Map<TID, nat>, inv_map: Map<nat, TID>, next_ghost: nat, slab: IMap<TID, TaskView>,
-  q: Seq<TID>, wq: Seq<nat>, n_dead: nat, r: TID,
+  q: Seq<TID>, ghost_queue: Seq<nat>, n_skipped: nat, r: TID,
 )
   requires
     ghost_ids_wf(live_map, inv_map, next_ghost, slab),
-    queue_ok(live_map, inv_map, next_ghost, q, wq, n_dead),
+    queue_ok(live_map, inv_map, next_ghost, q, ghost_queue, n_skipped),
   ensures
     queue_ok(live_map.insert(r, next_ghost), inv_map.insert(next_ghost, r), next_ghost + 1,
-      q.push(r), wq.push(next_ghost), n_dead),
+      q.push(r), ghost_queue.push(next_ghost), n_skipped),
 {
   let inv2 = inv_map.insert(next_ghost, r);
   let q2 = q.push(r);
-  let wq2 = wq.push(next_ghost);
+  let ghost_queue2 = ghost_queue.push(next_ghost);
   assert(!inv_map.contains_key(next_ghost)) by {
     if inv_map.contains_key(next_ghost) { assert(live_map[inv_map[next_ghost]] < next_ghost); }
   }
-  assert forall |k: int| 0 <= k < wq2.len() implies #[trigger] wq2[k] < next_ghost + 1 by {
-    if k < wq.len() { assert(wq2[k] == wq[k]); }
+  assert forall |k: int| 0 <= k < ghost_queue2.len() implies #[trigger] ghost_queue2[k] < next_ghost + 1 by {
+    if k < ghost_queue.len() { assert(ghost_queue2[k] == ghost_queue[k]); }
   }
-  assert forall |k: int| 0 <= k < n_dead implies !inv2.contains_key(#[trigger] wq2[k]) by {
-    assert(wq2[k] == wq[k]);
-    assert(wq[k] < next_ghost);
+  assert forall |k: int| 0 <= k < n_skipped implies !inv2.contains_key(#[trigger] ghost_queue2[k]) by {
+    assert(ghost_queue2[k] == ghost_queue[k]);
+    assert(ghost_queue[k] < next_ghost);
   }
-  assert forall |k: int| 0 <= k < q2.len() && #[trigger] inv2.contains_key(wq2[n_dead + k]) implies
-    inv2[wq2[n_dead + k]] == q2[k]
+  assert forall |k: int| 0 <= k < q2.len() && #[trigger] inv2.contains_key(ghost_queue2[n_skipped + k]) implies
+    inv2[ghost_queue2[n_skipped + k]] == q2[k]
   by {
     if k < q.len() {
-      assert(wq2[n_dead + k] == wq[n_dead + k]);
-      assert(wq[n_dead + k] < next_ghost);
+      assert(ghost_queue2[n_skipped + k] == ghost_queue[n_skipped + k]);
+      assert(ghost_queue[n_skipped + k] < next_ghost);
       assert(q2[k] == q[k]);
     }
   }
@@ -552,7 +553,7 @@ pub proof fn gslab_remove(inv_map: Map<nat, TID>, g: nat)
   assert(gslab(inv_map.remove(g)) =~= gslab(inv_map).remove(g));
 }
 
-// Inserting a task at a real ID that is not live, under the counter's
+// Inserting a task at an exec ID that is not live, under the counter's
 // current value, then bumping the counter, keeps ghost_ids_wf.
 pub proof fn ghost_ids_insert_fresh(
   live_map: Map<TID, nat>, inv_map: Map<nat, TID>, next_ghost: nat,

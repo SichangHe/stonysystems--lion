@@ -65,14 +65,6 @@ impl<T: View> VecDeque<T> {
   }
 
   #[verifier::external_body]
-  pub exec fn get(&self, i: usize) -> (result: &T)
-    requires i < self@.len(),
-    ensures result@ == self@[i as int],
-  {
-  &self.inner[i]
-  }
-
-  #[verifier::external_body]
   pub exec fn is_empty(&self) -> (result: bool)
     ensures result == (self@.len() == 0),
   {

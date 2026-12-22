@@ -21,7 +21,7 @@ impl Executor {
     requires
       slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
       ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@, old(self).wq@, old(self).n_dead@),
+      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@, old(self).ghost_queue@, old(self).n_skipped@),
       log_ghosts_below(old(self).log@, old(self).ids@.next()),
       pair_live(old(self).live_map@, pair@),
       old(self).task_slab.wf(),
@@ -35,12 +35,12 @@ impl Executor {
       !is_tick_end(final(self).log@[old(self).log@.len() as int]),
       !is_park(final(self).log@[old(self).log@.len() as int]),
       final(self).local_queue@ =~= old(self).local_queue@,
-      final(self).wq == old(self).wq,
-      final(self).n_dead == old(self).n_dead,
+      final(self).ghost_queue == old(self).ghost_queue,
+      final(self).n_skipped == old(self).n_skipped,
       final(self).ids == old(self).ids,
       slab_matches_log(gslab(final(self).inv_map@), final(self).log@),
       ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).task_slab@),
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@, final(self).wq@, final(self).n_dead@),
+      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@, final(self).ghost_queue@, final(self).n_skipped@),
       log_ghosts_below(final(self).log@, final(self).ids@.next()),
       final(self).task_slab.wf(),
       ({
@@ -97,13 +97,13 @@ impl Executor {
               slab_inv_preserved_by_poll_ready(gs, old_log, post_log, tid);
               gslab_remove(old_inv, tid);
               ghost_ids_remove(old_live, old_inv, self.ids@.next(), old_slab, r);
-              let nd = self.n_dead@;
-              assert forall |k: int| 0 <= k < nd implies !self.inv_map@.contains_key(#[trigger] self.wq@[k])
-              by { assert(!old_inv.contains_key(self.wq@[k])); }
+              let pre_n_skipped = self.n_skipped@;
+              assert forall |k: int| 0 <= k < pre_n_skipped implies !self.inv_map@.contains_key(#[trigger] self.ghost_queue@[k])
+              by { assert(!old_inv.contains_key(self.ghost_queue@[k])); }
               assert forall |k: int| 0 <= k < self.local_queue@.len() &&
-                #[trigger] self.inv_map@.contains_key(self.wq@[nd + k]) implies
-                self.inv_map@[self.wq@[nd + k]] == self.local_queue@[k]
-              by { assert(old_inv.contains_key(self.wq@[nd + k])); }
+                #[trigger] self.inv_map@.contains_key(self.ghost_queue@[pre_n_skipped + k]) implies
+                self.inv_map@[self.ghost_queue@[pre_n_skipped + k]] == self.local_queue@[k]
+              by { assert(old_inv.contains_key(self.ghost_queue@[pre_n_skipped + k])); }
             }
           }
           _ => {
