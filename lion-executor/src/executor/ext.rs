@@ -1,6 +1,6 @@
 use std::task::Context;
 use crate::tls;
-use crate::types::{create_waker, create_raw_task_waker, Duration, Instant, PollResult, Task, TaskId, TaskIdPair, TID, TaskView, WakeSource};
+use crate::types::{create_waker, create_raw_task_waker, Duration, Instant, PollResult, Task, TaskId, IdPair, TID, TaskView, WakeSource};
 use crate::spec::log::*;
 use crate::proof::invariants::*;
 use crate::proof::helpers::*;
@@ -78,7 +78,7 @@ executor_log_action! {
 // Ghost-log shape trust only: append one Drain event recording exactly the
 // ids the verified layer kept.
 executor_log_action! {
-  fn log_drain_task_wake_action(&mut self, ids: &Vec<TaskIdPair>) =>
+  fn log_drain_task_wake_action(&mut self, ids: &Vec<IdPair>) =>
     ExecutorEvent::Outbound(OutboundCall::Drain {
       source: DrainSource::TaskWake,
       task_ids: gq(pv(ids@)),
@@ -86,7 +86,7 @@ executor_log_action! {
 }
 
 executor_log_action! {
-  fn log_drain_reactor_wake_action(&mut self, ids: &Vec<TaskIdPair>) =>
+  fn log_drain_reactor_wake_action(&mut self, ids: &Vec<IdPair>) =>
     ExecutorEvent::Outbound(OutboundCall::Drain {
       source: DrainSource::ReactorWake,
       task_ids: gq(pv(ids@)),
@@ -94,7 +94,7 @@ executor_log_action! {
 }
 
 executor_log_action! {
-  fn log_drain_deferred_action(&mut self, ids: &Vec<TaskIdPair>) =>
+  fn log_drain_deferred_action(&mut self, ids: &Vec<IdPair>) =>
     ExecutorEvent::Outbound(OutboundCall::Drain {
       source: DrainSource::Deferred,
       task_ids: gq(pv(ids@)),
@@ -134,7 +134,7 @@ impl Executor {
 
   // The old poll_task_action contract, now ASSEMBLED from the two pieces
   // above inside verified code (poll without executor access, then log).
-  pub fn poll_task_action(&mut self, pair: TaskIdPair, task: Option<Task>)
+  pub fn poll_task_action(&mut self, pair: IdPair, task: Option<Task>)
     -> (ret: (PollResult<()>, Option<Task>))
     ensures final(self).log@ == old(self).log@.push(
       ExecutorEvent::Outbound(OutboundCall::PollTask {
@@ -154,13 +154,13 @@ impl Executor {
     task.is_none() ==> ret.0 == PollResult::<()>::Pending && ret.1.is_none(),
   {
     let has_task = task.is_some();
-    let (result, task_back) = Self::poll_future_raw(pair.real, task);
-    self.log_poll_task_action(pair.real, pair.ghost, &task_back, &result);
+    let (result, task_back) = Self::poll_future_raw(pair.exec_id, task);
+    self.log_poll_task_action(pair.exec_id, pair.ghost_id, &task_back, &result);
     (result, task_back)
   }
 
   #[verifier::external_body]
-  pub fn poll_task_invalid_action(&mut self, pair: TaskIdPair)
+  pub fn poll_task_invalid_action(&mut self, pair: IdPair)
     ensures
       final(self).log@ == old(self).log@.push(
         ExecutorEvent::Outbound(OutboundCall::PollTask {
@@ -258,7 +258,7 @@ impl Executor {
         forall |k: int| 0 <= k < i ==> (#[trigger] self.local_queue@[k]).0 != t@,
       decreases n - i,
     {
-      if self.local_queue.get(i).real.0 == t.0 {
+      if self.local_queue.get(i).exec_id.0 == t.0 {
         return true;
       }
       i = i + 1;
@@ -346,7 +346,7 @@ impl Executor {
   // machine word; no ghost value can travel through it). Keep only real IDs
   // that are live (in the slab), re-attach each one's ghost ID from the live
   // map, and append the pairs to the local queue.
-  fn filter_and_enqueue(&mut self, ids: Vec<TaskId>) -> (kept: Vec<TaskIdPair>)
+  fn filter_and_enqueue(&mut self, ids: Vec<TaskId>) -> (kept: Vec<IdPair>)
     requires
       all_queue_tids_injected(old(self).log@, gq(old(self).local_queue@)),
       slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
@@ -364,7 +364,7 @@ impl Executor {
       gq(final(self).local_queue@) =~= gq(old(self).local_queue@) + gq(pv(kept@)),
       all_queue_tids_injected(final(self).log@, gq(final(self).local_queue@)),
   {
-    let mut kept: Vec<TaskIdPair> = Vec::new();
+    let mut kept: Vec<IdPair> = Vec::new();
     let mut i: usize = 0;
     while i < ids.len()
       invariant
@@ -384,7 +384,7 @@ impl Executor {
       let t = ids[i];
       if self.task_slab.get(t.0).is_some() {
         let ghost g = self.live_map@[t@];
-        let pair = TaskIdPair { real: t, ghost: Ghost(g) };
+        let pair = IdPair { exec_id: t, ghost_id: Ghost(g) };
         let ghost pre_q = self.local_queue@;
         let ghost pre_kept = pv(kept@);
         kept.push(pair);

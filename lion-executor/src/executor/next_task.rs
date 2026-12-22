@@ -1,4 +1,4 @@
-use crate::types::{TaskId, TaskIdPair, TaskView, TID};
+use crate::types::{TaskId, IdPair, TaskView, TID};
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;
@@ -10,7 +10,7 @@ use vstd::prelude::*;
 verus! {
 
 impl Executor {
-  pub fn next_task(&mut self) -> (result: Option<TaskIdPair>)
+  pub fn next_task(&mut self) -> (result: Option<IdPair>)
     requires
       all_queue_tids_injected(old(self).log@, gq(old(self).local_queue@)),
       fifo_queue_matches(old(self).log@, gq(old(self).local_queue@)),
@@ -162,7 +162,7 @@ impl Executor {
       let ghost gid_q = self.local_queue@;
       let ghost tid = gid_next;
       let ghost task_view = TaskView { id: tid };
-      let pair = TaskIdPair { real: task_id, ghost: Ghost(gid_next) };
+      let pair = IdPair { exec_id: task_id, ghost_id: Ghost(gid_next) };
       self.task_slab.insert(task_id.0, task);
       self.live_map = Ghost(self.live_map@.insert(r, gid_next));
       self.inv_map = Ghost(self.inv_map@.insert(gid_next, r));

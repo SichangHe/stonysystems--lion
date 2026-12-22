@@ -1,7 +1,7 @@
 mod duration;
 mod instant;
 mod task_id;
-mod task_id_pair;
+mod id_pair;
 mod ghost_id_allocator;
 mod boxed_future;
 mod task;
@@ -13,7 +13,7 @@ pub(crate) use lion_executor_spec::types::PollResult;
 pub(crate) use duration::Duration;
 pub(crate) use instant::Instant;
 pub(crate) use task_id::TaskId;
-pub(crate) use task_id_pair::TaskIdPair;
+pub(crate) use id_pair::IdPair;
 pub(crate) use ghost_id_allocator::GhostIdAllocator;
 pub(crate) use boxed_future::BoxedFuture;
 pub(crate) use task::Task;

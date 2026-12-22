@@ -392,9 +392,9 @@ pub open spec fn gq(q: Seq<(nat, nat)>) -> Seq<TID> {
   q.map_values(|p: (nat, nat)| p.1)
 }
 
-// The views of a sequence of TaskIdPairs.
-pub open spec fn pv(s: Seq<crate::types::TaskIdPair>) -> Seq<(nat, nat)> {
-  s.map_values(|p: crate::types::TaskIdPair| p@)
+// The views of a sequence of IdPairs.
+pub open spec fn pv(s: Seq<crate::types::IdPair>) -> Seq<(nat, nat)> {
+  s.map_values(|p: crate::types::IdPair| p@)
 }
 
 // The slab as seen by the log: one entry per live ghost ID.

@@ -9,14 +9,14 @@ mod ext;
 
 use crate::collections::{VecDeque, MpscReceiver, TaskSlab, TidLedger};
 use crate::spec::log::Log;
-use crate::types::{GhostIdAllocator, Reactor, Task, TaskId, TaskIdPair, TID};
+use crate::types::{GhostIdAllocator, Reactor, Task, TaskId, IdPair, TID};
 use vstd::prelude::*;
 
 verus! {
 
 pub struct Executor {
   pub task_slab: TaskSlab,
-  pub local_queue: VecDeque<TaskIdPair>,
+  pub local_queue: VecDeque<IdPair>,
   pub injection_queue: MpscReceiver<Task>,
   pub reactor: Reactor,
   pub event_interval: usize,

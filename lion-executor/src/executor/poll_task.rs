@@ -1,4 +1,4 @@
-use crate::types::{TaskId, TaskIdPair, PollResult, Task, TID, TaskView};
+use crate::types::{TaskId, IdPair, PollResult, Task, TID, TaskView};
 use crate::spec::log::*;
 use crate::proof::invariants::*;
 use crate::proof::helpers::*;
@@ -14,7 +14,7 @@ fn clear_task_notified(task_id: TaskId) {
 }
 
 impl Executor {
-  pub fn poll_task(&mut self, pair: TaskIdPair)
+  pub fn poll_task(&mut self, pair: IdPair)
     requires
       slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
       ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
@@ -44,7 +44,7 @@ impl Executor {
           tid_is_invalid(final(self).log@, pos, pair@.1)
       }),
   {
-    clear_task_notified(pair.real);
+    clear_task_notified(pair.exec_id);
     let ghost old_inv = self.inv_map@;
     let ghost old_live = self.live_map@;
     let ghost gs = gslab(old_inv);
@@ -52,7 +52,7 @@ impl Executor {
     let ghost old_log = self.log@;
     let ghost r = pair@.0;
     let ghost tid = pair@.1;
-    match self.task_slab.remove(pair.real.0) {
+    match self.task_slab.remove(pair.exec_id.0) {
       Some(task) => {
         proof {
           assert(old_live.contains_key(r));
@@ -101,7 +101,7 @@ impl Executor {
           }
           _ => {
             let task_to_insert = task_back.unwrap();
-            self.task_slab.insert(pair.real.0, task_to_insert);
+            self.task_slab.insert(pair.exec_id.0, task_to_insert);
             proof {
               assert(get_poll_result(post_log[pos]) == PollResult::<()>::Pending);
               slab_inv_preserved_by_poll_pending(gs, old_log, post_log, tid, TaskView { id: tid });
