@@ -1,7 +1,11 @@
 use vstd::prelude::*;
 use crate::helpers::*;
-use crate::timer::{timer_pos, Timer, WheelId};
+use crate::timer::{Timer, TimerPlaces};
 use std::sync::Arc;
+use std::task::Waker;
+use vstd::cell::CellId;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
 
@@ -21,11 +25,18 @@ pub struct WheelPos {
 /// The level of the entries in `pending`.
 pub const PENDING: u8 = 4;
 
-/// What the wheel holds for a timer. The deadline is here too, so that a slot can be scanned
-/// without going to its timers.
+/// The place of a timer that has no entry.
+pub const NOWHERE: WheelPos = WheelPos { level: 5, slot: 0, idx: 0 };
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExWaker(Waker);
+
+/// What the wheel holds for a timer.
 pub struct Entry {
   pub deadline: u64,
   pub timer: Arc<Timer>,
+  pub waker: Waker,
   pub id: Ghost<u64>,
 }
 
@@ -43,13 +54,15 @@ pub open spec fn slot_in_drained_range(s: int, old_slot: int, num_drained: int) 
 }
 
 pub struct TimerWheel {
-  pub id: WheelId,
+  /// Where the entry of each timer is.
+  pub places: TimerPlaces,
   pub levels: Vec<Vec<Vec<Entry>>>,
   pub elapsed: u64,
   pub pending: Vec<Entry>,
   pub cached_min: Option<u64>,
   pub deadlines: Ghost<IMap<u64, u64>>,
   pub positions: Ghost<IMap<u64, WheelPos>>,
+  pub entries: Ghost<IMap<u64, Entry>>,
   pub level_counts: Vec<u64>,
 }
 
@@ -278,8 +291,55 @@ impl TimerWheel {
     &&& self.level_counts_wf()
   }
 
+  pub open spec fn is_entry(&self, e: Entry) -> bool {
+    self.entries@.contains_key(e.id@) && self.entries@[e.id@] == e
+  }
+
+  pub open spec fn entry_at(&self, e: Entry, level: int, slot: int, idx: int) -> bool {
+    let pos = self.places@[e.timer.id()];
+    self.is_entry(e) && pos.level == level && pos.slot == slot && pos.idx == idx
+  }
+
+  /// Each entry has its timer's deadline, and each timer knows where its entry is.
+  #[verifier::opaque]
+  pub open spec fn timers_wf(&self) -> bool {
+    &&& self.places.wf()
+    &&& forall |rid: u64| #[trigger] self.entries@.contains_key(rid) <==> self.deadlines@.contains_key(rid)
+    &&& forall |rid: u64| self.entries@.contains_key(rid) ==> {
+          let e = #[trigger] self.entries@[rid];
+          &&& e.id@ == rid
+          &&& e.deadline == self.deadlines@[rid]
+          &&& self.places@.contains_key(e.timer.id())
+        }
+    &&& forall |a: u64, b: u64| self.entries@.contains_key(a) && self.entries@.contains_key(b)
+          && #[trigger] self.entries@[a].timer.id() == #[trigger] self.entries@[b].timer.id() ==> a == b
+    &&& forall |t: CellId| #[trigger] self.places.holds(t) ==>
+          exists |rid: u64| self.entries@.contains_key(rid) && #[trigger] self.entries@[rid].timer.id() == t
+    &&& forall |l: int, s: int, i: int| #![trigger self.levels@[l]@[s]@[i]]
+          0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int && 0 <= i < self.levels@[l]@[s]@.len() ==>
+          self.entry_at(self.levels@[l]@[s]@[i], l, s, i)
+    &&& forall |i: int| #![trigger self.pending@[i]] 0 <= i < self.pending@.len() ==>
+          self.entry_at(self.pending@[i], PENDING as int, 0, i)
+  }
+
+  /// This wheel made the timer, and has one entry for both the timer and the ID, or none for
+  /// either.
+  pub open spec fn is_pair(&self, timer: Timer, rid: u64) -> bool {
+    &&& self.places@.contains_key(timer.id())
+    &&& if self.entries@.contains_key(rid) {
+          self.entries@[rid].timer.id() == timer.id()
+        } else {
+          !self.places.holds(timer.id())
+        }
+  }
+
+  pub open spec fn get_entry(&self, rid: u64) -> Option<Entry> {
+    if self.entries@.contains_key(rid) { Some(self.entries@[rid]) } else { None }
+  }
+
   pub open spec fn full_wf(&self) -> bool {
     &&& self.wf()
+    &&& self.timers_wf()
     &&& self.dl_pos_consistent()
     &&& self.pos_levels_consistent()
     &&& self.position_ahead()
@@ -287,6 +347,384 @@ impl TimerWheel {
     &&& self.pending_positions_disjoint()
     &&& self.slot_matches_deadline()
     &&& self.level_band()
+  }
+
+  proof fn lacking(&self, rid: u64)
+    requires
+      self.pos_levels_consistent(),
+      !self.positions@.contains_key(rid),
+      !ids(self.pending@).contains(rid),
+    ensures self.lacks(rid),
+  {
+    assert forall |i: int| 0 <= i < self.pending@.len() implies (#[trigger] self.pending@[i]).id@ != rid by {
+      assert(ids(self.pending@)[i] == self.pending@[i].id@);
+    };
+  }
+
+  proof fn same_timers(&self, before: Self)
+    requires
+      before.timers_wf(),
+      self.places.wf() || self.places == before.places,
+      forall |t: CellId| #[trigger] self.places.holds(t) ==> before.places.holds(t),
+      forall |t: CellId| #[trigger] before.places@.contains_key(t) ==>
+        self.places@.contains_key(t) && self.places@[t] == before.places@[t],
+      self.entries@ == before.entries@,
+      self.deadlines@ == before.deadlines@,
+      self.levels@ == before.levels@,
+      self.pending@ == before.pending@,
+    ensures self.timers_wf(),
+  {
+    reveal(TimerWheel::timers_wf);
+    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+      exists |rid: u64| self.entries@.contains_key(rid) && #[trigger] self.entries@[rid].timer.id() == t
+    by { assert(before.places.holds(t)); };
+  }
+
+  proof fn slot_entry(&self, l: int, s: int, i: int)
+    requires
+      self.timers_wf(),
+      0 <= l < NUM_LEVELS,
+      0 <= s < WHEEL_SIZE,
+      0 <= i < self.levels@[l]@[s]@.len(),
+    ensures
+      ({
+        let e = self.levels@[l]@[s]@[i];
+        self.deadlines@.contains_key(e.id@) && self.deadlines@[e.id@] == e.deadline
+      }),
+  {
+    reveal(TimerWheel::timers_wf);
+    assert(self.entry_at(self.levels@[l]@[s]@[i], l, s, i));
+  }
+
+  proof fn pending_entry(&self, i: int)
+    requires
+      self.timers_wf(),
+      0 <= i < self.pending@.len(),
+    ensures
+      ({
+        let e = self.pending@[i];
+        &&& self.deadlines@.contains_key(e.id@) && self.deadlines@[e.id@] == e.deadline
+        &&& ids(self.pending@).contains(e.id@)
+      }),
+  {
+    reveal(TimerWheel::timers_wf);
+    assert(self.entry_at(self.pending@[i], PENDING as int, 0, i));
+    assert(ids(self.pending@)[i] == self.pending@[i].id@);
+  }
+
+  /// No timers if all is empty, and at least one if not.
+  proof fn counts_tell(&self)
+    requires self.full_wf(),
+    ensures
+      (self.pending@.len() == 0 && forall |l: int| 0 <= l < NUM_LEVELS ==> #[trigger] self.level_counts@[l] == 0)
+        == (forall |rid: u64| !self.deadlines@.contains_key(rid)),
+  {
+    if self.pending@.len() > 0 {
+      self.pending_entry(0);
+    } else if forall |l: int| 0 <= l < NUM_LEVELS ==> #[trigger] self.level_counts@[l] == 0 {
+      assert forall |rid: u64| !self.deadlines@.contains_key(rid) by {
+        if self.deadlines@.contains_key(rid) {
+          let p = self.positions@[rid];
+          assert(self.level_counts@[p.level as int] == 0);
+          assert(self.levels@[p.level as int]@[p.slot as int]@[p.idx as int].id@ == rid);
+          Self::slots_len_sum_lower(self.levels@[p.level as int]@, p.slot as int, WHEEL_SIZE as int);
+        }
+      };
+    } else {
+      let l = choose |l: int| 0 <= l < NUM_LEVELS && #[trigger] self.level_counts@[l] != 0;
+      if forall |s: int| 0 <= s < WHEEL_SIZE ==> (#[trigger] self.levels@[l]@[s])@.len() == 0 {
+        Self::slots_len_sum_zero(self.levels@[l]@, WHEEL_SIZE as int);
+      } else {
+        let s = choose |s: int| 0 <= s < WHEEL_SIZE && (#[trigger] self.levels@[l]@[s])@.len() != 0;
+        self.slot_entry(l, s, 0);
+      }
+    }
+  }
+
+  /// Every entry has a place.
+  proof fn placed(&self, rid: u64)
+    requires
+      self.timers_wf(),
+      self.dl_pos_consistent(),
+      self.pos_levels_consistent(),
+      self.deadlines@.contains_key(rid),
+    ensures self.places.holds(self.entries@[rid].timer.id()),
+  {
+    reveal(TimerWheel::timers_wf);
+    if ids(self.pending@).contains(rid) {
+      let i = choose |i: int| 0 <= i < ids(self.pending@).len() && ids(self.pending@)[i] == rid;
+      assert(self.entry_at(self.pending@[i], PENDING as int, 0, i));
+    } else {
+      let p = self.positions@[rid];
+      assert(self.entry_at(self.levels@[p.level as int]@[p.slot as int]@[p.idx as int],
+        p.level as int, p.slot as int, p.idx as int));
+    }
+  }
+
+  /// No slot and not `pending` has an entry with this ID.
+  spec fn lacks(&self, rid: u64) -> bool {
+    &&& forall |l: int, s: int, i: int| #![trigger self.levels@[l]@[s]@[i]]
+          0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int && 0 <= i < self.levels@[l]@[s]@.len() ==>
+          self.levels@[l]@[s]@[i].id@ != rid
+    &&& forall |i: int| 0 <= i < self.pending@.len() ==> (#[trigger] self.pending@[i]).id@ != rid
+  }
+
+  spec fn same_slots(&self, before: Self, level: int, slot: int) -> bool {
+    forall |l: int, s: int| 0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int
+      && (l != level || s != slot) ==> #[trigger] self.levels@[l]@[s]@ == before.levels@[l]@[s]@
+  }
+
+  proof fn named(&self, before: Self, e: Entry)
+    requires
+      before.timers_wf(),
+      before.lacks(e.id@),
+      before.is_pair(*e.timer, e.id@),
+      !before.places.holds(e.timer.id()),
+      forall |rid: u64| #[trigger] before.entries@.contains_key(rid) && rid != e.id@ ==>
+        before.entries@[rid].timer.id() != e.timer.id(),
+      *self == (TimerWheel {
+        deadlines: Ghost(before.deadlines@.insert(e.id@, e.deadline)),
+        entries: Ghost(before.entries@.insert(e.id@, e)),
+        ..before
+      }),
+    ensures
+      self.timers_wf(),
+      self.lacks(e.id@),
+      self.is_entry(e),
+  {
+    reveal(TimerWheel::timers_wf);
+    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+      exists |rid: u64| self.entries@.contains_key(rid) && #[trigger] self.entries@[rid].timer.id() == t
+    by {
+      assert(before.places.holds(t));
+      let rid = choose |rid: u64| before.entries@.contains_key(rid) && #[trigger] before.entries@[rid].timer.id() == t;
+      assert(self.entries@[rid].timer.id() == t);
+    };
+  }
+
+  proof fn forgotten(&self, before: Self, rid: u64)
+    requires
+      before.timers_wf(),
+      before.lacks(rid),
+      before.entries@.contains_key(rid),
+      !before.places.holds(before.entries@[rid].timer.id()),
+      *self == (TimerWheel {
+        deadlines: Ghost(before.deadlines@.remove(rid)),
+        entries: Ghost(before.entries@.remove(rid)),
+        ..before
+      }),
+    ensures self.timers_wf(),
+  {
+    reveal(TimerWheel::timers_wf);
+    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+      exists |r: u64| self.entries@.contains_key(r) && #[trigger] self.entries@[r].timer.id() == t
+    by {
+      assert(before.places.holds(t));
+      let r = choose |r: u64| before.entries@.contains_key(r) && #[trigger] before.entries@[r].timer.id() == t;
+      assert(self.entries@[r].timer.id() == t);
+    };
+  }
+
+  proof fn pushed(&self, before: Self, e: Entry, pos: WheelPos)
+    requires
+      before.timers_wf(),
+      before.is_entry(e),
+      before.lacks(e.id@),
+      self.entries == before.entries,
+      self.deadlines == before.deadlines,
+      self.places.wf(),
+      self.places@ == before.places@.insert(e.timer.id(), pos),
+      if pos.level == PENDING {
+        &&& pos.slot == 0
+        &&& pos.idx == before.pending@.len()
+        &&& self.pending@ == before.pending@.push(e)
+        &&& self.levels@ == before.levels@
+      } else {
+        &&& pos.level < NUM_LEVELS
+        &&& self.pending@ == before.pending@
+        &&& pos.idx == before.levels@[pos.level as int]@[pos.slot as int]@.len()
+        &&& self.levels@[pos.level as int]@[pos.slot as int]@ ==
+              before.levels@[pos.level as int]@[pos.slot as int]@.push(e)
+        &&& self.same_slots(before, pos.level as int, pos.slot as int)
+      },
+    ensures
+      self.timers_wf(),
+      forall |t: CellId| self.places@.contains_key(t) == before.places@.contains_key(t),
+      forall |t: CellId| #[trigger] self.places.holds(t) == (t == e.timer.id() || before.places.holds(t)),
+  {
+    reveal(TimerWheel::timers_wf);
+    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+      exists |rid: u64| self.entries@.contains_key(rid) && #[trigger] self.entries@[rid].timer.id() == t
+    by {
+      if t == e.timer.id() {
+        assert(self.entries@[e.id@].timer.id() == t);
+      } else {
+        assert(before.places.holds(t));
+      }
+    };
+    assert forall |l: int, s: int, i: int| #![trigger self.levels@[l]@[s]@[i]]
+      0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int && 0 <= i < self.levels@[l]@[s]@.len() implies
+      self.entry_at(self.levels@[l]@[s]@[i], l, s, i)
+    by {
+      if l == pos.level as int && s == pos.slot as int && i == before.levels@[l]@[s]@.len() {
+      } else {
+        let other = before.levels@[l]@[s]@[i];
+        assert(self.levels@[l]@[s]@[i] == other);
+        assert(before.entries@[other.id@].timer.id() != before.entries@[e.id@].timer.id());
+      }
+    };
+    assert forall |i: int| #![trigger self.pending@[i]] 0 <= i < self.pending@.len() implies
+      self.entry_at(self.pending@[i], PENDING as int, 0, i)
+    by {
+      if i < before.pending@.len() {
+        let other = before.pending@[i];
+        assert(self.pending@[i] == other);
+        assert(before.entries@[other.id@].timer.id() != before.entries@[e.id@].timer.id());
+      }
+    };
+  }
+
+  proof fn drained(&self, before: Self, level: int, slot: int)
+    requires
+      before.timers_wf(),
+      before.pos_levels_consistent(),
+      0 <= level < NUM_LEVELS,
+      0 <= slot < WHEEL_SIZE,
+      self.entries == before.entries,
+      self.deadlines == before.deadlines,
+      self.places == before.places,
+      self.pending@ == before.pending@,
+      self.levels@[level]@[slot]@.len() == 0,
+      self.same_slots(before, level, slot),
+    ensures
+      self.timers_wf(),
+      forall |i: int| 0 <= i < before.levels@[level]@[slot]@.len() ==>
+        self.is_entry(#[trigger] before.levels@[level]@[slot]@[i])
+          && self.places.holds(before.levels@[level]@[slot]@[i].timer.id()),
+  {
+    reveal(TimerWheel::timers_wf);
+    assert forall |i: int| 0 <= i < before.levels@[level]@[slot]@.len() implies
+      self.places.holds((#[trigger] before.levels@[level]@[slot]@[i]).timer.id())
+    by { assert(before.entry_at(before.levels@[level]@[slot]@[i], level, slot, i)); };
+    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+      exists |rid: u64| self.entries@.contains_key(rid) && #[trigger] self.entries@[rid].timer.id() == t
+    by { assert(before.places.holds(t)); };
+    assert forall |l: int, s: int, i: int| #![trigger self.levels@[l]@[s]@[i]]
+      0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int && 0 <= i < self.levels@[l]@[s]@.len() implies
+      self.entry_at(self.levels@[l]@[s]@[i], l, s, i)
+    by { assert(self.levels@[l]@[s]@[i] == before.levels@[l]@[s]@[i]); };
+  }
+
+  /// `e` was taken out of its slot, and the last entry of the slot is in its place.
+  proof fn taken(&self, before: Self, e: Entry, level: int, slot: int, idx: int)
+    requires
+      before.timers_wf(),
+      0 <= level < NUM_LEVELS,
+      0 <= slot < WHEEL_SIZE,
+      self.entries == before.entries,
+      self.deadlines == before.deadlines,
+      self.places.wf(),
+      self.pending@ == before.pending@,
+      self.same_slots(before, level, slot),
+      ({
+        let old = before.levels@[level]@[slot]@;
+        let new = self.levels@[level]@[slot]@;
+        let last = old.len() - 1;
+        let gone = before.places@.insert(e.timer.id(), NOWHERE);
+        &&& 0 <= idx <= last
+        &&& e == old[idx]
+        &&& new.len() == last
+        &&& forall |i: int| 0 <= i < last && i != idx ==> new[i] == old[i]
+        &&& if idx < last {
+              &&& new[idx] == old[last]
+              &&& self.places@ == gone.insert(old[last].timer.id(),
+                    WheelPos { level: level as u8, slot: slot as u8, idx: idx as u64 })
+            } else {
+              self.places@ == gone
+            }
+      }),
+    ensures
+      self.timers_wf(),
+      forall |t: CellId| self.places@.contains_key(t) == before.places@.contains_key(t),
+      forall |t: CellId| #[trigger] self.places.holds(t) == (t != e.timer.id() && before.places.holds(t)),
+  {
+    reveal(TimerWheel::timers_wf);
+    let old = before.levels@[level]@[slot]@;
+    let last = old.len() - 1;
+    assert(before.entry_at(old[idx], level, slot, idx));
+    assert(before.entry_at(old[last], level, slot, last));
+    assert forall |t: CellId| #[trigger] self.places.holds(t) == (t != e.timer.id() && before.places.holds(t)) by {
+      assert(before.places.holds(old[last].timer.id()));
+    };
+    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+      exists |rid: u64| self.entries@.contains_key(rid) && #[trigger] self.entries@[rid].timer.id() == t
+    by { assert(before.places.holds(t)); };
+    assert forall |l: int, s: int, i: int| #![trigger self.levels@[l]@[s]@[i]]
+      0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int && 0 <= i < self.levels@[l]@[s]@.len() implies
+      self.entry_at(self.levels@[l]@[s]@[i], l, s, i)
+    by {
+      if l == level && s == slot && i == idx {
+      } else {
+        let other = before.levels@[l]@[s]@[i];
+        assert(self.levels@[l]@[s]@[i] == other);
+        assert(before.entry_at(other, l, s, i));
+      }
+    };
+    assert forall |i: int| #![trigger self.pending@[i]] 0 <= i < self.pending@.len() implies
+      self.entry_at(self.pending@[i], PENDING as int, 0, i)
+    by {
+      assert(before.entry_at(before.pending@[i], PENDING as int, 0, i));
+    };
+  }
+
+  /// `e` was the last of `pending`.
+  proof fn popped(&self, before: Self, e: Entry)
+    requires
+      before.timers_wf(),
+      before.pending@.len() > 0,
+      e == before.pending@.last(),
+      self.pending@ == before.pending@.drop_last(),
+      self.levels == before.levels,
+      self.entries@ == before.entries@.remove(e.id@),
+      self.deadlines@ == before.deadlines@.remove(e.id@),
+      self.places.wf(),
+      self.places@ == before.places@.insert(e.timer.id(), NOWHERE),
+    ensures
+      self.timers_wf(),
+      forall |t: CellId| self.places@.contains_key(t) == before.places@.contains_key(t),
+      forall |t: CellId| #[trigger] self.places.holds(t) == (t != e.timer.id() && before.places.holds(t)),
+  {
+    reveal(TimerWheel::timers_wf);
+    let last = before.pending@.len() - 1;
+    assert(before.entry_at(before.pending@[last], PENDING as int, 0, last));
+    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+      exists |r: u64| self.entries@.contains_key(r) && #[trigger] self.entries@[r].timer.id() == t
+    by {
+      assert(before.places.holds(t));
+      let r = choose |r: u64| before.entries@.contains_key(r) && #[trigger] before.entries@[r].timer.id() == t;
+      assert(self.entries@[r].timer.id() == t);
+    };
+    assert forall |l: int, s: int, i: int| #![trigger self.levels@[l]@[s]@[i]]
+      0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int && 0 <= i < self.levels@[l]@[s]@.len() implies
+      self.entry_at(self.levels@[l]@[s]@[i], l, s, i)
+    by {
+      let other = before.levels@[l]@[s]@[i];
+      assert(before.entry_at(other, l, s, i));
+    };
+    assert forall |i: int| #![trigger self.pending@[i]] 0 <= i < self.pending@.len() implies
+      self.entry_at(self.pending@[i], PENDING as int, 0, i)
+    by {
+      assert(before.entry_at(before.pending@[i], PENDING as int, 0, i));
+    };
+  }
+
+  pub proof fn ids(&self)
+    requires self.full_wf(),
+    ensures
+      forall |id: u64| #[trigger] self.entries@.contains_key(id) <==> self@.contains_key(id as nat),
+      forall |id: u64| #[trigger] self.entries@.contains_key(id) ==> self@[id as nat] == self.entries@[id].deadline,
+  {
+    reveal(TimerWheel::timers_wf);
   }
 
   // ---- public methods ----
@@ -333,13 +771,14 @@ impl TimerWheel {
     level_counts.push(0);
     level_counts.push(0);
     let result = TimerWheel {
-      id: WheelId::new(),
+      places: TimerPlaces::new(),
       levels,
       elapsed: 0,
       pending: Vec::new(),
       cached_min: None,
       deadlines: Ghost(IMap::empty()),
       positions: Ghost(IMap::empty()),
+      entries: Ghost(IMap::empty()),
       level_counts,
     };
     proof {
@@ -362,8 +801,142 @@ impl TimerWheel {
       assert(result@ =~= IMap::<nat, int>::empty());
       assert(result.positions@ == IMap::<u64, WheelPos>::empty());
       assert(result.pending@.len() == 0);
+      reveal(TimerWheel::timers_wf);
     }
     result
+  }
+
+  pub fn new_timer(&mut self) -> (r: Arc<Timer>)
+    requires old(self).full_wf(),
+    ensures
+      final(self).full_wf(),
+      final(self)@ == old(self)@,
+      final(self).entries == old(self).entries,
+      final(self).pending == old(self).pending,
+      final(self).elapsed == old(self).elapsed,
+      final(self).places@.contains_key(r.id()),
+      !final(self).places.holds(r.id()),
+  {
+    proof { reveal(TimerWheel::timers_wf); }
+    let r = self.places.new_timer();
+    proof {
+      reveal(TimerWheel::cached_min_valid);
+      self.same_timers(*old(self));
+      Self::level_counts_wf_transfer(*old(self), *self);
+    }
+    r
+  }
+
+  /// Whether this wheel made the timer.
+  #[inline(always)]
+  pub fn owns(&self, timer: &Timer) -> (r: bool)
+    requires self.full_wf(),
+    ensures r ==> self.places@.contains_key(timer.id()),
+  {
+    proof { reveal(TimerWheel::timers_wf); }
+    self.places.owns(timer)
+  }
+
+  /// Whether the wheel has an entry for the timer.
+  #[inline]
+  pub fn contains(&self, timer: &Timer) -> (r: bool)
+    requires
+      self.full_wf(),
+      self.places@.contains_key(timer.id()),
+    ensures r == self.places.holds(timer.id()),
+  {
+    proof { reveal(TimerWheel::timers_wf); }
+    self.find(timer).is_some()
+  }
+
+  /// The timer's entry, if the wheel has one.
+  #[inline]
+  pub fn get(&self, timer: &Timer) -> (r: Option<&Entry>)
+    requires
+      self.full_wf(),
+      self.places@.contains_key(timer.id()),
+    ensures
+      r is Some == self.places.holds(timer.id()),
+      r matches Some(e) ==> self.is_entry(*e) && e.timer.id() == timer.id(),
+  {
+    let pos = self.find(timer)?;
+    if pos.level == PENDING {
+      Some(&self.pending[pos.idx as usize])
+    } else {
+      Some(&self.levels[pos.level as usize][pos.slot as usize][pos.idx as usize])
+    }
+  }
+
+  /// Where the timer's entry is.
+  #[inline(always)]
+  fn find(&self, timer: &Timer) -> (r: Option<WheelPos>)
+    requires
+      self.full_wf(),
+      self.places@.contains_key(timer.id()),
+    ensures
+      r is Some == self.places.holds(timer.id()),
+      r matches Some(pos) ==> {
+        &&& pos == self.places@[timer.id()]
+        &&& if pos.level == PENDING {
+              pos.idx < self.pending@.len() <= usize::MAX && self.is_entry(self.pending@[pos.idx as int])
+                && self.pending@[pos.idx as int].timer.id() == timer.id()
+            } else {
+              &&& pos.level < NUM_LEVELS
+              &&& pos.idx < self.levels@[pos.level as int]@[pos.slot as int]@.len() <= usize::MAX
+              &&& self.is_entry(self.levels@[pos.level as int]@[pos.slot as int]@[pos.idx as int])
+              &&& self.levels@[pos.level as int]@[pos.slot as int]@[pos.idx as int].timer.id() == timer.id()
+            }
+      },
+  {
+    proof { reveal(TimerWheel::timers_wf); }
+    let pos = self.places.get(timer);
+    if pos.level == NOWHERE.level {
+      proof { if self.places.holds(timer.id()) { self.found(timer.id()); } }
+      return None;
+    }
+    proof { self.found(timer.id()); }
+    Some(pos)
+  }
+
+  /// A timer that is in the wheel has its entry where it says.
+  proof fn found(&self, t: CellId)
+    requires
+      self.timers_wf(),
+      self.dl_pos_consistent(),
+      self.pos_levels_consistent(),
+      self.pending_positions_disjoint(),
+      self.places.holds(t),
+    ensures
+      ({
+        let pos = self.places@[t];
+        if pos.level == PENDING {
+          &&& pos.slot == 0
+          &&& pos.idx < self.pending@.len() <= usize::MAX
+          &&& self.is_entry(self.pending@[pos.idx as int])
+          &&& self.pending@[pos.idx as int].timer.id() == t
+        } else {
+          &&& pos.level < NUM_LEVELS
+          &&& pos.idx < self.levels@[pos.level as int]@[pos.slot as int]@.len() <= usize::MAX
+          &&& self.is_entry(self.levels@[pos.level as int]@[pos.slot as int]@[pos.idx as int])
+          &&& self.levels@[pos.level as int]@[pos.slot as int]@[pos.idx as int].timer.id() == t
+          &&& self.positions@[self.levels@[pos.level as int]@[pos.slot as int]@[pos.idx as int].id@] == pos
+        }
+      }),
+  {
+    reveal(TimerWheel::timers_wf);
+    let rid = choose |rid: u64| self.entries@.contains_key(rid) && #[trigger] self.entries@[rid].timer.id() == t;
+    assert(self.deadlines@.contains_key(rid));
+    if self.positions@.contains_key(rid) {
+      assert(!ids(self.pending@).contains(rid));
+      let p = self.positions@[rid];
+      let slot = self.levels@[p.level as int]@[p.slot as int];
+      assert(slot@[p.idx as int].id@ == rid);
+      assert(slot.len() == slot@.len());
+    } else {
+      let i = choose |i: int| 0 <= i < ids(self.pending@).len() && ids(self.pending@)[i] == rid;
+      assert(self.pending@[i].id@ == rid);
+      assert(self.pending.len() == self.pending@.len());
+    }
   }
 
   proof fn inserted_positions(&self, before: Self, rid: u64, entry: Entry, level: usize, slot: usize, idx: u64)
@@ -595,13 +1168,21 @@ impl TimerWheel {
     };
   }
 
-  pub exec fn insert(&mut self, timer: Arc<Timer>, Ghost(rid): Ghost<u64>, deadline: u64)
+  /// Returns the timer's entry that this one replaces. Dropping a waker can run any code, so
+  /// do that when nothing borrows the wheel.
+  pub exec fn insert(&mut self, timer: Arc<Timer>, Ghost(rid): Ghost<u64>, deadline: u64, waker: Waker)
+    -> (result: Option<Entry>)
     requires
       old(self).wf(),
       old(self).full_wf(),
       old(self).pending@.len() == 0,
       deadline > old(self).elapsed,
+      old(self).is_pair(*timer, rid),
     ensures
+      result == old(self).get_entry(rid),
+      final(self).entries@ == old(self).entries@.insert(rid, Entry { deadline, timer, waker, id: Ghost(rid) }),
+      forall |t: CellId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
+      forall |t: CellId| #[trigger] final(self).places.holds(t) == (t == timer.id() || old(self).places.holds(t)),
       final(self)@ == old(self)@.insert(rid as nat, deadline as int),
       final(self).wf(),
       final(self).full_wf(),
@@ -615,9 +1196,17 @@ impl TimerWheel {
       Some(m) => choose |k: u64| self.deadlines@.contains_key(k) && self.deadlines@[k] == m,
       None => 0u64,
     };
+    proof {
+      reveal(TimerWheel::timers_wf);
+      assert forall |r: u64| #[trigger] self.entries@.contains_key(r) && r != rid implies
+        self.entries@[r].timer.id() != timer.id()
+      by { self.placed(r); };
+    }
     let old_entry = self.remove_entry(&timer, Ghost(rid));
     if let Some(old_entry) = &old_entry {
+      let ghost before = *self;
       self.invalidate_min(old_entry.deadline);
+      proof { self.same_timers(before); }
     }
     let ghost post_wr_state = *self;
     let ghost post_wr_positions = self.positions@;
@@ -634,8 +1223,13 @@ impl TimerWheel {
         assert(self.levels@ =~= post_wr_levels);
       };
     }
-    proof { self.deadlines@ = self.deadlines@.insert(rid, deadline); }
-    let entry = Entry { deadline, timer, id: Ghost(rid) };
+    let entry = Entry { deadline, timer, waker, id: Ghost(rid) };
+    proof {
+      self.deadlines@ = self.deadlines@.insert(rid, deadline);
+      self.entries@ = self.entries@.insert(rid, entry);
+      post_wr_state.lacking(rid);
+      self.named(post_wr_state, entry);
+    }
     let (level, slot) = Self::level_slot(deadline, self.elapsed);
     let ghost pre_push_state = *self;
     let ghost mid_slot_vec = self.levels@[level as int]@[slot as int]@;
@@ -643,9 +1237,13 @@ impl TimerWheel {
     let ghost idx_val = mid_slot_vec.len();
     proof { assert(idx as int == idx_val as int); }
     let pos = WheelPos { level: level as u8, slot: slot as u8, idx };
-    self.set_pos(&entry, Some(pos));
+    proof { reveal(TimerWheel::timers_wf); }
+    self.places.set(&entry.timer, pos);
     self.slot_push(level, slot, entry);
-    proof { self.positions@ = self.positions@.insert(rid, pos); }
+    proof {
+      self.positions@ = self.positions@.insert(rid, pos);
+      self.pushed(pre_push_state, entry, pos);
+    }
     proof {
       assert(self.levels@[level as int]@[slot as int]@ =~= mid_slot_vec.push(entry));
       assert(idx as int == idx_val as int);
@@ -657,11 +1255,13 @@ impl TimerWheel {
       by {};
     }
     let ghost cached_min_before_update = self.cached_min;
+    let ghost pushed_state = *self;
     match self.cached_min {
       Some(m) if deadline < m => self.cached_min = Some(deadline),
       _ => {}
     }
     proof {
+      self.same_timers(pushed_state);
       assert(self.deadlines@ == old_dl.insert(rid, deadline));
       assert forall |k: nat| self@.contains_key(k) <==>
         old(self)@.insert(rid as nat, deadline as int).contains_key(k)
@@ -762,6 +1362,7 @@ impl TimerWheel {
       };
       assert(self.level_counts_wf());
     }
+    old_entry
   }
 
   pub exec fn remove(&mut self, timer: &Timer, Ghost(rid): Ghost<u64>) -> (result: Option<Entry>)
@@ -769,7 +1370,12 @@ impl TimerWheel {
       old(self).wf(),
       old(self).full_wf(),
       old(self).pending@.len() == 0,
+      old(self).is_pair(*timer, rid),
     ensures
+      result == old(self).get_entry(rid),
+      final(self).entries@ == old(self).entries@.remove(rid),
+      forall |t: CellId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
+      forall |t: CellId| #[trigger] final(self).places.holds(t) == (t != timer.id() && old(self).places.holds(t)),
       final(self)@ == old(self)@.remove(rid as nat),
       final(self).wf(),
       final(self).full_wf(),
@@ -784,15 +1390,23 @@ impl TimerWheel {
     };
     let ghost post_wr_positions = self.positions@;
     let ghost did_remove = self.deadlines@.contains_key(rid);
+    proof { reveal(TimerWheel::timers_wf); }
     let result = self.remove_entry(timer, Ghost(rid));
     if let Some(entry) = &result {
+      let ghost removed = *self;
       self.invalidate_min(entry.deadline);
       proof {
+        self.same_timers(removed);
         post_wr_positions = self.positions@;
+        let before = *self;
         self.deadlines@ = self.deadlines@.remove(rid);
+        self.entries@ = self.entries@.remove(rid);
+        before.lacking(rid);
+        self.forgotten(before, rid);
       }
     }
     proof {
+      assert(self.entries@ =~= old(self).entries@.remove(rid));
       assert forall |k: nat| self@.contains_key(k) <==>
         old(self)@.remove(rid as nat).contains_key(k)
       by {
@@ -893,6 +1507,173 @@ impl TimerWheel {
     result
   }
 
+  /// As removing the timer's entry and inserting it again with the same deadline. Returns the
+  /// old waker.
+  pub fn renew(&mut self, timer: &Timer, Ghost(old_id): Ghost<u64>, Ghost(new_id): Ghost<u64>, waker: Waker)
+    -> (result: Waker)
+    requires
+      old(self).full_wf(),
+      old(self).pending@.len() == 0,
+      old(self).is_pair(*timer, old_id),
+      old(self).entries@.contains_key(old_id),
+      !old(self).entries@.contains_key(new_id),
+    ensures
+      final(self).full_wf(),
+      final(self).pending@.len() == 0,
+      final(self).elapsed == old(self).elapsed,
+      final(self).places == old(self).places,
+      final(self).places.holds(timer.id()),
+      result == old(self).entries@[old_id].waker,
+      final(self).entries@ == old(self).entries@.remove(old_id)
+        .insert(new_id, Entry { id: Ghost(new_id), waker, ..old(self).entries@[old_id] }),
+      final(self)@ == old(self)@.remove(old_id as nat)
+        .insert(new_id as nat, old(self)@[old_id as nat]),
+  {
+    proof {
+      reveal(TimerWheel::timers_wf);
+      self.placed(old_id);
+      self.found(timer.id());
+    }
+    let pos = self.places.get(timer);
+    let (level, slot, idx) = (pos.level as usize, pos.slot as usize, pos.idx as usize);
+    let ghost entry = self.levels@[level as int]@[slot as int]@[idx as int];
+    let place = &mut self.levels[level][slot][idx];
+    let mut result = waker;
+    std::mem::swap(&mut place.waker, &mut result);
+    place.id = Ghost(new_id);
+    proof {
+      let new = Entry { id: Ghost(new_id), waker, ..entry };
+      self.entries@ = self.entries@.remove(old_id).insert(new_id, new);
+      self.deadlines@ = self.deadlines@.remove(old_id).insert(new_id, entry.deadline);
+      self.positions@ = self.positions@.remove(old_id).insert(new_id, pos);
+      self.renewed(*old(self), new, old_id, pos);
+    }
+    result
+  }
+
+  proof fn renewed(&self, before: Self, new: Entry, old_id: u64, pos: WheelPos)
+    requires
+      before.full_wf(),
+      before.pending@.len() == 0,
+      before.positions@.contains_key(old_id),
+      before.positions@[old_id] == pos,
+      !before.entries@.contains_key(new.id@),
+      self.structural_wf(),
+      self.pending == before.pending,
+      self.places == before.places,
+      self.elapsed == before.elapsed,
+      self.cached_min == before.cached_min,
+      self.level_counts == before.level_counts,
+      self.same_slots(before, pos.level as int, pos.slot as int),
+      self.entries@ == before.entries@.remove(old_id).insert(new.id@, new),
+      self.deadlines@ == before.deadlines@.remove(old_id).insert(new.id@, new.deadline),
+      self.positions@ == before.positions@.remove(old_id).insert(new.id@, pos),
+      ({
+        let old = before.levels@[pos.level as int]@[pos.slot as int]@;
+        &&& self.levels@[pos.level as int]@[pos.slot as int]@ == old.update(pos.idx as int, new)
+        &&& new == Entry { id: new.id, waker: new.waker, ..old[pos.idx as int] }
+      }),
+    ensures
+      self.full_wf(),
+      self@ == before@.remove(old_id as nat).insert(new.id@ as nat, before@[old_id as nat]),
+  {
+    reveal(TimerWheel::timers_wf);
+    reveal(TimerWheel::cached_min_valid);
+    let id = new.id@;
+    let (pl, ps, pi) = (pos.level as int, pos.slot as int, pos.idx as int);
+    let old = before.levels@[pl]@[ps]@[pi];
+    assert(old.id@ == old_id);
+    assert(before.entry_at(old, pl, ps, pi));
+    assert(before.deadlines@[old_id] == new.deadline);
+    assert(!before.positions@.contains_key(id));
+    assert forall |l: int, s: int, i: int| #![trigger self.levels@[l]@[s]@[i]]
+      0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int && 0 <= i < self.levels@[l]@[s]@.len() implies ({
+        let e = self.levels@[l]@[s]@[i];
+        let b = before.levels@[l]@[s]@[i];
+        &&& self.entry_at(e, l, s, i)
+        &&& self.positions@.contains_key(e.id@)
+        &&& self.positions@[e.id@] == before.positions@[b.id@]
+        &&& self.positions@[e.id@].level == l && self.positions@[e.id@].slot == s && self.positions@[e.id@].idx == i
+      })
+    by {
+      let b = before.levels@[l]@[s]@[i];
+      assert(before.entry_at(b, l, s, i));
+      assert(before.positions@.contains_key(b.id@));
+      if l == pl && s == ps && i == pi {
+      } else {
+        assert(self.levels@[l]@[s]@[i] == b);
+        assert(b.id@ != old_id);
+      }
+    };
+    assert forall |rid: u64| self.positions@.contains_key(rid) implies ({
+        let p = #[trigger] self.positions@[rid];
+        &&& (p.level as int) < NUM_LEVELS
+        &&& (p.slot as int) < WHEEL_SIZE
+        &&& (p.idx as int) < self.levels@[p.level as int]@[p.slot as int]@.len()
+        &&& self.levels@[p.level as int]@[p.slot as int]@[p.idx as int].id@ == rid
+      })
+    by {
+      if rid != id {
+        assert(before.positions@[rid] == self.positions@[rid]);
+        let p = before.positions@[rid];
+        assert(before.levels@[p.level as int]@[p.slot as int]@[p.idx as int].id@ == rid);
+      }
+    };
+    assert forall |rid: u64| self.positions@.contains_key(rid) implies ({
+        let p = self.positions@[rid];
+        #[trigger] self.deadlines@[rid] >> ((p.level as u32) * WHEEL_BITS)
+          > self.elapsed >> ((p.level as u32) * WHEEL_BITS)
+      })
+    by {
+      let was = if rid == id { old_id } else { rid };
+      assert(before.positions@.contains_key(was));
+      assert(before.deadlines@[was] == self.deadlines@[rid]);
+    };
+    assert forall |rid: u64| self.positions@.contains_key(rid) implies ({
+        let p = #[trigger] self.positions@[rid];
+        p.slot as int == ((self.deadlines@[rid] >> ((p.level as u32) * WHEEL_BITS)) & 0xff) as int
+      })
+    by {
+      let was = if rid == id { old_id } else { rid };
+      assert(before.positions@[was] == self.positions@[rid]);
+    };
+    assert forall |rid: u64| self.positions@.contains_key(rid) && self.deadlines@.contains_key(rid)
+      && (#[trigger] self.positions@[rid]).level < 3 implies
+      (self.deadlines@[rid] as int - self.elapsed as int)
+        < ((1u64 << (((self.positions@[rid].level as u32) + 1) * WHEEL_BITS)) as int)
+    by {
+      let was = if rid == id { old_id } else { rid };
+      assert(before.positions@[was] == self.positions@[rid]);
+    };
+    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+      exists |rid: u64| self.entries@.contains_key(rid) && #[trigger] self.entries@[rid].timer.id() == t
+    by {
+      let rid = choose |rid: u64| before.entries@.contains_key(rid) && #[trigger] before.entries@[rid].timer.id() == t;
+      if rid == old_id {
+        assert(self.entries@[id].timer.id() == t);
+      } else {
+        assert(self.entries@[rid].timer.id() == t);
+      }
+    };
+    if self.cached_min is Some {
+      let k = choose |k: u64| before.deadlines@.contains_key(k) && before.deadlines@[k] == self.cached_min->0;
+      let now = if k == old_id { id } else { k };
+      assert(self.deadlines@.contains_key(now) && self.deadlines@[now] == self.cached_min->0);
+    }
+    assert forall |l: int, s: int| 0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int implies
+      (#[trigger] self.levels@[l]@[s])@.len() == before.levels@[l]@[s]@.len() by {};
+    assert forall |l: int| 0 <= l < NUM_LEVELS as int implies
+      (#[trigger] self.level_counts@[l]) as int == Self::slots_len_sum(self.levels@[l]@, WHEEL_SIZE as int)
+    by {
+      if l == pl {
+        Self::slots_len_sum_update(before.levels@[l]@, self.levels@[l]@, ps, WHEEL_SIZE as int);
+      } else {
+        Self::slots_len_sum_congruence(before.levels@[l]@, self.levels@[l]@, WHEEL_SIZE as int);
+      }
+    };
+    assert(self@ =~= before@.remove(old_id as nat).insert(id as nat, before@[old_id as nat]));
+  }
+
   pub exec fn try_pop_expired(&mut self, now: u64)
     -> (result: Option<Entry>)
     requires
@@ -908,363 +1689,29 @@ impl TimerWheel {
         old(self)@[rid as nat] <= now as int &&
         final(self)@ == old(self)@.remove(rid as nat)
       },
+      result matches Some(e) ==> {
+        &&& old(self).is_entry(e)
+        &&& final(self).entries@ == old(self).entries@.remove(e.id@)
+        &&& forall |t: CellId| #[trigger] final(self).places.holds(t) == (t != e.timer.id() && old(self).places.holds(t))
+      },
       result.is_none() ==> {
         &&& final(self)@ == old(self)@
         &&& forall |r: nat| #![auto] old(self)@.contains_key(r) ==> old(self)@[r] > now as int
+        &&& final(self).entries@ == old(self).entries@
+        &&& forall |t: CellId| #[trigger] final(self).places.holds(t) == old(self).places.holds(t)
       },
+      forall |t: CellId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
       final(self).elapsed <= now,
       result.is_none() ==> final(self).pending@.len() == 0,
   {
+    if self.pending.len() > 0 {
+      return Some(self.pop_pending());
+    }
     let ghost old_dl = self.deadlines@;
-    let ghost old_elapsed = self.elapsed;
-
-    // Phase 1: drain old pending
-    while self.pending.len() > 0
-      invariant
-        self.structural_wf(),
-        self.cached_min_valid(),
-        self.level_counts == old(self).level_counts,
-        self.deadlines == old(self).deadlines,
-      self.deadlines@ == old(self).deadlines@,
-        self.deadlines@ == old_dl,
-        old_dl == old(self).deadlines@,
-        self.elapsed == old_elapsed,
-        old_elapsed == old(self).elapsed,
-        now >= self.elapsed,
-        self.positions@ == old(self).positions@,
-        self.levels@ == old(self).levels@,
-        self.pending@.len() <= old(self).pending@.len(),
-        forall |i: int| 0 <= i < self.pending@.len() as int ==>
-          ids(self.pending@)[i] == ids(old(self).pending@)[i],
-        forall |rid2: u64| self.deadlines@.contains_key(rid2) &&
-          !self.positions@.contains_key(rid2) ==>
-          ids(self.pending@).contains(rid2),
-        old(self).full_wf(),
-        self.level_band(),
-      decreases self.pending@.len(),
-    {
-      let ghost pre_pop_pending = ids(self.pending@);
-      let entry = self.pending.pop().unwrap();
-      self.set_pos(&entry, None);
-      let ghost rid = entry.id@;
-      let ghost pre_dl_iter = self.deadlines@;
-      let ghost pre_cm_iter = self.cached_min;
-      proof {
-        reveal(TimerWheel::cached_min_valid);
-        assert(forall |k: u64| pre_cm_iter is Some && #[trigger] pre_dl_iter.contains_key(k)
-          ==> pre_cm_iter->Some_0 <= pre_dl_iter[k]);
-      }
-      {
-        let deadline = entry.deadline;
-        if deadline <= now {
-          let ghost cm_witness: u64 = match self.cached_min {
-            Some(m) => choose |k: u64| self.deadlines@.contains_key(k) && self.deadlines@[k] == m,
-            None => 0u64,
-          };
-          self.invalidate_min(deadline);
-          proof {
-            self.deadlines@ = self.deadlines@.remove(rid);
-            self.positions@ = self.positions@.remove(rid);
-          }
-          proof {
-            reveal(TimerWheel::cached_min_valid);
-            assert forall |k: nat| self@.contains_key(k) <==>
-              old(self)@.remove(rid as nat).contains_key(k)
-            by {
-              if k <= u64::MAX as nat {
-                if k == rid as nat {
-                } else {
-                  assert(self.deadlines@.contains_key(k as u64)
-                    == old_dl.contains_key(k as u64));
-                }
-              }
-            };
-            assert forall |k: nat| self@.contains_key(k) implies
-              self@[k] == old(self)@.remove(rid as nat)[k]
-            by {
-              assert(k != rid as nat);
-              assert(self.deadlines@[k as u64] == old_dl[k as u64]);
-            };
-            assert(self@ =~= old(self)@.remove(rid as nat));
-
-            if self.cached_min.is_some() {
-              let m = self.cached_min.unwrap();
-              assert(cm_witness != rid);
-              assert(self.deadlines@.contains_key(cm_witness) && self.deadlines@[cm_witness] == m);
-            }
-
-            // dl_pos_consistent
-            assert forall |rid2: u64| #[trigger] self.deadlines@.contains_key(rid2) implies
-              self.positions@.contains_key(rid2) || ids(self.pending@).contains(rid2)
-            by {
-              assert(rid2 != rid);
-              assert(old_dl.contains_key(rid2));
-              if !self.positions@.contains_key(rid2) {
-                assert(!old(self).positions@.contains_key(rid2));
-                assert(pre_pop_pending.contains(rid2));
-                if rid2 == rid { assert(false); }
-                let j = choose |j: int| 0 <= j < pre_pop_pending.len() && pre_pop_pending[j] == rid2;
-                if j == pre_pop_pending.len() as int - 1 {
-                  assert(pre_pop_pending[j] == rid);
-                  assert(false);
-                }
-                assert(ids(self.pending@)[j] == pre_pop_pending[j]);
-              }
-            };
-            assert forall |rid2: u64| #[trigger] self.positions@.contains_key(rid2) implies
-              self.deadlines@.contains_key(rid2)
-            by {
-              assert(old(self).positions@.contains_key(rid2));
-              assert(old_dl.contains_key(rid2));
-              assert(rid2 != rid);
-            };
-
-            // pos_levels_consistent: positions = old(self).positions (rid wasn't in it),
-            // levels = old(self).levels, from old(self).pending_positions_disjoint rid2 not in pending
-            assert forall |rid2: u64| self.positions@.contains_key(rid2) &&
-              !ids(self.pending@).contains(rid2) implies ({
-                let pos = #[trigger] self.positions@[rid2];
-                &&& (pos.level as int) < NUM_LEVELS
-                &&& (pos.slot as int) < WHEEL_SIZE
-                &&& (pos.idx as int) < self.levels@[pos.level as int]@[pos.slot as int]@.len()
-                &&& self.levels@[pos.level as int]@[pos.slot as int]@[pos.idx as int].id@ == rid2
-              })
-            by {
-              assert(old(self).positions@.contains_key(rid2));
-              assert(!ids(old(self).pending@).contains(rid2));
-              assert(old(self).pos_levels_consistent());
-            };
-            assert forall |l: int, s: int, i: int|
-              #![trigger self.levels@[l]@[s]@[i]]
-              0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int
-              && 0 <= i < self.levels@[l]@[s]@.len() implies
-              self.positions@.contains_key(self.levels@[l]@[s]@[i].id@)
-            by {
-              assert(old(self).pos_levels_consistent());
-            };
-            assert forall |l: int, s: int, i: int|
-              #![trigger self.levels@[l]@[s]@[i]]
-              0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int
-              && 0 <= i < self.levels@[l]@[s]@.len()
-              && self.positions@.contains_key(self.levels@[l]@[s]@[i].id@)
-              && !ids(self.pending@).contains(self.levels@[l]@[s]@[i].id@)
-              implies ({
-                let r = self.levels@[l]@[s]@[i].id@;
-                let pos = self.positions@[r];
-                pos.level as int == l && pos.slot as int == s && pos.idx as int == i
-              })
-            by {
-              let r = self.levels@[l]@[s]@[i].id@;
-              assert(!ids(old(self).pending@).contains(r));
-              assert(old(self).pos_levels_consistent());
-            };
-
-            // position_ahead
-            assert forall |rid2: u64| self.positions@.contains_key(rid2) &&
-              !ids(self.pending@).contains(rid2) implies ({
-                let pos = self.positions@[rid2];
-                let shift = (pos.level as u32) * WHEEL_BITS;
-                #[trigger] self.deadlines@[rid2] >> shift > self.elapsed >> shift
-              })
-            by {
-              assert(!ids(old(self).pending@).contains(rid2));
-              assert(rid2 != rid);
-              assert(self.deadlines@[rid2] == old_dl[rid2]);
-              assert(old(self).position_ahead());
-            };
-
-            // pending_expired
-            assert forall |rid2: u64| ids(self.pending@).contains(rid2) &&
-              #[trigger] self.deadlines@.contains_key(rid2) implies
-              self.deadlines@[rid2] <= self.elapsed
-            by {
-              assert(rid2 != rid);
-              assert(pre_pop_pending.contains(rid2));
-              let j = choose |j: int| 0 <= j < self.pending@.len() && ids(self.pending@)[j] == rid2;
-              assert(ids(self.pending@)[j] == ids(old(self).pending@)[j]);
-              assert(ids(old(self).pending@).contains(rid2));
-              assert(old_dl.contains_key(rid2));
-              assert(self.deadlines@[rid2] == old_dl[rid2]);
-              assert(old(self).pending_expired());
-            };
-
-            // pending_positions_disjoint
-            assert forall |rid2: u64| ids(self.pending@).contains(rid2) implies
-              !self.positions@.contains_key(rid2)
-            by {
-              let j = choose |j: int| 0 <= j < self.pending@.len() && ids(self.pending@)[j] == rid2;
-              assert(ids(self.pending@)[j] == ids(old(self).pending@)[j]);
-              assert(ids(old(self).pending@).contains(rid2));
-              assert(old(self).pending_positions_disjoint());
-            };
-
-            // slot_matches_deadline
-            assert forall |rid2: u64| self.positions@.contains_key(rid2) &&
-              !ids(self.pending@).contains(rid2) implies ({
-                let pos2 = #[trigger] self.positions@[rid2];
-                let shift = (pos2.level as u32) * WHEEL_BITS;
-                pos2.slot as int == ((self.deadlines@[rid2] >> shift) & 0xff) as int
-              })
-            by {
-              assert(rid2 != rid);
-              assert(self.deadlines@[rid2] == old_dl[rid2]);
-              assert(!ids(old(self).pending@).contains(rid2));
-              assert(old(self).slot_matches_deadline());
-            };
-          }
-          return Some(entry);
-        }
-      }
-      proof {
-        // rid was in old(self).pending (prefix invariant)
-        let idx = pre_pop_pending.len() - 1;
-        assert(rid == pre_pop_pending[idx as int]);
-        assert(pre_pop_pending[idx as int] == ids(old(self).pending@)[idx as int]);
-        assert(ids(old(self).pending@).contains(rid));
-        // If rid is in deadlines, pending_expired gives deadline <= elapsed <= now
-        // But we didn't return, so deadline > now. Contradiction.
-        // Therefore !deadlines.contains_key(rid)
-        if self.deadlines@.contains_key(rid) {
-          assert(old(self).full_wf());
-          assert(old(self).deadlines@.contains_key(rid));
-          assert(old(self).deadlines@[rid] <= old(self).elapsed);
-        }
-
-        assert forall |rid2: u64| self.deadlines@.contains_key(rid2) &&
-          !self.positions@.contains_key(rid2) implies
-          ids(self.pending@).contains(rid2)
-        by {
-          assert(pre_pop_pending.contains(rid2));
-          if rid2 == rid {
-            assert(self.deadlines@.contains_key(rid));
-            assert(self.deadlines@[rid] <= self.elapsed);
-            assert(false);
-          }
-          let j = choose |j: int| 0 <= j < pre_pop_pending.len() && pre_pop_pending[j] == rid2;
-          if j == pre_pop_pending.len() - 1 {
-            assert(pre_pop_pending[j] == rid);
-            assert(rid2 == rid);
-            assert(false);
-          }
-          assert(ids(self.pending@)[j] == pre_pop_pending[j]);
-        };
-
-        assert forall |i: int| 0 <= i < self.pending@.len() as int implies
-          ids(self.pending@)[i] == ids(old(self).pending@)[i]
-        by {
-          assert(ids(self.pending@)[i] == pre_pop_pending[i]);
-        };
-      }
-    }
-
-    // After Phase 1: self.pending@.len() == 0
-    // positions, levels, deadlines, cached_min, elapsed all unchanged from old(self)
-    proof {
-      // dl_pos_consistent: forward direction
-      assert forall |rid2: u64| #[trigger] self.deadlines@.contains_key(rid2) implies
-        self.positions@.contains_key(rid2) || ids(self.pending@).contains(rid2)
-      by {
-        // From loop invariant: if !positions, then in pending. But pending empty.
-        // So must be in positions.
-      };
-      // dl_pos_consistent: reverse direction (positions ⊆ deadlines)
-      assert forall |rid2: u64| #[trigger] self.positions@.contains_key(rid2) implies
-        self.deadlines@.contains_key(rid2)
-      by {
-        assert(old(self).positions@.contains_key(rid2));
-        assert(old(self).dl_pos_consistent());
-        assert(old(self).deadlines@.contains_key(rid2));
-      };
-
-      // For pos_levels_consistent and position_ahead:
-      // pending is now empty, positions/levels/deadlines/elapsed unchanged from old(self).
-      // From old(self).pending_positions_disjoint(): entries in old pending have no positions.
-      // So positions.contains_key(rid) ==> !old(self).pending.contains(rid).
-      // Therefore old conditions "positions.contains_key(rid) && !pending.contains(rid)"
-      // are equivalent to just "positions.contains_key(rid)".
-
-      // pos_levels_consistent part 1
-      assert forall |rid: u64| self.positions@.contains_key(rid) &&
-        !ids(self.pending@).contains(rid) implies ({
-          let pos = #[trigger] self.positions@[rid];
-          &&& (pos.level as int) < NUM_LEVELS
-          &&& (pos.slot as int) < WHEEL_SIZE
-          &&& (pos.idx as int) < self.levels@[pos.level as int]@[pos.slot as int]@.len()
-          &&& self.levels@[pos.level as int]@[pos.slot as int]@[pos.idx as int].id@ == rid
-        })
-      by {
-        assert(old(self).positions@.contains_key(rid));
-        assert(old(self).pending_positions_disjoint());
-        assert(!ids(old(self).pending@).contains(rid));
-        assert(old(self).pos_levels_consistent());
-      };
-      // pos_levels_consistent part 2
-      assert forall |l: int, s: int, i: int|
-        #![trigger self.levels@[l]@[s]@[i]]
-        0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int
-        && 0 <= i < self.levels@[l]@[s]@.len() implies
-        self.positions@.contains_key(self.levels@[l]@[s]@[i].id@)
-      by {
-        assert(old(self).pos_levels_consistent());
-        assert(old(self).levels@[l]@[s]@[i].id@ == self.levels@[l]@[s]@[i].id@);
-      };
-      // pos_levels_consistent part 3
-      assert forall |l: int, s: int, i: int|
-        #![trigger self.levels@[l]@[s]@[i]]
-        0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int
-        && 0 <= i < self.levels@[l]@[s]@.len()
-        && self.positions@.contains_key(self.levels@[l]@[s]@[i].id@)
-        && !ids(self.pending@).contains(self.levels@[l]@[s]@[i].id@)
-        implies ({
-          let rid = self.levels@[l]@[s]@[i].id@;
-          let pos = self.positions@[rid];
-          pos.level as int == l && pos.slot as int == s && pos.idx as int == i
-        })
-      by {
-        let rid = self.levels@[l]@[s]@[i].id@;
-        assert(old(self).positions@.contains_key(rid));
-        assert(old(self).pending_positions_disjoint());
-        assert(!ids(old(self).pending@).contains(rid));
-        assert(old(self).pos_levels_consistent());
-      };
-
-      // position_ahead
-      assert forall |rid: u64| self.positions@.contains_key(rid) &&
-        !ids(self.pending@).contains(rid) implies ({
-          let pos = self.positions@[rid];
-          let shift = (pos.level as u32) * WHEEL_BITS;
-          #[trigger] self.deadlines@[rid] >> shift > self.elapsed >> shift
-        })
-      by {
-        assert(old(self).positions@.contains_key(rid));
-        assert(old(self).pending_positions_disjoint());
-        assert(!ids(old(self).pending@).contains(rid));
-        assert(old(self).position_ahead());
-      };
-
-      // pending_expired: vacuous (pending empty)
-      // pending_positions_disjoint: vacuous (pending empty)
-
-      // slot_matches_deadline
-      assert forall |rid: u64| self.positions@.contains_key(rid) &&
-        !ids(self.pending@).contains(rid) implies ({
-          let pos = #[trigger] self.positions@[rid];
-          let shift = (pos.level as u32) * WHEEL_BITS;
-          pos.slot as int == ((self.deadlines@[rid] >> shift) & 0xff) as int
-        })
-      by {
-        assert(old(self).positions@.contains_key(rid));
-        assert(!ids(old(self).pending@).contains(rid));
-        assert(old(self).slot_matches_deadline());
-      };
-    }
-
-    // Phase 2: advance and establish coverage
     if self.elapsed < now {
       self.advance_to(now);
     } else {
       proof {
-        Self::level_counts_wf_transfer(*old(self), *self);
         assert forall |rid: u64| self.deadlines@.contains_key(rid) && self.deadlines@[rid] <= now implies
           ids(self.pending@).contains(rid)
         by {
@@ -1291,148 +1738,9 @@ impl TimerWheel {
       }
     }
 
-    // Phase 3: drain new pending
-    while self.pending.len() > 0
-      invariant
-        self.structural_wf(),
-        self.cached_min_valid(),
-        self.deadlines == old(self).deadlines,
-      self.deadlines@ == old(self).deadlines@,
-        self.deadlines@ == old_dl,
-        old_dl == old(self).deadlines@,
-        now >= self.elapsed,
-        forall |rid: u64| self.deadlines@.contains_key(rid) && self.deadlines@[rid] <= now ==>
-          ids(self.pending@).contains(rid),
-        self.dl_pos_consistent(),
-        self.pos_levels_consistent(),
-        self.position_ahead(),
-        self.pending_expired(),
-        self.pending_positions_disjoint(),
-        self.slot_matches_deadline(),
-        self.level_band(),
-        self.level_counts_wf(),
-      decreases self.pending@.len(),
-    {
-      let ghost pre_pop_pending = ids(self.pending@);
-      let entry = self.pending.pop().unwrap();
-      self.set_pos(&entry, None);
-      let ghost rid = entry.id@;
-      let ghost pre_dl_iter = self.deadlines@;
-      let ghost pre_cm_iter = self.cached_min;
-      proof {
-        reveal(TimerWheel::cached_min_valid);
-        assert(forall |k: u64| pre_cm_iter is Some && #[trigger] pre_dl_iter.contains_key(k)
-          ==> pre_cm_iter->Some_0 <= pre_dl_iter[k]);
-      }
-
-      {
-        let deadline = entry.deadline;
-        if deadline <= now {
-          let ghost cm_witness: u64 = match self.cached_min {
-            Some(m) => choose |k: u64| self.deadlines@.contains_key(k) && self.deadlines@[k] == m,
-            None => 0u64,
-          };
-          self.invalidate_min(deadline);
-          proof {
-            self.deadlines@ = self.deadlines@.remove(rid);
-            self.positions@ = self.positions@.remove(rid);
-          }
-          proof {
-            reveal(TimerWheel::cached_min_valid);
-            assert forall |k: nat| self@.contains_key(k) <==>
-              old(self)@.remove(rid as nat).contains_key(k)
-            by {
-              if k <= u64::MAX as nat {
-                if k == rid as nat {
-                } else {
-                  assert(self.deadlines@.contains_key(k as u64)
-                    == old_dl.contains_key(k as u64));
-                }
-              }
-            };
-            assert forall |k: nat| self@.contains_key(k) implies
-              self@[k] == old(self)@.remove(rid as nat)[k]
-            by {
-              assert(k != rid as nat);
-              assert(self.deadlines@[k as u64] == old_dl[k as u64]);
-            };
-            assert(self@ =~= old(self)@.remove(rid as nat));
-
-            if self.cached_min.is_some() {
-              let m = self.cached_min.unwrap();
-              assert(cm_witness != rid);
-              assert(self.deadlines@.contains_key(cm_witness) && self.deadlines@[cm_witness] == m);
-              assert(pre_cm_iter == Some(m));
-              assert forall |k: u64| self.deadlines@.contains_key(k) implies m <= self.deadlines@[k] by {
-                assert(k != rid);
-                assert(pre_dl_iter.contains_key(k) && pre_dl_iter[k] == self.deadlines@[k]);
-              };
-            }
-
-            // rid was in pending (popped), so not in positions (from pending_positions_disjoint)
-            // positions.remove(&rid) was no-op
-
-            // dl_pos_consistent
-            assert forall |rid2: u64| #[trigger] self.deadlines@.contains_key(rid2) implies
-              self.positions@.contains_key(rid2) || ids(self.pending@).contains(rid2)
-            by {
-              assert(rid2 != rid);
-              // From old dl_pos_consistent (before pop): positions or pre_pop_pending
-              if !self.positions@.contains_key(rid2) {
-                assert(pre_pop_pending.contains(rid2));
-                let j = choose |j: int| 0 <= j < pre_pop_pending.len() && pre_pop_pending[j] == rid2;
-                if j == pre_pop_pending.len() as int - 1 {
-                  assert(pre_pop_pending[j] == rid);
-                  assert(false);
-                }
-                assert(ids(self.pending@)[j] == pre_pop_pending[j]);
-              }
-            };
-            assert forall |rid2: u64| #[trigger] self.positions@.contains_key(rid2) implies
-              self.deadlines@.contains_key(rid2)
-            by {
-              assert(rid2 != rid);
-            };
-
-            // pos_levels_consistent: positions/levels unchanged (modulo no-op remove)
-            // position_ahead: same
-            // pending_expired, pending_positions_disjoint: rid removed from pending, remaining unchanged
-
-            // slot_matches_deadline: rid removed from both deadlines and positions, others unchanged
-            assert forall |rid2: u64| self.positions@.contains_key(rid2) &&
-              !ids(self.pending@).contains(rid2) implies ({
-                let pos2 = #[trigger] self.positions@[rid2];
-                let shift = (pos2.level as u32) * WHEEL_BITS;
-                pos2.slot as int == ((self.deadlines@[rid2] >> shift) & 0xff) as int
-              })
-            by {
-              assert(rid2 != rid);
-            };
-          }
-          return Some(entry);
-        }
-      }
-
-      proof {
-        assert forall |rid2: u64| self.deadlines@.contains_key(rid2) && self.deadlines@[rid2] <= now
-          implies ids(self.pending@).contains(rid2)
-        by {
-          assert(pre_pop_pending.contains(rid2));
-          if rid2 == rid {
-            assert(false);
-          }
-          let j = choose |j: int| 0 <= j < pre_pop_pending.len() && pre_pop_pending[j] == rid2;
-          if j == pre_pop_pending.len() - 1 {
-            assert(pre_pop_pending[j] == rid);
-            assert(rid2 == rid);
-            assert(false);
-          }
-          assert(ids(self.pending@)[j] == pre_pop_pending[j]);
-        };
-      }
+    if self.pending.len() > 0 {
+      return Some(self.pop_pending());
     }
-
-    // After Phase 3: pending is empty
     proof {
       assert forall |k: nat| self@.contains_key(k) <==>
         old(self)@.contains_key(k)
@@ -1462,10 +1770,123 @@ impl TimerWheel {
           }
         }
       };
-
-      // full_wf from loop invariants (pending is empty)
     }
     None
+  }
+
+
+  fn pop_pending(&mut self) -> (entry: Entry)
+    requires
+      old(self).full_wf(),
+      old(self).pending@.len() > 0,
+    ensures
+      final(self).full_wf(),
+      old(self).is_entry(entry),
+      entry.deadline <= old(self).elapsed,
+      old(self)@.contains_key(entry.id@ as nat),
+      old(self)@[entry.id@ as nat] == entry.deadline,
+      final(self)@ == old(self)@.remove(entry.id@ as nat),
+      final(self).entries@ == old(self).entries@.remove(entry.id@),
+      final(self).elapsed == old(self).elapsed,
+      forall |t: CellId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
+      forall |t: CellId| #[trigger] final(self).places.holds(t) == (t != entry.timer.id() && old(self).places.holds(t)),
+  {
+    let ghost old_dl = self.deadlines@;
+    let ghost pre_pop_pending = ids(self.pending@);
+    let ghost pre_dl_iter = self.deadlines@;
+    let ghost pre_cm_iter = self.cached_min;
+    let ghost cm_witness: u64 = match self.cached_min {
+      Some(m) => choose |k: u64| self.deadlines@.contains_key(k) && self.deadlines@[k] == m,
+      None => 0u64,
+    };
+    proof {
+      reveal(TimerWheel::timers_wf);
+      reveal(TimerWheel::cached_min_valid);
+      let last = self.pending@.len() - 1;
+      assert(self.entry_at(self.pending@[last], PENDING as int, 0, last));
+      assert(pre_pop_pending[last] == self.pending@[last].id@);
+    }
+    let entry = self.pending.pop().unwrap();
+    let ghost rid = entry.id@;
+    self.places.set(&entry.timer, NOWHERE);
+    self.invalidate_min(entry.deadline);
+    proof {
+      self.deadlines@ = self.deadlines@.remove(rid);
+      self.entries@ = self.entries@.remove(rid);
+      self.positions@ = self.positions@.remove(rid);
+      self.popped(*old(self), entry);
+      reveal(TimerWheel::cached_min_valid);
+      assert forall |k: nat| self@.contains_key(k) <==>
+        old(self)@.remove(rid as nat).contains_key(k)
+      by {
+        if k <= u64::MAX as nat {
+          if k == rid as nat {
+          } else {
+            assert(self.deadlines@.contains_key(k as u64)
+              == old_dl.contains_key(k as u64));
+          }
+        }
+      };
+      assert forall |k: nat| self@.contains_key(k) implies
+        self@[k] == old(self)@.remove(rid as nat)[k]
+      by {
+        assert(k != rid as nat);
+        assert(self.deadlines@[k as u64] == old_dl[k as u64]);
+      };
+      assert(self@ =~= old(self)@.remove(rid as nat));
+
+      if self.cached_min.is_some() {
+        let m = self.cached_min.unwrap();
+        assert(cm_witness != rid);
+        assert(self.deadlines@.contains_key(cm_witness) && self.deadlines@[cm_witness] == m);
+        assert(pre_cm_iter == Some(m));
+        assert forall |k: u64| self.deadlines@.contains_key(k) implies m <= self.deadlines@[k] by {
+          assert(k != rid);
+          assert(pre_dl_iter.contains_key(k) && pre_dl_iter[k] == self.deadlines@[k]);
+        };
+      }
+
+      // rid was in pending (popped), so not in positions (from pending_positions_disjoint)
+      // positions.remove(&rid) was no-op
+
+      // dl_pos_consistent
+      assert forall |rid2: u64| #[trigger] self.deadlines@.contains_key(rid2) implies
+        self.positions@.contains_key(rid2) || ids(self.pending@).contains(rid2)
+      by {
+        assert(rid2 != rid);
+        // From old dl_pos_consistent (before pop): positions or pre_pop_pending
+        if !self.positions@.contains_key(rid2) {
+          assert(pre_pop_pending.contains(rid2));
+          let j = choose |j: int| 0 <= j < pre_pop_pending.len() && pre_pop_pending[j] == rid2;
+          if j == pre_pop_pending.len() as int - 1 {
+            assert(pre_pop_pending[j] == rid);
+            assert(false);
+          }
+          assert(ids(self.pending@)[j] == pre_pop_pending[j]);
+        }
+      };
+      assert forall |rid2: u64| #[trigger] self.positions@.contains_key(rid2) implies
+        self.deadlines@.contains_key(rid2)
+      by {
+        assert(rid2 != rid);
+      };
+
+      // pos_levels_consistent: positions/levels unchanged (modulo no-op remove)
+      // position_ahead: same
+      // pending_expired, pending_positions_disjoint: rid removed from pending, remaining unchanged
+
+      // slot_matches_deadline: rid removed from both deadlines and positions, others unchanged
+      assert forall |rid2: u64| self.positions@.contains_key(rid2) &&
+        !ids(self.pending@).contains(rid2) implies ({
+          let pos2 = #[trigger] self.positions@[rid2];
+          let shift = (pos2.level as u32) * WHEEL_BITS;
+          pos2.slot as int == ((self.deadlines@[rid2] >> shift) & 0xff) as int
+        })
+      by {
+        assert(rid2 != rid);
+      };
+    }
+    entry
   }
 
   // Returns the earliest (minimum) pending deadline, or None if empty. The
@@ -1508,8 +1929,11 @@ impl TimerWheel {
     let r = self.pending.is_empty() && self.level_counts[0] == 0 && self.level_counts[1] == 0
       && self.level_counts[2] == 0 && self.level_counts[3] == 0;
     proof {
+      self.counts_tell();
       if r {
-        assert(self.deadlines@ == IMap::<u64, u64>::empty());
+        assert(self.level_counts@[0] == 0 && self.level_counts@[1] == 0 && self.level_counts@[2] == 0
+          && self.level_counts@[3] == 0);
+        assert(self.deadlines@ =~= IMap::<u64, u64>::empty());
         assert forall |k: nat| !self@.contains_key(k) by {
           if k <= u64::MAX as nat {
             assert(!self.deadlines@.contains_key(k as u64));
@@ -1579,6 +2003,9 @@ impl TimerWheel {
       final(self).full_wf(),
       final(self).deadlines == old(self).deadlines,
       final(self).deadlines@ == old(self).deadlines@,
+      final(self).entries == old(self).entries,
+      forall |t: CellId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
+      forall |t: CellId| #[trigger] final(self).places.holds(t) == old(self).places.holds(t),
       final(self).cached_min == old(self).cached_min,
       final(self).elapsed == now,
       forall |rid: u64| final(self).deadlines@.contains_key(rid) && final(self).deadlines@[rid] <= now ==>
@@ -1609,6 +2036,10 @@ impl TimerWheel {
       invariant
         level <= NUM_LEVELS,
         self.structural_wf(),
+        self.timers_wf(),
+        self.entries == old(self).entries,
+        forall |t: CellId| self.places@.contains_key(t) == old(self).places@.contains_key(t),
+        forall |t: CellId| #[trigger] self.places.holds(t) == old(self).places.holds(t),
         self.deadlines == old(self).deadlines,
       self.deadlines@ == old(self).deadlines@,
         self.cached_min == old(self).cached_min,
@@ -1686,6 +2117,10 @@ impl TimerWheel {
           old_slot < WHEEL_SIZE,
           level < NUM_LEVELS,
           self.structural_wf(),
+          self.timers_wf(),
+          self.entries == old(self).entries,
+          forall |t: CellId| self.places@.contains_key(t) == old(self).places@.contains_key(t),
+          forall |t: CellId| #[trigger] self.places.holds(t) == old(self).places.holds(t),
           self.deadlines == old(self).deadlines,
       self.deadlines@ == old(self).deadlines@,
           self.cached_min == old(self).cached_min,
@@ -1739,12 +2174,14 @@ impl TimerWheel {
         let ghost pre_drain_counts_state = *self;
         let drained = self.slot_drain(level, slot);
         let drained_len = drained.len();
-        let ghost slot_ids = ids(drained@);
+        let ghost slot_entries = drained@;
+        let ghost slot_ids = ids(slot_entries);
         let mut drained = drained.into_iter();
         let ghost pre_drain_levels = self.levels@;
         let ghost pre_drain_positions = self.positions@;
         let ghost pre_drain_pending = ids(self.pending@);
         proof {
+          self.drained(pre_drain_counts_state, level as int, slot as int);
           // level_counts_wf across the drain
           assert forall |l: int| 0 <= l < NUM_LEVELS as int implies
             (#[trigger] self.level_counts@[l]) as int ==
@@ -1779,6 +2216,7 @@ impl TimerWheel {
               // From pre-drain pos_levels_consistent part 1: levels[level][slot][idx] == rid2
               // But slot_vec == old levels[level][slot], so rid2 IS in slot_vec
               // Contradiction
+              assert(slot_ids[pos.idx as int] == rid2);
               assert(false);
             } else {
               // Different slot, levels unchanged
@@ -1942,7 +2380,17 @@ impl TimerWheel {
         while j < drained_len
           invariant
             j <= slot_ids.len(),
+            slot_ids == ids(slot_entries),
+            drained_len == slot_entries.len(),
+            drained.remaining() == slot_entries.skip(j as int),
+            forall |k: int| j <= k < slot_entries.len() ==> self.is_entry(#[trigger] slot_entries[k])
+              && old(self).places.holds(slot_entries[k].timer.id()),
+            forall |k: int| j <= k < slot_ids.len() ==> self.positions@.contains_key(#[trigger] slot_ids[k]),
             self.structural_wf(),
+            self.timers_wf(),
+            self.entries == old(self).entries,
+            forall |t: CellId| self.places@.contains_key(t) == old(self).places@.contains_key(t),
+            forall |t: CellId| #[trigger] self.places.holds(t) == old(self).places.holds(t),
             self.deadlines == old(self).deadlines,
       self.deadlines@ == old(self).deadlines@,
             self.cached_min == old(self).cached_min,
@@ -2037,6 +2485,11 @@ impl TimerWheel {
           decreases slot_ids.len() - j,
         {
           let entry = drained.next().unwrap();
+          proof {
+            assert(entry == slot_entries[j as int]);
+            assert(slot_ids[j as int] == entry.id@);
+            reveal(TimerWheel::timers_wf);
+          }
           let ghost rid = entry.id@;
           let ghost pre_pending = ids(self.pending@);
           let ghost pre_positions = self.positions@;
@@ -2046,11 +2499,20 @@ impl TimerWheel {
             if deadline <= now {
               proof { self.positions@ = self.positions@.remove(rid); }
               let idx = self.pending.len() as u64;
-              self.set_pos(&entry, Some(WheelPos { level: PENDING, slot: 0, idx }));
+              let ghost before = *self;
+              let pos = WheelPos { level: PENDING, slot: 0, idx };
+              self.places.set(&entry.timer, pos);
               let ghost pending_after_remove = ids(self.pending@);
               proof { assert(pending_after_remove =~= pre_pending); }
               self.pending.push(entry);
               proof {
+                assert(before.lacks(rid)) by {
+                  assert(slot_ids[j as int] == rid);
+                  assert forall |i: int| 0 <= i < before.pending@.len() implies (#[trigger] before.pending@[i]).id@ != rid by {
+                    assert(ids(before.pending@)[i] == before.pending@[i].id@);
+                  };
+                };
+                self.pushed(before, entry, pos);
                 assert(ids(self.pending@) =~= pending_after_remove.push(rid));
                 assert(ids(self.pending@)[pending_after_remove.len() as int] == rid);
                 // pending_expired: new entry has deadline <= now, others unchanged
@@ -2270,6 +2732,15 @@ impl TimerWheel {
               }
             } else {
               let ghost pre_wii_state = *self;
+              proof {
+                let before = *self;
+                assert(before.lacks(rid)) by {
+                  assert(slot_ids[j as int] == rid);
+                  assert forall |i: int| 0 <= i < before.pending@.len() implies (#[trigger] before.pending@[i]).id@ != rid by {
+                    assert(ids(before.pending@)[i] == before.pending@[i].id@);
+                  };
+                };
+              }
               self.wheel_insert_inner(entry, now);
               proof {
                 // wheel_insert_inner only modifies positions and levels, not pending or deadlines
@@ -2854,8 +3325,10 @@ impl TimerWheel {
         #[trigger] self.deadlines@.contains_key(rid) implies self.deadlines@[rid] <= now
       by {};
     }
+    let ghost before = *self;
     self.elapsed = now;
     proof {
+      self.same_timers(before);
       reveal(TimerWheel::cached_min_valid);
       // structural_wf: levels unchanged
       assert(self.levels@ =~= pre_elapsed_levels);
@@ -3071,6 +3544,8 @@ impl TimerWheel {
       final(self).deadlines == old(self).deadlines,
       final(self).deadlines@ == old(self).deadlines@,
       final(self).positions@ == old(self).positions@,
+      final(self).entries == old(self).entries,
+      final(self).places == old(self).places,
       final(self).pending@ == old(self).pending@,
       final(self).elapsed == old(self).elapsed,
       final(self).cached_min == old(self).cached_min,
@@ -3115,6 +3590,8 @@ impl TimerWheel {
       final(self).deadlines == old(self).deadlines,
       final(self).deadlines@ == old(self).deadlines@,
       final(self).positions@ == old(self).positions@,
+      final(self).entries == old(self).entries,
+      final(self).places == old(self).places,
       final(self).pending@ == old(self).pending@,
       final(self).elapsed == old(self).elapsed,
       final(self).cached_min == old(self).cached_min,
@@ -3144,6 +3621,8 @@ impl TimerWheel {
       final(self).deadlines == old(self).deadlines,
       final(self).deadlines@ == old(self).deadlines@,
       final(self).positions@ == old(self).positions@,
+      final(self).entries == old(self).entries,
+      final(self).places == old(self).places,
       final(self).pending@ == old(self).pending@,
       final(self).elapsed == old(self).elapsed,
       final(self).cached_min == old(self).cached_min,
@@ -3160,6 +3639,9 @@ impl TimerWheel {
   fn remove_entry(&mut self, timer: &Timer, Ghost(rid): Ghost<u64>) -> (result: Option<Entry>)
     requires
       old(self).structural_wf(),
+      old(self).timers_wf(),
+      old(self).dl_pos_consistent(),
+      old(self).is_pair(*timer, rid),
       old(self).pos_levels_consistent(),
       old(self).position_ahead(),
       old(self).slot_matches_deadline(),
@@ -3167,6 +3649,11 @@ impl TimerWheel {
       old(self).level_counts_wf(),
       old(self).pending@.len() == 0,
     ensures
+      result == old(self).get_entry(rid),
+      final(self).timers_wf(),
+      final(self).entries == old(self).entries,
+      forall |t: CellId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
+      forall |t: CellId| #[trigger] final(self).places.holds(t) == (t != timer.id() && old(self).places.holds(t)),
       final(self).structural_wf(),
       final(self).deadlines == old(self).deadlines,
       final(self).deadlines@ == old(self).deadlines@,
@@ -3197,7 +3684,17 @@ impl TimerWheel {
     let ghost mut new_slot_vec: Seq<Entry> = Seq::empty();
 
     let mut result: Option<Entry> = None;
-    if let Some(pos) = timer_pos(self, timer) {
+    proof { reveal(TimerWheel::timers_wf); }
+    let pos = self.places.get(timer);
+    proof {
+      if self.places.holds(timer.id()) { self.found(timer.id()); }
+      if self.entries@.contains_key(rid) {
+        assert(self.positions@.contains_key(rid));
+        let p = self.positions@[rid];
+        assert(self.levels@[p.level as int]@[p.slot as int]@[p.idx as int].id@ == rid);
+      }
+    }
+    if pos.level != NOWHERE.level {
       proof { self.positions@ = self.positions@.remove(rid); }
       let level = pos.level as usize;
       let slot = pos.slot as usize;
@@ -3216,15 +3713,15 @@ impl TimerWheel {
         assert(old_levels[pos.level as int]@[pos.slot as int]@[pos.idx as int].id@ == rid);
       }
 
-      if level < NUM_LEVELS && slot < WHEEL_SIZE {
+      if level < NUM_LEVELS {
         proof { old_slot_vec = self.levels@[level as int]@[slot as int]@; }
 
         let last = self.levels[level][slot].len() - 1;
         let entry = self.slot_swap_remove(level, slot, idx);
-        self.set_pos(&entry, None);
+        self.places.set(&entry.timer, NOWHERE);
         proof { did_mutate = true; }
         if idx < last {
-          self.tell_pos(pos);
+          self.places.set(&self.levels[level][slot][idx].timer, pos);
           proof {
             did_swap = true;
             swapped_rid_ghost = old_slot_vec[last as int].id@;
@@ -3236,15 +3733,18 @@ impl TimerWheel {
       } else {
         // Only reached when a waker panicked in the middle of a `park`.
         let entry = self.pending.swap_remove(idx);
-        self.set_pos(&entry, None);
+        self.places.set(&entry.timer, NOWHERE);
         if idx < self.pending.len() {
-          self.tell_pos(pos);
+          self.places.set(&self.pending[idx].timer, pos);
         }
         result = Some(entry);
       }
     }
 
     proof {
+      if had_pos {
+        self.taken(*old(self), result->0, removed_level, removed_slot, removed_idx);
+      }
       // level_counts_wf: at most one slot of one level lost one element
       assert forall |l: int| 0 <= l < NUM_LEVELS as int implies
         (#[trigger] self.level_counts@[l]) as int ==
@@ -3266,7 +3766,7 @@ impl TimerWheel {
 
       if !had_pos {
         // rid was not in old positions — nothing changed
-        assert(self.positions@ == old_positions.remove(rid));
+        assert(self.positions@ =~= old_positions.remove(rid));
         assert(self.levels@ == old_levels);
       }
 
@@ -3523,7 +4023,14 @@ impl TimerWheel {
     requires
       old(self).structural_wf(),
       entry.deadline >= elapsed_for_slot,
+      old(self).timers_wf(),
+      old(self).is_entry(entry),
+      old(self).lacks(entry.id@),
     ensures
+      final(self).timers_wf(),
+      final(self).entries == old(self).entries,
+      forall |t: CellId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
+      forall |t: CellId| #[trigger] final(self).places.holds(t) == (t == entry.timer.id() || old(self).places.holds(t)),
       final(self).structural_wf(),
       final(self).deadlines == old(self).deadlines,
       final(self).deadlines@ == old(self).deadlines@,
@@ -3562,9 +4069,13 @@ impl TimerWheel {
     let ghost old_levels = self.levels@;
     let idx = self.levels[level][slot].len() as u64;
     let pos = WheelPos { level: level as u8, slot: slot as u8, idx };
-    self.set_pos(&entry, Some(pos));
+    proof { reveal(TimerWheel::timers_wf); }
+    self.places.set(&entry.timer, pos);
     self.slot_push(level, slot, entry);
-    proof { self.positions@ = self.positions@.insert(rid, pos); }
+    proof {
+      self.positions@ = self.positions@.insert(rid, pos);
+      self.pushed(*old(self), entry, pos);
+    }
     proof {
       assert(self.levels@.len() == NUM_LEVELS as int);
       assert forall |l: int| 0 <= l < NUM_LEVELS as int implies
@@ -3784,6 +4295,7 @@ impl TimerWheel {
           let ghost rid0 = slot_vec@[0].id@;
           proof {
             assert(self.levels@[0int]@[slot as int]@[0int].id@ == rid0);
+            self.slot_entry(0, slot as int, 0);
             assert(self.positions@.contains_key(rid0));
             assert(!ids(self.pending@).contains(rid0));
             assert(self.deadlines@.contains_key(rid0));
@@ -3849,6 +4361,7 @@ impl TimerWheel {
           let ghost rid = slot_vec@[idx as int].id@;
           proof {
             assert(self.levels@[level as int]@[slot as int]@[idx as int].id@ == rid);
+            self.slot_entry(level as int, slot as int, idx as int);
             assert(self.positions@.contains_key(rid));
             assert(!ids(self.pending@).contains(rid));
             assert(self.positions@[rid].level as int == level as int);
@@ -4005,6 +4518,7 @@ impl TimerWheel {
     while p < self.pending.len()
       invariant
         p <= self.pending@.len(),
+        self.timers_wf(),
         pbest is Some ==> exists |r: nat| #![auto] self@.contains_key(r) && self@[r] == pbest->0 as int,
         pbest is Some ==> exists |rid: u64| #![auto] ids(self.pending@).contains(rid) &&
           self.deadlines@.contains_key(rid) && self.deadlines@[rid] == pbest->0,
@@ -4017,6 +4531,7 @@ impl TimerWheel {
       {
         let d = self.pending[p].deadline;
         proof {
+          self.pending_entry(p as int);
           assert(self@.contains_key(rid as nat));
           assert(self@[rid as nat] == d as int);
           assert(ids(self.pending@).contains(rid));
@@ -4208,6 +4723,7 @@ impl TimerWheel {
       {
         let ghost rid = slot_vec@[idx as int].id@;
         proof {
+          self.slot_entry(3, slot as int, idx as int);
           assert(self.positions@.contains_key(rid));
           assert(!ids(self.pending@).contains(rid));
           assert(self.positions@[rid].level as int == 3);
@@ -4251,21 +4767,6 @@ impl TimerWheel {
   }
 
 
-  /// Tells the timer whose entry just moved there.
-  #[verifier::external_body]
-  #[inline]
-  fn tell_pos(&mut self, pos: WheelPos)
-    ensures *final(self) == *old(self),
-  {
-    let entry: *const Entry = if pos.level == PENDING {
-      &self.pending[pos.idx as usize]
-    } else {
-      &self.levels[pos.level as usize][pos.slot as usize][pos.idx as usize]
-    };
-    // SAFETY: `set_pos` leaves the entries alone.
-    self.set_pos(unsafe { &*entry }, Some(pos));
-  }
-
   fn invalidate_min(&mut self, deadline: u64)
     ensures
       final(self).deadlines == old(self).deadlines,
@@ -4275,6 +4776,8 @@ impl TimerWheel {
       final(self).elapsed == old(self).elapsed,
       final(self).pending@ == old(self).pending@,
       final(self).positions@ == old(self).positions@,
+      final(self).entries == old(self).entries,
+      final(self).places == old(self).places,
       final(self).cached_min.is_some() ==> final(self).cached_min == old(self).cached_min,
       final(self).cached_min.is_some() ==> deadline > final(self).cached_min.unwrap(),
   {

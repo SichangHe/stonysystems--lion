@@ -19,3 +19,5 @@ pub use resource_id::ResourceId;
 pub use source::Source;
 pub use time::{Duration, Instant};
 pub use waker::Waker;
+#[cfg(verus_keep_ghost)]
+pub use waker::wakes;
