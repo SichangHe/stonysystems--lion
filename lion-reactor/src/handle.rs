@@ -119,7 +119,7 @@ impl ReactorHandle {
         return Some(timer);
       }
       let (id, timer) = reactor.pending_deregister.replace((id, timer))?;
-      if reactor.wheel.get_deadline(&timer).is_some() {
+      if reactor.wheel.contains(&timer) {
         reactor.deregister_timer(id, &timer);
       }
       Some(timer)
