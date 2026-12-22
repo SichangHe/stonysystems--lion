@@ -15,9 +15,9 @@ impl Executor {
       all_queue_tids_injected(old(self).log@, gq(old(self).local_queue@)),
       fifo_queue_matches(old(self).log@, gq(old(self).local_queue@)),
       slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
-      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).local_queue@),
-      log_ghosts_below(old(self).log@, old(self).next_ghost@),
+      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
+      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@),
+      log_ghosts_below(old(self).log@, old(self).ids@.next()),
       old(self).task_slab.wf(),
     ensures
       final(self).log@.len() == old(self).log@.len() + 3,
@@ -28,9 +28,9 @@ impl Executor {
       all_queue_tids_injected(final(self).log@, gq(final(self).local_queue@)),
       fifo_queue_matches(final(self).log@, gq(final(self).local_queue@)),
       slab_matches_log(gslab(final(self).inv_map@), final(self).log@),
-      ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).next_ghost@, final(self).task_slab@),
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).next_ghost@, final(self).local_queue@),
-      log_ghosts_below(final(self).log@, final(self).next_ghost@),
+      ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).task_slab@),
+      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@),
+      log_ghosts_below(final(self).log@, final(self).ids@.next()),
       final(self).task_slab.wf(),
   {
     let has_deferred = self.has_deferred_action();

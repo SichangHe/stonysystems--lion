@@ -2,7 +2,7 @@ use lion_reactor::Reactor as LionReactor;
 use crate::collections::{VecDeque, MpscReceiver, TaskSlab, TidLedger};
 use crate::config::RuntimeConfig;
 use crate::proof::invariants::*;
-use crate::types::{Reactor, Task};
+use crate::types::{GhostIdAllocator, Reactor, Task};
 use super::Executor;
 use vstd::prelude::*;
 
@@ -16,9 +16,9 @@ impl Executor {
   ) -> (result: Self)
     ensures
       slab_matches_log(gslab(result.inv_map@), result.log@),
-      ghost_ids_wf(result.live_map@, result.inv_map@, result.next_ghost@, result.task_slab@),
-      queue_ok(result.live_map@, result.inv_map@, result.next_ghost@, result.local_queue@),
-      log_ghosts_below(result.log@, result.next_ghost@),
+      ghost_ids_wf(result.live_map@, result.inv_map@, result.ids@.next(), result.task_slab@),
+      queue_ok(result.live_map@, result.inv_map@, result.ids@.next(), result.local_queue@),
+      log_ghosts_below(result.log@, result.ids@.next()),
   {
   let result = Executor {
     task_slab: TaskSlab::new(),
@@ -29,7 +29,7 @@ impl Executor {
     log: Ghost(Seq::empty()),
     live_map: Ghost(Map::empty()),
     inv_map: Ghost(Map::empty()),
-    next_ghost: Ghost(0),
+    ids: Tracked(GhostIdAllocator::new()),
   };
   proof {
     assert(result.log@.len() == 0);

@@ -17,9 +17,9 @@ impl Executor {
   pub fn poll_task(&mut self, pair: TaskIdPair)
     requires
       slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
-      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).local_queue@),
-      log_ghosts_below(old(self).log@, old(self).next_ghost@),
+      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
+      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@),
+      log_ghosts_below(old(self).log@, old(self).ids@.next()),
       pair_ok(old(self).live_map@, old(self).inv_map@, pair@),
       old(self).task_slab.wf(),
     ensures
@@ -31,11 +31,11 @@ impl Executor {
       !is_tick_end(final(self).log@[old(self).log@.len() as int]),
       !is_park(final(self).log@[old(self).log@.len() as int]),
       final(self).local_queue@ =~= old(self).local_queue@,
-      final(self).next_ghost == old(self).next_ghost,
+      final(self).ids == old(self).ids,
       slab_matches_log(gslab(final(self).inv_map@), final(self).log@),
-      ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).next_ghost@, final(self).task_slab@),
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).next_ghost@, final(self).local_queue@),
-      log_ghosts_below(final(self).log@, final(self).next_ghost@),
+      ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).task_slab@),
+      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@),
+      log_ghosts_below(final(self).log@, final(self).ids@.next()),
       final(self).task_slab.wf(),
       ({
         let pos = old(self).log@.len() as int;
@@ -66,7 +66,7 @@ impl Executor {
         let ghost post_log = self.log@;
         let ghost pos = old_log.len() as int;
         proof {
-          log_ghosts_below_non_injection(old_log, post_log, self.next_ghost@);
+          log_ghosts_below_non_injection(old_log, post_log, self.ids@.next());
           assert(!tid_is_invalid(post_log, pos, tid)) by {
             e4_witness_survives_extension(old_log, post_log, pos, tid);
             assert(!tid_returned_ready_before(post_log, pos, tid)) by {
@@ -90,9 +90,9 @@ impl Executor {
             proof {
               slab_inv_preserved_by_poll_ready(gs, old_log, post_log, tid);
               gslab_remove(old_inv, tid);
-              ghost_ids_remove(old_live, old_inv, self.next_ghost@, old_slab, r);
+              ghost_ids_remove(old_live, old_inv, self.ids@.next(), old_slab, r);
               assert forall |k: int| 0 <= k < self.local_queue@.len() implies
-                (#[trigger] self.local_queue@[k]).1 < self.next_ghost@ &&
+                (#[trigger] self.local_queue@[k]).1 < self.ids@.next() &&
                 pair_ok(self.live_map@, self.inv_map@, self.local_queue@[k])
               by {
                 assert(pair_ok(old_live, old_inv, self.local_queue@[k]));
@@ -129,7 +129,7 @@ impl Executor {
         }
         self.poll_task_invalid_action(pair);
         proof {
-          log_ghosts_below_non_injection(old_log, self.log@, self.next_ghost@);
+          log_ghosts_below_non_injection(old_log, self.log@, self.ids@.next());
           tid_invalid_survives_one_step(old_log, self.log@, tid);
           slab_inv_preserved_by_poll_invalid(gs, old_log, self.log@, tid);
         }

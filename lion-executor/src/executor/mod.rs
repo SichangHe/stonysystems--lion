@@ -9,7 +9,7 @@ mod ext;
 
 use crate::collections::{VecDeque, MpscReceiver, TaskSlab, TidLedger};
 use crate::spec::log::Log;
-use crate::types::{Reactor, Task, TaskId, TaskIdPair, TID};
+use crate::types::{GhostIdAllocator, Reactor, Task, TaskId, TaskIdPair, TID};
 use vstd::prelude::*;
 
 verus! {
@@ -22,11 +22,11 @@ pub struct Executor {
   pub event_interval: usize,
   pub log: Ghost<Log>,
   // Ghost task IDs: live_map sends each live task's real ID to its ghost ID,
-  // inv_map is its inverse, next_ghost is the next unused ghost ID. The log
+  // inv_map is its inverse, ids hands out fresh ghost IDs. The log
   // names tasks by ghost ID only.
   pub live_map: Ghost<Map<TID, nat>>,
   pub inv_map: Ghost<Map<nat, TID>>,
-  pub next_ghost: Ghost<nat>,
+  pub ids: Tracked<GhostIdAllocator>,
 }
 
 }

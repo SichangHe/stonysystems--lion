@@ -23,9 +23,9 @@ impl Executor {
       all_queue_tids_injected(old(self).log@, gq(old(self).local_queue@)),
       fifo_queue_matches(old(self).log@, gq(old(self).local_queue@)),
       slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
-      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).local_queue@),
-      log_ghosts_below(old(self).log@, old(self).next_ghost@),
+      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
+      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@),
+      log_ghosts_below(old(self).log@, old(self).ids@.next()),
       old(self).task_slab.wf(),
       inv_valid_task_polling(old(self).log@),
     ensures
@@ -42,9 +42,9 @@ impl Executor {
           is_pop_injection_at(final(self).log@, k) ==> !get_pop_injection_task(final(self).log@[k]).is_some(),
       fifo_queue_matches(final(self).log@, gq(final(self).local_queue@)),
       slab_matches_log(gslab(final(self).inv_map@), final(self).log@),
-      ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).next_ghost@, final(self).task_slab@),
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).next_ghost@, final(self).local_queue@),
-      log_ghosts_below(final(self).log@, final(self).next_ghost@),
+      ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).task_slab@),
+      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@),
+      log_ghosts_below(final(self).log@, final(self).ids@.next()),
       final(self).task_slab.wf(),
       inv_valid_task_polling(final(self).log@),
   {
@@ -66,7 +66,7 @@ impl Executor {
       let ghost gid_slab = self.task_slab@;
       let ghost gid_map = self.live_map@;
       let ghost gid_inv = self.inv_map@;
-      let ghost gid_next = self.next_ghost@;
+      let ghost gid_next = self.ids@.next();
       let ghost gid_q = self.local_queue@;
       let ghost tid = gid_next;
       let ghost task_view = TaskView { id: tid };
@@ -74,7 +74,7 @@ impl Executor {
       self.task_slab.insert(task_id.0, task);
       self.live_map = Ghost(self.live_map@.insert(r, gid_next));
       self.inv_map = Ghost(self.inv_map@.insert(gid_next, r));
-      self.next_ghost = Ghost(gid_next + 1);
+      proof { let _id = self.ids.borrow_mut().take(); }
       self.local_queue.push_back(pair);
       proof {
         ghost_ids_insert_fresh(gid_map, gid_inv, gid_next, gid_slab, r, slab_v);
@@ -82,7 +82,7 @@ impl Executor {
         log_ghosts_below_injection(entry_log, self.log@, gid_next);
         assert(self.local_queue@ =~= gid_q.push((r, gid_next)));
         assert forall |k: int| 0 <= k < self.local_queue@.len() implies
-          (#[trigger] self.local_queue@[k]).1 < self.next_ghost@ &&
+          (#[trigger] self.local_queue@[k]).1 < self.ids@.next() &&
           pair_ok(self.live_map@, self.inv_map@, self.local_queue@[k])
         by {
           if k < gid_q.len() {
@@ -155,9 +155,9 @@ impl Executor {
         gq(self.local_queue@).len() >= entry_queue.len() as int + 1,
         fifo_queue_matches(self.log@, gq(self.local_queue@)),
         slab_matches_log(gslab(self.inv_map@), self.log@),
-        ghost_ids_wf(self.live_map@, self.inv_map@, self.next_ghost@, self.task_slab@),
-        queue_ok(self.live_map@, self.inv_map@, self.next_ghost@, self.local_queue@),
-        log_ghosts_below(self.log@, self.next_ghost@),
+        ghost_ids_wf(self.live_map@, self.inv_map@, self.ids@.next(), self.task_slab@),
+        queue_ok(self.live_map@, self.inv_map@, self.ids@.next(), self.local_queue@),
+        log_ghosts_below(self.log@, self.ids@.next()),
         self.task_slab.wf(),
         inv_valid_task_polling(self.log@),
     {
@@ -178,7 +178,7 @@ impl Executor {
         let ghost gid_slab = self.task_slab@;
         let ghost gid_map = self.live_map@;
         let ghost gid_inv = self.inv_map@;
-        let ghost gid_next = self.next_ghost@;
+        let ghost gid_next = self.ids@.next();
         let ghost gid_q = self.local_queue@;
         let ghost tid = gid_next;
         let ghost task_view = TaskView { id: tid };
@@ -186,7 +186,7 @@ impl Executor {
         self.task_slab.insert(task_id.0, task);
         self.live_map = Ghost(self.live_map@.insert(r, gid_next));
         self.inv_map = Ghost(self.inv_map@.insert(gid_next, r));
-        self.next_ghost = Ghost(gid_next + 1);
+        proof { let _id = self.ids.borrow_mut().take(); }
         self.local_queue.push_back(pair);
         proof {
           ghost_ids_insert_fresh(gid_map, gid_inv, gid_next, gid_slab, r, slab_v);
@@ -194,7 +194,7 @@ impl Executor {
           log_ghosts_below_injection(pre_log, self.log@, gid_next);
           assert(self.local_queue@ =~= gid_q.push((r, gid_next)));
           assert forall |k: int| 0 <= k < self.local_queue@.len() implies
-            (#[trigger] self.local_queue@[k]).1 < self.next_ghost@ &&
+            (#[trigger] self.local_queue@[k]).1 < self.ids@.next() &&
             pair_ok(self.live_map@, self.inv_map@, self.local_queue@[k])
           by {
             if k < gid_q.len() {
@@ -258,9 +258,9 @@ impl Executor {
       all_queue_tids_injected(old(self).log@, gq(old(self).local_queue@)),
       fifo_queue_matches(old(self).log@, gq(old(self).local_queue@)),
       slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
-      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).local_queue@),
-      log_ghosts_below(old(self).log@, old(self).next_ghost@),
+      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
+      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@),
+      log_ghosts_below(old(self).log@, old(self).ids@.next()),
       old(self).task_slab.wf(),
       inv_valid_task_polling(old(self).log@),
     ensures
@@ -274,9 +274,9 @@ impl Executor {
       all_queue_tids_injected(final(self).log@, gq(final(self).local_queue@)),
       fifo_queue_matches(final(self).log@, gq(final(self).local_queue@)),
       slab_matches_log(gslab(final(self).inv_map@), final(self).log@),
-      ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).next_ghost@, final(self).task_slab@),
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).next_ghost@, final(self).local_queue@),
-      log_ghosts_below(final(self).log@, final(self).next_ghost@),
+      ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).task_slab@),
+      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@),
+      log_ghosts_below(final(self).log@, final(self).ids@.next()),
       final(self).task_slab.wf(),
       forall |i: int| old(self).log@.len() as int <= i < final(self).log@.len() as int &&
         is_poll_task_at(final(self).log@, i) ==> {
@@ -390,9 +390,9 @@ impl Executor {
         all_queue_tids_injected(self.log@, gq(self.local_queue@)),
         fifo_queue_matches(self.log@, gq(self.local_queue@)),
         slab_matches_log(gslab(self.inv_map@), self.log@),
-        ghost_ids_wf(self.live_map@, self.inv_map@, self.next_ghost@, self.task_slab@),
-        queue_ok(self.live_map@, self.inv_map@, self.next_ghost@, self.local_queue@),
-        log_ghosts_below(self.log@, self.next_ghost@),
+        ghost_ids_wf(self.live_map@, self.inv_map@, self.ids@.next(), self.task_slab@),
+        queue_ok(self.live_map@, self.inv_map@, self.ids@.next(), self.local_queue@),
+        log_ghosts_below(self.log@, self.ids@.next()),
         self.task_slab.wf(),
         forall |i: int| entry_len as int <= i < self.log@.len() as int &&
           is_poll_task_at(self.log@, i) ==> {
@@ -519,9 +519,9 @@ impl Executor {
       all_queue_tids_injected(old(self).log@, gq(old(self).local_queue@)),
       fifo_queue_matches(old(self).log@, gq(old(self).local_queue@)),
       slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
-      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).task_slab@),
-      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).local_queue@),
-      log_ghosts_below(old(self).log@, old(self).next_ghost@),
+      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).task_slab@),
+      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).ids@.next(), old(self).local_queue@),
+      log_ghosts_below(old(self).log@, old(self).ids@.next()),
       old(self).event_interval >= 1,
       old(self).task_slab.wf(),
     ensures
@@ -529,9 +529,9 @@ impl Executor {
       all_queue_tids_injected(final(self).log@, gq(final(self).local_queue@)),
       fifo_queue_matches(final(self).log@, gq(final(self).local_queue@)),
       slab_matches_log(gslab(final(self).inv_map@), final(self).log@),
-      ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).next_ghost@, final(self).task_slab@),
-      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).next_ghost@, final(self).local_queue@),
-      log_ghosts_below(final(self).log@, final(self).next_ghost@),
+      ghost_ids_wf(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).task_slab@),
+      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).ids@.next(), final(self).local_queue@),
+      log_ghosts_below(final(self).log@, final(self).ids@.next()),
       final(self).task_slab.wf(),
   {
     let ghost old_log = self.log@;
