@@ -1,18 +1,32 @@
 //! One timer: a single reference-counted allocation, held by whoever waits for it and, while
 //! it is in the wheel, by the wheel's entry for it.
 
-use crate::wheel::{Entry, TimerWheel, WheelPos};
+use crate::wheel::{Entry, TimerWheel, WheelPos, PENDING};
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::task::Waker;
 use vstd::prelude::*;
 
+/// Small, so that a timer with its reference counts takes 48 bytes: with many live timers,
+/// each one that is touched is a cache miss.
 struct State {
-  deadline: u64,
-  /// Where the wheel's entry is, if there is one.
-  pos: Option<WheelPos>,
+  /// A `WheelPos`, or `NOWHERE` as the level.
+  idx: u32,
+  level: u8,
+  slot: u8,
   waker: Option<Waker>,
+}
+
+const NOWHERE: u8 = u8::MAX;
+const _: () = assert!(size_of::<Timer>() == 32);
+
+impl State {
+  #[inline(always)]
+  fn pos(&self) -> Option<WheelPos> {
+    let State { idx, level, slot, .. } = *self;
+    (level != NOWHERE).then_some(WheelPos { level, slot, idx: idx as u64 })
+  }
 }
 
 verus! {
@@ -65,7 +79,7 @@ impl TimerWheel {
   }
 
   pub fn new_timer(&self) -> Arc<Timer> {
-    let state = State { deadline: 0, pos: None, waker: None };
+    let state = State { idx: 0, level: NOWHERE, slot: 0, waker: None };
     Arc::new(Timer { wheel: self.id.0, state: UnsafeCell::new(state) })
   }
 
@@ -81,11 +95,18 @@ impl TimerWheel {
     self.state_mut(timer).waker.take()
   }
 
+  /// Whether the wheel has an entry for the timer.
+  #[inline]
+  pub fn contains(&self, timer: &Timer) -> bool {
+    self.state(timer).level != NOWHERE
+  }
+
   /// The deadline of the timer, if it is in the wheel.
   #[inline]
   pub fn get_deadline(&self, timer: &Timer) -> Option<u64> {
-    let state = self.state(timer);
-    state.pos.map(|_| state.deadline)
+    let WheelPos { level, slot, idx } = self.state(timer).pos()?;
+    let entries = if level == PENDING { &self.pending } else { &self.levels[level as usize][slot as usize] };
+    Some(entries[idx as usize].deadline)
   }
 }
 
@@ -96,7 +117,7 @@ verus! {
 #[verifier::external_body]
 #[inline(always)]
 pub(crate) fn timer_pos(wheel: &TimerWheel, timer: &Timer) -> Option<WheelPos> {
-  if wheel.owns(timer) { wheel.state(timer).pos } else { None }
+  if wheel.owns(timer) { wheel.state(timer).pos() } else { None }
 }
 
 impl TimerWheel {
@@ -106,8 +127,13 @@ impl TimerWheel {
     ensures *final(self) == *old(self),
   {
     let state = self.state_mut(&entry.timer);
-    state.deadline = entry.deadline;
-    state.pos = pos;
+    match pos {
+      Some(WheelPos { level, slot, idx }) => {
+        state.idx = u32::try_from(idx).expect("too many timers in one slot");
+        (state.level, state.slot) = (level, slot);
+      }
+      None => state.level = NOWHERE,
+    }
   }
 }
 
