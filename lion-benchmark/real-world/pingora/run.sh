@@ -85,11 +85,7 @@ grace_period_seconds: 1
 graceful_shutdown_timeout_seconds: 1
 EOF
 
-# clear any orphaned 'server' processes from prior/interrupted runs (they bind the
-# example's ports and would otherwise be measured instead of this run's server).
-# pkill -x matches comm exactly ('server') — never the shell/wrk, unlike pkill -f.
-pkill -x server 2>/dev/null || true
-sleep 1
+require_port_free "$PORT" 6141 6142 6143 6144 6148 6150   # all bound by the example server
 
 echo "system,runtime,workload,conns,run,rps,latency" > "$RAW"
 echo "== run (server=$SERVER_HOST client=$CLIENT_HOST ${DURATION}s x ${RUNS}, conns: $CONNS) =="

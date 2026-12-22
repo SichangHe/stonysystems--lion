@@ -37,24 +37,31 @@ BIN[lion-manual-fs]="$AXUM/src/lion-axum/target/release/axum-fileserver";    FLA
 BIN[lion-manual-nofs]="$DIR/lion-var/target/release/axum-fileserver";        FLAG[lion-manual-nofs]="--nofs"
 ORDER="tokio-serve-fs tokio-manual-fs tokio-manual-nofs lion-manual-fs lion-manual-nofs"
 
+# Stop only the server started here. Anything else on the port would be measured
+# instead of it, and may not be ours, so refuse to start rather than kill it.
+SRV=""
+stop_server() { [ -n "$SRV" ] && { kill "$SRV"; wait "$SRV"; } 2>/dev/null; SRV=""; }
+trap stop_server EXIT
+if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
+  echo "FATAL: port $PORT is already in use; stop that process or set PORT" >&2; exit 1
+fi
+
 echo "config,run,rps,lat" > "$CSV"
 for r in $(seq 1 "$RUNS"); do
   for cfg in $ORDER; do
-    pkill -x axum-fileserver 2>/dev/null; sleep 0.5
     "${BIN[$cfg]}" --host 127.0.0.1 --port "$PORT" --root "$ROOT" ${FLAG[$cfg]} >/dev/null 2>&1 &
     SRV=$!
     sleep 1
     if ! curl -s -m 3 "http://127.0.0.1:$PORT/small/f1.bin" >/dev/null; then
-      echo "$cfg,$r,START_FAIL,0" | tee -a "$CSV"; kill $SRV 2>/dev/null; continue
+      echo "$cfg,$r,START_FAIL,0" | tee -a "$CSV"; stop_server; continue
     fi
     out=$(wrk -t2 -c50 -d"${DURATION}s" -s "$LUA" "http://127.0.0.1:$PORT" 2>&1)
     rps=$(echo "$out" | awk '/Requests\/sec/{print $2}')
     lat=$(echo "$out" | awk '/Latency/{print $2; exit}')
     echo "$cfg,$r,${rps:-0},${lat:-0}" | tee -a "$CSV"
-    kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
+    stop_server; sleep 0.5
   done
 done
-pkill -x axum-fileserver 2>/dev/null
 echo "== medians =="
 for cfg in $ORDER; do
   med=$(grep "^$cfg," "$CSV" | cut -d, -f3 | sort -n | awk '{a[NR]=$1} END{print a[int((NR+1)/2)]}')
