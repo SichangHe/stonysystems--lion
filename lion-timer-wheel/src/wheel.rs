@@ -1,7 +1,6 @@
 use vstd::prelude::*;
 use crate::helpers::*;
-use crate::timer::{timer_pos, Timer};
-use std::sync::atomic::{AtomicU64, Ordering};
+use crate::timer::{timer_pos, Timer, WheelId};
 use std::sync::Arc;
 
 verus! {
@@ -44,8 +43,7 @@ pub open spec fn slot_in_drained_range(s: int, old_slot: int, num_drained: int) 
 }
 
 pub struct TimerWheel {
-  /// Different for every wheel, and never changed.
-  pub(crate) id: u64,
+  pub id: WheelId,
   pub levels: Vec<Vec<Vec<Entry>>>,
   pub elapsed: u64,
   pub pending: Vec<Entry>,
@@ -53,12 +51,6 @@ pub struct TimerWheel {
   pub deadlines: Ghost<IMap<u64, u64>>,
   pub positions: Ghost<IMap<u64, WheelPos>>,
   pub level_counts: Vec<u64>,
-}
-
-#[verifier::external_body]
-fn new_wheel_id() -> u64 {
-  static NEXT: AtomicU64 = AtomicU64::new(0);
-  NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl View for TimerWheel {
@@ -341,7 +333,7 @@ impl TimerWheel {
     level_counts.push(0);
     level_counts.push(0);
     let result = TimerWheel {
-      id: new_wheel_id(),
+      id: WheelId::new(),
       levels,
       elapsed: 0,
       pending: Vec::new(),
@@ -374,15 +366,16 @@ impl TimerWheel {
     result
   }
 
-  proof fn inserted_positions(&self, before: Self, rid: u64, level: usize, slot: usize, idx: u64)
+  proof fn inserted_positions(&self, before: Self, rid: u64, entry: Entry, level: usize, slot: usize, idx: u64)
     requires
       before.pos_levels_consistent(),
       before.pending@.len() == 0,
       !before.positions@.contains_key(rid),
+      entry.id@ == rid,
       level < NUM_LEVELS, slot < WHEEL_SIZE,
       idx == before.levels@[level as int]@[slot as int]@.len(),
       self.positions@ == before.positions@.insert(rid, WheelPos { level: level as u8, slot: slot as u8, idx }),
-      self.levels@[level as int]@[slot as int]@ == before.levels@[level as int]@[slot as int]@.push(rid),
+      self.levels@[level as int]@[slot as int]@ == before.levels@[level as int]@[slot as int]@.push(entry),
       forall |l: int, s: int| 0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int
         && (l != level as int || s != slot as int)
         ==> #[trigger] self.levels@[l]@[s]@ == before.levels@[l]@[s]@,
@@ -654,11 +647,8 @@ impl TimerWheel {
     self.slot_push(level, slot, entry);
     proof { self.positions@ = self.positions@.insert(rid, pos); }
     proof {
-      assert(self.levels@[level as int]@[slot as int]@ =~= mid_slot_vec.push(rid));
+      assert(self.levels@[level as int]@[slot as int]@ =~= mid_slot_vec.push(entry));
       assert(idx as int == idx_val as int);
-      assert(mid_slot_vec.push(rid)[idx_val as int] == rid);
-      assert(self.levels@[level as int]@[slot as int]@[idx as int].id@
-        == mid_slot_vec.push(rid)[idx as int]);
       assert(self.levels@[level as int]@[slot as int]@[idx as int].id@ == rid);
       assert forall |l: int, s: int|
         0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int
@@ -753,7 +743,7 @@ impl TimerWheel {
         }
       };
 
-      self.inserted_positions(post_wr_state, rid, level, slot, idx);
+      self.inserted_positions(post_wr_state, rid, entry, level, slot, idx);
       self.inserted_deadline(post_wr_state, rid, deadline, level, slot, idx);
 
       // level_counts_wf: exactly one slot gained one element since pre_push
@@ -953,7 +943,7 @@ impl TimerWheel {
         self.level_band(),
       decreases self.pending@.len(),
     {
-      let ghost pre_pop_pending = self.pending@;
+      let ghost pre_pop_pending = ids(self.pending@);
       let entry = self.pending.pop().unwrap();
       self.set_pos(&entry, None);
       let ghost rid = entry.id@;
@@ -1306,7 +1296,6 @@ impl TimerWheel {
       invariant
         self.structural_wf(),
         self.cached_min_valid(),
-        self.deadlines.count_wf(),
         self.deadlines == old(self).deadlines,
       self.deadlines@ == old(self).deadlines@,
         self.deadlines@ == old_dl,
@@ -1324,7 +1313,7 @@ impl TimerWheel {
         self.level_counts_wf(),
       decreases self.pending@.len(),
     {
-      let ghost pre_pop_pending = self.pending@;
+      let ghost pre_pop_pending = ids(self.pending@);
       let entry = self.pending.pop().unwrap();
       self.set_pos(&entry, None);
       let ghost rid = entry.id@;
@@ -1754,7 +1743,7 @@ impl TimerWheel {
         let mut drained = drained.into_iter();
         let ghost pre_drain_levels = self.levels@;
         let ghost pre_drain_positions = self.positions@;
-        let ghost pre_drain_pending = self.pending@;
+        let ghost pre_drain_pending = ids(self.pending@);
         proof {
           // level_counts_wf across the drain
           assert forall |l: int| 0 <= l < NUM_LEVELS as int implies
@@ -1922,7 +1911,7 @@ impl TimerWheel {
           };
           // drained-range: i-loop drained range invariant preserved
           assert(self.positions@ =~= pre_drain_positions);
-          assert(self.pending@ =~= pre_drain_pending);
+          assert(ids(self.pending@) =~= pre_drain_pending);
           assert forall |rid2: u64| self.positions@.contains_key(rid2) &&
             !ids(self.pending@).contains(rid2) &&
             self.positions@[rid2].level as int == level as int &&
@@ -2049,7 +2038,7 @@ impl TimerWheel {
         {
           let entry = drained.next().unwrap();
           let ghost rid = entry.id@;
-          let ghost pre_pending = self.pending@;
+          let ghost pre_pending = ids(self.pending@);
           let ghost pre_positions = self.positions@;
           let ghost pre_levels = self.levels@;
           {
@@ -2058,11 +2047,11 @@ impl TimerWheel {
               proof { self.positions@ = self.positions@.remove(rid); }
               let idx = self.pending.len() as u64;
               self.set_pos(&entry, Some(WheelPos { level: PENDING, slot: 0, idx }));
-              let ghost pending_after_remove = self.pending@;
+              let ghost pending_after_remove = ids(self.pending@);
               proof { assert(pending_after_remove =~= pre_pending); }
               self.pending.push(entry);
               proof {
-                assert(self.pending@ =~= pending_after_remove.push(rid));
+                assert(ids(self.pending@) =~= pending_after_remove.push(rid));
                 assert(ids(self.pending@)[pending_after_remove.len() as int] == rid);
                 // pending_expired: new entry has deadline <= now, others unchanged
                 assert forall |rid2: u64| ids(self.pending@).contains(rid2) &&
@@ -2416,8 +2405,8 @@ impl TimerWheel {
                     assert(self.positions@[rid].level as int == tl);
                     assert(self.positions@[rid].slot as int == ts);
                     assert(self.positions@[rid].idx as int == pre_levels[tl]@[ts]@.len());
-                    assert(self.levels@[tl]@[ts]@ =~= pre_levels[tl]@[ts]@.push(rid));
-                    assert(self.levels@[tl]@[ts]@[self.positions@[rid].idx as int] == rid);
+                    assert(self.levels@[tl]@[ts]@ =~= pre_levels[tl]@[ts]@.push(entry));
+                    assert(self.levels@[tl]@[ts]@[self.positions@[rid].idx as int].id@ == rid);
                   } else {
                     assert(pre_positions.contains_key(rid2));
                     assert(self.positions@[rid2] == pre_positions[rid2]);
@@ -2438,7 +2427,7 @@ impl TimerWheel {
                     assert((pos.slot as int) < WHEEL_SIZE);
                     if pos.level as int == tl && pos.slot as int == ts {
                       assert(pre_levels[tl]@[ts]@[pos.idx as int].id@ == rid2);
-                      assert(self.levels@[tl]@[ts]@ =~= pre_levels[tl]@[ts]@.push(rid));
+                      assert(self.levels@[tl]@[ts]@ =~= pre_levels[tl]@[ts]@.push(entry));
                       assert(self.levels@[tl]@[ts]@[pos.idx as int].id@ == pre_levels[tl]@[ts]@[pos.idx as int].id@);
                     } else {
                       assert(self.levels@[pos.level as int]@[pos.slot as int]@ =~= pre_levels[pos.level as int]@[pos.slot as int]@);
@@ -2453,7 +2442,7 @@ impl TimerWheel {
                   self.positions@.contains_key(self.levels@[l2]@[s2]@[i2].id@)
                 by {
                   if l2 == tl && s2 == ts {
-                    assert(self.levels@[tl]@[ts]@ =~= pre_levels[tl]@[ts]@.push(rid));
+                    assert(self.levels@[tl]@[ts]@ =~= pre_levels[tl]@[ts]@.push(entry));
                     if i2 < pre_levels[tl]@[ts]@.len() as int {
                       assert(self.levels@[tl]@[ts]@[i2].id@ == pre_levels[tl]@[ts]@[i2].id@);
                       assert(pre_positions.contains_key(pre_levels[tl]@[ts]@[i2].id@));
@@ -2495,7 +2484,7 @@ impl TimerWheel {
                   })
                 by {
                   if l2 == tl && s2 == ts {
-                    assert(self.levels@[tl]@[ts]@ =~= pre_levels[tl]@[ts]@.push(rid));
+                    assert(self.levels@[tl]@[ts]@ =~= pre_levels[tl]@[ts]@.push(entry));
                     if i2 < pre_levels[tl]@[ts]@.len() as int {
                       let r = pre_levels[tl]@[ts]@[i2].id@;
                       assert(self.levels@[tl]@[ts]@[i2].id@ == r);
@@ -2526,7 +2515,7 @@ impl TimerWheel {
                   implies self.levels@[l2]@[s2]@[i2].id@ != slot_ids[k]
                 by {
                   if l2 == tl && s2 == ts {
-                    assert(self.levels@[tl]@[ts]@ =~= pre_levels[tl]@[ts]@.push(rid));
+                    assert(self.levels@[tl]@[ts]@ =~= pre_levels[tl]@[ts]@.push(entry));
                     if i2 < pre_levels[tl]@[ts]@.len() as int {
                       // Old entry, from pre-iteration invariant (k >= j+1 > j)
                     } else {
@@ -2848,7 +2837,7 @@ impl TimerWheel {
     let level_shift_val: u32 = if level < NUM_LEVELS { (level as u32) * WHEEL_BITS } else { 0 };
     let ghost pre_elapsed_deadlines = self.deadlines@;
     let ghost pre_elapsed_positions = self.positions@;
-    let ghost pre_elapsed_pending = self.pending@;
+    let ghost pre_elapsed_pending = ids(self.pending@);
     let ghost pre_elapsed_levels = self.levels@;
     let ghost pre_elapsed_cached_min = self.cached_min;
     proof {
@@ -2884,7 +2873,7 @@ impl TimerWheel {
       // dl_pos_consistent: deadlines, positions, pending unchanged
       assert(self.deadlines@ =~= pre_elapsed_deadlines);
       assert(self.positions@ =~= pre_elapsed_positions);
-      assert(self.pending@ =~= pre_elapsed_pending);
+      assert(ids(self.pending@) =~= pre_elapsed_pending);
       assert forall |rid: u64| #[trigger] self.deadlines@.contains_key(rid) implies
         self.positions@.contains_key(rid) || ids(self.pending@).contains(rid)
       by {
@@ -3105,7 +3094,7 @@ impl TimerWheel {
       old(self).levels@[level as int]@[slot as int]@.len() > 0,
     ensures
       final(self).structural_wf(),
-      result == old(self).levels@[level as int]@[slot as int]@[idx as int].id@,
+      result == old(self).levels@[level as int]@[slot as int]@[idx as int],
       ({
         let old_sv = old(self).levels@[level as int]@[slot as int]@;
         let last = old_sv.len() - 1;
@@ -3117,7 +3106,7 @@ impl TimerWheel {
         } else {
           final(self).levels@[level as int]@[slot as int]@.len() == old_sv.len() - 1
           && (forall |i: int| 0 <= i < final(self).levels@[level as int]@[slot as int]@.len()
-              ==> final(self).levels@[level as int]@[slot as int]@[i].id@ == old_sv[i])
+              ==> final(self).levels@[level as int]@[slot as int]@[i] == old_sv[i])
         }
       }),
       forall |l: int, s: int| 0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int
