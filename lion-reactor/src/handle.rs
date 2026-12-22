@@ -82,19 +82,24 @@ impl ReactorHandle {
     deadline: Instant,
     waker: Waker,
   ) -> IoResult<(ResourceId, Arc<Timer>)> {
+    // The old waker is dropped when nothing borrows the reactor: that can run any code.
     let (result, _old_waker) = with_current_reactor(|reactor| {
       let mut old_waker = None;
       let timer = match reactor.pending_deregister.take() {
         Some((id, timer)) => {
-          match reactor.wheel.get_deadline(&timer) {
+          match reactor.wheel.get(&timer).map(|entry| entry.deadline) {
             Some(d) if d == deadline.inner => {
-              let old_waker = reactor.wheel.replace_waker(&timer, waker.inner);
-              return (IoResult::Ok((id, timer)), old_waker);
+              let (result, old_waker) = reactor.renew_timer(id, &timer, deadline, waker);
+              return match result {
+                IoResult::Ok(id) => (IoResult::Ok((id, timer)), old_waker),
+                IoResult::Err(e) => (IoResult::Err(e), old_waker),
+              };
             }
-            Some(_) => reactor.deregister_timer(id, &timer),
+            Some(_) => {
+              old_waker = reactor.deregister_timer(id, &timer).map(|e| Waker::from_std(e.waker));
+            }
             None => {}
           }
-          old_waker = reactor.wheel.take_waker(&timer);
           timer
         }
         None => reactor.wheel.new_timer(),
@@ -116,13 +121,10 @@ impl ReactorHandle {
     // reference to a waker.
     let _old = with_current_reactor(|reactor| {
       if !reactor.wheel.owns(&timer) {
-        return Some(timer);
+        return None;
       }
       let (id, timer) = reactor.pending_deregister.replace((id, timer))?;
-      if reactor.wheel.contains(&timer) {
-        reactor.deregister_timer(id, &timer);
-      }
-      Some(timer)
+      if reactor.wheel.contains(&timer) { reactor.deregister_timer(id, &timer) } else { None }
     });
   }
 }
