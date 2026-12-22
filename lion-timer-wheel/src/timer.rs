@@ -3,6 +3,7 @@
 
 use crate::wheel::{Entry, TimerWheel, WheelPos};
 use std::cell::UnsafeCell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::task::Waker;
 use vstd::prelude::*;
@@ -18,15 +19,27 @@ verus! {
 
 #[verifier::external_body]
 pub struct Timer {
-  /// The `TimerWheel::id` of the only wheel that may use `state`.
+  /// Only the wheel with this `WheelId` may use `state`.
   wheel: u64,
   state: UnsafeCell<State>,
+}
+
+/// No two are equal, and there is no way to copy one or make one without a wheel.
+#[verifier::external_body]
+pub struct WheelId(u64);
+
+impl WheelId {
+  #[verifier::external_body]
+  pub(crate) fn new() -> Self {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    WheelId(NEXT.fetch_add(1, Ordering::Relaxed))
+  }
 }
 
 }
 
 /// `state` is reached only by the last owner or through a borrow of the one wheel that `wheel`
-/// names: exclusive to change it, shared to read it. No two wheels have the same id.
+/// names: exclusive to change it, shared to read it.
 unsafe impl Send for Timer {}
 unsafe impl Sync for Timer {}
 
@@ -34,7 +47,7 @@ impl TimerWheel {
   /// Whether this wheel made the timer.
   #[inline(always)]
   pub fn owns(&self, timer: &Timer) -> bool {
-    timer.wheel == self.id
+    timer.wheel == self.id.0
   }
 
   #[inline(always)]
@@ -53,7 +66,7 @@ impl TimerWheel {
 
   pub fn new_timer(&self) -> Arc<Timer> {
     let state = State { deadline: 0, pos: None, waker: None };
-    Arc::new(Timer { wheel: self.id, state: UnsafeCell::new(state) })
+    Arc::new(Timer { wheel: self.id.0, state: UnsafeCell::new(state) })
   }
 
   /// Returns the waker that this one replaces. Dropping a waker can run any code, so do that
