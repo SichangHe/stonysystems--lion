@@ -1,6 +1,6 @@
 use std::task::Context;
 use crate::tls;
-use crate::types::{create_waker, create_raw_task_waker, Duration, Instant, PollResult, Task, TaskId, TID, TaskView, WakeSource};
+use crate::types::{create_waker, create_raw_task_waker, Duration, Instant, PollResult, Task, TaskId, TaskIdPair, TID, TaskView, WakeSource};
 use crate::spec::log::*;
 use crate::proof::invariants::*;
 use crate::proof::helpers::*;
@@ -10,7 +10,7 @@ use vstd::prelude::*;
 // Ghost-log action macro: the ONE definition of the "ghost-log shape" trusted
 // on the executor side. Every expansion is an external_body method whose whole
 // contract is (a) append exactly the given event to the log and (b) leave every
-// other Executor field (local_queue / task_slab@ / task_slab.wf() / ledger)
+// other Executor field (local_queue / task_slab@ / task_slab.wf() / live_map / inv_map / next_ghost)
 // unchanged. Auditing the frame clauses of all log actions reduces to auditing
 // this macro body once.
 //
@@ -36,8 +36,8 @@ macro_rules! executor_log_action {
             final(self).local_queue@ == old(self).local_queue@,
             final(self).task_slab@ == old(self).task_slab@,
             final(self).task_slab.wf() == old(self).task_slab.wf(),
-            final(self).ledger == old(self).ledger,
             final(self).live_map == old(self).live_map,
+            final(self).inv_map == old(self).inv_map,
             final(self).next_ghost == old(self).next_ghost,
         { }
       }
@@ -78,26 +78,26 @@ executor_log_action! {
 // Ghost-log shape trust only: append one Drain event recording exactly the
 // ids the verified layer kept.
 executor_log_action! {
-  fn log_drain_task_wake_action(&mut self, ids: &Vec<TaskId>, gs: Ghost<Seq<nat>>) =>
+  fn log_drain_task_wake_action(&mut self, ids: &Vec<TaskIdPair>) =>
     ExecutorEvent::Outbound(OutboundCall::Drain {
       source: DrainSource::TaskWake,
-      task_ids: gs@,
+      task_ids: gq(pv(ids@)),
     })
 }
 
 executor_log_action! {
-  fn log_drain_reactor_wake_action(&mut self, ids: &Vec<TaskId>, gs: Ghost<Seq<nat>>) =>
+  fn log_drain_reactor_wake_action(&mut self, ids: &Vec<TaskIdPair>) =>
     ExecutorEvent::Outbound(OutboundCall::Drain {
       source: DrainSource::ReactorWake,
-      task_ids: gs@,
+      task_ids: gq(pv(ids@)),
     })
 }
 
 executor_log_action! {
-  fn log_drain_deferred_action(&mut self, ids: &Vec<TaskId>, gs: Ghost<Seq<nat>>) =>
+  fn log_drain_deferred_action(&mut self, ids: &Vec<TaskIdPair>) =>
     ExecutorEvent::Outbound(OutboundCall::Drain {
       source: DrainSource::Deferred,
-      task_ids: gs@,
+      task_ids: gq(pv(ids@)),
     })
 }
 
@@ -134,37 +134,37 @@ impl Executor {
 
   // The old poll_task_action contract, now ASSEMBLED from the two pieces
   // above inside verified code (poll without executor access, then log).
-  pub fn poll_task_action(&mut self, task_id: TaskId, task: Option<Task>)
+  pub fn poll_task_action(&mut self, pair: TaskIdPair, task: Option<Task>)
     -> (ret: (PollResult<()>, Option<Task>))
     ensures final(self).log@ == old(self).log@.push(
       ExecutorEvent::Outbound(OutboundCall::PollTask {
-        task_id: task_id@,
-        task: match ret.1 { Some(t) => Some(t@), None => None },
+        task_id: pair@.1,
+        task: match ret.1 { Some(t) => Some(TaskView { id: pair@.1 }), None => None },
         result: ret.0,
       })
     ),
     final(self).local_queue@ =~= old(self).local_queue@,
     final(self).task_slab@ == old(self).task_slab@,
     final(self).task_slab.wf() == old(self).task_slab.wf(),
-    final(self).ledger == old(self).ledger,
     final(self).live_map == old(self).live_map,
+    final(self).inv_map == old(self).inv_map,
     final(self).next_ghost == old(self).next_ghost,
     task.is_some() ==> ret.1.is_some(),
     task.is_some() ==> (ret.0 == PollResult::<()>::Ready(()) || ret.0 == PollResult::<()>::Pending),
     task.is_none() ==> ret.0 == PollResult::<()>::Pending && ret.1.is_none(),
   {
     let has_task = task.is_some();
-    let (result, task_back) = Self::poll_future_raw(task_id, task);
-    self.log_poll_task_action(task_id, Ghost(self.live_map@[task_id@]), &task_back, &result);
+    let (result, task_back) = Self::poll_future_raw(pair.real, task);
+    self.log_poll_task_action(pair.real, pair.ghost, &task_back, &result);
     (result, task_back)
   }
 
   #[verifier::external_body]
-  pub fn poll_task_invalid_action(&mut self, task_id: TaskId)
+  pub fn poll_task_invalid_action(&mut self, pair: TaskIdPair)
     ensures
       final(self).log@ == old(self).log@.push(
         ExecutorEvent::Outbound(OutboundCall::PollTask {
-          task_id: task_id@,
+          task_id: pair@.1,
           task: None::<TaskView>,
           result: PollResult::<()>::Invalid,
         })
@@ -172,8 +172,8 @@ impl Executor {
       final(self).local_queue@ =~= old(self).local_queue@,
       final(self).task_slab@ == old(self).task_slab@,
       final(self).task_slab.wf() == old(self).task_slab.wf(),
-      final(self).ledger == old(self).ledger,
       final(self).live_map == old(self).live_map,
+      final(self).inv_map == old(self).inv_map,
       final(self).next_ghost == old(self).next_ghost,
   { }
 
@@ -185,69 +185,85 @@ impl Executor {
     rx.try_recv()
   }
 
-  // The old pop_injection_action freshness AXIOM, now a verified runtime
-  // check: the popped TID is compared against the ledger (which mirrors the
-  // log's pop history — ledger_matches_log); a duplicate is dropped and
-  // recorded as an empty pop, so the log provably never contains two
-  // successful pops of the same TID. The duplicate branch is dead in reality
-  // (spawn allocates TIDs from a monotone atomic counter); its existence is
-  // what turns trust in the sender into a receiver-side proof.
+  // Pop one task from the injection channel. Real IDs are NOT assumed to be
+  // fresh: a task whose real ID is currently live (in the slab) or still
+  // named by a queued pair is rejected (dropped, logged as an empty pop),
+  // since accepting it would alias a live or queued task. Both rejection
+  // branches are dead in today's runtime (spawn allocates real IDs from a
+  // monotone counter). An accepted task is logged under the counter's
+  // current value as its ghost ID, which is fresh against the whole log.
   pub fn pop_injection_action(&mut self) -> (ret: Option<Task>)
     requires
-      ledger_matches_log(old(self).ledger, old(self).log@),
       inv_valid_task_polling(old(self).log@),
+      log_ghosts_below(old(self).log@, old(self).next_ghost@),
     ensures
       final(self).log@ == old(self).log@.push(
         ExecutorEvent::Outbound(OutboundCall::PopInjection {
-          task: match ret { Some(t) => Some(t@), None => None }
+          task: match ret { Some(t) => Some(TaskView { id: old(self).next_ghost@ }), None => None }
         })
       ),
       final(self).local_queue@ =~= old(self).local_queue@,
       final(self).task_slab@ == old(self).task_slab@,
       final(self).task_slab.wf() == old(self).task_slab.wf(),
-      ledger_matches_log(final(self).ledger, final(self).log@),
       final(self).live_map == old(self).live_map,
+      final(self).inv_map == old(self).inv_map,
       final(self).next_ghost == old(self).next_ghost,
+      ret.is_some() ==> !old(self).task_slab@.contains_key(ret.unwrap()@.id),
+      ret.is_some() ==> forall |k: int| 0 <= k < old(self).local_queue@.len() ==>
+        (#[trigger] old(self).local_queue@[k]).0 != ret.unwrap()@.id,
       ret.is_some() ==>
-        !tid_was_injected_before(old(self).log@, old(self).log@.len() as int, ret.unwrap()@.id),
+        !tid_was_injected_before(old(self).log@, old(self).log@.len() as int, old(self).next_ghost@),
       ret.is_some() ==>
-        !tid_returned_ready_before(old(self).log@, old(self).log@.len() as int, ret.unwrap()@.id),
+        !tid_returned_ready_before(old(self).log@, old(self).log@.len() as int, old(self).next_ghost@),
   {
     let raw = Self::try_recv_raw(&self.injection_queue);
     match raw {
       None => {
         let none: Option<Task> = None;
         self.log_pop_injection_action(Ghost(0), &none);
-        proof {
-          ledger_preserved_by_non_pop(self.ledger, old(self).log@, self.log@);
-        }
         None
       }
       Some(task) => {
         let task_id = task.id();
-        if self.ledger.contains(task_id) {
+        let live = self.task_slab.get(task_id.0).is_some();
+        let queued = self.queue_has_real(task_id);
+        if live || queued {
           let none: Option<Task> = None;
           self.log_pop_injection_action(Ghost(0), &none);
-          proof {
-            ledger_preserved_by_non_pop(self.ledger, old(self).log@, self.log@);
-          }
           None
         } else {
-          let ghost pre_ledger = self.ledger;
-          let ghost tid = task_id@;
-          self.ledger.mark(task_id);
           let some_task = Some(task);
           self.log_pop_injection_action(Ghost(self.next_ghost@), &some_task);
           proof {
-            assert(!pre_ledger.spec_has(tid));
-            assert(!tid_was_injected_before(old(self).log@, old(self).log@.len() as int, tid));
-            not_injected_implies_not_ready(old(self).log@, tid);
-            ledger_updated_by_pop_some(pre_ledger, self.ledger, old(self).log@, self.log@, tid);
+            log_ghosts_below_fresh(old(self).log@, old(self).next_ghost@);
+            not_injected_implies_not_ready(old(self).log@, old(self).next_ghost@);
           }
           some_task
         }
       }
     }
+  }
+
+  // Linear scan: does any queued pair carry this real ID?
+  fn queue_has_real(&self, t: TaskId) -> (ret: bool)
+    ensures ret == exists |k: int| 0 <= k < self.local_queue@.len() &&
+      (#[trigger] self.local_queue@[k]).0 == t@,
+  {
+    let n = self.local_queue.len();
+    let mut i: usize = 0;
+    while i < n
+      invariant
+        n == self.local_queue@.len(),
+        i <= n,
+        forall |k: int| 0 <= k < i ==> (#[trigger] self.local_queue@[k]).0 != t@,
+      decreases n - i,
+    {
+      if self.local_queue.get(i).real.0 == t.0 {
+        return true;
+      }
+      i = i + 1;
+    }
+    false
   }
 
   #[verifier::external_body]
@@ -259,8 +275,8 @@ impl Executor {
       final(self).local_queue@ =~= old(self).local_queue@,
       final(self).task_slab@ == old(self).task_slab@,
       final(self).task_slab.wf() == old(self).task_slab.wf(),
-      final(self).ledger == old(self).ledger,
       final(self).live_map == old(self).live_map,
+      final(self).inv_map == old(self).inv_map,
       final(self).next_ghost == old(self).next_ghost,
   {
     let timeout = if require_timeout {
@@ -326,60 +342,88 @@ impl Executor {
     tls::take_deferred().into()
   }
 
-  // Verified half of every drain: keep only ledger-known (= provably
-  // injected) TIDs and append them to the local queue. The FIFO-append
-  // equality and the all-queued-injected facts are PROVEN here — they were
-  // trusted ensures of the old external_body drains.
-  fn filter_and_enqueue(&mut self, ids: Vec<TaskId>) -> (kept: Vec<TaskId>)
+  // Verified half of every drain: wakers hand back only real IDs (a raw
+  // machine word; no ghost value can travel through it). Keep only real IDs
+  // that are live (in the slab), re-attach each one's ghost ID from the live
+  // map, and append the pairs to the local queue.
+  fn filter_and_enqueue(&mut self, ids: Vec<TaskId>) -> (kept: Vec<TaskIdPair>)
     requires
-      all_queue_tids_injected(old(self).log@, old(self).local_queue@),
-      ledger_matches_log(old(self).ledger, old(self).log@),
+      all_queue_tids_injected(old(self).log@, gq(old(self).local_queue@)),
+      slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
+      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).task_slab@),
+      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).local_queue@),
     ensures
       final(self).log == old(self).log,
       final(self).task_slab@ == old(self).task_slab@,
       final(self).task_slab.wf() == old(self).task_slab.wf(),
-      final(self).ledger == old(self).ledger,
       final(self).live_map == old(self).live_map,
+      final(self).inv_map == old(self).inv_map,
       final(self).next_ghost == old(self).next_ghost,
-      final(self).local_queue@ =~= old(self).local_queue@ + kept@.map_values(|t: TaskId| t@),
-      all_queue_tids_injected(final(self).log@, final(self).local_queue@),
+      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).next_ghost@, final(self).local_queue@),
+      final(self).local_queue@ =~= old(self).local_queue@ + pv(kept@),
+      gq(final(self).local_queue@) =~= gq(old(self).local_queue@) + gq(pv(kept@)),
+      all_queue_tids_injected(final(self).log@, gq(final(self).local_queue@)),
   {
-    let mut kept: Vec<TaskId> = Vec::new();
+    let mut kept: Vec<TaskIdPair> = Vec::new();
     let mut i: usize = 0;
     while i < ids.len()
       invariant
         self.log == old(self).log,
         self.task_slab@ == old(self).task_slab@,
         self.task_slab.wf() == old(self).task_slab.wf(),
-        self.ledger == old(self).ledger,
-        ledger_matches_log(self.ledger, self.log@),
-        all_queue_tids_injected(self.log@, self.local_queue@),
-        self.local_queue@ =~= old(self).local_queue@ + kept@.map_values(|t: TaskId| t@),
+        self.live_map == old(self).live_map,
+        self.inv_map == old(self).inv_map,
+        self.next_ghost == old(self).next_ghost,
+        slab_matches_log(gslab(self.inv_map@), self.log@),
+        ghost_ids_wf(self.live_map@, self.inv_map@, self.next_ghost@, self.task_slab@),
+        queue_ok(self.live_map@, self.inv_map@, self.next_ghost@, self.local_queue@),
+        all_queue_tids_injected(self.log@, gq(self.local_queue@)),
+        self.local_queue@ =~= old(self).local_queue@ + pv(kept@),
       decreases ids@.len() - i,
     {
       let t = ids[i];
-      if self.ledger.contains(t) {
-        let ghost pre_kept = kept@;
-        let ghost pre_queue = self.local_queue@;
-        kept.push(t);
-        self.local_queue.push_back(t);
+      if self.task_slab.get(t.0).is_some() {
+        let ghost g = self.live_map@[t@];
+        let pair = TaskIdPair { real: t, ghost: Ghost(g) };
+        let ghost pre_q = self.local_queue@;
+        let ghost pre_kept = pv(kept@);
+        kept.push(pair);
+        self.local_queue.push_back(pair);
         proof {
-          assert(self.ledger.spec_has(t@));
-          assert(tid_was_injected_before(self.log@, self.log@.len() as int, t@));
-          assert(kept@.map_values(|x: TaskId| x@) =~=
-            pre_kept.map_values(|x: TaskId| x@).push(t@));
-          assert(self.local_queue@ =~= pre_queue.push(t@));
+          assert(self.live_map@.contains_key(t@));
+          assert(self.inv_map@.contains_key(g));
+          assert(gslab(self.inv_map@).contains_key(g));
+          assert(tid_was_injected_before(self.log@, self.log@.len() as int, g));
+          assert(self.local_queue@ =~= pre_q.push((t@, g)));
+          assert(gq(self.local_queue@) =~= gq(pre_q).push(g));
+          assert forall |k: int| 0 <= k < gq(self.local_queue@).len() implies
+            tid_was_injected_before(self.log@, self.log@.len() as int, gq(self.local_queue@)[k])
+          by {
+            if k < pre_q.len() { assert(gq(self.local_queue@)[k] == gq(pre_q)[k]); }
+          }
+          assert forall |k: int| 0 <= k < self.local_queue@.len() implies
+            (#[trigger] self.local_queue@[k]).1 < self.next_ghost@ &&
+            pair_ok(self.live_map@, self.inv_map@, self.local_queue@[k])
+          by {
+            if k < pre_q.len() { assert(self.local_queue@[k] == pre_q[k]); }
+          }
+          assert(pv(kept@) =~= pre_kept.push((t@, g)));
         }
       }
       i = i + 1;
+    }
+    proof {
+      assert(gq(self.local_queue@) =~= gq(old(self).local_queue@) + gq(pv(kept@)));
     }
     kept
   }
 
   pub fn drain_task_ready_into_local(&mut self)
     requires
-      all_queue_tids_injected(old(self).log@, old(self).local_queue@),
-      ledger_matches_log(old(self).ledger, old(self).log@),
+      all_queue_tids_injected(old(self).log@, gq(old(self).local_queue@)),
+      slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
+      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).task_slab@),
+      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).local_queue@),
     ensures
       exists |task_ids: Seq<TID>| {
         &&& final(self).log@ == old(self).log@.push(
@@ -388,33 +432,34 @@ impl Executor {
             task_ids: task_ids,
           })
         )
-        &&& final(self).local_queue@ =~= old(self).local_queue@ + task_ids
-        &&& all_queue_tids_injected(final(self).log@, final(self).local_queue@)
+        &&& gq(final(self).local_queue@) =~= gq(old(self).local_queue@) + task_ids
+        &&& all_queue_tids_injected(final(self).log@, gq(final(self).local_queue@))
       },
       final(self).task_slab@ == old(self).task_slab@,
       final(self).task_slab.wf() == old(self).task_slab.wf(),
-      final(self).ledger == old(self).ledger,
       final(self).live_map == old(self).live_map,
+      final(self).inv_map == old(self).inv_map,
       final(self).next_ghost == old(self).next_ghost,
-      ledger_matches_log(final(self).ledger, final(self).log@),
+      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).next_ghost@, final(self).local_queue@),
   {
     let ids = Self::take_task_ready_from_tls();
     let kept = self.filter_and_enqueue(ids);
     let ghost mid_log = self.log@;
-    self.log_drain_task_wake_action(&kept, Ghost(kept@.map_values(|t: TaskId| self.live_map@[t@])));
+    self.log_drain_task_wake_action(&kept);
     proof {
-      let tids = kept@.map_values(|t: TaskId| t@);
+      let tids = gq(pv(kept@));
       assert(mid_log =~= self.log@.subrange(0, mid_log.len() as int));
-      data_inv_preserved_by_extension(mid_log, self.log@, self.local_queue@);
-      ledger_preserved_by_non_pop(self.ledger, mid_log, self.log@);
-      assert(self.local_queue@ =~= old(self).local_queue@ + tids);
+      data_inv_preserved_by_extension(mid_log, self.log@, gq(self.local_queue@));
+      assert(gq(self.local_queue@) =~= gq(old(self).local_queue@) + tids);
     }
   }
 
   pub fn drain_reactor_ready_into_local(&mut self)
     requires
-      all_queue_tids_injected(old(self).log@, old(self).local_queue@),
-      ledger_matches_log(old(self).ledger, old(self).log@),
+      all_queue_tids_injected(old(self).log@, gq(old(self).local_queue@)),
+      slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
+      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).task_slab@),
+      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).local_queue@),
     ensures
       exists |task_ids: Seq<TID>| {
         &&& final(self).log@ == old(self).log@.push(
@@ -423,33 +468,34 @@ impl Executor {
             task_ids: task_ids,
           })
         )
-        &&& final(self).local_queue@ =~= old(self).local_queue@ + task_ids
-        &&& all_queue_tids_injected(final(self).log@, final(self).local_queue@)
+        &&& gq(final(self).local_queue@) =~= gq(old(self).local_queue@) + task_ids
+        &&& all_queue_tids_injected(final(self).log@, gq(final(self).local_queue@))
       },
       final(self).task_slab@ == old(self).task_slab@,
       final(self).task_slab.wf() == old(self).task_slab.wf(),
-      final(self).ledger == old(self).ledger,
       final(self).live_map == old(self).live_map,
+      final(self).inv_map == old(self).inv_map,
       final(self).next_ghost == old(self).next_ghost,
-      ledger_matches_log(final(self).ledger, final(self).log@),
+      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).next_ghost@, final(self).local_queue@),
   {
     let ids = Self::take_reactor_ready_from_tls();
     let kept = self.filter_and_enqueue(ids);
     let ghost mid_log = self.log@;
-    self.log_drain_reactor_wake_action(&kept, Ghost(kept@.map_values(|t: TaskId| self.live_map@[t@])));
+    self.log_drain_reactor_wake_action(&kept);
     proof {
-      let tids = kept@.map_values(|t: TaskId| t@);
+      let tids = gq(pv(kept@));
       assert(mid_log =~= self.log@.subrange(0, mid_log.len() as int));
-      data_inv_preserved_by_extension(mid_log, self.log@, self.local_queue@);
-      ledger_preserved_by_non_pop(self.ledger, mid_log, self.log@);
-      assert(self.local_queue@ =~= old(self).local_queue@ + tids);
+      data_inv_preserved_by_extension(mid_log, self.log@, gq(self.local_queue@));
+      assert(gq(self.local_queue@) =~= gq(old(self).local_queue@) + tids);
     }
   }
 
   pub fn drain_deferred_into_local(&mut self)
     requires
-      all_queue_tids_injected(old(self).log@, old(self).local_queue@),
-      ledger_matches_log(old(self).ledger, old(self).log@),
+      all_queue_tids_injected(old(self).log@, gq(old(self).local_queue@)),
+      slab_matches_log(gslab(old(self).inv_map@), old(self).log@),
+      ghost_ids_wf(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).task_slab@),
+      queue_ok(old(self).live_map@, old(self).inv_map@, old(self).next_ghost@, old(self).local_queue@),
     ensures
       exists |task_ids: Seq<TID>| {
         &&& final(self).log@ == old(self).log@.push(
@@ -458,26 +504,25 @@ impl Executor {
             task_ids: task_ids,
           })
         )
-        &&& final(self).local_queue@ =~= old(self).local_queue@ + task_ids
-        &&& all_queue_tids_injected(final(self).log@, final(self).local_queue@)
+        &&& gq(final(self).local_queue@) =~= gq(old(self).local_queue@) + task_ids
+        &&& all_queue_tids_injected(final(self).log@, gq(final(self).local_queue@))
       },
       final(self).task_slab@ == old(self).task_slab@,
       final(self).task_slab.wf() == old(self).task_slab.wf(),
-      final(self).ledger == old(self).ledger,
       final(self).live_map == old(self).live_map,
+      final(self).inv_map == old(self).inv_map,
       final(self).next_ghost == old(self).next_ghost,
-      ledger_matches_log(final(self).ledger, final(self).log@),
+      queue_ok(final(self).live_map@, final(self).inv_map@, final(self).next_ghost@, final(self).local_queue@),
   {
     let ids = Self::take_deferred_from_tls();
     let kept = self.filter_and_enqueue(ids);
     let ghost mid_log = self.log@;
-    self.log_drain_deferred_action(&kept, Ghost(kept@.map_values(|t: TaskId| self.live_map@[t@])));
+    self.log_drain_deferred_action(&kept);
     proof {
-      let tids = kept@.map_values(|t: TaskId| t@);
+      let tids = gq(pv(kept@));
       assert(mid_log =~= self.log@.subrange(0, mid_log.len() as int));
-      data_inv_preserved_by_extension(mid_log, self.log@, self.local_queue@);
-      ledger_preserved_by_non_pop(self.ledger, mid_log, self.log@);
-      assert(self.local_queue@ =~= old(self).local_queue@ + tids);
+      data_inv_preserved_by_extension(mid_log, self.log@, gq(self.local_queue@));
+      assert(gq(self.local_queue@) =~= gq(old(self).local_queue@) + tids);
     }
   }
 

@@ -381,39 +381,162 @@ pub open spec fn slab_matches_log(slab: IMap<TID, TaskView>, l: Log) -> bool {
        !tid_returned_ready_before(l, l.len() as int, tid))
 }
 
-// Ghost task IDs: (1) every live ghost ID is below the counter, (2) the live
-// map's keys are exactly the slab's keys, (3) distinct live real IDs have
-// distinct ghost IDs.
-pub open spec fn ghost_ids_wf(live_map: Map<TID, nat>, next_ghost: nat, slab: IMap<TID, TaskView>) -> bool {
-  &&& forall |r: TID| live_map.contains_key(r) ==> #[trigger] live_map[r] < next_ghost
-  &&& forall |r: TID| #[trigger] live_map.contains_key(r) <==> slab.contains_key(r)
-  &&& forall |r1: TID, r2: TID|
-        #[trigger] live_map.contains_key(r1) && #[trigger] live_map.contains_key(r2) && r1 != r2
-          ==> live_map[r1] != live_map[r2]
+// ===== Ghost task IDs =====
+// live_map: real ID -> ghost ID, for live tasks only.
+// inv_map:  ghost ID -> real ID, its inverse.
+// next_ghost: the next unused ghost ID.
+// The log names tasks by ghost ID only; nothing is assumed about real IDs.
+
+// The ghost IDs of a queue of (real, ghost) pairs.
+pub open spec fn gq(q: Seq<(nat, nat)>) -> Seq<TID> {
+  q.map_values(|p: (nat, nat)| p.1)
 }
 
-// Inserting a fresh task (not yet injected, hence not in the slab) under the
-// counter's current value, then bumping the counter, keeps ghost_ids_wf.
+// The views of a sequence of TaskIdPairs.
+pub open spec fn pv(s: Seq<crate::types::TaskIdPair>) -> Seq<(nat, nat)> {
+  s.map_values(|p: crate::types::TaskIdPair| p@)
+}
+
+// The slab as seen by the log: one entry per live ghost ID.
+pub open spec fn gslab(inv_map: Map<nat, TID>) -> IMap<TID, TaskView> {
+  IMap::new(|g: TID| inv_map.contains_key(g), |g: TID| TaskView { id: g })
+}
+
+// (1) every live ghost ID is below the counter, (2) live_map's keys are
+// exactly the slab's keys, (3)-(4) inv_map is live_map's inverse (so distinct
+// live real IDs have distinct ghost IDs).
+pub open spec fn ghost_ids_wf(
+  live_map: Map<TID, nat>, inv_map: Map<nat, TID>, next_ghost: nat, slab: IMap<TID, TaskView>,
+) -> bool {
+  &&& forall |r: TID| live_map.contains_key(r) ==> #[trigger] live_map[r] < next_ghost
+  &&& forall |r: TID| #[trigger] live_map.contains_key(r) <==> slab.contains_key(r)
+  &&& forall |r: TID| #[trigger] live_map.contains_key(r) ==>
+        inv_map.contains_key(live_map[r]) && inv_map[live_map[r]] == r
+  &&& forall |g: nat| #[trigger] inv_map.contains_key(g) ==>
+        live_map.contains_key(inv_map[g]) && live_map[inv_map[g]] == g
+}
+
+// Every ghost ID ever injected (named in a successful PopInjection) is below
+// the counter. This makes the counter's value fresh against the whole log.
+pub open spec fn log_ghosts_below(l: Log, next_ghost: nat) -> bool {
+  forall |j: int| 0 <= j < l.len() && is_pop_injection_at(l, j) &&
+    #[trigger] get_pop_injection_task(l[j]).is_some() ==>
+      get_pop_injection_task(l[j]).unwrap().id < next_ghost
+}
+
+// A (real, ghost) pair is consistent with the current live state: if its
+// ghost ID is live, it is live under this real ID; if its real ID is live, it
+// carries this ghost ID. A stale pair (task finished) satisfies both
+// vacuously as long as its real ID has not been reused.
+pub open spec fn pair_ok(live_map: Map<TID, nat>, inv_map: Map<nat, TID>, p: (nat, nat)) -> bool {
+  &&& inv_map.contains_key(p.1) ==> inv_map[p.1] == p.0
+  &&& live_map.contains_key(p.0) ==> live_map[p.0] == p.1
+}
+
+pub open spec fn queue_ok(
+  live_map: Map<TID, nat>, inv_map: Map<nat, TID>, next_ghost: nat, q: Seq<(nat, nat)>,
+) -> bool {
+  forall |k: int| 0 <= k < q.len() ==>
+    (#[trigger] q[k]).1 < next_ghost && pair_ok(live_map, inv_map, q[k])
+}
+
+pub proof fn log_ghosts_below_fresh(l: Log, next_ghost: nat)
+  requires log_ghosts_below(l, next_ghost),
+  ensures !tid_was_injected_before(l, l.len() as int, next_ghost),
+{
+  if tid_was_injected_before(l, l.len() as int, next_ghost) {
+    let j = choose |j: int| 0 <= j < l.len() as int &&
+      is_pop_injection_at(l, j) &&
+      get_pop_injection_task(l[j]).is_some() &&
+      get_pop_injection_task(l[j]).unwrap().id == next_ghost;
+    assert(get_pop_injection_task(l[j]).unwrap().id < next_ghost);
+  }
+}
+
+// Appending an event that is not a successful PopInjection keeps
+// log_ghosts_below.
+pub proof fn log_ghosts_below_non_injection(l1: Log, l2: Log, next_ghost: nat)
+  requires
+    log_ghosts_below(l1, next_ghost),
+    l2.len() >= l1.len(),
+    l1 =~= l2.subrange(0, l1.len() as int),
+    forall |k: int| l1.len() <= k < l2.len() ==>
+      !is_pop_injection_at(l2, k) || !#[trigger] get_pop_injection_task(l2[k]).is_some(),
+  ensures
+    log_ghosts_below(l2, next_ghost),
+{
+  assert forall |j: int| 0 <= j < l2.len() && is_pop_injection_at(l2, j) &&
+    #[trigger] get_pop_injection_task(l2[j]).is_some() implies
+      get_pop_injection_task(l2[j]).unwrap().id < next_ghost
+  by {
+    if j < l1.len() { assert(l2[j] == l1[j]); }
+  }
+}
+
+// Appending a successful PopInjection of the counter's value, then bumping
+// the counter, keeps log_ghosts_below.
+pub proof fn log_ghosts_below_injection(l1: Log, l2: Log, next_ghost: nat)
+  requires
+    log_ghosts_below(l1, next_ghost),
+    l2.len() == l1.len() + 1,
+    l1 =~= l2.subrange(0, l1.len() as int),
+    get_pop_injection_task(l2[l1.len() as int]).is_some() ==>
+      get_pop_injection_task(l2[l1.len() as int]).unwrap().id == next_ghost,
+  ensures
+    log_ghosts_below(l2, next_ghost + 1),
+{
+  assert forall |j: int| 0 <= j < l2.len() && is_pop_injection_at(l2, j) &&
+    #[trigger] get_pop_injection_task(l2[j]).is_some() implies
+      get_pop_injection_task(l2[j]).unwrap().id < next_ghost + 1
+  by {
+    if j < l1.len() { assert(l2[j] == l1[j]); }
+  }
+}
+
+pub proof fn gslab_insert(inv_map: Map<nat, TID>, g: nat, r: TID)
+  ensures gslab(inv_map.insert(g, r)) == gslab(inv_map).insert(g, TaskView { id: g }),
+{
+  assert(gslab(inv_map.insert(g, r)) =~= gslab(inv_map).insert(g, TaskView { id: g }));
+}
+
+pub proof fn gslab_remove(inv_map: Map<nat, TID>, g: nat)
+  ensures gslab(inv_map.remove(g)) == gslab(inv_map).remove(g),
+{
+  assert(gslab(inv_map.remove(g)) =~= gslab(inv_map).remove(g));
+}
+
+// Inserting a task at a real ID that is not live, under the counter's
+// current value, then bumping the counter, keeps ghost_ids_wf.
 pub proof fn ghost_ids_insert_fresh(
-  live_map: Map<TID, nat>, next_ghost: nat, slab: IMap<TID, TaskView>,
-  l: Log, tid: TID, v: TaskView,
+  live_map: Map<TID, nat>, inv_map: Map<nat, TID>, next_ghost: nat,
+  slab: IMap<TID, TaskView>, r: TID, v: TaskView,
 )
   requires
-    ghost_ids_wf(live_map, next_ghost, slab),
-    slab_matches_log(slab, l),
-    !tid_was_injected_before(l, l.len() as int, tid),
+    ghost_ids_wf(live_map, inv_map, next_ghost, slab),
+    !slab.contains_key(r),
   ensures
-    ghost_ids_wf(live_map.insert(tid, next_ghost), next_ghost + 1, slab.insert(tid, v)),
+    ghost_ids_wf(live_map.insert(r, next_ghost), inv_map.insert(next_ghost, r), next_ghost + 1,
+      slab.insert(r, v)),
 {
-  assert(!slab.contains_key(tid));
-  assert(!live_map.contains_key(tid));
-  let m = live_map.insert(tid, next_ghost);
-  assert forall |r1: TID, r2: TID|
-    m.contains_key(r1) && m.contains_key(r2) && r1 != r2 implies m[r1] != m[r2]
-  by {
-    if r1 == tid { assert(live_map[r2] < next_ghost); }
-    else if r2 == tid { assert(live_map[r1] < next_ghost); }
+  assert(!live_map.contains_key(r));
+  assert(!inv_map.contains_key(next_ghost)) by {
+    if inv_map.contains_key(next_ghost) {
+      assert(live_map[inv_map[next_ghost]] < next_ghost);
+    }
   }
+}
+
+// Removing a live task (it returned Ready) keeps ghost_ids_wf.
+pub proof fn ghost_ids_remove(
+  live_map: Map<TID, nat>, inv_map: Map<nat, TID>, next_ghost: nat,
+  slab: IMap<TID, TaskView>, r: TID,
+)
+  requires
+    ghost_ids_wf(live_map, inv_map, next_ghost, slab),
+    live_map.contains_key(r),
+  ensures
+    ghost_ids_wf(live_map.remove(r), inv_map.remove(live_map[r]), next_ghost, slab.remove(r)),
+{
 }
 
 // Data invariant: the exec-side TID ledger mirrors the log's pop-injection

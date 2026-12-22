@@ -15,8 +15,10 @@ impl Executor {
   config: RuntimeConfig,
   ) -> (result: Self)
     ensures
-      ledger_matches_log(result.ledger, result.log@),
-      ghost_ids_wf(result.live_map@, result.next_ghost@, result.task_slab@),
+      slab_matches_log(gslab(result.inv_map@), result.log@),
+      ghost_ids_wf(result.live_map@, result.inv_map@, result.next_ghost@, result.task_slab@),
+      queue_ok(result.live_map@, result.inv_map@, result.next_ghost@, result.local_queue@),
+      log_ghosts_below(result.log@, result.next_ghost@),
   {
   let result = Executor {
     task_slab: TaskSlab::new(),
@@ -25,8 +27,8 @@ impl Executor {
     reactor: Reactor::new(reactor),
     event_interval: config.event_interval,
     log: Ghost(Seq::empty()),
-    ledger: TidLedger::new(),
     live_map: Ghost(Map::empty()),
+    inv_map: Ghost(Map::empty()),
     next_ghost: Ghost(0),
   };
   proof {
