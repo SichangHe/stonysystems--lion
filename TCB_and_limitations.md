@@ -306,15 +306,15 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/duration.rs:53 | `From<ReactorDuration>` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:61 | `From<Duration> for ReactorDuration` | raw | no ensures (opaque effect) |
 | src/types/task_raw.rs:35 | `struct TaskVTable` | view | the three functions that know the type of the future |
-| src/types/task_raw.rs:43 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr` and `pollable` |
-| src/types/task_raw.rs:65 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
-| src/types/task_raw.rs:94 | `deallocate` | raw | no ensures; requires both permissions back |
-| src/types/task_raw.rs:105 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
-| src/types/task_raw.rs:120 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again. A panic counts as Ready and is returned |
-| src/types/task_raw.rs:138 | `struct PanicPayload` | view | opaque panic payload |
-| src/types/task_raw.rs:143 | `PanicPayload::resume` | semantic | does not return |
-| src/types/task_raw.rs:154 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does |
-| src/types/task_raw.rs:173 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:43 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
+| src/types/task_raw.rs:72 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
+| src/types/task_raw.rs:101 | `deallocate` | raw | no ensures; requires both permissions back |
+| src/types/task_raw.rs:112 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
+| src/types/task_raw.rs:127 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again. A panic counts as Ready and is returned |
+| src/types/task_raw.rs:147 | `struct PanicPayload` | view | opaque panic payload |
+| src/types/task_raw.rs:152 | `PanicPayload::resume` | semantic | does not return |
+| src/types/task_raw.rs:163 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
+| src/types/task_raw.rs:182 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
 | src/types/waker.rs:17 | `struct WakeCtx` | view | opaque; uninterpreted `thread`, the executor's thread |
 | src/types/waker.rs:29 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
 | src/types/waker.rs:39 | `WakeCtx::send` | raw | no ensures — sends a wake to the executor's thread and interrupts its park |
@@ -348,7 +348,8 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 `src/lib.rs`):
 
 - `Drop` for `TaskRef`, `LiveTask` and `LiveTasks`: Verus lets no `drop` open an invariant, so
-  each calls a verified function with the token of the value that is going away.
+  each calls a verified function: the first two with the token of the value that is going
+  away, `LiveTasks` trusting that its `wf` holds, as `Executor::inv` says between any two steps.
 - `unsafe impl Send` for `TaskRef` and `LiveTask`. The plain cells in the header belong to the
   owner thread; verified code reaches them only with a proof of being on it.
 - The `RawWaker` vtable and `CURRENT_TASK`: a data pointer stands for one `TaskRef`.

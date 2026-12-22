@@ -129,3 +129,20 @@ fn wake_from_another_thread_around_the_park() {
   }
   assert!(n_slow <= n_rounds / 1000, "{n_slow} of {n_rounds} rounds slept");
 }
+
+#[test]
+fn wake_before_a_nested_block_on() {
+  let rt = Runtime::new().unwrap();
+  assert_no_sleep(|| {
+    let mut first = true;
+    rt.block_on(poll_fn(|cx| {
+      if !first {
+        return Poll::Ready(());
+      }
+      first = false;
+      cx.waker().wake_by_ref();
+      rt.block_on(async {});
+      Poll::Pending
+    }))
+  });
+}

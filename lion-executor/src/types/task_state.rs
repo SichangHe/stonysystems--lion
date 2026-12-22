@@ -13,7 +13,7 @@ use vstd::atomic::PermissionUsize;
 use vstd::multiset::Multiset;
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
-use vstd::thread::IsThread;
+use vstd::thread::{IsThread, ThreadId};
 use vstd::tokens::InstanceId;
 use super::task_raw::{FuturePerm, TaskHeader};
 #[cfg(verus_keep_ghost)]
@@ -36,6 +36,7 @@ pub enum TaskState {
   RunningWoken,
   /// Yielded during this poll: queue the task again afterwards, behind the others.
   RunningDeferred,
+  /// Also for a task whose executor is gone. Wakes do nothing.
   Finished,
   /// Stands in for `block_on`'s future, which no queue holds.
   BlockOn,
@@ -86,7 +87,7 @@ TaskSm {
   #[invariant]
   pub fn future_stored_unless_owned(&self) -> bool {
     &&& self.future is Some <==> self.header is Some && self.owner is None
-    &&& self.future matches Some(f) ==> f.ptr() == self.header->0.ptr()
+    &&& self.future matches Some(f) ==> f.fits(self.header->0)
   }
 
   #[invariant]
@@ -143,7 +144,7 @@ TaskSm {
       update n_refs = 0;
       withdraw header -= Some(h);
       withdraw future -= Some(let f);
-      assert(f.ptr() == h.ptr());
+      assert(f.fits(h));
     }
   }
 
@@ -151,7 +152,7 @@ TaskSm {
   transition! {
     retire(h: HeaderPerm, i: usize, f: FuturePerm) {
       remove owner -= Some((h, i));
-      require(f.ptr() == h.ptr());
+      require(f.fits(h));
       deposit future += Some(f);
       add refs += {h};
     }
@@ -186,6 +187,14 @@ TaskSm {
       remove ticket -= Some(());
       require(!s.has_ticket());
       update state = s;
+    }
+  }
+
+  /// The task leaves the live set unfinished: no wake may bring back a ticket.
+  transition! {
+    cancel() {
+      require(!pre.state.has_ticket());
+      update state = TaskState::Finished;
     }
   }
 
@@ -240,6 +249,7 @@ TaskSm {
   #[inductive(wake)] fn wake_inductive(pre: Self, post: Self) { }
   #[inductive(keep_ticket)] fn keep_ticket_inductive(pre: Self, post: Self, s: TaskState) { }
   #[inductive(use_up_ticket)] fn use_up_ticket_inductive(pre: Self, post: Self, s: TaskState) { }
+  #[inductive(cancel)] fn cancel_inductive(pre: Self, post: Self) { }
 }
 }
 
@@ -284,6 +294,7 @@ pub type LocalInvKey = (CellId, CellId, InstanceId);
 
 /// Yields the invariant for the plain cells only on the owner thread.
 pub tracked struct OwnerThreadOnly {
+  ghost thread: ThreadId,
   tracked inv: Shared<LocalInvariant<LocalInvKey, Local, LocalInv>>,
 }
 
@@ -292,10 +303,15 @@ impl OwnerThreadOnly {
     self.inv@.constant()
   }
 
-  pub proof fn borrow(tracked &self, header: TaskHeader, tracked here: &IsThread)
+  /// The owner thread.
+  pub closed spec fn thread(self) -> ThreadId {
+    self.thread
+  }
+
+  pub proof fn borrow(tracked &self, tracked here: &IsThread)
     -> (tracked r: &LocalInvariant<LocalInvKey, Local, LocalInv>)
     requires
-      here@ == header.ctx.thread(),
+      here@ == self.thread(),
     ensures
       r.constant() == self.constant(),
   {
@@ -315,6 +331,7 @@ impl TaskShared {
     &&& self.sm.id() == header.sm_id@
     &&& self.count@.constant() == (header.n_refs.id(), self.sm.id())
     &&& self.local.constant() == (header.state.id(), header.live_idx.id(), self.sm.id())
+    &&& self.local.thread() == header.ctx.thread()
   }
 
   pub proof fn new(
@@ -335,7 +352,7 @@ impl TaskShared {
     TaskShared {
       sm,
       count: Shared::new(AtomicInvariant::new((header.n_refs.id(), sm.id()), count, 0)),
-      local: OwnerThreadOnly { inv: Shared::new(local) },
+      local: OwnerThreadOnly { thread: header.ctx.thread(), inv: Shared::new(local) },
     }
   }
 
@@ -347,7 +364,7 @@ impl TaskShared {
     TaskShared {
       sm: self.sm.clone(),
       count: self.count.clone(),
-      local: OwnerThreadOnly { inv: self.local.inv.clone() },
+      local: OwnerThreadOnly { thread: self.local.thread, inv: self.local.inv.clone() },
     }
   }
 }

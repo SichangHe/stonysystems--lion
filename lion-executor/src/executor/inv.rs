@@ -9,7 +9,7 @@ use vstd::prelude::*;
 verus! {
 
 impl Executor {
-  /// Task slab as the log names it: one entry per live ghost ID.
+  /// The live tasks as the log names them: one entry per live ghost ID.
   pub open spec fn live_tasks(self) -> IMap<TID, TaskView> {
     IMap::new(
       |g: TID| exists |r: TID| #[trigger] self.live_map@.contains_key(r) && self.live_map@[r] == g,

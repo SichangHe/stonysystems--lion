@@ -81,6 +81,10 @@ impl TaskRef {
     self.token@.header()
   }
 
+  pub closed spec fn vtable(self) -> &'static TaskVTable {
+    self.spec_header().vtable
+  }
+
   /// Trusted glue makes up the token: see `from_waker_data`.
   pub(super) fn from_raw(ptr: *mut TaskHeader, token: Tracked<RefToken>) -> Self
     requires
@@ -117,7 +121,7 @@ impl TaskRef {
     let header = self.header();
     let tracked mut ticket = None;
     let tracked shared = &self.token.borrow().shared;
-    let tracked inv = shared.local.borrow(*header, here);
+    let tracked inv = shared.local.borrow(here);
     let mut queue = false;
     open_local_invariant!(inv => local => {
       match header.state.read(Tracked(&local.state)) {
@@ -171,7 +175,7 @@ impl TaskRef {
     }
     proof { use_type_invariant(self); }
     let tracked shared = &self.token.borrow().shared;
-    let tracked inv = shared.local.borrow(*header, &here);
+    let tracked inv = shared.local.borrow(&here);
     open_local_invariant!(inv => local => {
       match header.state.read(Tracked(&local.state)) {
         TaskState::Running => {
@@ -319,7 +323,7 @@ impl TaskRef {
     proof { use_type_invariant(self); }
     let header = self.header();
     let tracked shared = &self.token.borrow().shared;
-    let tracked inv = shared.local.borrow(*header, here);
+    let tracked inv = shared.local.borrow(here);
     open_local_invariant!(inv => local => {
       header.state.write(Tracked(&mut local.state), state);
       proof { shared.sm.use_up_ticket(state, &mut local.ghost_state, ticket); }
@@ -348,7 +352,7 @@ impl OwnerToken {
     &&& self.owner.value().0.is_init()
     &&& self.owner.instance_id() == self.shared.sm.id()
     &&& self.shared.wf(self.header())
-    &&& self.future.ptr() == ptr
+    &&& self.future.fits(self.owner.value().0)
   }
 
   pub proof fn header_perm(tracked &self) -> (tracked r: &HeaderPerm)
@@ -456,7 +460,7 @@ impl NewTask {
 /// The injected, unfinished tasks of one executor. Dropping it drops their futures.
 pub struct LiveTasks {
   /// The task at index `i` has `live_idx == i`.
-  pub(super) tasks: Vec<*mut TaskHeader>,
+  tasks: Vec<*mut TaskHeader>,
   owners: Tracked<Map<int, OwnerToken>>,
   /// Tasks may only be polled on the owner thread, so the executor must stay there.
   here: Tracked<IsThread>,
@@ -578,7 +582,7 @@ impl LiveTasks {
       }
     }
     if is_here {
-      let tracked inv = task.token.borrow().shared.local.borrow(*header, &here);
+      let tracked inv = task.token.borrow().shared.local.borrow(&here);
       let i;
       open_local_invariant!(inv => local => {
         i = header.live_idx.read(Tracked(&local.live_idx));
@@ -711,13 +715,61 @@ impl LiveTasks {
     let tracked mut moved = None;
     {
       let header = ptr_ref(ptr, Tracked(shared.sm.owner_guards_header(h, i, &owner)));
-      let tracked inv = shared.local.borrow(*header, here);
+      let tracked inv = shared.local.borrow(here);
       open_local_invariant!(inv => local => {
         header.live_idx.write(Tracked(&mut local.live_idx), idx);
         proof { moved = Some(shared.sm.set_live_idx(h, i, idx, owner, &mut local.ghost_live_idx)); }
       });
     }
     Tracked(OwnerToken { shared, owner: moved.tracked_unwrap(), future })
+  }
+
+  /// Takes out all tasks, in order. A wake of one that waits for a wake does nothing from
+  /// now on: no executor would take the ticket out of its queue.
+  pub(super) fn take_all(&mut self) -> (r: Vec<LiveTask>)
+    requires
+      old(self).wf(),
+    ensures
+      final(self).wf(),
+      final(self)@ == Set::<nat>::empty(),
+  {
+    let tracked here = *self.here.borrow();
+    let mut r = Vec::new();
+    let n = self.tasks.len();
+    for i in 0..n
+      invariant
+        n == self.tasks@.len(),
+        here@ == self.here@@,
+        forall |j: int| #[trigger] self.owners@.contains_key(j) <==> i <= j < n,
+        forall |j: int| i <= j < n ==> self.owner_ok(j),
+    {
+      let ghost before = *self;
+      assert(self.owner_ok(i as int));
+      let ptr = self.tasks[i];
+      let tracked token = self.owners.borrow_mut().tracked_remove(i as int);
+      Self::cancel(ptr, Tracked(&token), Tracked(&here));
+      r.push(LiveTask { ptr, token: Tracked(token) });
+      assert forall |j: int| i + 1 <= j < n implies self.owner_ok(j) by { assert(before.owner_ok(j)); }
+    }
+    self.tasks.clear();
+    assert(self@ =~= Set::<nat>::empty());
+    r
+  }
+
+  fn cancel(ptr: *mut TaskHeader, Tracked(token): Tracked<&OwnerToken>, Tracked(here): Tracked<&IsThread>)
+    requires
+      token.wf(ptr),
+      token.header().ctx.thread() == here@,
+  {
+    let header = ptr_ref(ptr, Tracked(token.header_perm()));
+    let tracked shared = &token.shared;
+    let tracked inv = shared.local.borrow(here);
+    open_local_invariant!(inv => local => {
+      if let TaskState::Idle = header.state.read(Tracked(&local.state)) {
+        header.state.write(Tracked(&mut local.state), TaskState::Finished);
+        proof { shared.sm.cancel(&mut local.ghost_state); }
+      }
+    });
   }
 
   /// Polls a contained task and uses up its ticket. A finished task leaves the set and its
@@ -742,7 +794,7 @@ impl LiveTasks {
 
     let header = ticket.task.header();
     let tracked shared = &ticket.task.token.borrow().shared;
-    let tracked inv = shared.local.borrow(*header, &here);
+    let tracked inv = shared.local.borrow(&here);
     open_local_invariant!(inv => local => {
       header.state.write(Tracked(&mut local.state), TaskState::Running);
       proof {
@@ -800,7 +852,7 @@ impl LiveTasks {
     {
       let header = task.header();
       proof { same_address_same_task(task.token.borrow().header_perm(), owner.header_perm()); }
-      let tracked inv = task.token.borrow().shared.local.borrow(*header, &here);
+      let tracked inv = task.token.borrow().shared.local.borrow(&here);
       open_local_invariant!(inv => local => {
         idx = header.live_idx.read(Tracked(&local.live_idx));
         proof {
@@ -863,7 +915,7 @@ impl Ticket {
     {
       let header = task.header();
       let tracked shared = &task.token.borrow().shared;
-      let tracked inv = shared.local.borrow(*header, here);
+      let tracked inv = shared.local.borrow(here);
       open_local_invariant!(inv => local => {
         state = header.state.read(Tracked(&local.state));
         if let TaskState::Running = state {

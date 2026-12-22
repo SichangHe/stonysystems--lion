@@ -48,6 +48,13 @@ pub tracked struct FuturePerm {
 impl FuturePerm {
   pub uninterp spec fn ptr(&self) -> *mut TaskHeader;
 
+  /// The only vtable that knows this future's type.
+  pub uninterp spec fn vtable(&self) -> &'static TaskVTable;
+
+  pub open spec fn fits(&self, header: HeaderPerm) -> bool {
+    self.ptr() == header.ptr() && self.vtable() == header.value().vtable
+  }
+
   /// The future is there and has not finished.
   pub uninterp spec fn pollable(&self) -> bool;
 }
@@ -79,7 +86,7 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
     r.1@.value().state == state,
     r.1@.value().live_idx == live_idx,
     r.1@.value().sm_id == sm_id,
-    r.2@.ptr() == r.0,
+    r.2@.fits(r.1@),
     r.2@.pollable(),
 {
   let vtable = &TaskCell::<F>::VTABLE;
@@ -96,7 +103,7 @@ pub fn deallocate(ptr: *mut TaskHeader, header: Tracked<HeaderPerm>, future: Tra
   requires
     header@.ptr() == ptr,
     header@.is_init(),
-    future@.ptr() == ptr,
+    future@.fits(header@),
 {
   unsafe { ((*ptr).vtable.dealloc)(ptr) }
 }
@@ -108,9 +115,9 @@ pub fn drop_future(ptr: *mut TaskHeader, header: Tracked<&HeaderPerm>, future: T
   requires
     header@.ptr() == ptr,
     header@.is_init(),
-    old(future@).ptr() == ptr,
+    old(future@).fits(*header@),
   ensures
-    final(future@).ptr() == ptr,
+    final(future@).fits(*header@),
 {
   catch_unwind(AssertUnwindSafe(|| unsafe { ((*ptr).vtable.drop_future)(ptr) })).err().map(PanicPayload)
 }
@@ -122,9 +129,11 @@ pub fn poll_future(task: &TaskRef, future: Tracked<&mut FuturePerm>)
   -> (r: (PollResult<()>, Option<PanicPayload>))
   requires
     old(future@).ptr() == task.ptr(),
+    old(future@).vtable() == task.vtable(),
     old(future@).pollable(),
   ensures
     final(future@).ptr() == task.ptr(),
+    final(future@).vtable() == task.vtable(),
     r.0 == PollResult::<()>::Ready(()) || r.0 == PollResult::<()>::Pending && final(future@).pollable(),
 {
   let ptr = task.raw();
@@ -205,10 +214,10 @@ impl Drop for LiveTask {
 }
 
 /// Drops the futures of unfinished tasks, all of them even if one of the destructors panics.
+/// Trusted: the set is `wf` here, as `Executor::inv` says between any two steps.
 impl Drop for LiveTasks {
   fn drop(&mut self) {
-    let tasks = std::mem::take(&mut self.tasks);
-    drop(tasks.into_iter().map(|ptr| LiveTask { ptr, token: Tracked::assume_new() }).collect::<Vec<_>>());
+    drop(self.take_all())
   }
 }
 

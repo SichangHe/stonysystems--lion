@@ -107,6 +107,8 @@ impl Runtime {
       tls::set_block_on_woken(false);
       let poll_result = types::with_task_context(&task, |cx| future.as_mut().poll(cx));
       if let Poll::Ready(result) = poll_result {
+        // If this call is nested in another `block_on`, that one's wakes used the same flag.
+        tls::set_block_on_woken(true);
         return result;
       }
       let mut exec = self.executor.borrow_mut();
@@ -117,9 +119,8 @@ impl Runtime {
 
 impl Drop for Runtime {
   fn drop(&mut self) {
-  CURRENT_HANDLE.with(|h| {
-    *h.borrow_mut() = None;
-  });
+  // A runtime kept in a thread-local may outlive this one.
+  let _ = CURRENT_HANDLE.try_with(|h| h.take());
   }
 }
 

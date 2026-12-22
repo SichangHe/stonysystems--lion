@@ -206,3 +206,28 @@ fn runtimes_on_one_thread_do_not_poll_each_others_tasks() {
   b.block_on(async { yield_now().await; yield_now().await });
   assert_eq!(n_polls.load(Ordering::SeqCst), polled);
 }
+
+#[test]
+fn late_wake_after_shutdown_releases_allocation() {
+  let rt = Runtime::new().unwrap();
+  let out = Arc::new(Mutex::new(Vec::<Waker>::new()));
+  for _ in 0..8 {
+    let out = out.clone();
+    let padding = [7u8; 4096];
+    drop(rt.handle().spawn(async move {
+      poll_fn(|cx| {
+        out.lock().unwrap().push(cx.waker().clone());
+        Poll::<()>::Pending
+      }).await;
+      std::hint::black_box(padding);
+    }));
+  }
+  rt.block_on(yield_now());
+  drop(rt);
+  let wakers = std::mem::take(&mut *out.lock().unwrap());
+  assert_eq!(wakers.len(), 8);
+  let before = LIVE_BYTES.get();
+  wakers.into_iter().for_each(Waker::wake);
+  let released = before - LIVE_BYTES.get();
+  assert!(released >= 8 * 4096, "late wakes released only {released} bytes; task storage remains in TLS");
+}
