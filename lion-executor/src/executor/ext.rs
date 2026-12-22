@@ -5,6 +5,7 @@ use crate::spec::log::*;
 use crate::proof::invariants::*;
 use crate::proof::helpers::*;
 use super::Executor;
+use super::poll_task::clear_task_notified;
 use vstd::prelude::*;
 
 // Ghost-log action macro: the ONE definition of the "ghost-log shape" trusted
@@ -383,6 +384,8 @@ impl Executor {
             }
           }
         }
+      } else {
+        clear_task_notified(t);
       }
       i = i + 1;
     }

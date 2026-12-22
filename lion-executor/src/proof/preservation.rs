@@ -321,7 +321,7 @@ proof fn tick_polls_if_runnable_preserved(
   by {
     if i < old_log.len() as int {
       assert(is_tick_begin_at(old_log, i));
-      crate::proof::fifo_helpers::has_live_entry_prefix(old_log, new_log, i);
+      crate::spec::fifo_queue::has_live_entry_prefix(old_log, new_log, i);
       assert(has_live_entry(old_log, i));
       let j = choose |j: int| j > i && is_poll_task_at(old_log, j) &&
         (forall |k: int| i < k < j ==> !is_tick_end_at(old_log, k));
@@ -362,7 +362,7 @@ proof fn fifo_task_selection_preserved(
     if i < old_log.len() as int {
       assert(old_log[i] == new_log[i]);
       assert(is_poll_task_at(old_log, i));
-      crate::proof::fifo_helpers::poll_ok_prefix(old_log, new_log, i, get_poll_task_id(old_log[i]), get_poll_consumed(old_log[i]));
+      crate::spec::fifo_queue::poll_ok_prefix(old_log, new_log, i, get_poll_task_id(old_log[i]), get_poll_consumed(old_log[i]));
     }
   }
 }

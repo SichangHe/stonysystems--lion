@@ -750,6 +750,7 @@ pub proof fn composed_defer_pending_to_poll(
       executor_log::task_id_in_drain_at(s.executor_log, d, tid);
     assert(executor_log::is_drain_at(s.executor_log, d));
     crate::composed::proof::end_to_end::drain_adds_tid_to_queue(s.executor_log, tid, d);
+    crate::executor::proof::bounded_liveness::last_pending_not_finished(s.executor_log, tid);
     crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
       s.executor_log, tid, d + 1, s.executor_log.len() as int);
     if exists |pidx: int| d + 1 <= pidx < s.executor_log.len()
@@ -784,11 +785,9 @@ pub proof fn composed_defer_pending_to_poll(
     crate::composed::proof::end_to_end::drain_adds_tid_to_queue(s1.executor_log, tid, d);
     let enter_idx: int = d + 1;
     crate::composed::proof::end_to_end::progress_n_preserves_wf(s, s1, 1);
-    crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
-      s1.executor_log, tid, enter_idx, s1.executor_log.len() as int);
-    if exists |pidx: int| enter_idx <= pidx < s1.executor_log.len()
+    if exists |pidx: int| s.executor_log.len() <= pidx < s1.executor_log.len()
       && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid) {
-      let pidx: int = choose |pidx: int| enter_idx <= pidx < s1.executor_log.len()
+      let pidx: int = choose |pidx: int| s.executor_log.len() <= pidx < s1.executor_log.len()
         && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid);
       ete_reachable_N_implies_env(s1, l_prime, (chunk - 1) as nat, cap, tid);
       crate::framework::module_spec::env_progress_n_implies_progress_n(progress, s1, l_prime, (chunk - 1) as nat, env, tid);
@@ -796,6 +795,13 @@ pub proof fn composed_defer_pending_to_poll(
       assert(crate::executor::spec::log::is_prefix_of(s1.executor_log, l_prime.executor_log));
       assert(s1.executor_log[pidx] == l_prime.executor_log[pidx]);
     } else {
+      crate::executor::proof::bounded_liveness::last_pending_not_finished(s.executor_log, tid);
+      crate::executor::invariants::fifo_task_selection::returned_ready_prefix(
+        s.executor_log, s1.executor_log, s.executor_log.len() as int, tid);
+      crate::executor::proof::bounded_liveness::not_finished_extends(
+        s1.executor_log, tid, s.executor_log.len() as int, enter_idx);
+      crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
+        s1.executor_log, tid, enter_idx, s1.executor_log.len() as int);
       assert(crate::composed::proof::end_to_end::tid_in_fifo_queue_at(
         s1.executor_log, s1.executor_log.len() as int, tid));
       assert(0 < s1.executor_log.len());
@@ -842,6 +848,7 @@ pub proof fn composed_reactor_wake_pending_to_poll(
       executor_log::task_id_in_drain_at(s.executor_log, d, tid);
     assert(executor_log::is_drain_at(s.executor_log, d));
     crate::composed::proof::end_to_end::drain_adds_tid_to_queue(s.executor_log, tid, d);
+    crate::executor::proof::bounded_liveness::last_pending_not_finished(s.executor_log, tid);
     crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
       s.executor_log, tid, d + 1, s.executor_log.len() as int);
     if exists |pidx: int| d + 1 <= pidx < s.executor_log.len()
@@ -880,11 +887,9 @@ pub proof fn composed_reactor_wake_pending_to_poll(
     crate::composed::proof::end_to_end::drain_adds_tid_to_queue(s1.executor_log, tid, d);
     let enter_idx: int = d + 1;
     crate::composed::proof::end_to_end::progress_n_preserves_wf(s, s1, 1);
-    crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
-      s1.executor_log, tid, enter_idx, s1.executor_log.len() as int);
-    if exists |pidx: int| enter_idx <= pidx < s1.executor_log.len()
+    if exists |pidx: int| s.executor_log.len() <= pidx < s1.executor_log.len()
       && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid) {
-      let pidx: int = choose |pidx: int| enter_idx <= pidx < s1.executor_log.len()
+      let pidx: int = choose |pidx: int| s.executor_log.len() <= pidx < s1.executor_log.len()
         && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid);
       ete_reachable_N_implies_env(s1, l_prime, (chunk - 1) as nat, cap, tid);
       crate::framework::module_spec::env_progress_n_implies_progress_n(progress, s1, l_prime, (chunk - 1) as nat, env, tid);
@@ -892,6 +897,13 @@ pub proof fn composed_reactor_wake_pending_to_poll(
       assert(crate::executor::spec::log::is_prefix_of(s1.executor_log, l_prime.executor_log));
       assert(s1.executor_log[pidx] == l_prime.executor_log[pidx]);
     } else {
+      crate::executor::proof::bounded_liveness::last_pending_not_finished(s.executor_log, tid);
+      crate::executor::invariants::fifo_task_selection::returned_ready_prefix(
+        s.executor_log, s1.executor_log, s.executor_log.len() as int, tid);
+      crate::executor::proof::bounded_liveness::not_finished_extends(
+        s1.executor_log, tid, s.executor_log.len() as int, enter_idx);
+      crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
+        s1.executor_log, tid, enter_idx, s1.executor_log.len() as int);
       assert(crate::composed::proof::end_to_end::tid_in_fifo_queue_at(
         s1.executor_log, s1.executor_log.len() as int, tid));
       assert(0 < s1.executor_log.len());
@@ -1168,6 +1180,8 @@ pub proof fn composed_taskwake_pending_to_poll(
   // Drain → FIFO → survives (tid is never polled in (e, s1.len()))
   crate::composed::proof::end_to_end::drain_adds_tid_to_queue(s1.executor_log, tid, e);
   crate::composed::proof::end_to_end::progress_n_preserves_wf(s, s1, (cap + 1) as nat);
+  taskwake_pending_facts_at(s, s1, (cap + 1) as nat, cap, tid, pending_idx);
+  crate::executor::proof::bounded_liveness::last_pending_not_finished(s1.executor_log, tid);
   crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
     s1.executor_log, tid, e + 1, s1.executor_log.len() as int);
   if exists |pidx: int| e + 1 <= pidx < s1.executor_log.len()
@@ -2725,6 +2739,8 @@ pub proof fn queue_member_eventually_polled_on_trace(
     0 < s.executor_log.len(),
     crate::composed::proof::end_to_end::tid_in_fifo_queue_at(
       s.executor_log, s.executor_log.len() as int, tid),
+    !crate::executor::invariants::valid_task_polling::tid_returned_ready_before(
+      s.executor_log, s.executor_log.len() as int, tid),
     n > get_max_queue_length(s),
   ensures
     executor_log::has_poll_task_for_id_after(l_prime.executor_log, tid, s.executor_log.len() as int),
@@ -2892,12 +2908,10 @@ pub proof fn composed_arrival_to_poll(s: ComposedState, l_prime: ComposedState, 
   let enter_idx: int = choose |ei: int| 0 < ei <= s1.executor_log.len()
     && crate::composed::proof::end_to_end::tid_in_fifo_queue_at(s1.executor_log, ei, tid);
   crate::composed::proof::end_to_end::progress_n_preserves_wf(s, s1, 1);
-  crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
-    s1.executor_log, tid, enter_idx, s1.executor_log.len() as int);
-  if exists |pidx: int| enter_idx <= pidx < s1.executor_log.len()
+  if exists |pidx: int| 0 <= pidx < s1.executor_log.len()
     && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid) {
     // already polled in the spawn tick — persists to l' (prefix)
-    let pidx: int = choose |pidx: int| enter_idx <= pidx < s1.executor_log.len()
+    let pidx: int = choose |pidx: int| 0 <= pidx < s1.executor_log.len()
       && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid);
     ete_reachable_N_implies_env(s1, l_prime, (n - 1) as nat, cap, tid);
     crate::framework::module_spec::env_progress_n_implies_progress_n(progress, s1, l_prime, (n - 1) as nat, env, tid);
@@ -2905,7 +2919,10 @@ pub proof fn composed_arrival_to_poll(s: ComposedState, l_prime: ComposedState, 
     assert(crate::executor::spec::log::is_prefix_of(s1.executor_log, l_prime.executor_log));
     assert(s1.executor_log[pidx] == l_prime.executor_log[pidx]);
   } else {
-    // still in FIFO at s1's end — queue_member drains it
+    // never polled, so unfinished and still in FIFO at s1's end — queue_member drains it
+    crate::executor::proof::bounded_liveness::not_finished_extends(s1.executor_log, tid, 0, enter_idx);
+    crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
+      s1.executor_log, tid, enter_idx, s1.executor_log.len() as int);
     assert(crate::composed::proof::end_to_end::tid_in_fifo_queue_at(
       s1.executor_log, s1.executor_log.len() as int, tid));
     assert(0 < s1.executor_log.len());

@@ -1,26 +1,15 @@
 use vstd::prelude::*;
-use crate::types::TID;
+use crate::types::{TID, PollResult};
+use crate::invariants::valid_task_polling::tid_returned_ready_before;
 use crate::log::*;
 use crate::events::*;
 
 verus! {
 
 // FIFO queue model: the sequence of task IDs that have entered (via
-// PopInjection-with-Some or Drain) but not yet been polled.
+// PopInjection-with-Some or Drain) and not yet used up by a poll.
 
-// Helper: remove first occurrence of tid from seq
-pub open spec fn remove_first_occurrence(s: Seq<TID>, tid: TID) -> Seq<TID>
-  decreases s.len()
-{
-  if s.len() == 0 {
-    s
-  } else if s[0] == tid {
-    s.subrange(1, s.len() as int)
-  } else {
-    Seq::empty().push(s[0]) + remove_first_occurrence(s.subrange(1, s.len() as int), tid)
-  }
-}
-
+// s without its first n elements.
 pub open spec fn drop_n(s: Seq<TID>, n: nat) -> Seq<TID> {
   if n <= s.len() { s.subrange(n as int, s.len() as int) } else { Seq::empty() }
 }
@@ -55,7 +44,7 @@ pub open spec fn fifo_queue_at(l: Log, i: int) -> Seq<TID>
 pub open spec fn has_live_entry(l: Log, i: int) -> bool {
   let q = fifo_queue_at(l, i);
   exists |k: int| 0 <= k < q.len() &&
-    !crate::invariants::valid_task_polling::tid_returned_ready_before(l, i, #[trigger] q[k])
+    !tid_returned_ready_before(l, i, #[trigger] q[k])
 }
 
 // A PollTask of tid at log index i that uses up c queue entries is valid:
@@ -65,60 +54,87 @@ pub open spec fn poll_ok_at(l: Log, i: int, tid: TID, c: nat) -> bool {
   let q = fifo_queue_at(l, i);
   &&& 1 <= c <= q.len()
   &&& forall |k: int| 0 <= k < c - 1 ==>
-        crate::invariants::valid_task_polling::tid_returned_ready_before(l, i, #[trigger] q[k])
+        tid_returned_ready_before(l, i, #[trigger] q[k])
   &&& (q[c - 1] == tid ||
-        crate::invariants::valid_task_polling::tid_returned_ready_before(l, i, q[c - 1]))
-}
-
-// Check if tid is at the head of the FIFO queue at position i
-pub open spec fn is_fifo_head_at(l: Log, i: int, tid: TID) -> bool {
-  let queue = fifo_queue_at(l, i);
-  queue.len() > 0 && queue[0] == tid
+        tid_returned_ready_before(l, i, q[c - 1]))
 }
 
 pub open spec fn fifo_queue_matches(l: Log, queue: Seq<TID>) -> bool {
   fifo_queue_at(l, l.len() as int) == queue
 }
 
-pub proof fn remove_other_preserves_member(s: Seq<TID>, removed: TID, tid: TID, k: int)
+pub proof fn fifo_queue_prefix_preserved(old_log: Log, new_log: Log, i: int)
   requires
-    s.len() > 0,
-    removed != tid,
-    0 <= k < s.len(),
-    s[k] == tid,
+    old_log.len() <= new_log.len(),
+    old_log =~= new_log.subrange(0, old_log.len() as int),
+    0 <= i <= old_log.len(),
   ensures
-    ({
-      let result = remove_first_occurrence(s, removed);
-      exists |j: int| 0 <= j < result.len() && result[j] == tid
-    }),
-  decreases s.len()
+    fifo_queue_at(old_log, i) == fifo_queue_at(new_log, i),
+  decreases i,
 {
-  let result = remove_first_occurrence(s, removed);
-  if s[0] == removed {
-    assert(result =~= s.subrange(1, s.len() as int));
-    if k > 0 {
-      assert(result[k - 1] == s[k]);
-      assert(result[k - 1] == tid);
-    } else {
-      assert(s[0] == tid);
-      assert(removed == tid);
-    }
+  if i <= 0 {
   } else {
-    assert(result =~= Seq::empty().push(s[0]) + remove_first_occurrence(s.subrange(1, s.len() as int), removed));
-    if k == 0 {
-      assert(result[0] == s[0]);
-      assert(result[0] == tid);
-    } else {
-      let sub = s.subrange(1, s.len() as int);
-      assert(sub[k - 1] == s[k]);
-      assert(sub[k - 1] == tid);
-      if sub.len() > 0 {
-        remove_other_preserves_member(sub, removed, tid, k - 1);
-        let sub_result = remove_first_occurrence(sub, removed);
-        let j_sub: int = choose |j: int| 0 <= j < sub_result.len() && sub_result[j] == tid;
-        assert(result[j_sub + 1] == sub_result[j_sub]);
-      }
-    }
+    fifo_queue_prefix_preserved(old_log, new_log, i - 1);
+    assert(old_log[i - 1] == new_log[i - 1]);
+  }
+}
+
+// poll_ok_at at index i only reads the log before i.
+pub proof fn poll_ok_prefix(pre: Log, post: Log, i: int, tid: TID, c: nat)
+  requires
+    pre.len() <= post.len(),
+    pre =~= post.subrange(0, pre.len() as int),
+    0 <= i <= pre.len(),
+    poll_ok_at(pre, i, tid, c),
+  ensures
+    poll_ok_at(post, i, tid, c),
+{
+  fifo_queue_prefix_preserved(pre, post, i);
+  let q = fifo_queue_at(pre, i);
+  assert forall |k: int| 0 <= k < c - 1 implies tid_returned_ready_before(post, i, #[trigger] q[k]) by {
+    returned_ready_prefix(pre, post, i, q[k]);
+  }
+  returned_ready_prefix(pre, post, i, q[c - 1]);
+}
+
+pub proof fn returned_ready_prefix(pre: Log, post: Log, i: int, t: TID)
+  requires
+    pre.len() <= post.len(),
+    pre =~= post.subrange(0, pre.len() as int),
+    0 <= i <= pre.len(),
+  ensures
+    tid_returned_ready_before(pre, i, t) == tid_returned_ready_before(post, i, t),
+{
+  if tid_returned_ready_before(pre, i, t) {
+    let j = choose |j: int| 0 <= j < i && is_poll_task_at(pre, j) &&
+      get_poll_task_id(pre[j]) == t && get_poll_result(pre[j]) == PollResult::<()>::Ready(());
+    assert(post[j] == pre[j]);
+  }
+  if tid_returned_ready_before(post, i, t) {
+    let j = choose |j: int| 0 <= j < i && is_poll_task_at(post, j) &&
+      get_poll_task_id(post[j]) == t && get_poll_result(post[j]) == PollResult::<()>::Ready(());
+    assert(post[j] == pre[j]);
+  }
+}
+
+// has_live_entry at index i only reads the log before i.
+pub proof fn has_live_entry_prefix(pre: Log, post: Log, i: int)
+  requires
+    pre.len() <= post.len(),
+    pre =~= post.subrange(0, pre.len() as int),
+    0 <= i <= pre.len(),
+  ensures
+    has_live_entry(pre, i) == has_live_entry(post, i),
+{
+  fifo_queue_prefix_preserved(pre, post, i);
+  let q = fifo_queue_at(pre, i);
+  if has_live_entry(pre, i) {
+    let k = choose |k: int| 0 <= k < q.len() && !tid_returned_ready_before(pre, i, #[trigger] q[k]);
+    returned_ready_prefix(pre, post, i, q[k]);
+  }
+  if has_live_entry(post, i) {
+    let k = choose |k: int| 0 <= k < q.len() && !tid_returned_ready_before(post, i, #[trigger] q[k]);
+    returned_ready_prefix(pre, post, i, q[k]);
   }
 }
 

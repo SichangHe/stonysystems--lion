@@ -8,8 +8,11 @@ use vstd::prelude::*;
 
 verus! {
 
+// The notified flag is keyed by exec ID and mutes further wakes while set. Every
+// entry leaving the queues must clear it, polled or not: a flag left by a finished
+// task would mute the next task that reuses its exec ID.
 #[verifier::external_body]
-fn clear_task_notified(task_id: TaskId) {
+pub(super) fn clear_task_notified(task_id: TaskId) {
   tls::clear_notified(task_id);
 }
 

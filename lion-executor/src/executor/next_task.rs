@@ -5,6 +5,7 @@ use crate::proof::invariants::*;
 use crate::proof::helpers::*;
 use crate::proof::fifo_helpers::*;
 use super::Executor;
+use super::poll_task::clear_task_notified;
 use vstd::prelude::*;
 
 verus! {
@@ -123,6 +124,7 @@ impl Executor {
             }
             return Some((IdPair { exec_id: e, ghost_id: Ghost(g) }, Ghost(c)));
           }
+          clear_task_notified(e);
           self.n_dead = Ghost(nd + 1);
           proof {
             assert(!self.live_map@.contains_key(e@));

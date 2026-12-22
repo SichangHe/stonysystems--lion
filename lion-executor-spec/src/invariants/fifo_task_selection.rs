@@ -8,8 +8,8 @@ use lion_framework_spec::action_safety::*;
 // (verus_keep_ghost-gated: these are ghost items, absent from plain cargo builds.)
 #[cfg(verus_keep_ghost)]
 #[allow(unused_imports)]
-pub use crate::fifo_queue::{remove_first_occurrence, fifo_queue_at, is_fifo_head_at,
-  fifo_queue_matches, remove_other_preserves_member, poll_ok_at, drop_n, has_live_entry};
+pub use crate::fifo_queue::{fifo_queue_at, fifo_queue_matches, poll_ok_at, drop_n, has_live_entry,
+  fifo_queue_prefix_preserved, poll_ok_prefix, returned_ready_prefix, has_live_entry_prefix};
 
 verus! {
 

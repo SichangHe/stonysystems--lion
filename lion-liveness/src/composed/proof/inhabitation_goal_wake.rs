@@ -98,7 +98,7 @@ pub open spec fn bexec1(tid: TID) -> el::Log {
       source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty(),
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Pending,
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Pending, consumed: 1
     }),
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
   ]
@@ -120,7 +120,7 @@ pub open spec fn bexec2(tid: TID) -> el::Log {
       source: ee::DrainSource::ReactorWake, task_ids: seq![tid],
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()),
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1
     }),
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
   ]
@@ -213,7 +213,7 @@ pub proof fn bexec1_idx(tid: TID)
       task: Some(crate::executor::spec::types::TaskView { id: tid }) }),
     bexec1(tid)[4] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
     bexec1(tid)[6] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Pending }),
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Pending, consumed: 1 }),
     bexec1(tid)[7] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
 {
 }
@@ -229,7 +229,7 @@ pub proof fn bexec2_idx(tid: TID)
     bexec2(tid)[13] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
       source: ee::DrainSource::ReactorWake, task_ids: seq![tid] }),
     bexec2(tid)[14] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()) }),
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1 }),
     bexec2(tid)[15] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
 {
   bexec1_idx(tid);
@@ -863,7 +863,7 @@ proof fn bexec1_exec_inv(tid: TID)
   assert(crate::framework::action_safety::action_safety_satisfied(p_fifo, l)) by {
     assert forall |i: int| #[trigger] (p_fifo.acceptance)(l, i) implies (p_fifo.validity)(l, i) by {
       bexec1_flags(tid, i);
-      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::is_fifo_head_at(l, 6, tid)); }
+      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 6, tid, 1)); }
     }
   }
   let p_vtp = crate::executor::invariants::valid_task_polling::valid_task_polling();
@@ -1023,8 +1023,8 @@ pub proof fn bexec2_exec_inv(tid: TID)
   assert(crate::framework::action_safety::action_safety_satisfied(p_fifo, l)) by {
     assert forall |i: int| #[trigger] (p_fifo.acceptance)(l, i) implies (p_fifo.validity)(l, i) by {
       bexec2_flags(tid, i);
-      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::is_fifo_head_at(l, 6, tid)); }
-      else if i == 14 { assert(crate::executor::invariants::fifo_task_selection::is_fifo_head_at(l, 14, tid)); }
+      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 6, tid, 1)); }
+      else if i == 14 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 14, tid, 1)); }
     }
   }
   let p_vtp = crate::executor::invariants::valid_task_polling::valid_task_polling();
