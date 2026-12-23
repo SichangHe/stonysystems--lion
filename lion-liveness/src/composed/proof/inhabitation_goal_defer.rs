@@ -1236,7 +1236,7 @@ proof fn ds1_env(tid: TID)
     assert(tl == dtask_pending());
     assert forall |j: int| #![trigger tl[j]] 0 <= j < tl.len() implies !ue::is_pass_waker(tl[j]) by {}
   }
-  crate::composed::proof::assumption_satisfiable::taskwake_arrival_within_vacuous(s, tid, 2nat);
+  crate::composed::proof::assumption_satisfiable::wakes_queued_within_nothing_fired(s, tid, 3nat);
 }
 
 proof fn ds2_env(tid: TID)
@@ -1258,7 +1258,7 @@ proof fn ds2_env(tid: TID)
     assert(el::is_poll_task_for_id_at(s.executor_log, 14, tid));
     assert(!el::is_poll_pending_for_id_at(s.executor_log, 14, tid));
   }
-  crate::composed::proof::assumption_satisfiable::taskwake_arrival_within_vacuous(s, tid, 2nat);
+  crate::composed::proof::assumption_satisfiable::wakes_queued_within_vacuous(s, tid, 3nat);
 }
 
 pub proof fn ds1_composed_progress(tid: TID)
@@ -1284,9 +1284,6 @@ pub proof fn ds1_composed_progress(tid: TID)
   crate::composed::spec::alignment::monotonic_alignment_holds_no_two_ops(s2);
   ds_am_state(s2, tid);
   crate::composed::proof::inhabitation_goal_wake::bpops_deliver(tid);
-  crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
   reveal(crate::composed::spec::wake_queues::deferred_drain_step);
   assert(crate::composed::spec::wake_queues::deferred_drain_step(s, s2)) by {
     assert forall |t2: TaskId| #[trigger] crate::composed::spec::wake_queues::in_deferred_queue(s, t2)
@@ -1325,10 +1322,6 @@ pub proof fn ds2_composed_progress(tid: TID)
   crate::composed::spec::alignment::monotonic_alignment_holds_no_two_ops(s2);
   ds_am_state(s2, tid);
   dexec2_pops(tid);
-  // reactor_wake vacuous (dreac1 no waketask).
-  crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
   // deferred_drain_step NON-VACUOUS: tid is in the deferred queue at ds1 (pending +
   // Defer), and the step's Drain{Deferred}@10 carries [tid].
   assert(crate::composed::spec::wake_queues::in_deferred_queue(s, tid)) by {

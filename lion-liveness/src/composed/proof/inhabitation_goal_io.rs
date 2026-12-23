@@ -1555,7 +1555,14 @@ proof fn bios1_env(tid: TID)
     assert(tl == biotask_pending());
     assert forall |j: int| #![trigger tl[j]] 0 <= j < tl.len() implies !ue::is_pass_waker(tl[j]) by {}
   }
-  crate::composed::proof::assumption_satisfiable::taskwake_arrival_within_vacuous(s, tid, 2nat);
+  // the io fired in this tick, so only one park has ended since
+  assert(crate::composed::spec::alignment::count_park_cycles_in(s.reactor_log, 0, s.reactor_log.len() as int) < 3) by {
+    reveal_with_fuel(crate::composed::spec::alignment::count_park_cycles_in, 12);
+  }
+  crate::composed::proof::assumption_satisfiable::fired_wake_queued_within_early(s, tid, 3nat);
+  assert(crate::composed::spec::wake_queues::task_wake_queued_within(s, tid, 3nat)) by {
+    reveal(crate::composed::spec::wake_queues::task_wake_queued_within);
+  }
 }
 
 #[verifier::rlimit(100)]
@@ -1580,7 +1587,7 @@ proof fn bios2_env(tid: TID)
     assert(el::is_poll_task_for_id_at(s.executor_log, 14, tid));
     assert(!el::is_poll_pending_for_id_at(s.executor_log, 14, tid));
   }
-  crate::composed::proof::assumption_satisfiable::taskwake_arrival_within_vacuous(s, tid, 2nat);
+  crate::composed::proof::assumption_satisfiable::wakes_queued_within_vacuous(s, tid, 3nat);
 }
 
 // ============================================================================
@@ -1778,9 +1785,6 @@ pub proof fn bios1_composed_progress(tid: TID)
   }
   bio_monotonic(s2, tid);
   bpops_deliver(tid);
-  crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
 }
 
 pub proof fn bios2_composed_progress(tid: TID)
@@ -1809,24 +1813,6 @@ pub proof fn bios2_composed_progress(tid: TID)
   }
   bio_monotonic(s2, tid);
   bpops_deliver(tid);
-  // reactor_wake_drain_step NON-VACUOUS: the io wake fired in tick 1 (WakeTask@8 in
-  // bioreac1), so tid may be reactor-wake-pending at bios1; the step's only
-  // Drain{ReactorWake} (@13) carries [tid].
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2)) by {
-    assert forall |t2: TaskId| #[trigger] crate::composed::spec::wake_queues::reactor_wake_pending(s, t2)
-      implies crate::composed::spec::wake_queues::queued_or_drained_in_step(
-        s.executor_log, s2.executor_log, t2) by {
-      reveal(crate::composed::spec::wake_queues::reactor_wake_pending);
-      assert(t2 == tid);  // only tid has a task log ⟹ only tid can be pending
-      assert(el::is_drain_at(s2.executor_log, 13));
-      assert(el::task_id_in_drain_at(s2.executor_log, 13, tid)) by {
-        let ids = ee::get_drain_task_ids(s2.executor_log[13]);
-        assert(ids =~= seq![tid]);
-        assert(ids[0] == tid);
-      }
-    }
-  }
 }
 
 // The io analog of b_domain_inhabited: a real IO-wait → io-ready → wake → Ready

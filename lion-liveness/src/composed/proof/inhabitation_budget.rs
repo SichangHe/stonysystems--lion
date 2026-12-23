@@ -23,7 +23,7 @@ use crate::composed::proof::assumption_satisfiable::{env_N,
   bounded_poll_count_here_with_bound, io_ready_forward_here,
   contract_io_assumption_here, io_assumption_here,
   env_holds_at_state_core, end_to_end_env, arrival_witness, ete_reachable_N,
-  taskwake_arrival_within_vacuous};
+  wakes_queued_within_vacuous};
 #[cfg(verus_keep_ghost)]
 use crate::composed::spec::assumptions::{
   timer_deadline_gap_bounded, timer_resources_remain_active,
@@ -1628,13 +1628,12 @@ proof fn bext_extension(tid: TID, k: nat)
   }
 }
 
-// Both modeled wake queues are empty at every bext state (tid's last poll
-// is Ready and no other task has a log), so the drain-step clauses are vacuous.
+// No task has yielded at any bext state (tid's last poll is Ready and no other task has a
+// log), so the drain-step clause is vacuous.
 #[verifier::rlimit(50)]
-proof fn bext_drain_steps(tid: TID, k: nat)
+proof fn bext_drain_step(tid: TID, k: nat)
   ensures
     crate::composed::spec::wake_queues::deferred_drain_step(bext(tid, k), bext(tid, (k + 1) as nat)),
-    crate::composed::spec::wake_queues::reactor_wake_drain_step(bext(tid, k), bext(tid, (k + 1) as nat)),
 {
   let s = bext(tid, k);
   let s2 = bext(tid, (k + 1) as nat);
@@ -1647,16 +1646,6 @@ proof fn bext_drain_steps(tid: TID, k: nat)
     }
   }
   assert(crate::composed::spec::wake_queues::deferred_drain_step(s, s2));
-  reveal(crate::composed::spec::wake_queues::reactor_wake_pending);
-  assert forall |tid2: TaskId|
-    !#[trigger] crate::composed::spec::wake_queues::reactor_wake_pending(s, tid2) by {
-    if s.task_logs.contains_key(tid2) {
-      assert(tid2 == tid);
-      assert(!el::last_poll_is_pending(s.executor_log, tid));
-    }
-  }
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
 }
 
 #[verifier::rlimit(50)]
@@ -1687,7 +1676,7 @@ pub proof fn bext_step(tid: TID, k: nat)
   bext_cross(tid, k);
   bext_task_logs_inv(tid, k);
   bext_injected(tid, (k + 1) as nat);
-  bext_drain_steps(tid, k);
+  bext_drain_step(tid, k);
 }
 
 #[verifier::rlimit(100)]
@@ -1775,7 +1764,7 @@ pub proof fn bext_env(tid: TID, k: nat)
       crate::composed::spec::assumptions::get_io_ready_bound(s, tid)) by {
     no_sw_find_last_none(lr, rid, lr.len() as int);
   }
-  taskwake_arrival_within_vacuous(s, tid, 2nat);
+  wakes_queued_within_vacuous(s, tid, 3nat);
 }
 
 // The env_N-good trace: arrival_witness --(k+2 steps)--> bext(tid, k).

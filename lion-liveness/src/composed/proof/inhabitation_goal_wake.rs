@@ -1702,11 +1702,6 @@ pub proof fn bs1_composed_progress(tid: TID)
   }
   monotonic_alignment_holds_single(s2, tid);
   bpops_deliver(tid);
-  // Phase B: reactor_wake_drain_step vacuous — arrival_witness's reactor log is
-  // empty, so nothing is in the reactor-wake queue at s.
-  crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
 }
 
 pub proof fn bs2_composed_progress(tid: TID)
@@ -1735,14 +1730,6 @@ pub proof fn bs2_composed_progress(tid: TID)
   }
   monotonic_alignment_holds_single(s2, tid);
   bpops_deliver(tid);
-  // Phase B: reactor_wake_drain_step vacuous — bs1's reactor log (breac1) has no
-  // WakeTask (the timer WakeTask fires WITHIN this step, at breac2[8]), so nothing
-  // is in the reactor-wake queue at s=bs1; the same-tick drain is unconstrained.
-  assert forall |w: int| 0 <= w < s.reactor_log.len() implies
-    !rl::is_wake_task_at(s.reactor_log, w) by { breac1_flags(w); }
-  crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
 }
 
 // ============================================================================
@@ -2013,7 +2000,7 @@ pub proof fn bs0_env(tid: TID)
     assert(crate::reactor::contracts::bounded_io_wakeup::find_last_set_waker_for_rid(s.reactor_log, rid, 0) == -1);
   }
   assert(!s.task_logs.contains_key(tid));
-  crate::composed::proof::assumption_satisfiable::taskwake_arrival_within_vacuous(s, tid, 2nat);
+  crate::composed::proof::assumption_satisfiable::wakes_queued_within_vacuous(s, tid, 3nat);
 }
 
 #[verifier::rlimit(100)]
@@ -2039,7 +2026,8 @@ proof fn bs1_env(tid: TID)
     assert((tl.len() - 1) as int == 2);
     assert forall |j: int| #![trigger tl[j]] 0 <= j < tl.len() implies !ue::is_pass_waker(tl[j]) by {}
   }
-  crate::composed::proof::assumption_satisfiable::taskwake_arrival_within_vacuous(s, tid, 2nat);
+  assert forall |w: int| 0 <= w < s.reactor_log.len() implies !rl::is_wake_task_at(s.reactor_log, w) by { breac1_flags(w); }
+  crate::composed::proof::assumption_satisfiable::wakes_queued_within_nothing_fired(s, tid, 3nat);
 }
 
 #[verifier::rlimit(100)]
@@ -2065,7 +2053,7 @@ proof fn bs2_env(tid: TID)
     assert(el::is_poll_task_for_id_at(s.executor_log, 14, tid));
     assert(!el::is_poll_pending_for_id_at(s.executor_log, 14, tid));
   }
-  crate::composed::proof::assumption_satisfiable::taskwake_arrival_within_vacuous(s, tid, 2nat);
+  crate::composed::proof::assumption_satisfiable::wakes_queued_within_vacuous(s, tid, 3nat);
 }
 
 pub proof fn b_domain_inhabited(tid: TaskId)
