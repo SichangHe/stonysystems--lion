@@ -457,6 +457,8 @@ impl Worker {
         self.driver.park(false);
       }
       // One task then goes ahead of those in the own queue, so that none waits forever.
+      // `was_shared` may skip that at a regular look, which delays nobody: the shared queue had its turn one
+      // poll earlier.
       let shared_first = (is_due || yielded_alone) && !(was_shared && self.has_own());
       yielded_alone = false;
       let Some((task, is_shared)) = self.next_task(shared_first) else {
