@@ -137,6 +137,33 @@ Real bugs only; missing features are in `TOKIO_GAPS.md`. Not reported anywhere y
   - shown [`flavor_is_ignored`]
   - in both: `lion-macro/src/lib.rs`, same file
 
+## On upstream's branch `srpc-lion`
+
+Run at d697b77, its tip on 2026-12-23, with the programs unchanged; the two runs of `fixed_bugs`
+agree. The branch is Shuai Mu's and rebuilds the sockets and what happens at a panic.
+
+- fixed
+  - `socket_in_futures_unordered`
+  - `data_and_end_in_one_event`
+  - `poll_read_ready_spins`
+  - `panic_in_a_blocking_closure`, `panic_in_a_task`, `handle_of_a_dropped_runtime`
+- still there, shown with Miri, under both of its models of borrowing
+  - the data race through `&MutexGuard` and `&OwnedMutexGuard`
+  - the use after free, if the reactor is dropped before its guard
+  - the second `&mut Reactor`, if a waker registers a timer during `park`
+- still there, a hang
+  - `yield_in_futures_unordered`: `yield_now` still ignores `cx`
+  - `two_tasks_accept`
+  - `request_queued_when_the_receiver_goes`
+  - `two_borrows_of_a_watch`
+  - `blocking_closure_waits_for_a_later_one`, `recv_after_close`,
+    `notify_waiters_before_the_first_poll`, `dropped_write_half`
+- still there, a wrong result
+  - `sleep_ends_early`, `first_tick`, `notify_one_twice`, `watch_without_receivers`,
+    `broadcast_without_receivers`, `flavor_is_ignored`
+- changed: `two_runtimes_*`; a second runtime on a thread now panics on purpose, with a clear message
+- not run: `connect_tries_all_addresses`, `names_are_looked_up_off_the_thread`
+
 ## Looked at, and no race found
 
 - one TCP listener, or the two halves of a TCP stream, used by two threads at once at d728be2
@@ -173,5 +200,17 @@ let guard = {
 };
 // `waker` is any `std::task::Waker`. Use after free:
 let _ = ReactorHandle::new().register_timer(Instant { inner: 1000 }, Waker::from_std(waker));
+drop(guard);
+```
+
+And with a `waker` whose `wake` calls `register_timer` itself:
+
+```rust
+let IoResult::Ok((mut reactor, _)) = Reactor::new() else { panic!() };
+let guard = reactor.enter();
+let soon = Instant { inner: Instant::now().inner + 2 };
+let _ = ReactorHandle::new().register_timer(soon, Waker::from_std(waker));
+std::thread::sleep(std::time::Duration::from_millis(10));
+let _ = reactor.park(Some(Duration::from_millis(0)));
 drop(guard);
 ```
