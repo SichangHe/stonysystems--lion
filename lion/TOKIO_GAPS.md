@@ -25,7 +25,12 @@ Groups are in the order of work. In a group, the most needed comes first.
 ## 2. Which runtime is meant (done)
 
 Before, `spawn`, timers and sockets used the runtime made last on this thread, and
-`runtime::Handle` was a stub. What still differs from Tokio:
+`runtime::Handle` was a stub.
+
+This can break existing Lion programs: outside `block_on` and `enter`, `spawn`, timers and
+sockets now panic, as in Tokio. Before, making a runtime was enough.
+
+What still differs from Tokio:
 
 - `Handle::block_on` gives timers and sockets a reactor of their own, gone when it returns
   - a socket made there cannot be used afterwards
@@ -35,7 +40,7 @@ Before, `spawn`, timers and sockets used the runtime made last on this thread, a
 - the blocking pool has a fixed number of threads, each with its own queue
   - a closure that waits for a later one can hang; need mid, size S, core: no
 
-## 3. Wrong behaviour under an existing name
+## 3. Wrong behaviour under an existing name (done)
 
 - a read waits forever if data and the end of the stream come in one event
   - need high, size S, core: no
@@ -50,12 +55,18 @@ Before, `spawn`, timers and sockets used the runtime made last on this thread, a
 - of two tasks waiting for the same direction of a socket, the first never wakes
   - need mid, size M, core: no
     - the utility layer can keep a list and give the reactor one waker
-- a socket used on another thread than its reactor's can lose a wake
-  - need mid, as `MultiRuntime` lets a socket move, size M, core: reactor
 - `TcpStream::poll_read_ready` wakes itself in a loop until data comes
   - need mid, size S, core: no
 - `to_socket_addrs` looks up names on the runtime's thread and blocks it
   - need mid, size S, core: no
+
+What still differs from Tokio:
+
+- a socket used on another thread than its reactor's can lose a wake
+  - need mid, as `MultiRuntime` lets a socket move, size M, core: reactor
+    - in branch `work-stealing`
+- without arguments `#[lion::main]` runs all on one thread; Tokio's has one per CPU
+- `spawn` on a runtime of many threads stays on its thread; only `Handle`s of `MultiRuntime` spread
 
 ## 4. Futures that are not `Send`, and macros
 
@@ -74,7 +85,7 @@ Before, `spawn`, timers and sockets used the runtime made last on this thread, a
   - need high, size M, core: no
 - `UdpSocket`: no `connect`, `send`, `recv`, `try_*`, `poll_*`, `peek_from`, and no options
   - need high, size M, core: no
-- `UnixStream`, `UnixListener`, `UnixDatagram`, `lookup_host` are missing
+- `UnixStream`, `UnixListener`, `UnixDatagram` are missing
   - need mid, size M, core: `OsSource` for more mio types
 - `AsyncFd` is missing
   - need mid, size M, core: `OsSource`; upstream 3496113 has one for the old reactor

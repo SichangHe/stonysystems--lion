@@ -134,14 +134,10 @@ theorems:
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
     than its reactor's can miss an event between the failed read and `set_waker`, and then
     sleeps forever.
-  - *Shown* (with the reactor's calls, not with a `TcpStream`): if data and the end of the stream
-    come in one event, the short read clears the readiness, and the next read waits forever.
-  - *Shown*: a sleep can end up to 1 ms early, because the clock is rounded down to 1 ms. One of
-    more than about 584 million years ends at once, because the milliseconds overflow.
   - *Only reasoned*: `UdpSocket` and `TcpListener` are `Sync`, and the owned halves of a
     `TcpStream` are `Send`, but nothing stops two threads from using the socket inside at once.
-  - *Only reasoned*: a socket holds one waker per direction, so of two tasks in `recv_from` or
-    `accept` on one socket, the first is never woken.
+  - *Only reasoned*: `TcpStream::poll_read_ready` sets the stream's one waker for reading, so of
+    two tasks that wait with it on one stream, the first is never woken.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped, and then
     their memory is never freed.
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
@@ -328,11 +324,12 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/io_result.rs:48 | `IoError::resource_id_overflow` | raw | no ensures (opaque effect) |
 | src/types/time.rs:67 | `Duration::from_std` | raw | no ensures (opaque effect) |
 | src/types/time.rs:74 | `Instant::now` | raw | no ensures (opaque effect) — millis since process-start baseline |
-| src/types/time.rs:82 | `Instant::elapsed` | raw | no ensures (opaque effect) — saturating sub against now() |
-| src/types/time.rs:92 | `Instant::add` | raw | no ensures (opaque effect) — saturating add |
-| src/types/time.rs:101 | `Instant::sub` | raw | no ensures (opaque effect) — saturating sub |
+| src/types/time.rs:79 | `Instant::elapsed` | raw | no ensures (opaque effect) — saturating sub against now() |
+| src/types/time.rs:89 | `Instant::add` | raw | no ensures (opaque effect) — saturating add |
+| src/types/time.rs:98 | `Instant::sub` | raw | no ensures (opaque effect) — saturating sub |
 
-Plain Rust, not seen by Verus: `handle.rs`, `reactor/enter.rs`, and in `io_driver.rs` the bodies
+Plain Rust, not seen by Verus: `handle.rs`, `reactor/enter.rs`, `Instant::not_before` (rounds a
+deadline up to the clock's next millisecond, so that no sleep ends early), and in `io_driver.rs` the bodies
 behind the leaves above (`IoDriver::{register, deregister}`, `Registrations::{setup, poll, close}`).
 
 **Requirements that `handle.rs` must meet itself.** Verus does not check its calls. Besides the
