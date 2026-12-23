@@ -8,7 +8,7 @@ use std::fmt;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::{Context, Poll, Wake, Waker};
 use crate::tls;
@@ -278,11 +278,23 @@ impl<F: Future> Future for Named<F> {
 }
 
 /// Wakes a task that may not have started yet. If it has not, its first poll comes anyway.
+///
+/// `abort` notes that the task is to end, then looks for the task; the start sets the task, whose
+/// first poll then looks at that note. The fences order these: at least one of both sees the other.
 #[derive(Default)]
-pub(crate) struct LateWaker(pub(crate) OnceLock<Waker>);
+pub(crate) struct LateWaker(OnceLock<Waker>);
+
+impl LateWaker {
+  /// Before the task can run.
+  pub(crate) fn set(&self, task: &Waker) {
+    let _ = self.0.set(task.clone());
+    fence(Ordering::SeqCst);
+  }
+}
 
 impl Wake for LateWaker {
   fn wake(self: Arc<Self>) {
+    fence(Ordering::SeqCst);
     if let Some(task) = self.0.get() {
       task.wake_by_ref();
     }
@@ -419,5 +431,33 @@ impl AbortHandle {
 impl fmt::Debug for AbortHandle {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("AbortHandle").field("id", &self.id()).finish()
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// The order alone, without a runtime, for Miri with many seeds.
+  #[test]
+  fn an_abort_during_the_start_is_not_lost() {
+    struct Note(AtomicBool);
+    impl Wake for Note {
+      fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Relaxed);
+      }
+    }
+    for _ in 0..20 {
+      let (late, note) = (Arc::new(LateWaker::default()), Arc::new(Note(AtomicBool::new(false))));
+      let aborted = Arc::new(AtomicBool::new(false));
+      let aborting = std::thread::spawn({
+        let (late, aborted) = (late.clone(), aborted.clone());
+        move || abort(&aborted, &Some(late.into()))
+      });
+      late.set(&note.clone().into());
+      let first_poll_sees_it = aborted.load(Ordering::Acquire);
+      aborting.join().unwrap();
+      assert!(first_poll_sees_it || note.0.load(Ordering::Relaxed));
+    }
   }
 }

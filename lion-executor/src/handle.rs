@@ -163,9 +163,7 @@ impl ExecutorHandle {
     let joined = Joined::new(future, shared.clone());
     let handle = shared.handle(Some(waker.clone().into()));
     (handle, move |runtime: &Self| {
-      runtime.start_local(Named { id, task: runtime.count(joined) }, |task| {
-        let _ = waker.0.set(task.clone());
-      });
+      runtime.start_local(Named { id, task: runtime.count(joined) }, |task| waker.set(task));
     })
   }
 
