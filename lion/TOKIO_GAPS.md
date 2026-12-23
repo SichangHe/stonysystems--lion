@@ -8,7 +8,7 @@ Groups are in the order of work. In a group, the most needed comes first.
 - size of the change, with tests: S < 100 lines, M < 400, L more
 - core: whether lion-executor's scheduler or lion-reactor must change
 
-## 1. How a task ends
+## 1. How a task ends (done)
 
 - `JoinHandle` waits forever if the task panicked or its runtime was dropped
   - need high, size M, core: no

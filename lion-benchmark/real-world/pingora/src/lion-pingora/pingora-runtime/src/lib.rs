@@ -40,17 +40,17 @@ pub enum SpawnHandle<T> {
 }
 
 impl<T> std::future::Future for SpawnHandle<T> {
-    type Output = Result<T, lion::JoinError>;
+    type Output = Result<T, Box<dyn std::error::Error + Send + Sync>>;
     fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
         match self.get_mut() {
             SpawnHandle::Tokio(jh) => {
                 match std::pin::Pin::new(jh).poll(cx) {
                     std::task::Poll::Ready(Ok(v)) => std::task::Poll::Ready(Ok(v)),
-                    std::task::Poll::Ready(Err(_)) => std::task::Poll::Ready(Err(lion::JoinError)),
+                    std::task::Poll::Ready(Err(e)) => std::task::Poll::Ready(Err(e.into())),
                     std::task::Poll::Pending => std::task::Poll::Pending,
                 }
             }
-            SpawnHandle::Lion(jh) => std::pin::Pin::new(jh).poll(cx),
+            SpawnHandle::Lion(jh) => std::pin::Pin::new(jh).poll(cx).map_err(Into::into),
         }
     }
 }

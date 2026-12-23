@@ -130,8 +130,6 @@ theorems:
   reactor in its `wake`, `clone` or `drop`, there are two `&mut Reactor` at once.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
-  - *Shown*: a `JoinHandle` never finishes if its task panicked or its runtime was dropped
-    first. Nothing ever produces `JoinError`.
   - *Shown*: with two runtimes on one thread, the one created last stays the current reactor. A
     task spawned on the first can hang in a sleep; and when the second is dropped, a sleep on
     the first panics.
@@ -509,6 +507,16 @@ local-queue liveness derivation rides on. TID freshness and drain
 append/injected facts are verified in the wrapping layer (ghost IDs + filters),
 not trusted. So are the reference count, the ticket rule and the live set
 (`src/types/{task,task_state,queues}.rs`).
+
+Plain Rust, not seen by Verus: `src/types/join_handle.rs`. The future of each spawned task is
+wrapped in a `Joined`, which catches panics and gives output, panic or cancellation to the
+`JoinHandle`. For the proofs, an aborted or panicked task is one whose poll returned `Ready`.
+Trusted there: the future is not moved once polled (one `unsafe` block), and `AbortHandle` may go
+to any thread, since it cannot reach the output (`unsafe impl Send` and `Sync`). That an abort
+gets the task polled again rests on its wake, as for any other wake.
+`Executor::continue_panic` stays for `NewTask`s without a `Joined`; `spawn` makes none.
+`lion-utility/src/task/join_set.rs` has no `unsafe`; both are covered by tests only
+(`lion-utility/tests/{join,panic_abort}.rs`).
 
 **lion-timer-wheel (6).** A trusted framing layer over `Vec` slot mutations —
 each ensures pins the exact single-slot effect plus the exact `level_counts`

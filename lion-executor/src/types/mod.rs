@@ -19,10 +19,9 @@ pub(crate) use queues::LocalQueue;
 pub(crate) use task_raw::PanicPayload;
 pub(crate) use task::{LiveTasks, NewTask, TaskRef, Turn};
 pub(crate) use lion_executor_spec::types::TaskView;
-pub(crate) use waker::{with_task_context, WakeCtx, WakeQueue};
+pub(crate) use waker::{waker_of, with_task_context, WakeCtx, WakeQueue};
 pub(crate) use reactor::{Reactor, ReactorGuard};
 pub use join_handle::JoinHandle;
-pub use join_handle::JoinSender;
 
 use vstd::prelude::nat;
 pub use lion_executor_spec::types::TID;

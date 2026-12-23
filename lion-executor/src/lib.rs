@@ -129,9 +129,13 @@ pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static
   })
 }
 
+/// The ID of the task that calls this, if one does.
+pub fn try_id() -> Option<Id> {
+  tls::with_current_task(|data| Id(data as usize))
+}
+
 pub use types::JoinHandle;
-pub use types::JoinSender;
-pub use types::join_handle::JoinError;
+pub use types::join_handle::{AbortHandle, Id, JoinError};
 pub use types::waker::create_reactor_waker_for_current;
 pub use blocking::spawn_blocking;
 

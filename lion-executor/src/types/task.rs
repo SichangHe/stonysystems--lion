@@ -515,6 +515,10 @@ impl NewTask {
 }
 
 impl NewTask {
+  pub fn task(&self) -> &TaskRef {
+    &self.task
+  }
+
   /// Turns the task into a stand-in for `block_on`'s future: it can be woken and deferred,
   /// but never polled or queued.
   pub fn into_block_on(self) -> TaskRef {

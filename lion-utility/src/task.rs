@@ -2,6 +2,9 @@
 // over the executor's defer mechanism; verus::trusted under Verus.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+mod join_set;
+
+pub use join_set::JoinSet;
 use lion_executor::tls;
 use std::future::Future;
 use std::pin::Pin;

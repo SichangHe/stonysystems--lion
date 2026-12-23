@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use crate::types::{JoinHandle, JoinSender};
+use crate::types::join_handle::{JoinHandle, Shared};
 
 struct Task {
   f: Box<dyn FnOnce() + Send>,
@@ -58,12 +58,9 @@ impl BlockingPool {
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
   {
-    let (handle, sender) = JoinHandle::new();
-    let task = Task {
-      f: Box::new(move || {
-        sender.complete(f());
-      }),
-    };
+    let shared = Shared::new();
+    let handle = shared.clone().handle(None);
+    let task = Task { f: Box::new(move || shared.run(f)) };
 
     let n = self.workers.len();
     let idx = self.next.fetch_add(1, Ordering::Relaxed) % n;
