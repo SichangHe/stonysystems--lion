@@ -16,7 +16,7 @@ verus! {
 const POLLS_PER_LOOK: usize = 16;
 
 impl Executor {
-  // TERMINATION (unproven — the only exec loop in the repo exempted from the
+  // TERMINATION (unproven — this loop and `take_cross_thread_wakes` are exempted from the
   // decreases check; disclosed in TCB_and_limitations.md §2): the drain loop
   // below runs until the injection channel is empty. Termination rests on the
   // arrival set at each tick being finite — the same finite-arrival modeling

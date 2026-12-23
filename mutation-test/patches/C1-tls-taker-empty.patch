@@ -1,14 +1,11 @@
-diff --git a/lion-executor/src/executor/ext.rs b/lion-executor/src/executor/ext.rs
---- a/lion-executor/src/executor/ext.rs
-+++ b/lion-executor/src/executor/ext.rs
-@@ -205,9 +205,7 @@ impl Executor {
-   #[verifier::external_body]
-   pub fn take_cross_thread_wakes(&self)
+--- a/lion-executor/src/types/waker.rs
++++ b/lion-executor/src/types/waker.rs
+@@ -152,7 +152,7 @@
+   pub fn send(&self, task: TaskRef) -> (r: Tracked<WakeNoted>)
+     ensures r@.sm_id() == task.sm_id(),
    {
--    while let Some(task) = self.cross_thread_wakes.try_recv() {
--      task.wake();
--    }
-+    // C1: wakes of other threads never taken
+-    self.cross_thread_tx.send(task);
++    // C1: wakes of other threads never sent
+     self.interrupt.wake();
+     Tracked::assume_new()
    }
- 
-   #[verifier::external_body]

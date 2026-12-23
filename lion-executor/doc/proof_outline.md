@@ -67,7 +67,7 @@ gone: a wake puts its task into the local queue at once, and the log names the t
 - **`vec_deque`** (`collections/vec_deque.rs`): an `external_body` thin wrapper, but carrying faithful `Seq`
   contracts (push_back→`@.push`, pop_front→`@[0]`, len, is_empty).
 - **Opaque views**: `Instant` / `Duration` / `BoxedFuture` etc. with `view=unimplemented!()`.
-- 56 occurrences of `external_body` in total, 0 `assume`, 0 `admit`.
+- 55 occurrences of `external_body` in total, 0 `assume`, 0 `admit`.
 
 ## Consistency with what lion-liveness consumes (key point)
 

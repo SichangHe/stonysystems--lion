@@ -8,10 +8,10 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
-**Count**: 128 trusted `external_body` items — lion-reactor 57, lion-executor 56,
-lion-timer-wheel 11, lion-slab 4, lion-utility 0. By trust kind: 43 `semantic`,
+**Count**: 127 trusted `external_body` items — lion-reactor 57, lion-executor 55,
+lion-timer-wheel 11, lion-slab 4, lion-utility 0. By trust kind: 42 `semantic`,
 17 `ghost-log`, 41 `raw`, 27 `view` (definitions in §3). The ghost-log family of
-lion-reactor is macro-generated, so a raw grep undercounts (117 attribute lines for 128
+lion-reactor is macro-generated, so a raw grep undercounts (116 attribute lines for 127
 items); the §3 tables plus the macro-invocation list are the authoritative
 inventory. lion-executor writes its log in verified code. Beyond these: one axiom and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
@@ -57,8 +57,7 @@ theorems:
    drop, free); that they are called on live memory, by one owner, and free it once is
    proven. A waker's data pointer is trusted to stand for one counted reference, as the
    `RawWaker` contract demands.
-4. **Channels between threads** — `try_recv_raw` and `take_cross_thread_wakes` hand over
-   tasks and wakes with NO claims; wakes lost there remain covered by the model-side arrival
+4. **Channels between threads** — `try_recv_raw` hands over tasks and wakes with NO claims; wakes lost there remain covered by the model-side arrival
    assumptions (`task_wake_queued_within`, injection schedule). The executor's queues are
    verified.
 5. **Trusted data-structure models** — vstd-style ensures on `VecDeque`
@@ -88,7 +87,7 @@ theorems:
   ends with the task unfinished takes a proof (`Polled`) that `poll_future` ran in this very
   turn, after the step that forgets earlier wakes. A task
   leaves the live set only after its future returned `Ready` or panicked. Not covered: a wake
-  that is never sent; a wake from another thread before `take_cross_thread_wakes` (a trusted
+  that is never sent; a wake from another thread before `take_cross_thread_wakes` takes it (a trusted
   channel, for which `WakeCtx::send` vouches); a spawned task in the injection channel, or
   one that `LiveTasks::insert` refuses; wakes of `block_on`'s own future (a flag); and
   that shutdown and the last reference free everything (tests under Miri check that). The
@@ -114,9 +113,13 @@ theorems:
   can only grow at the back, and only the executor takes tasks out (`QueueSm` in
   `src/types/queues.rs`); the tasks that joined are in the `joined` list of a later log
   entry, so the logged queue equals the real one, as the executor last saw it. All that is
-  proven there. Not proven is that the executor looks at the queue in every park, as the code
-  does: without that look, the proofs still pass, and the tasks would appear in a later `Wakes`. And
-  the two crates share only the log. lion-liveness assumes:
+  proven there. Also proven: each sleep of `Executor::park_action` has its own `Park` entry, the
+  next one in the log, and it names every task that joined the queue since the entry before, until a
+  look after that sleep (`Executor::park`, `inv`; `Sleep` in `queues.rs`). So a wake by the reactor in the
+  sleep is named there. A wake that another thread sends is named there once it is out of the channel,
+  which is emptied, until it gives nothing, between the sleep and the look; that a wake which was sent
+  is in the channel is trusted. The entry does not tell the wakes in the sleep from those just before it.
+  The two crates share only the log. lion-liveness assumes:
   - `fired_wake_queued_step` (every step): if a timer or io that a pending task waits for has
     fired, the task is in the run queue or joins it in that step. If two tasks wait for one
     socket, one to read and one to write, the wake of one counts for both, so such runs are
@@ -160,13 +163,14 @@ theorems:
   deadline); weakening it to non-decreasing would require a replacement
   progress source (e.g. a time-advances-across-park clause) and is left as
   future work.
-- **One exec loop is exempt from termination checking** (implicit assumption):
+- **Two exec loops are exempt from termination checking** (implicit assumption):
   `Executor::pop_injection` (lion-executor `src/executor/tick.rs`) carries
   `#[verifier::exec_allows_no_decreases_clause]` — its drain loop over the
   injection channel is not proven terminating. Termination rests on the
   injection queue being finite at each tick (the same finite-arrival modeling
   the injection schedule makes explicit); a hostile unbounded producer could
-  starve the tick. This is the only such exemption in the repository.
+  starve the tick. The other is the same for wakes from other threads, `take_cross_thread_wakes`
+  (`ext.rs`), which was trusted as a whole before. There are no more such exemptions in the repository.
 - **SMT resource-limit (`rlimit`) debt**: the project policy is
   `#[verifier::rlimit(N)]` with N ≤ 50 for new proofs. A legacy corpus of ~68
   items exceeds 50, concentrated where quantifier density is inherent:
@@ -223,7 +227,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 128 items = 43 semantic + 17 ghost-log + 41 raw + 27 view.
+Tally: 127 items = 42 semantic + 17 ghost-log + 41 raw + 27 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -293,7 +297,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/poll.rs:5 | `struct Poll` | view | opaque wrapper of `mio::Poll` |
 | src/types/poll.rs:13 | `Poll::view` | view | uninterpreted spec view (`int`) |
 
-### lion-executor (56 items)
+### lion-executor (55 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
@@ -348,10 +352,9 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/waker.rs:151 | `WakeCtx::send` | semantic | the wake will take effect: sends it to the executor's thread and interrupts its park |
 | src/tls.rs:27 | `tls::set_block_on_woken` | raw | no ensures — sets the TLS flag for a wake of `block_on`'s own future |
 | src/executor/ext.rs:83 | `Executor::try_recv_raw` | raw | no ensures — plain mpsc `try_recv`, no executor access, no claims about what comes out; that an accepted task's address is not in use is proven |
-| src/executor/ext.rs:182 | `Executor::park_action` | semantic | leaves the log, the live tasks and the executor's own tokens of its queues alone (real effect: reactor flush + park; wakers called there may add tasks to the local queue). Verified code logs the park |
-| src/executor/ext.rs:198 | `Executor::reset_interrupt_action` | raw | no ensures (opaque effect) — resets the park interrupt, returns whether there was one |
-| src/executor/ext.rs:205 | `Executor::take_cross_thread_wakes` | raw | no ensures — wakes the tasks that other threads sent wakes for |
-| src/executor/ext.rs:213 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
+| src/executor/ext.rs:183 | `Executor::park_raw` | raw | no ensures — reactor flush + park. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the local queue. Verified code logs the park |
+| src/executor/ext.rs:210 | `Executor::reset_interrupt_action` | raw | no ensures (opaque effect) — resets the park interrupt, returns whether there was one |
+| src/executor/ext.rs:242 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
 | src/executor/enter.rs:8 | `Executor::enter` | raw | no ensures (opaque effect) — installs reactor TLS context |
 
 One axiom, `same_address_same_task` (`src/types/task_raw.rs`): two permissions to task headers
@@ -426,8 +429,8 @@ trusted), `std::task::Waker` cloning/waking, plus the macro-generated ghost-log
 action family (each trusted to append exactly one history event and touch
 nothing else). `Reactor::new` is verified: only the mio handles are opaque.
 
-**lion-executor (56).** Scheduling plumbing: claim-free raw access to the
-channels from other threads (`try_recv_raw`, `take_cross_thread_wakes`), the single point where arbitrary user code runs
+**lion-executor (55).** Scheduling plumbing: claim-free raw access to the
+channels from other threads (`try_recv_raw`), the single point where arbitrary user code runs
 (`poll_future`, a free function with no executor access), the memory of
 a task and its `Drop` and waker glue, and a semantic `VecDeque` FIFO model the
 local-queue liveness derivation rides on. TID freshness, the log and

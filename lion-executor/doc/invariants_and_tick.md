@@ -52,6 +52,12 @@ since: in `joined` of `PollTask` or `Park`, in the IDs of `Drain{Deferred}`, or,
 task or starts a tick outside of these, in an entry `Wakes{joined}`, which it writes only if
 there are any. After a poll the logged queue is `drop_n(queue, consumed) + joined`.
 
+A sleep must show in the log at once. The executor owns a token (`SleepToken`) for this. `park_action`,
+the only sleep, puts it to `Asleep`. `take_cross_thread_wakes` moves it on when the channel gives nothing
+more, and `look_after_sleep` back to `Awake`, with one more sleep counted. `Executor::inv` demands `Awake`,
+and as many counted sleeps as there are `Park` entries. So a park that does not look, looks or logs late,
+or sleeps twice for one entry does not verify (mutants M11 and M12).
+
 Tasks that wake each other keep this queue full, so the executor takes the wakes of other threads
 not only when it is empty, but also every `POLLS_PER_LOOK` polls (`tick.rs`). Otherwise such a wake
 waits until the tick ends, 128 polls. No proof covers that bound; `tests/local_queue.rs` does.
