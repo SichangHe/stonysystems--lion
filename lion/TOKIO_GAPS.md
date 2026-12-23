@@ -2,6 +2,7 @@
 (authored by agents)
 
 Compared by reading: Lion at cc33534, Tokio 1.55.0.
+Real bugs that were fixed are listed in `FIXED_BUGS.md`.
 Groups are in the order of work. In a group, the most needed comes first.
 
 - need: high = most servers use it; mid = many programs do; low = few do
