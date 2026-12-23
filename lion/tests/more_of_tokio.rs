@@ -1,13 +1,14 @@
 //! What popular crates use of Tokio, and Lion got last.
 
 use lion::fs::{DirBuilder, File, FileTimes};
-use lion::io::unix::{AsyncFd, AsyncFdReadyGuard, AsyncFdRegisterError};
+use lion::io::unix::{AsyncFd, AsyncFdReadyGuard, AsyncFdReadyMutGuard, AsyncFdRegisterError};
 use lion::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, Interest, Ready};
-use lion::net::unix::pipe;
-use lion::net::{TcpListener, TcpStream, UdpSocket, UnixDatagram, UnixStream};
+use lion::net::unix::{self, pipe, Permissions};
+use lion::net::{TcpListener, TcpSocket, TcpStream, UdpSocket, UnixDatagram, UnixListener, UnixSocket, UnixStream};
 use lion::process::Command;
 use lion::runtime::RuntimeFlavor::{CurrentThread, MultiThread};
-use lion::runtime::{Builder, Handle, Runtime};
+use lion::runtime::{Builder, Handle, LocalOptions, LocalRuntime, Runtime};
+use lion::sync::broadcast;
 use lion::task::coop::{cooperative, has_budget_remaining, poll_proceed};
 use lion::task::yield_now;
 use lion::time::{sleep, timeout};
@@ -553,4 +554,321 @@ fn the_error_of_a_timeout_has_a_path() {
     let error: lion::time::error::Elapsed = timeout(SHORT, std::future::pending::<()>()).await.unwrap_err();
     assert_eq!(std::io::Error::from(error).kind(), ErrorKind::TimedOut);
   });
+}
+
+/// Reads one byte.
+fn read_one(mut socket: &std::os::unix::net::UnixStream) -> std::io::Result<usize> {
+  socket.read(&mut [0])
+}
+
+fn would_block<T: std::fmt::Debug>(result: std::io::Result<T>) -> bool {
+  result.unwrap_err().kind() == ErrorKind::WouldBlock
+}
+
+#[test]
+fn async_fd_gives_its_descriptor_as_mut() {
+  run(async {
+    let (a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
+    a.set_nonblocking(true).unwrap();
+    let mut fd = AsyncFd::new(a).unwrap();
+    let mut guard: AsyncFdReadyMutGuard<_> = fd.writable_mut().await.unwrap();
+    assert!(guard.ready().is_writable() && !guard.ready().is_readable());
+    guard.retain_ready();
+    assert_eq!(guard.get_inner_mut().write(b"x").unwrap(), 1);
+    b.read_exact(&mut [0]).unwrap();
+    assert_eq!(guard.get_inner().as_raw_fd(), guard.get_ref().as_raw_fd());
+
+    b.write_all(b"x").unwrap();
+    let mut guard = fd.readable_mut().await.unwrap();
+    assert_eq!(guard.try_io(|fd| read_one(fd.get_mut())).unwrap().unwrap(), 1);
+    assert!(guard.try_io(|fd| read_one(fd.get_ref())).is_err(), "nothing is there any more");
+    assert!(!guard.ready().is_readable());
+    drop(guard);
+    assert!(timeout(SHORT, fd.readable_mut()).await.is_err(), "the guard cleared it");
+
+    b.write_all(b"xy").unwrap();
+    assert_eq!(fd.async_io_mut(Interest::READABLE, |socket| read_one(socket)).await.unwrap(), 1);
+    assert_eq!(fd.try_io_mut(Interest::READABLE, |socket| read_one(socket)).unwrap(), 1);
+    assert!(would_block(fd.try_io_mut(Interest::READABLE, |socket| read_one(socket))));
+    let mut is_called = false;
+    assert!(would_block(fd.try_io_mut(Interest::READABLE, |_| {
+      is_called = true;
+      Ok(())
+    })));
+    assert!(!is_called, "the last attempt cleared it");
+
+    let reading = async {
+      poll_fn(|cx| fd.poll_read_ready_mut(cx).map_ok(|_| ())).await.unwrap();
+      let mut guard = fd.ready_mut(Interest::READABLE | Interest::WRITABLE).await.unwrap();
+      guard.clear_ready_matching(Ready::WRITABLE);
+      assert!(guard.ready().is_readable() && !guard.ready().is_writable());
+      read_one(guard.get_inner()).unwrap()
+    };
+    let writing = async {
+      sleep(SHORT).await;
+      b.write_all(b"x").unwrap();
+    };
+    assert_eq!(lion::join!(reading, writing).0, 1);
+    // No event for writing has come since, and nothing was written: it stays cleared.
+    let is_ready = poll_fn(|cx| Poll::Ready(fd.poll_write_ready_mut(cx).is_ready())).await;
+    assert!(!is_ready);
+  });
+}
+
+/// The guard has no more than what was seen when it was made.
+#[test]
+fn a_mut_guard_does_not_clear_a_later_event() {
+  run(async {
+    let (a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
+    a.set_nonblocking(true).unwrap();
+    let mut fd = AsyncFd::with_interest(a, Interest::READABLE).unwrap();
+    b.write_all(b"x").unwrap();
+    let mut guard = fd.readable_mut().await.unwrap();
+    read_one(guard.get_inner()).unwrap();
+    b.write_all(b"y").unwrap();
+    // So that the reactor notes the event.
+    sleep(SHORT).await;
+    guard.clear_ready();
+    drop(guard);
+    timeout(Duration::from_secs(5), fd.readable_mut()).await.expect("the event was lost").unwrap().retain_ready();
+    assert_eq!(read_one(fd.get_ref()).unwrap(), 1);
+  });
+}
+
+#[test]
+fn a_datagram_can_be_looked_at_first() {
+  run(async {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut bytes = [0; 8];
+    sleep(SHORT).await;
+    assert!(would_block(socket.try_peek(&mut bytes)));
+    assert!(would_block(socket.try_peek_from(&mut bytes)));
+    assert!(would_block(socket.try_peek_sender()));
+    let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let from = peer.local_addr().unwrap();
+    let to = socket.local_addr().unwrap();
+    let sending = async {
+      sleep(SHORT).await;
+      peer.send_to(b"abc", to).unwrap();
+    };
+    let (sender, ()) = lion::join!(socket.peek_sender(), sending);
+    assert_eq!(sender.unwrap(), from);
+    assert_eq!(poll_fn(|cx| socket.poll_peek_sender(cx)).await.unwrap(), from);
+    assert_eq!(socket.try_peek_sender().unwrap(), from);
+    assert_eq!(socket.try_peek(&mut bytes).unwrap(), 3);
+    assert_eq!(socket.try_peek_from(&mut bytes).unwrap(), (3, from));
+    let mut buf = lion::io::ReadBuf::new(&mut bytes);
+    assert_eq!(poll_fn(|cx| socket.poll_peek_from(cx, &mut buf)).await.unwrap(), from);
+    poll_fn(|cx| socket.poll_peek(cx, &mut buf)).await.unwrap();
+    assert_eq!(buf.filled(), b"abcabc");
+    assert_eq!(socket.recv(&mut bytes).await.unwrap(), 3);
+    assert!(would_block(socket.try_recv(&mut bytes)));
+  });
+}
+
+#[test]
+fn sockets_keep_the_options_of_their_packets() {
+  run(async {
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let tcp = TcpSocket::new_v4().unwrap();
+    udp.set_tos_v4(0x10).unwrap();
+    tcp.set_tos_v4(0x10).unwrap();
+    assert_eq!((udp.tos_v4().unwrap(), tcp.tos_v4().unwrap()), (0x10, 0x10));
+    assert_eq!((udp.device().unwrap(), tcp.device().unwrap()), (None, None));
+    // Root may do the second.
+    assert!(udp.bind_device(Some(b"no such one")).is_err() && tcp.bind_device(Some(b"no such one")).is_err());
+    udp.bind_device(None).ok();
+    tcp.bind_device(None).ok();
+    // Not each machine has IPv6.
+    if let (Ok(udp), Ok(tcp)) = (UdpSocket::bind("[::1]:0").await, TcpSocket::new_v6()) {
+      udp.set_tclass_v6(0x20).unwrap();
+      tcp.set_tclass_v6(0x20).unwrap();
+      assert_eq!((udp.tclass_v6().unwrap(), tcp.tclass_v6().unwrap()), (0x20, 0x20));
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    for is_quick in [false, true] {
+      stream.set_quickack(is_quick).unwrap();
+      assert_eq!(stream.quickack().unwrap(), is_quick);
+    }
+  });
+}
+
+#[test]
+fn a_unix_socket_gets_its_kind_and_options_first() {
+  run(async {
+    let dir = Dir::new("unix-socket");
+    let path = dir.0.join("stream");
+    let socket = UnixSocket::new_stream().unwrap();
+    socket.set_permissions(Permissions::from_mode(0o600)).unwrap();
+    socket.bind(&path).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(socket.set_permissions(Permissions::from_mode(0o666)).is_err(), "it is bound");
+    let listener = socket.listen(8).unwrap();
+    let client = UnixSocket::new_stream().unwrap().connect(&path);
+    let (client, server) = lion::join!(client, listener.accept());
+    let (mut client, mut server) = (client.unwrap(), server.unwrap().0);
+    client.write_u8(5).await.unwrap();
+    assert_eq!(server.read_u8().await.unwrap(), 5);
+
+    let error = UnixSocket::new_stream().unwrap().connect(dir.0.join("nobody")).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotFound);
+    let (to, from) = (dir.0.join("to"), dir.0.join("from"));
+    let [receiver, sender] = [&to, &from].map(|path| {
+      let socket = UnixSocket::new_datagram().unwrap();
+      socket.bind(path).unwrap();
+      socket.datagram().unwrap()
+    });
+    sender.send_to(b"abc", &to).await.unwrap();
+    let mut bytes = [0; 8];
+    let (n, address) = receiver.recv_from(&mut bytes).await.unwrap();
+    assert_eq!((n, address.as_pathname()), (3, Some(from.as_path())));
+
+    assert!(UnixSocket::new_stream().unwrap().datagram().is_err());
+    assert!(UnixSocket::new_datagram().unwrap().listen(1).is_err());
+    assert!(UnixSocket::new_datagram().unwrap().connect(&path).await.is_err());
+  });
+}
+
+#[test]
+fn unix_sockets_have_addresses_that_are_no_path() {
+  use std::os::linux::net::SocketAddrExt;
+  run(async {
+    let name = format!("lion-{}", std::process::id());
+    let address: unix::SocketAddr = std::os::unix::net::SocketAddr::from_abstract_name(&name).unwrap().into();
+    let listener = UnixListener::bind_addr(&address).unwrap();
+    let (client, server) = lion::join!(UnixStream::connect_addr(&address), listener.accept());
+    client.unwrap().write_u8(5).await.unwrap();
+    assert_eq!(server.unwrap().0.read_u8().await.unwrap(), 5);
+    drop(listener);
+    assert_eq!(UnixStream::connect_addr(&address).await.unwrap_err().kind(), ErrorKind::ConnectionRefused);
+  });
+}
+
+#[test]
+fn a_file_reads_no_more_than_its_largest_buffer_at_once() {
+  run(async {
+    let dir = Dir::new("largest-buffer");
+    let mut file = File::options().read(true).write(true).create(true).open(dir.0.join("f")).await.unwrap();
+    assert_eq!(file.max_buf_size(), 2 * 1024 * 1024);
+    file.set_max_buf_size(3);
+    assert_eq!(file.max_buf_size(), 3);
+    assert_eq!(file.write(b"abcdefgh").await.unwrap(), 3);
+    file.write_all(b"defgh").await.unwrap();
+    file.rewind().await.unwrap();
+    let mut bytes = [0; 8];
+    assert_eq!(file.read(&mut bytes).await.unwrap(), 3);
+    file.read_exact(&mut bytes[3..]).await.unwrap();
+    assert_eq!(&bytes, b"abcdefgh");
+    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+    file.set_modified(time).await.unwrap();
+    assert_eq!(file.metadata().await.unwrap().modified().unwrap(), time);
+  });
+}
+
+/// The last receiver to see a value drops it.
+#[test]
+fn a_broadcast_sender_knows_what_nobody_took_yet() {
+  let (sender, mut a) = broadcast::channel(4);
+  assert!(sender.is_empty() && sender.len() == 0);
+  let value = Arc::new(());
+  for n in 1..=3 {
+    sender.send(value.clone()).unwrap();
+    assert_eq!((sender.len(), sender.is_empty()), (n, false));
+  }
+  let mut b = sender.subscribe();
+  sender.send(value.clone()).unwrap();
+  a.try_recv().unwrap();
+  assert_eq!((sender.len(), Arc::strong_count(&value)), (3, 4));
+  b.try_recv().unwrap();
+  assert_eq!((sender.len(), Arc::strong_count(&value)), (3, 4), "`a` has not seen the last");
+  for n in (0..3).rev() {
+    a.try_recv().unwrap();
+    assert_eq!((sender.len(), Arc::strong_count(&value)), (n, 1 + n));
+  }
+  assert!(sender.is_empty());
+  // One that is behind, and one that is gone.
+  (0..6).for_each(|_| drop(sender.send(value.clone())));
+  assert_eq!((sender.len(), Arc::strong_count(&value)), (4, 5));
+  assert_eq!(b.try_recv().unwrap_err(), broadcast::error::TryRecvError::Lagged(2));
+  b.try_recv().unwrap();
+  drop(a);
+  assert_eq!((sender.len(), Arc::strong_count(&value)), (3, 4));
+  drop(b);
+  assert_eq!((sender.len(), Arc::strong_count(&value)), (0, 1));
+  assert!(sender.send(value).is_err());
+}
+
+#[test]
+fn a_local_runtime_spawns_what_is_not_send() {
+  let rt = LocalRuntime::new().unwrap();
+  let shared = std::rc::Rc::new(std::cell::Cell::new(1));
+  let early = rt.spawn_local({
+    let shared = shared.clone();
+    async move {
+      yield_now().await;
+      shared.set(shared.get() + 1);
+      shared
+    }
+  });
+  let metrics = rt.metrics();
+  assert_eq!((metrics.num_workers(), metrics.num_alive_tasks()), (1, 1));
+  rt.block_on(async {
+    let shared = early.await.unwrap();
+    lion::task::spawn_local(async move { shared.set(shared.get() + 1) }).await.unwrap();
+    let on_any_thread = lion::spawn(async { Handle::current().runtime_flavor() });
+    assert_eq!(on_any_thread.await.unwrap(), CurrentThread);
+  });
+  assert_eq!(shared.get(), 3);
+  assert_eq!(rt.block_on(rt.spawn_blocking(|| 5)).unwrap(), 5);
+  {
+    let _guard = rt.enter();
+    assert_eq!(Handle::current().id(), rt.handle().id());
+  }
+  rt.spawn_local(async move {
+    let _shared = shared;
+    std::future::pending::<()>().await
+  });
+  rt.shutdown_background();
+  Builder::new_current_thread().enable_all().build_local(LocalOptions::default()).unwrap().shutdown_timeout(SHORT);
+}
+
+#[test]
+#[should_panic(expected = "multi_thread is not supported for LocalRuntime")]
+fn a_local_runtime_has_one_thread() {
+  let _ = Builder::new_multi_thread().build_local(LocalOptions::default());
+}
+
+#[test]
+fn a_handle_has_the_counts_and_the_name_of_its_runtime() {
+  let single = Builder::new_current_thread().enable_all().name("one").build().unwrap();
+  let multi = Builder::new_multi_thread().worker_threads(3).enable_all().name("many").build().unwrap();
+  for (rt, name, n_workers) in [(single, "one", 1), (multi, "many", 3)] {
+    assert_eq!((rt.handle().name(), rt.handle().metrics().num_workers()), (Some(name), n_workers));
+    rt.block_on(async {
+      let (stop, _) = broadcast::channel::<()>(1);
+      let waiting: Vec<_> = (0..5).map(|n| {
+        let mut stop = stop.subscribe();
+        let task = async move { stop.recv().await.unwrap() };
+        // Some on a worker, some perhaps on this thread.
+        if n % 2 == 0 { rt.spawn(task) } else { lion::spawn(task) }
+      }).collect();
+      assert_eq!(Handle::current().metrics().num_alive_tasks(), 5);
+      let inside = rt.spawn(async {
+        let handle = Handle::current();
+        (handle.name().map(str::to_owned), handle.metrics().num_workers(), handle.metrics().num_alive_tasks())
+      });
+      assert_eq!(inside.await.unwrap(), (Some(name.to_owned()), n_workers, 6));
+      stop.send(()).unwrap();
+      for task in waiting {
+        task.await.unwrap();
+      }
+      timeout(Duration::from_secs(5), async {
+        while Handle::current().metrics().num_alive_tasks() > 0 {
+          sleep(SHORT).await;
+        }
+      }).await.expect("a task still counts");
+    });
+  }
+  assert_eq!(Runtime::new().unwrap().handle().name(), None);
 }

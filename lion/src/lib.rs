@@ -1,3 +1,4 @@
+mod local_runtime;
 pub mod multi;
 
 pub use lion_executor::Runtime;
@@ -47,13 +48,15 @@ pub mod io {
   pub use lion_utility_verified::io::{stderr, stdin, stdout, Stderr, Stdin, Stdout};
 
   pub mod unix {
-    pub use lion_utility_verified::net::{AsyncFd, AsyncFdReadyGuard, AsyncFdRegisterError, TryIoError};
+    pub use lion_utility_verified::net::{
+      AsyncFd, AsyncFdReadyGuard, AsyncFdReadyMutGuard, AsyncFdRegisterError, TryIoError,
+    };
   }
 }
 
 pub mod net {
   pub use lion_utility_verified::net::{lookup_host, TcpListener, TcpSocket, TcpStream, ToSocketAddrs, UdpSocket};
-  pub use lion_utility_verified::net::{UnixDatagram, UnixListener, UnixStream};
+  pub use lion_utility_verified::net::{UnixDatagram, UnixListener, UnixSocket, UnixStream};
 
   pub mod tcp {
     pub use lion_utility_verified::net::tcp::{OwnedReadHalf, OwnedWriteHalf, ReadHalf, WriteHalf};
@@ -62,7 +65,8 @@ pub mod net {
 
   pub mod unix {
     pub use lion_utility_verified::net::pipe;
-    pub use lion_utility_verified::net::unix::{OwnedReadHalf, OwnedWriteHalf, ReadHalf, SocketAddr, UCred, WriteHalf};
+    pub use lion_utility_verified::net::unix::{gid_t, mode_t, pid_t, uid_t, Permissions, SocketAddr, UCred};
+    pub use lion_utility_verified::net::unix::{OwnedReadHalf, OwnedWriteHalf, ReadHalf, WriteHalf};
     pub use lion_utility_verified::net::ReuniteError;
   }
 }
@@ -96,11 +100,12 @@ pub mod time {
 
 pub mod runtime {
   pub use crate::multi::{MultiRuntime, MultiHandle};
-  pub use lion_executor::{EnterGuard, ExecutorHandle as Handle, RuntimeFlavor, RuntimeId as Id, TryCurrentError};
+  pub use lion_executor::{EnterGuard, ExecutorHandle as Handle, RuntimeFlavor, RuntimeId as Id, RuntimeMetrics, TryCurrentError};
+  pub use crate::local_runtime::{LocalOptions, LocalRuntime};
   pub use crate::StealingRuntime;
   use crate::JoinHandle;
   use lion_executor::blocking::{BlockingPool, PoolConfig, ThreadConfig};
-  use lion_executor::RuntimeBuilder;
+  use lion_executor::{RuntimeBuilder, Whole};
   use std::future::Future;
   use std::sync::Arc;
   use std::time::Duration;
@@ -113,13 +118,14 @@ pub mod runtime {
     start_paused: bool,
     /// Else runtimes share a pool.
     pool: Option<PoolConfig>,
+    name: Option<String>,
   }
 
   /// Threads are those that run tasks, but not the one that calls `block_on`, and those that run
   /// blocking closures. With any option about threads, the runtime has its own of the latter.
   impl Builder {
     fn new(num_threads: Option<usize>) -> Self {
-      Builder { num_threads, is_stealing: false, event_interval: None, start_paused: false, pool: None }
+      Builder { num_threads, is_stealing: false, event_interval: None, start_paused: false, pool: None, name: None }
     }
 
     pub fn new_current_thread() -> Self {
@@ -216,45 +222,49 @@ pub mod runtime {
       self
     }
 
+    /// For `Handle::name`. Panics if it is empty.
+    #[track_caller]
+    pub fn name(&mut self, name: impl Into<String>) -> &mut Self {
+      let name = name.into();
+      assert!(!name.trim().is_empty(), "runtime name shouldn't be empty");
+      self.name = Some(name);
+      self
+    }
+
+    /// Panics after `new_multi_thread`.
+    #[track_caller]
+    pub fn build_local(&mut self, _options: LocalOptions) -> std::io::Result<LocalRuntime> {
+      assert!(self.num_threads.is_none(), "multi_thread is not supported for LocalRuntime");
+      self.build_single().map(LocalRuntime::from)
+    }
+
     pub fn build(&mut self) -> std::io::Result<Runtime> {
-      let pool = self.pool.clone().map(BlockingPool::new);
       if let Some(num_threads) = self.num_threads {
+        let (pool, name) = (self.new_pool(), self.name.clone());
         assert!(!self.start_paused, "`start_paused` needs `new_current_thread`");
         let default = ThreadConfig::named("lion-worker");
         let threads = self.pool.as_ref().map_or(&default, |pool| &pool.threads);
         if self.is_stealing {
-          return Ok(Runtime::Stealing(StealingRuntime::with_config(num_threads, self.event_interval, threads, pool)?));
+          return Ok(Runtime::Stealing(StealingRuntime::with_config(num_threads, self.event_interval, threads, pool, name)?));
         }
-        return Ok(Runtime::Multi(MultiRuntime::with_config(num_threads, self.event_interval, threads, pool)?));
+        return Ok(Runtime::Multi(MultiRuntime::with_config(num_threads, self.event_interval, threads, pool, name)?));
       }
-      let mut builder = RuntimeBuilder::new().start_paused(self.start_paused);
+      Ok(Runtime::Single(self.build_single()?))
+    }
+
+    fn new_pool(&self) -> Option<BlockingPool> {
+      self.pool.clone().map(BlockingPool::new)
+    }
+
+    fn build_single(&self) -> std::io::Result<crate::Runtime> {
+      let mut builder = RuntimeBuilder::new().start_paused(self.start_paused).part_of(Whole::new(1, self.name.clone()));
       if let Some(interval) = self.event_interval {
         builder = builder.event_interval(interval);
       }
-      if let Some(pool) = pool {
+      if let Some(pool) = self.new_pool() {
         builder = builder.blocking_pool(pool);
       }
-      Ok(Runtime::Single(builder.build()?))
-    }
-  }
-
-  /// Counts of a runtime, taken when asked for.
-  #[derive(Clone)]
-  pub struct RuntimeMetrics {
-    n_workers: usize,
-    /// Of all threads that run tasks.
-    handles: Vec<Handle>,
-  }
-
-  impl RuntimeMetrics {
-    /// The thread that calls `block_on` counts only if it is the only one.
-    pub fn num_workers(&self) -> usize {
-      self.n_workers
-    }
-
-    /// Tasks that have not finished.
-    pub fn num_alive_tasks(&self) -> usize {
-      self.handles.iter().map(Handle::n_alive_tasks).sum()
+      builder.build()
     }
   }
 
@@ -266,6 +276,12 @@ pub mod runtime {
   }
 
   pub type RuntimeInstance = Runtime;
+
+  impl std::fmt::Debug for Runtime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+      f.debug_struct("Runtime").finish_non_exhaustive()
+    }
+  }
 
   impl std::ops::Deref for Runtime {
     type Target = crate::Runtime;
@@ -307,13 +323,7 @@ pub mod runtime {
     }
 
     pub fn metrics(&self) -> RuntimeMetrics {
-      let (n_workers, mut handles) = match self {
-        Runtime::Single(_) => (1, vec![]),
-        Runtime::Multi(rt) => (rt.handle().handles().len(), rt.handle().handles().to_vec()),
-        Runtime::Stealing(rt) => (rt.n_workers(), vec![]),
-      };
-      handles.push(self.handle().clone());
-      RuntimeMetrics { n_workers, handles }
+      self.handle().metrics()
     }
 
     pub fn enter(&self) -> EnterGuard<'_> {

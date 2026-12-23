@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 use lion_executor::blocking::{BlockingPool, ThreadConfig};
-use lion_executor::{ExecutorHandle, Group, JoinHandle, Runtime, RuntimeBuilder};
+use lion_executor::{ExecutorHandle, Group, JoinHandle, Runtime, RuntimeBuilder, Whole};
 use std::future::Future;
 use lion_utility_verified::sync::oneshot;
 
@@ -23,10 +23,6 @@ impl MultiHandle {
     let idx = self.inner.next.fetch_add(1, Ordering::Relaxed) % self.inner.handles.len();
     self.inner.handles[idx].spawn(future)
   }
-
-  pub(crate) fn handles(&self) -> &[ExecutorHandle] {
-    &self.inner.handles
-  }
 }
 
 pub struct MultiRuntime {
@@ -41,7 +37,7 @@ pub struct MultiRuntime {
 
 impl MultiRuntime {
   pub fn new(num_threads: usize) -> std::io::Result<Self> {
-    Self::with_config(num_threads, None, &ThreadConfig::named("lion-worker"), None)
+    Self::with_config(num_threads, None, &ThreadConfig::named("lion-worker"), None, None)
   }
 
   /// Starts `num_threads` threads, which `threads` is for. The one that calls `block_on` comes on top.
@@ -50,12 +46,13 @@ impl MultiRuntime {
     event_interval: Option<usize>,
     threads: &ThreadConfig,
     pool: Option<BlockingPool>,
+    name: Option<String>,
   ) -> std::io::Result<Self> {
     assert!(num_threads >= 1, "need at least 1 worker");
 
-    let group = Group::new();
+    let (group, whole) = (Group::new(), Whole::new(num_threads, name));
     let new_runtime = move |is_worker| {
-      let mut builder = RuntimeBuilder::new().can_pause(false).group(group, is_worker);
+      let mut builder = RuntimeBuilder::new().can_pause(false).group(group, is_worker).part_of(whole.clone());
       if let Some(interval) = event_interval {
         builder = builder.event_interval(interval);
       }

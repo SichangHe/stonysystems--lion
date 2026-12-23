@@ -405,7 +405,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/time.rs:93 | `Instant::sub` | raw | no ensures (opaque effect) — saturating sub |
 
 Not an `external_body`, so not in the count: `IoResource::set_waker_elsewhere`
-(src/io_resource.rs:286, plain Rust) calls `set_waker` with `Tracked::assume_new()`, a made-up
+(src/io_resource.rs:324, plain Rust) calls `set_waker` with `Tracked::assume_new()`, a made-up
 half of the ghost variable that ties the stored wakers to the reactor's log. It is for a socket that is
 polled where its reactor is not at hand.
 
@@ -669,7 +669,7 @@ total) guard the conventions the verifier cannot.
 | queue (shared) | ~600 | ~45 (`Single`) |
 | oneshot | 119 | ~210 |
 | mpsc | 169 | ~720 |
-| broadcast | 97 | ~330 |
+| broadcast | 97 | ~360 |
 | watch | 69 | ~310 |
 | semaphore | 381 + ~436 | ~190 (passes calls on) |
 | mutex | ~190 | ~139 + 160 (`guarded.rs`, listed in §3) |

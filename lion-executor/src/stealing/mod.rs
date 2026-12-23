@@ -19,7 +19,7 @@ use crate::blocking::{BlockingPool, ThreadConfig};
 use crate::handle::Host;
 use crate::types::join_handle::contain;
 use crate::types::{Duration, Reactor, WakeCtx};
-use crate::{tls, EnterGuard, ExecutorHandle};
+use crate::{tls, EnterGuard, ExecutorHandle, Whole};
 use lion_reactor::clock::Clock;
 use lion_reactor::{Group, InterruptHandle, IoResult};
 use std::cell::{Cell, RefCell};
@@ -576,7 +576,7 @@ pub struct StealingRuntime {
 
 impl StealingRuntime {
   pub fn new(n_workers: usize) -> std::io::Result<Self> {
-    Self::with_config(n_workers, None, &ThreadConfig::named("lion-worker"), None)
+    Self::with_config(n_workers, None, &ThreadConfig::named("lion-worker"), None, None)
   }
 
   /// `threads` is for the workers. Without `pool`, runtimes share one.
@@ -585,6 +585,7 @@ impl StealingRuntime {
     event_interval: Option<usize>,
     threads: &ThreadConfig,
     pool: Option<BlockingPool>,
+    name: Option<String>,
   ) -> std::io::Result<Self> {
     assert!(n_workers >= 1, "need at least 1 worker");
     let group = Group::new();
@@ -604,7 +605,7 @@ impl StealingRuntime {
     });
     let (running, workers_gone) = mpsc::channel();
     let mut runtime = StealingRuntime {
-      handle: ExecutorHandle::stealing(shared.clone(), Clock::new(false, false), pool.pool().clone(), group),
+      handle: ExecutorHandle::stealing(shared.clone(), Clock::new(false, false), pool.pool().clone(), group, Whole::new(n_workers, name)),
       shared,
       workers: Vec::new(),
       workers_gone,
@@ -625,10 +626,6 @@ impl StealingRuntime {
 
   pub fn handle(&self) -> &ExecutorHandle {
     &self.handle
-  }
-
-  pub fn n_workers(&self) -> usize {
-    self.shared.n_workers()
   }
 
   /// Runs `future` on this thread. Tasks run also when no call of this does. Panics in a task of

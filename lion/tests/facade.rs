@@ -61,3 +61,8 @@ async fn a_test_runs_on_one_thread() {
 async fn a_test_runs_on_many_threads() {
   spawn_and_sleep().await;
 }
+
+#[lion::test(name = "named")]
+async fn a_macro_names_the_runtime() {
+  assert_eq!(lion::runtime::Handle::current().name(), Some("named"));
+}

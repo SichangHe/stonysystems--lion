@@ -165,6 +165,7 @@ fn tasks_have_ids_can_be_aborted_and_are_counted() {
   });
   assert_eq!(rt.metrics().num_workers(), 2);
   assert_eq!(rt.metrics().num_alive_tasks(), 1);
+  assert_eq!(rt.block_on(async { lion::runtime::Handle::current().metrics().num_workers() }), 2);
   waiting.abort();
   assert!(rt.block_on(waiting).unwrap_err().is_cancelled());
   assert!(is_dropped.load(SeqCst));

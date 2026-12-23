@@ -10,7 +10,7 @@ use std::pin::pin;
 use std::mem::ManuallyDrop;
 use std::ptr::null;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Poll, Waker};
 use std::thread::ThreadId;
 use crate::collections::MpscSender;
@@ -48,6 +48,46 @@ pub enum RuntimeFlavor {
   MultiThread,
 }
 
+/// What the parts of a runtime have in common: the one of `block_on` and those of its workers.
+#[derive(Debug)]
+pub struct Whole {
+  n_workers: usize,
+  name: Option<String>,
+  /// `Inner::alive` of each part.
+  alive: Mutex<Vec<Arc<()>>>,
+}
+
+impl Whole {
+  /// For the `RuntimeBuilder` of each part.
+  pub fn new(n_workers: usize, name: Option<String>) -> Arc<Self> {
+    Arc::new(Whole { n_workers, name, alive: Mutex::default() })
+  }
+
+  fn new_part(&self) -> Arc<()> {
+    let alive = Arc::new(());
+    self.alive.lock().unwrap_or_else(PoisonError::into_inner).push(alive.clone());
+    alive
+  }
+}
+
+/// Counts of a runtime, taken when asked for.
+#[derive(Clone, Debug)]
+pub struct RuntimeMetrics(Arc<Whole>);
+
+impl RuntimeMetrics {
+  /// The thread that calls `block_on` counts only if it is the only one.
+  pub fn num_workers(&self) -> usize {
+    self.0.n_workers
+  }
+
+  /// Tasks that have not finished.
+  pub fn num_alive_tasks(&self) -> usize {
+    let parts = self.0.alive.lock().unwrap_or_else(PoisonError::into_inner);
+    // Besides the tasks, `Whole` and the part itself have one, or only `Whole` once the part is gone.
+    parts.iter().map(|part| Arc::strong_count(part).saturating_sub(2)).sum()
+  }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RuntimeId(Group);
 
@@ -72,6 +112,7 @@ struct Inner {
   pool: Arc<Pool>,
   group: Option<Group>,
   id: RuntimeId,
+  whole: Arc<Whole>,
   /// Each unfinished task has a clone.
   alive: Arc<()>,
 }
@@ -130,18 +171,20 @@ impl ExecutorHandle {
     clock: Arc<Clock>,
     pool: Arc<Pool>,
     group: Option<Group>,
+    whole: Arc<Whole>,
   ) -> Self {
     let reactor = OwnReactor { thread: tls::thread_id(), ptr: Cell::new(Rc::as_ptr(reactor)) };
-    Self::with_tasks(Tasks::OneThread(OneThread { injection_queue, ctx, reactor }), clock, pool, group)
+    Self::with_tasks(Tasks::OneThread(OneThread { injection_queue, ctx, reactor }), clock, pool, group, whole)
   }
 
   /// `clock` must not be one that can pause: nothing here sets it forward.
-  pub(crate) fn stealing(shared: Arc<stealing::Shared>, clock: Arc<Clock>, pool: Arc<Pool>, group: Group) -> Self {
-    Self::with_tasks(Tasks::Stealing(shared), clock, pool, Some(group))
+  pub(crate) fn stealing(shared: Arc<stealing::Shared>, clock: Arc<Clock>, pool: Arc<Pool>, group: Group, whole: Arc<Whole>) -> Self {
+    Self::with_tasks(Tasks::Stealing(shared), clock, pool, Some(group), whole)
   }
 
-  fn with_tasks(tasks: Tasks, clock: Arc<Clock>, pool: Arc<Pool>, group: Option<Group>) -> Self {
-    ExecutorHandle { inner: Arc::new(Inner { tasks, clock, pool, group, id: RuntimeId(group.unwrap_or_default()), alive: Arc::new(()) }), spawns_on: None }
+  fn with_tasks(tasks: Tasks, clock: Arc<Clock>, pool: Arc<Pool>, group: Option<Group>, whole: Arc<Whole>) -> Self {
+    let (id, alive) = (RuntimeId(group.unwrap_or_default()), whole.new_part());
+    ExecutorHandle { inner: Arc::new(Inner { tasks, clock, pool, group, id, whole, alive }), spawns_on: None }
   }
 
   /// As this one, but tasks of its `spawn` go to `other`.
@@ -163,6 +206,16 @@ impl ExecutorHandle {
   /// The same for all handles of a runtime, also with several threads. No later runtime has it.
   pub fn id(&self) -> RuntimeId {
     self.inner.id
+  }
+
+  /// As given to the builder.
+  pub fn name(&self) -> Option<&str> {
+    self.inner.whole.name.as_deref()
+  }
+
+  /// Of the whole runtime, also with several threads.
+  pub fn metrics(&self) -> RuntimeMetrics {
+    RuntimeMetrics(self.inner.whole.clone())
   }
 
   pub fn runtime_flavor(&self) -> RuntimeFlavor {
@@ -220,11 +273,6 @@ impl ExecutorHandle {
   fn count<F: Future>(&self, mut task: Joined<F>) -> Joined<F> {
     task.alive = Some(self.inner.alive.clone());
     task
-  }
-
-  /// How many of the runtime's tasks have not finished.
-  pub fn n_alive_tasks(&self) -> usize {
-    Arc::strong_count(&self.inner.alive) - 1
   }
 
   /// Returns the task's waker. `note` gets it before the task can run.
