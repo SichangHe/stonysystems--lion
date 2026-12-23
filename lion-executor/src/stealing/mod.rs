@@ -1,0 +1,536 @@
+//! A runtime with several worker threads that take tasks from each other. Nothing here is
+//! proven.
+//!
+//! Each worker has a queue and a reactor. A task woken or spawned on a worker goes to the back
+//! of that worker's queue, otherwise to the back of the shared one. A worker without tasks takes
+//! a batch from the front of the shared queue, else of another worker's, and starts its first
+//! task at once. So being moved never puts more tasks ahead of a task.
+//!
+//! A socket or timer stays with the reactor of the thread that registered it. That worker's
+//! thread then wakes the task, wherever it is. While the worker is inside a long poll, its
+//! sockets and timers wait: others can take its tasks, but not its reactor.
+
+mod task;
+
+pub(crate) use task::{current_waker, yield_current};
+
+use crate::{ExecutorHandle, CURRENT_HANDLE};
+use lion_reactor::{
+  set_returned_timers, Duration, InterruptHandle, IoResult, Reactor, ReactorGuard, ReturnedTimers,
+};
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::future::Future;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Poll, Wake, Waker};
+use std::thread;
+use task::{with_context, AfterPoll, TaskRef};
+
+/// A worker with tasks looks at its reactor and at the shared queue once in so many polls.
+const EVENT_INTERVAL: usize = 128;
+
+/// No code that may panic halfway through a change runs under these locks.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+  mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// First in, first out. On its own cache lines.
+#[derive(Default)]
+#[repr(align(128))]
+struct Queue {
+  queued: Mutex<Queued>,
+  /// `queued.tasks.len()`, to look at without the lock.
+  len: AtomicUsize,
+}
+
+#[derive(Default)]
+struct Queued {
+  tasks: VecDeque<TaskRef>,
+  closed: bool,
+}
+
+impl Queue {
+  fn push(&self, task: TaskRef) {
+    let mut queued = lock(&self.queued);
+    if queued.closed {
+      // The runtime is gone and has finished the task.
+      drop(queued);
+      return;
+    }
+    queued.tasks.push_back(task);
+    self.len.store(queued.tasks.len(), SeqCst);
+  }
+
+  fn pop(&self) -> Option<TaskRef> {
+    if self.len.load(SeqCst) == 0 {
+      return None;
+    }
+    let mut queued = lock(&self.queued);
+    let task = queued.tasks.pop_front();
+    self.len.store(queued.tasks.len(), SeqCst);
+    task
+  }
+
+  fn close(&self) {
+    let mut queued = lock(&self.queued);
+    queued.closed = true;
+    let tasks = std::mem::take(&mut queued.tasks);
+    drop(queued);
+    drop(tasks);
+  }
+}
+
+/// The unfinished tasks. Holds a reference to each, so that shutdown finds the idle ones.
+#[derive(Default)]
+struct Live {
+  tasks: Vec<TaskRef>,
+  closed: bool,
+}
+
+#[derive(Default)]
+struct Idle {
+  /// The workers that sleep or are about to.
+  sleeping: Vec<usize>,
+  /// How many were woken to look for tasks and have neither found one nor gone back to sleep.
+  n_searching: usize,
+}
+
+pub(crate) struct Shared {
+  /// Each worker's, then the shared one. Two are locked at once only in this order.
+  queues: Box<[Queue]>,
+  interrupts: Box<[InterruptHandle]>,
+  live: Mutex<Live>,
+  idle: Mutex<Idle>,
+  /// Someone sleeps and nobody searches. Changed only with `idle` locked.
+  wants_wake: AtomicBool,
+  shuts_down: AtomicBool,
+}
+
+thread_local! {
+  /// The worker that this thread is.
+  static WORKER: Cell<Option<(*const Shared, usize)>> = const { Cell::new(None) };
+}
+
+impl Shared {
+  fn n_workers(&self) -> usize {
+    self.interrupts.len()
+  }
+
+  fn injected(&self) -> &Queue {
+    &self.queues[self.n_workers()]
+  }
+
+  pub(crate) fn spawn(self: &Arc<Self>, future: impl Future<Output = ()> + Send + 'static) {
+    let task = task::new(future, self.clone());
+    let mut live = lock(&self.live);
+    if live.closed {
+      drop(live);
+      task.finish();
+      return;
+    }
+    task.live_idx.store(live.tasks.len(), SeqCst);
+    live.tasks.push(task.clone());
+    drop(live);
+    Self::queue(task);
+  }
+
+  /// Queues a task whose ticket the caller has.
+  fn queue(task: TaskRef) {
+    match WORKER.get() {
+      // The worker's thread keeps its `Shared`.
+      Some((shared, idx)) if shared == Arc::as_ptr(&task.shared) => {
+        let shared = unsafe { &*shared };
+        shared.queues[idx].push(task);
+        shared.wake_a_worker();
+      }
+      _ => {
+        // Once queued, the task may finish and be freed at any time.
+        let shared = task.shared.clone();
+        shared.injected().push(task);
+        shared.wake_a_worker();
+      }
+    }
+  }
+
+  fn remove_live(&self, task: &TaskRef) {
+    let mut live = lock(&self.live);
+    let idx = task.live_idx.load(SeqCst);
+    let ours = live.tasks.swap_remove(idx);
+    if let Some(moved) = live.tasks.get(idx) {
+      moved.live_idx.store(idx, SeqCst);
+    }
+    drop(live);
+    drop(ours);
+  }
+
+  /// Takes the first half of the tasks of `queues[from]`, or this worker's share if that is the
+  /// shared queue. Returns the first, to start at once. The others keep their order in this
+  /// worker's queue, which must be empty: only its own thread fills it.
+  fn take_batch(&self, from: usize, worker: usize) -> Option<TaskRef> {
+    if self.queues[from].len.load(SeqCst) == 0 {
+      return None;
+    }
+    let (theirs, ours) = (&self.queues[from], &self.queues[worker]);
+    let (mut their_tasks, mut our_tasks);
+    if from < worker {
+      their_tasks = lock(&theirs.queued);
+      our_tasks = lock(&ours.queued);
+    } else {
+      our_tasks = lock(&ours.queued);
+      their_tasks = lock(&theirs.queued);
+    }
+    debug_assert!(our_tasks.tasks.is_empty());
+    let n_sharing = if from == self.n_workers() { self.n_workers() } else { 2 };
+    let n = their_tasks.tasks.len().div_ceil(n_sharing);
+    // The atomic step: with both locks held, the tickets of the batch go from their `TaskSet`
+    // to ours. The first one stays in ours while the task is polled.
+    let mut batch = their_tasks.tasks.drain(..n);
+    let first = batch.next();
+    our_tasks.tasks.extend(batch);
+    theirs.len.store(their_tasks.tasks.len(), SeqCst);
+    ours.len.store(our_tasks.tasks.len(), SeqCst);
+    first
+  }
+
+  fn has_queued(&self) -> bool {
+    self.queues.iter().any(|q| q.len.load(SeqCst) > 0)
+  }
+
+  /// Changes who sleeps and who searches.
+  fn with_idle<R>(&self, f: impl FnOnce(&mut Idle) -> R) -> R {
+    let mut idle = lock(&self.idle);
+    let result = f(&mut idle);
+    self.wants_wake.store(!idle.sleeping.is_empty() && idle.n_searching == 0, SeqCst);
+    result
+  }
+
+  /// To be called after a task was queued. No task is left while all workers sleep:
+  ///
+  /// A caller queues, then reads `wants_wake`. A worker that goes to sleep, or stops searching
+  /// because it found a task, updates `wants_wake`, then looks at all queues. All of these are
+  /// `SeqCst`, so in their one order either the caller's read comes after the update, or the
+  /// worker's look comes after the push. In the first case the caller wakes a worker, unless
+  /// another one searches: that one will stop in one of these two ways, and look. In the second
+  /// case the worker sees the task: it does not sleep, or wakes another worker.
+  ///
+  /// An interrupt that comes before the sleep keeps the reactor from sleeping, since the event
+  /// stays there. `sleep` resets the interrupt before the worker is listed as sleeping.
+  fn wake_a_worker(&self) {
+    if !self.wants_wake.load(SeqCst) {
+      return;
+    }
+    let worker = self.with_idle(|idle| {
+      if idle.n_searching > 0 {
+        return None;
+      }
+      let worker = idle.sleeping.pop()?;
+      idle.n_searching = 1;
+      Some(worker)
+    });
+    if let Some(worker) = worker {
+      self.interrupts[worker].wake();
+    }
+  }
+
+  fn stop_searching(&self) {
+    self.with_idle(|idle| idle.n_searching -= 1);
+    if self.has_queued() {
+      self.wake_a_worker();
+    }
+  }
+}
+
+/// A reactor for the current thread.
+struct Driver {
+  reactor: Box<Reactor>,
+  interrupt: InterruptHandle,
+  returned_timers: Arc<ReturnedTimers>,
+  guard: Option<ReactorGuard>,
+}
+
+/// SAFETY: moved only between threads that wait for each other, while no `guard` is there. Its
+/// parts are not bound to a thread.
+unsafe impl Send for Driver {}
+
+impl Driver {
+  fn new() -> std::io::Result<Self> {
+    match Reactor::new() {
+      IoResult::Ok((reactor, interrupt)) => Ok(Driver {
+        reactor: Box::new(reactor),
+        interrupt,
+        returned_timers: Arc::default(),
+        guard: None,
+      }),
+      IoResult::Err(e) => Err(std::io::Error::other(format!("{e:?}"))),
+    }
+  }
+
+  /// Makes this the current thread's reactor.
+  fn enter(&mut self) {
+    set_returned_timers(Some(self.returned_timers.clone()));
+    // A new pointer each time: `park` used the reactor itself.
+    std::mem::forget(self.guard.replace(self.reactor.enter()));
+  }
+
+  fn leave(&mut self) {
+    set_returned_timers(None);
+    self.guard = None;
+  }
+
+  /// Handles events, and sleeps until there is one if `may_sleep`.
+  fn park(&mut self, may_sleep: bool) {
+    self.reactor.deregister_returned(&self.returned_timers);
+    self.reactor.flush_pending_deregister();
+    let timeout = if may_sleep { None } else { Some(Duration::from_millis(0)) };
+    // Our wakers do not panic, but a future may give a timer one of its own that does. The
+    // panic belongs to no task, and its message was printed.
+    let _ = catch_unwind(AssertUnwindSafe(|| self.reactor.park(timeout)));
+    if self.guard.is_some() {
+      self.enter();
+    }
+  }
+}
+
+struct Worker {
+  shared: Arc<Shared>,
+  idx: usize,
+  driver: Driver,
+}
+
+impl Worker {
+  fn run(mut self) {
+    WORKER.set(Some((Arc::as_ptr(&self.shared), self.idx)));
+    CURRENT_HANDLE.set(Some(ExecutorHandle::stealing(self.shared.clone())));
+    self.driver.enter();
+    let mut n_polls = 0usize;
+    // Whether `Idle::n_searching` counts this worker.
+    let mut is_searching = false;
+    while !self.shared.shuts_down.load(SeqCst) {
+      n_polls = n_polls.wrapping_add(1);
+      let mut next = None;
+      if n_polls % EVENT_INTERVAL == 0 {
+        self.driver.park(false);
+        // One task then goes ahead of those in the own queue, so that none waits forever.
+        next = self.shared.injected().pop();
+      }
+      let Some(task) = next.or_else(|| self.next_task()) else {
+        is_searching = self.sleep(is_searching);
+        continue;
+      };
+      if is_searching {
+        is_searching = false;
+        self.shared.stop_searching();
+      }
+      match task.poll() {
+        AfterPoll::Idle => {}
+        AfterPoll::Queue(task) => Shared::queue(task),
+        AfterPoll::Finished(task) => self.shared.remove_live(&task),
+      }
+    }
+    // Before the reactor goes away.
+    self.driver.leave();
+    CURRENT_HANDLE.set(None);
+    WORKER.set(None);
+  }
+
+  fn next_task(&self) -> Option<TaskRef> {
+    let (shared, idx) = (&self.shared, self.idx);
+    let n = shared.n_workers();
+    shared.queues[idx].pop()
+      .or_else(|| shared.take_batch(n, idx))
+      .or_else(|| (1..n).find_map(|i| shared.take_batch((idx + i) % n, idx)))
+  }
+
+  /// Sleeps until there may be something to do. Returns whether this worker is counted as
+  /// searching now. See `Shared::wake_a_worker`.
+  fn sleep(&mut self, is_searching: bool) -> bool {
+    let (shared, idx) = (&self.shared, self.idx);
+    self.driver.interrupt.reset();
+    shared.with_idle(|idle| {
+      idle.n_searching -= is_searching as usize;
+      idle.sleeping.push(idx);
+    });
+    let may_sleep = !shared.has_queued() && !shared.shuts_down.load(SeqCst);
+    self.driver.park(may_sleep);
+    self.shared.with_idle(|idle| {
+      match idle.sleeping.iter().position(|w| *w == idx) {
+        // An event ended the sleep, or there was none.
+        Some(i) => {
+          idle.sleeping.swap_remove(i);
+          false
+        }
+        // Whoever took it out counted it.
+        None => true,
+      }
+    })
+  }
+}
+
+struct BlockOnWaker {
+  is_woken: AtomicBool,
+  interrupt: InterruptHandle,
+}
+
+impl Wake for BlockOnWaker {
+  fn wake(self: Arc<Self>) {
+    self.wake_by_ref();
+  }
+
+  fn wake_by_ref(self: &Arc<Self>) {
+    self.is_woken.store(true, SeqCst);
+    self.interrupt.wake();
+  }
+}
+
+/// The reactor of `block_on`'s future.
+enum Guest {
+  Here(Driver),
+  /// Between two calls of `block_on`, a thread runs the reactor if sockets or timers were left
+  /// there: tasks may use them.
+  Away { stop: Arc<AtomicBool>, interrupt: InterruptHandle, thread: thread::JoinHandle<Driver> },
+}
+
+impl Guest {
+  fn send_away(mut driver: Driver) -> Self {
+    // Frees sockets that are gone.
+    driver.park(false);
+    if !driver.reactor.is_in_use() {
+      return Guest::Here(driver);
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let (stopped, interrupt) = (stop.clone(), driver.interrupt.clone());
+    let thread = thread::spawn(move || {
+      loop {
+        driver.interrupt.reset();
+        if stopped.load(SeqCst) {
+          return driver;
+        }
+        driver.park(true);
+      }
+    });
+    Guest::Away { stop, interrupt, thread }
+  }
+
+  fn call_back(self) -> Driver {
+    match self {
+      Guest::Here(driver) => driver,
+      Guest::Away { stop, interrupt, thread } => {
+        stop.store(true, SeqCst);
+        interrupt.wake();
+        thread.join().expect("the thread only parks")
+      }
+    }
+  }
+}
+
+/// A runtime whose workers take tasks from each other. The thread in `block_on` is not one of
+/// them: it runs only the future given to it.
+pub struct StealingRuntime {
+  handle: ExecutorHandle,
+  shared: Arc<Shared>,
+  workers: Vec<thread::JoinHandle<()>>,
+  /// `None` during `block_on`.
+  guest: RefCell<Option<Guest>>,
+}
+
+impl StealingRuntime {
+  pub fn new(n_workers: usize) -> std::io::Result<Self> {
+    assert!(n_workers >= 1, "need at least 1 worker");
+    let drivers = (0..n_workers).map(|_| Driver::new()).collect::<std::io::Result<Vec<_>>>()?;
+    let guest = Guest::Here(Driver::new()?);
+    let shared = Arc::new(Shared {
+      queues: (0..=n_workers).map(|_| Queue::default()).collect(),
+      interrupts: drivers.iter().map(|d| d.interrupt.clone()).collect(),
+      live: Mutex::default(),
+      idle: Mutex::default(),
+      wants_wake: AtomicBool::new(false),
+      shuts_down: AtomicBool::new(false),
+    });
+    let mut runtime = StealingRuntime {
+      handle: ExecutorHandle::stealing(shared.clone()),
+      shared,
+      workers: Vec::new(),
+      guest: RefCell::new(Some(guest)),
+    };
+    for (idx, driver) in drivers.into_iter().enumerate() {
+      let worker = Worker { shared: runtime.shared.clone(), idx, driver };
+      // On an error, dropping `runtime` stops the others.
+      runtime.workers.push(thread::Builder::new().spawn(move || worker.run())?);
+    }
+    Ok(runtime)
+  }
+
+  pub fn handle(&self) -> &ExecutorHandle {
+    &self.handle
+  }
+
+  /// Runs `future` on this thread. Tasks run also when no call of this does.
+  pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+    let guest = self.guest.take().expect("this runtime is in `block_on` already");
+    let mut driver = guest.call_back();
+    let outer_handle = CURRENT_HANDLE.replace(Some(self.handle.clone()));
+    let outer_task = crate::tls::CURRENT_TASK.replace(std::ptr::null());
+    driver.enter();
+    let result = catch_unwind(AssertUnwindSafe(|| Self::drive(&mut driver, future)));
+    driver.leave();
+    crate::tls::CURRENT_TASK.set(outer_task);
+    CURRENT_HANDLE.set(outer_handle);
+    self.guest.replace(Some(Guest::send_away(driver)));
+    result.unwrap_or_else(|panic| resume_unwind(panic))
+  }
+
+  fn drive<F: Future>(driver: &mut Driver, future: F) -> F::Output {
+    let state =
+      Arc::new(BlockOnWaker { is_woken: AtomicBool::new(false), interrupt: driver.interrupt.clone() });
+    let waker = Waker::from(state.clone());
+    let mut future = pin!(future);
+    loop {
+      state.is_woken.swap(false, SeqCst);
+      let (result, has_yielded) = with_context(&waker, |cx| future.as_mut().poll(cx));
+      if let Poll::Ready(output) = result {
+        return output;
+      }
+      loop {
+        // Before the look at `is_woken`: a wake sets that, then interrupts.
+        driver.interrupt.reset();
+        let is_due = has_yielded || state.is_woken.load(SeqCst);
+        driver.park(!is_due);
+        if is_due {
+          break;
+        }
+      }
+    }
+  }
+}
+
+impl Drop for StealingRuntime {
+  /// Waits for the polls that are running, then drops all tasks.
+  fn drop(&mut self) {
+    self.shared.shuts_down.store(true, SeqCst);
+    for interrupt in &self.shared.interrupts {
+      interrupt.wake();
+    }
+    for worker in self.workers.drain(..) {
+      let _ = worker.join();
+    }
+    // Nothing polls any more. A spawn from now on, or from a destructor below, is refused.
+    let mut live = lock(&self.shared.live);
+    live.closed = true;
+    let tasks = std::mem::take(&mut live.tasks);
+    drop(live);
+    for task in &tasks {
+      task.finish();
+    }
+    // After that, no wake finds an idle task. One that found it before may still be about to
+    // queue it, which a closed queue refuses. A queued task would keep `Shared` alive for good.
+    for queue in &self.shared.queues {
+      queue.close();
+    }
+    if let Some(guest) = self.guest.take() {
+      drop(guest.call_back());
+    }
+  }
+}

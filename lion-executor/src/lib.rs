@@ -15,6 +15,7 @@ mod spec;
 mod proof;
 pub mod types;
 mod handle;
+mod stealing;
 pub mod tls;
 pub mod blocking;
 
@@ -32,12 +33,29 @@ use executor::Executor;
 
 #[derive(Clone)]
 pub struct ExecutorHandle {
-  inner: InnerHandle,
+  inner: AnyHandle,
+}
+
+#[derive(Clone)]
+enum AnyHandle {
+  OneThread(InnerHandle),
+  Stealing(Arc<stealing::Shared>),
 }
 
 impl ExecutorHandle {
+  pub(crate) fn stealing(shared: Arc<stealing::Shared>) -> Self {
+    ExecutorHandle { inner: AnyHandle::Stealing(shared) }
+  }
+
   pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> types::JoinHandle<T> {
-  self.inner.spawn(future)
+    match &self.inner {
+      AnyHandle::OneThread(handle) => handle.spawn(future),
+      AnyHandle::Stealing(shared) => {
+        let (handle, sender) = JoinHandle::new();
+        shared.spawn(async move { sender.complete(future.await) });
+        handle
+      }
+    }
   }
 }
 
@@ -47,6 +65,7 @@ thread_local! {
 
 pub struct Runtime {
   executor: RefCell<Box<Executor>>,
+  ctx: Arc<WakeCtx>,
   handle: ExecutorHandle,
   _guard: ReactorGuard,
 }
@@ -75,8 +94,9 @@ impl Runtime {
     config,
   ));
   let guard = executor.enter();
-  let inner_handle = InnerHandle::new(injection_sender, executor.wake_ctx.clone());
-  let handle = ExecutorHandle { inner: inner_handle };
+  let ctx = executor.wake_ctx.clone();
+  let inner_handle = InnerHandle::new(injection_sender, ctx.clone());
+  let handle = ExecutorHandle { inner: AnyHandle::OneThread(inner_handle) };
 
   CURRENT_HANDLE.with(|h| {
     *h.borrow_mut() = Some(handle.clone());
@@ -84,6 +104,7 @@ impl Runtime {
 
   Ok(Runtime {
     executor: RefCell::new(executor),
+    ctx,
     handle,
     _guard: guard,
   })
@@ -96,7 +117,7 @@ impl Runtime {
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
     let mut future = pin!(future);
     // Stands in for `future`, which stays on this stack.
-    let task = NewTask::new(std::future::ready(()), self.handle.inner.ctx.clone()).into_block_on();
+    let task = NewTask::new(std::future::ready(()), self.ctx.clone()).into_block_on();
 
     loop {
       tls::set_block_on_woken(false);
@@ -129,6 +150,7 @@ pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static
   })
 }
 
+pub use stealing::StealingRuntime;
 pub use types::JoinHandle;
 pub use types::JoinSender;
 pub use types::join_handle::JoinError;

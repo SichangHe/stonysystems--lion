@@ -43,6 +43,8 @@ pub(crate) fn with_current_task<R>(f: impl FnOnce(*const ()) -> R) -> Option<R> 
 
 pub fn defer_current() {
   with_current_task(|data| ManuallyDrop::new(unsafe { TaskRef::from_waker_data(data) }).defer())
+    .map(drop)
+    .or_else(crate::stealing::yield_current)
     .expect("defer_current called outside of task context");
 }
 

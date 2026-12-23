@@ -27,6 +27,8 @@ impl From<JoinError> for std::io::Error {
 
 struct JoinState<T> {
   result: Option<T>,
+  /// There will be no result: the task panicked or was dropped.
+  has_failed: bool,
   waker: Option<Waker>,
 }
 
@@ -40,10 +42,11 @@ impl<T> JoinHandle<T> {
   pub fn new() -> (Self, JoinSender<T>) {
     let state = Arc::new(Mutex::new(JoinState {
       result: None,
+      has_failed: false,
       waker: None,
     }));
     let handle = JoinHandle { state: state.clone() };
-    let sender = JoinSender { state };
+    let sender = JoinSender { state: Some(state) };
     (handle, sender)
   }
 }
@@ -56,6 +59,8 @@ impl<T> Future for JoinHandle<T> {
 
     if let Some(result) = state.result.take() {
       Poll::Ready(Ok(result))
+    } else if state.has_failed {
+      Poll::Ready(Err(JoinError))
     } else {
       state.waker = Some(cx.waker().clone());
       Poll::Pending
@@ -64,14 +69,30 @@ impl<T> Future for JoinHandle<T> {
 }
 
 pub struct JoinSender<T> {
-  state: Arc<Mutex<JoinState<T>>>,
+  /// `None` once complete.
+  state: Option<Arc<Mutex<JoinState<T>>>>,
 }
 
 impl<T> JoinSender<T> {
-  pub fn complete(self, result: T) {
-    let mut state = self.state.lock().unwrap();
+  pub fn complete(mut self, result: T) {
+    let state = self.state.take().unwrap();
+    let mut state = state.lock().unwrap();
     state.result = Some(result);
     if let Some(waker) = state.waker.take() {
+      waker.wake();
+    }
+  }
+}
+
+impl<T> Drop for JoinSender<T> {
+  fn drop(&mut self) {
+    let Some(state) = self.state.take() else { return };
+    // Never poisoned: nothing panics under the lock but a waker, and then there was a result.
+    let Ok(mut state) = state.lock() else { return };
+    state.has_failed = true;
+    let waker = state.waker.take();
+    drop(state);
+    if let Some(waker) = waker {
       waker.wake();
     }
   }

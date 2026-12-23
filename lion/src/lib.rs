@@ -1,6 +1,7 @@
 pub mod multi;
 
 pub use lion_executor::Runtime;
+pub use lion_executor::StealingRuntime;
 pub use lion_executor::RuntimeBuilder;
 pub use lion_executor::ExecutorHandle as Handle;
 
@@ -117,7 +118,7 @@ pub mod time {
 }
 
 pub mod runtime {
-  pub use crate::Runtime;
+  pub use crate::{Runtime, StealingRuntime};
   pub use crate::multi::{MultiRuntime, MultiHandle};
 
   // Trusted compat glue: a runtime Handle mirroring tokio's
@@ -139,18 +140,19 @@ pub mod runtime {
 
   pub struct Builder {
     num_threads: usize,
+    is_stealing: bool,
   }
 
   impl Builder {
     pub fn new_current_thread() -> Self {
-      Self { num_threads: 1 }
+      Self { num_threads: 1, is_stealing: false }
     }
 
     pub fn new_multi_thread() -> Self {
       let num_cpus = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
-      Self { num_threads: num_cpus }
+      Self { num_threads: num_cpus, is_stealing: false }
     }
 
     pub fn enable_all(&mut self) -> &mut Self {
@@ -174,8 +176,17 @@ pub mod runtime {
       self
     }
 
+    /// Lets idle workers take tasks from busy ones. The thread in `block_on` then comes on top of
+    /// `worker_threads`, and runs only its own future.
+    pub fn work_stealing(&mut self, is_stealing: bool) -> &mut Self {
+      self.is_stealing = is_stealing;
+      self
+    }
+
     pub fn build(&mut self) -> std::io::Result<RuntimeInstance> {
-      if self.num_threads <= 1 {
+      if self.is_stealing {
+        Ok(RuntimeInstance::Stealing(StealingRuntime::new(self.num_threads.max(1))?))
+      } else if self.num_threads <= 1 {
         Ok(RuntimeInstance::Single(Runtime::new()?))
       } else {
         Ok(RuntimeInstance::Multi(MultiRuntime::new(self.num_threads)?))
@@ -186,6 +197,7 @@ pub mod runtime {
   pub enum RuntimeInstance {
     Single(Runtime),
     Multi(MultiRuntime),
+    Stealing(StealingRuntime),
   }
 
   impl RuntimeInstance {
@@ -193,6 +205,7 @@ pub mod runtime {
       match self {
         RuntimeInstance::Single(rt) => rt.block_on(future),
         RuntimeInstance::Multi(rt) => rt.block_on(future),
+        RuntimeInstance::Stealing(rt) => rt.block_on(future),
       }
     }
 
@@ -200,6 +213,7 @@ pub mod runtime {
       match self {
         RuntimeInstance::Single(rt) => rt.handle(),
         RuntimeInstance::Multi(rt) => rt.handle().executor_handle(),
+        RuntimeInstance::Stealing(rt) => rt.handle(),
       }
     }
   }
