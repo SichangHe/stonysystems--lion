@@ -214,7 +214,8 @@ impl Executor {
   }
 
   /// Puts the tasks that other threads woke into the local queue.
-  /// TERMINATION is unproven: a thread that sends wakes faster than this takes them would keep it here.
+  /// TERMINATION is unproven: it relies on finitely many wakes. Threads that send them faster than
+  /// this takes them would keep it here.
   #[verifier::exec_allows_no_decreases_clause]
   pub fn take_cross_thread_wakes(&mut self)
     ensures

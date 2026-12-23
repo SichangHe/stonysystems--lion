@@ -49,7 +49,7 @@
       drain loops in executor's `pop_injection` and `take_cross_thread_wakes`): an exec loop is allowed to skip its
       termination proof — for a liveness project this is a sensitive point. Every site
       must have a comment stating its termination argument (these rely on the
-      injection queue being finite / the injection schedule, an implicit assumption
+      two channels being finite / the injection schedule, an implicit assumption
       that must be written down both in the comment and in TCB_and_limitations.md).
 - [ ] `grep -rn "Ghost::assume_new"` returns empty (ghost values must be legitimately
       constructed via Ghost(..)).

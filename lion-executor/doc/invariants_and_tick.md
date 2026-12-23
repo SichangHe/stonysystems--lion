@@ -56,7 +56,7 @@ A sleep must show in the log at once. The executor owns a token (`SleepToken`) f
 the only sleep, puts it to `Asleep`. `take_cross_thread_wakes` moves it on when the channel gives nothing
 more, and `look_after_sleep` back to `Awake`, with one more sleep counted. `Executor::inv` demands `Awake`,
 and as many counted sleeps as there are `Park` entries. So a park that does not look, looks or logs late,
-or sleeps twice for one entry does not verify (mutants M11 and M12).
+or calls `park_action` twice for one entry does not verify (see also mutants M11 and M12).
 
 Tasks that wake each other keep this queue full, so the executor takes the wakes of other threads
 not only when it is empty, but also every `POLLS_PER_LOOK` polls (`tick.rs`). Otherwise such a wake

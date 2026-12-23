@@ -113,12 +113,14 @@ theorems:
   can only grow at the back, and only the executor takes tasks out (`QueueSm` in
   `src/types/queues.rs`); the tasks that joined are in the `joined` list of a later log
   entry, so the logged queue equals the real one, as the executor last saw it. All that is
-  proven there. Also proven: each sleep of `Executor::park_action` has its own `Park` entry, the
-  next one in the log, and it names every task that joined the queue since the entry before, until a
-  look after that sleep (`Executor::park`, `inv`; `Sleep` in `queues.rs`). So a wake by the reactor in the
-  sleep is named there. A wake that another thread sends is named there once it is out of the channel,
-  which is emptied, until it gives nothing, between the sleep and the look; that a wake which was sent
-  is in the channel is trusted. The entry does not tell the wakes in the sleep from those just before it.
+  proven there. Also proven: `Executor::park` sleeps once and its `Park` is the next entry in the
+  log. It names every task that joined the queue since the entry before, until a look after that
+  sleep (`Sleep` in `queues.rs`). So a wake by the reactor in the sleep is named there. For wakes
+  that other threads send, it is proven that between the sleep and the look the channel is read
+  until it gives nothing. Not proven is that every wake sent is read from it, as `try_recv_raw`
+  claims nothing, nor that each one read is passed on, which the loop in `take_cross_thread_wakes`
+  shows to a reader. `Executor::inv` has as many `Park` entries as sleeps. Trusted: `park_raw` sleeps once,
+  and nobody but `park_action` calls it. The entry does not tell wakes in the sleep from those just before it.
   The two crates share only the log. lion-liveness assumes:
   - `fired_wake_queued_step` (every step): if a timer or io that a pending task waits for has
     fired, the task is in the run queue or joins it in that step. If two tasks wait for one

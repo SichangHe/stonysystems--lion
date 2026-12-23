@@ -14,8 +14,8 @@ verus! {
 impl Executor {
   /// Sleeps until something happens. The next log entry is that of the sleep. It names all tasks that
   /// joined the local queue since the entry before, until the look that follows the sleep: those that
-  /// the reactor woke in it, those that other threads woke, once their wakes are out of the
-  /// channel, and any that joined before the sleep.
+  /// the reactor woke in it, and any that joined before the sleep. Those that other threads woke
+  /// too, but the contract cannot say so, as nothing is claimed of their channel.
   pub fn park(&mut self)
     requires
       old(self).inv(),
