@@ -46,3 +46,23 @@ I also merged that branch with mine as a trial. Three files conflicted, all easy
 - Miri, a tool that finds memory errors, cannot run most of the new pipe and socket tests, because it does not know the system calls. It found nothing in those it can run
 - the count is a text search, so uses that are hidden in macros can be missing
 - after the fault in the work-stealing branch was fixed, I read the fix; the other agent runs Miri on it
+
+## Which added functions were tested against Tokio
+
+The 16 tests in `lion/tests/more_of_tokio.rs` ran unchanged, except for the name of the library, on Lion and on Tokio 1.55, and pass on both. I did this by hand: the repository has no test that runs Tokio. Each function was tested on one or two types, not on every type that has it.
+
+Tested on both:
+
+- buffers: `try_read_buf`, `recv_buf`, `recv_buf_from`, `try_recv_buf`, `try_recv_buf_from`
+- pipes: `pipe`, `open_receiver`, `open_sender`, `read_write`, `from_owned_fd`, `into_blocking_fd`, reading, writing, and the end of the data
+- `AsyncFd`: `try_new`, `poll_read_ready`, `poll_write_ready`, `clear_ready_matching`
+- `peer_cred`, `set_zero_linger`, `File::set_times`, `DirBuilder`
+- `cooperative`, `poll_proceed`, the `id` and `runtime_flavor` of a handle, `time::error::Elapsed`
+- closing the input of a child process with `shutdown`
+
+Added, but called by no test:
+
+- pipes: `from_file`, `from_file_unchecked`, `from_owned_fd_unchecked`, `into_nonblocking_fd`, `unchecked`, `try_read_vectored`, `try_write_vectored`
+- `AsyncFd`: `register`, `register_with_interest`, `try_with_interest`
+
+Two changes differ from Tokio on purpose, so their tests are for Lion only: starting tasks while a thread ends, and the error of a socket whose runtime has ended.
