@@ -97,7 +97,12 @@ impl<S: OsSource> Io<S> {
     method: IoMethod,
     operation: impl FnOnce(&S) -> Result<T>,
   ) -> Poll<Result<T>> {
-    coop::limited(cx, coop::SYSTEM_CALL, |cx| {
+    let cost = match method {
+      // So that a burst of connections is not split over turns.
+      IoMethod::Accept => coop::CHEAP,
+      IoMethod::Read | IoMethod::Write => coop::SYSTEM_CALL,
+    };
+    coop::limited(cx, cost, |cx| {
       let was_ready = self.is_ready(method);
       let result = was_ready.then(|| operation(self.source()));
       let would_block = matches!(&result, Some(Err(e)) if e.kind() == ErrorKind::WouldBlock);

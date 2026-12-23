@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use crate::tls;
 
-/// So a turn has at most 128 system calls, as many as Tokio's.
+/// So a turn has at most 128 reads and writes, as many as Tokio's.
 const BUDGET: u32 = 1024;
 
 /// What an operation costs.
