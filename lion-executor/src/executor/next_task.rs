@@ -62,10 +62,9 @@ impl Executor {
   {
     let mut next = self.pop_current();
     if next.is_none() {
-      self.drain_reactor_ready_into_local();
       // With a task of this thread to run, wakes from other threads can wait until the park,
       // and their lock is left alone.
-      let has_next = self.local_queue.len() > 0 || self.n_woken(WakeQueue::Task) > 0;
+      let has_next = self.n_woken(WakeQueue::Task) > 0;
       self.drain_task_ready_into_local(!has_next);
       next = self.pop_current();
     }

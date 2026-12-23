@@ -8,10 +8,10 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
-**Count**: 135 trusted `external_body` items — lion-reactor 50, lion-executor 61,
+**Count**: 134 trusted `external_body` items — lion-reactor 50, lion-executor 60,
 lion-timer-wheel 6, lion-slab 4, lion-utility 14. By trust kind: 42 `semantic`,
 25 `ghost-log`, 42 `raw`, 26 `view` (definitions in §3). The ghost-log families
-are macro-generated, so a raw grep undercounts (118 attribute lines for 135
+are macro-generated, so a raw grep undercounts (118 attribute lines for 134
 items); the §3 tables plus the two macro-invocation lists are the authoritative
 inventory. Beyond these: one made-up permission, in lion-reactor's plain Rust
 (`IoResource::set_waker_elsewhere`, listed under lion-reactor in §3), three axioms and the plain-Rust glue of
@@ -332,7 +332,7 @@ the single external_body attribute lives in the macro body (reactor ext.rs:26,
 executor ext.rs:32), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
 of this, `grep -rn "verifier::external_body"` is auxiliary only (118 attribute
-lines stand for the 135 items); the AUTHORITATIVE inventory is these tables plus
+lines stand for the 134 items); the AUTHORITATIVE inventory is these tables plus
 the two macro-invocation lists. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -349,7 +349,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 135 items = 42 semantic + 25 ghost-log + 42 raw + 26 view.
+Tally: 134 items = 42 semantic + 24 ghost-log + 42 raw + 26 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -436,7 +436,7 @@ invariants, which every function of `Reactor` keeps:
 | `deregister_io_resource` → `deregister_io_resource` | `is_registered`, and with this source | the resource's driver was just compared with the reactor's; once, by the caller's `unsafe` promise: in `Io::deregister`, when the socket is dropped or taken apart, for the resource it has then, and in `Io::move_here` for the one it had |
 | `deregister_io_resource` → `IoDriver::deregister` | the resource was registered with this driver, and is deregistered once | the driver comes from the resource; the same promise |
 
-### lion-executor (61 items)
+### lion-executor (60 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
@@ -475,32 +475,31 @@ invariants, which every function of `Reactor` keeps:
 | src/types/task_raw.rs:103 | `drop_in_place` | semantic | the future is gone, also if its destructor panicked; the panic is returned |
 | src/types/task_raw.rs:194 | `struct PanicPayload` | view | opaque panic payload |
 | src/types/task_raw.rs:199 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
-| src/executor/ext.rs:158 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
+| src/executor/ext.rs:150 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
 | src/types/task_raw.rs:220 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
 | src/types/task_raw.rs:242 | `TaskRef::into_parts` | semantic | returns the value's own pointer and token, nothing more. Rust moves no field out of a type that has a `Drop`, not even in proofs |
 | src/types/task_raw.rs:255 | `LiveTask::into_parts` | semantic | returns the value's own pointer and token, nothing more. Rust moves no field out of a type that has a `Drop`, not even in proofs |
-| src/types/waker.rs:240 | `struct TaskContext` | view | the waker of the task being polled; its `Drop` restores the task that was current before |
-| src/types/waker.rs:250 | `TaskContext::enter` | raw | no ensures; makes the task current |
-| src/types/waker.rs:263 | `TaskContext::context` | raw | no ensures; the `Context` for the poll |
-| src/types/waker.rs:81 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
-| src/types/waker.rs:176 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
-| src/types/waker.rs:99 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |
-| src/types/waker.rs:152 | `WakeCtx::queue` | semantic | returns the queue that the IDs name |
-| src/types/waker.rs:163 | `WakeCtx::remote` | semantic | returns the queue for wakes from other threads that the IDs name |
-| src/types/waker.rs:185 | `WakeCtx::is_same` | semantic | `Arc`s that point to the same context are equal |
-| src/types/waker.rs:199 | `WakeCtx::interrupt` | raw | no ensures — ends the executor's park, or keeps the next one from sleeping |
+| src/types/waker.rs:234 | `struct TaskContext` | view | the waker of the task being polled; its `Drop` restores the task that was current before |
+| src/types/waker.rs:244 | `TaskContext::enter` | raw | no ensures; makes the task current |
+| src/types/waker.rs:257 | `TaskContext::context` | raw | no ensures; the `Context` for the poll |
+| src/types/waker.rs:79 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
+| src/types/waker.rs:171 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
+| src/types/waker.rs:97 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |
+| src/types/waker.rs:147 | `WakeCtx::queue` | semantic | returns the queue that the IDs name |
+| src/types/waker.rs:158 | `WakeCtx::remote` | semantic | returns the queue for wakes from other threads that the IDs name |
+| src/types/waker.rs:180 | `WakeCtx::is_same` | semantic | `Arc`s that point to the same context are equal |
+| src/types/waker.rs:194 | `WakeCtx::interrupt` | raw | no ensures — ends the executor's park, or keeps the next one from sleeping |
 | src/tls.rs:36 | `tls::set_block_on_woken` | raw | no ensures — sets the TLS flag for a wake of `block_on`'s own future |
 | src/executor/ext.rs:39 | `Executor::tick_begin_action` | ghost-log | ghost log gains `Tick{result:None}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
 | src/executor/ext.rs:44 | `Executor::tick_end_action` | ghost-log | ghost log gains `Tick{result:Some(())}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
 | src/executor/ext.rs:51 | `Executor::log_poll_task_action` | ghost-log | ghost log gains `PollTask{task_id, task@, result}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
 | src/executor/ext.rs:63 | `Executor::log_pop_injection_action` | ghost-log | ghost log gains `PopInjection{task@}` recording exactly what the verified layer decided; state unchanged (macro-generated) |
 | src/executor/ext.rs:72 | `Executor::log_drain_task_wake_action` | ghost-log | ghost log gains one `Drain{TaskWake, ids@}` recording exactly the ids the verified layer kept; state unchanged (macro-generated) |
-| src/executor/ext.rs:80 | `Executor::log_drain_reactor_wake_action` | ghost-log | ghost log gains one `Drain{ReactorWake, ids@}`; state unchanged (macro-generated) |
-| src/executor/ext.rs:88 | `Executor::log_drain_deferred_action` | ghost-log | ghost log gains one `Drain{Deferred, ids@}`; state unchanged (macro-generated) |
-| src/executor/ext.rs:112 | `Executor::try_recv_raw` | raw | no ensures — plain mpsc `try_recv`, no executor access, no claims about what comes out; that an accepted task is not live already is proven |
-| src/executor/ext.rs:168 | `Executor::park_action` | ghost-log | log gains `Park`; local_queue and live tasks (`same_tasks`) unchanged (real effect: reactor flush + park; a panic there sets the interrupt again) |
-| src/executor/ext.rs:187 | `Executor::reset_interrupt_action` | raw | no ensures (opaque effect) — resets the park interrupt, returns whether there was one |
-| src/executor/ext.rs:193 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
+| src/executor/ext.rs:80 | `Executor::log_drain_deferred_action` | ghost-log | ghost log gains one `Drain{Deferred, ids@}`; state unchanged (macro-generated) |
+| src/executor/ext.rs:104 | `Executor::try_recv_raw` | raw | no ensures — plain mpsc `try_recv`, no executor access, no claims about what comes out; that an accepted task is not live already is proven |
+| src/executor/ext.rs:160 | `Executor::park_action` | ghost-log | log gains `Park`; local_queue and live tasks (`same_tasks`) unchanged (real effect: reactor flush + park; a panic there sets the interrupt again) |
+| src/executor/ext.rs:179 | `Executor::reset_interrupt_action` | raw | no ensures (opaque effect) — resets the park interrupt, returns whether there was one |
+| src/executor/ext.rs:185 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
 
 Three axioms about `FuturePerm` (`src/types/task_raw.rs`), which holds the permissions for a future
 of a type that its holder does not know. `erase` makes one from the `FutureMemory<F>` of a known

@@ -32,7 +32,7 @@ pub use lion_executor_spec::invariants::tick_has_drain_task_wake::tick_has_drain
 
 // local-liveness instances (shared)
 #[cfg(verus_keep_ghost)]
-pub use lion_executor_spec::invariants::park_drain_reactor_wake::park_drain_reactor_wake;
+pub use lion_executor_spec::invariants::park_drain_task_wake::park_drain_task_wake;
 #[cfg(verus_keep_ghost)]
 pub use lion_executor_spec::invariants::tick_polls_if_runnable::tick_polls_if_runnable;
 
@@ -43,11 +43,11 @@ pub use lion_executor_spec::invariants::valid_task_polling::{
 
 verus! {
 
-// E1: After park, drain_reactor_wake occurs before tick_end (same tick)
-pub open spec fn inv_park_drain_reactor_wake(l: Log) -> bool {
+// E1: After park, drain_task_wake occurs before tick_end (same tick)
+pub open spec fn inv_park_drain_task_wake(l: Log) -> bool {
   forall |i: int| is_park_at(l, i) ==>
     exists |j: int| #![auto]
-      j > i && is_drain_reactor_wake_at(l, j) &&
+      j > i && is_drain_task_wake_at(l, j) &&
       no_tick_end_between(l, i, j)
 }
 
@@ -123,7 +123,7 @@ pub open spec fn inv_fifo_task_selection(l: Log) -> bool {
 
 // Combined structural invariant (E1, E5-E8)
 pub open spec fn structural_inv(l: Log) -> bool {
-  local_liveness_satisfied(park_drain_reactor_wake(), l) &&
+  local_liveness_satisfied(park_drain_task_wake(), l) &&
   action_safety_satisfied(tick_has_park(), l) &&
   action_safety_satisfied(tick_has_pop_injection(), l) &&
   action_safety_satisfied(tick_has_drain_deferred(), l) &&
@@ -149,24 +149,24 @@ pub open spec fn executor_inv(l: Log) -> bool {
 // pointwise: a single closure application (p.acceptance)(l, i) beta-reduces to
 // the underlying predicate, which lets the two foralls line up index by index.
 
-pub proof fn eq_park_drain_reactor_wake(l: Log)
-  ensures local_liveness_satisfied(park_drain_reactor_wake(), l) <==> inv_park_drain_reactor_wake(l)
+pub proof fn eq_park_drain_task_wake(l: Log)
+  ensures local_liveness_satisfied(park_drain_task_wake(), l) <==> inv_park_drain_task_wake(l)
 {
-  let p = park_drain_reactor_wake();
+  let p = park_drain_task_wake();
   if local_liveness_satisfied(p, l) {
     assert forall |i: int| is_park_at(l, i) implies
-      (exists |j: int| #![auto] j > i && is_drain_reactor_wake_at(l, j) && no_tick_end_between(l, i, j)) by {
+      (exists |j: int| #![auto] j > i && is_drain_task_wake_at(l, j) && no_tick_end_between(l, i, j)) by {
       assert((p.acceptance)(l, i));
       let j = choose |j: int| #![trigger (p.fulfillment)(l, i, j)] j > i && (p.fulfillment)(l, i, j) && (p.timely)(l, i, j);
       assert((p.fulfillment)(l, i, j));
       assert((p.timely)(l, i, j));
     }
   }
-  if inv_park_drain_reactor_wake(l) {
+  if inv_park_drain_task_wake(l) {
     assert forall |i: int| #[trigger] (p.acceptance)(l, i) implies
       (exists |j: int| #![trigger (p.fulfillment)(l, i, j)] j > i && (p.fulfillment)(l, i, j) && (p.timely)(l, i, j)) by {
       assert(is_park_at(l, i));
-      let j = choose |j: int| #![auto] j > i && is_drain_reactor_wake_at(l, j) && no_tick_end_between(l, i, j);
+      let j = choose |j: int| #![auto] j > i && is_drain_task_wake_at(l, j) && no_tick_end_between(l, i, j);
       assert((p.fulfillment)(l, i, j));
       assert((p.timely)(l, i, j));
     }
@@ -340,7 +340,7 @@ pub proof fn eq_fifo_task_selection(l: Log)
 pub proof fn executor_inv_unfold(l: Log)
   ensures
     executor_inv(l) <==> (
-      inv_park_drain_reactor_wake(l) &&
+      inv_park_drain_task_wake(l) &&
       inv_tick_has_park(l) &&
       inv_tick_has_pop_injection(l) &&
       inv_tick_has_drain_deferred(l) &&
@@ -351,7 +351,7 @@ pub proof fn executor_inv_unfold(l: Log)
       inv_fifo_task_selection(l)
     ),
 {
-  eq_park_drain_reactor_wake(l);
+  eq_park_drain_task_wake(l);
   eq_tick_has_park(l);
   eq_tick_has_pop_injection(l);
   eq_tick_has_drain_deferred(l);

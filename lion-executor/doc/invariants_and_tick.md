@@ -53,7 +53,7 @@ Pure properties of `l` alone (no reference to `local_queue`/`task_slab`). Define
 
 Aggregated (`src/proof/invariants.rs:195`): `executor_inv(l) = structural_inv(l) && semantic_inv(l)`, **9 conjuncts**:
 
-- `structural_inv` (5): `park_drain_reactor_wake` (local-liveness), `tick_has_park`,
+- `structural_inv` (5): `park_drain_task_wake` (local-liveness), `tick_has_park`,
   `tick_has_pop_injection`, `tick_has_drain_deferred`, `tick_has_drain_task_wake` (action-safety);
 - `semantic_inv` (4): `tick_polls_if_runnable` (local-liveness), `poll_within_tick`,
   `valid_task_polling`, `fifo_task_selection` (action-safety).
@@ -63,15 +63,15 @@ Aggregated (`src/proof/invariants.rs:195`): `executor_inv(l) = structural_inv(l)
 `executor_inv` is **not** carried by the sub-functions. It is established one level up:
 
 1. **Per-conjunct preservation lemmas** (`src/proof/preservation.rs`): one proof fn per conjunct —
-   `fifo_task_selection_preserved` (`:344`), `tick_has_park_preserved` (`:49`),
-   `poll_within_tick_preserved` (`:230`), `valid_task_polling_preserved` (`:267`),
-   `tick_polls_if_runnable_preserved` (`:299`), `park_drain_reactor_wake_preserved` (`:193`),
+   `fifo_task_selection_preserved` (`:341`), `tick_has_park_preserved` (`:47`),
+   `poll_within_tick_preserved` (`:228`), `valid_task_polling_preserved` (`:265`),
+   `tick_polls_if_runnable_preserved` (`:297`), `park_drain_task_wake_preserved` (`:191`),
    and the three `tick_has_drain_*`/`pop_injection` ones. Each proves its conjunct holds on
    `new_log` given `executor_inv(old_log)` + the **structural facts** a well-formed tick segment
    provides.
 
-2. **Aggregators** (`preservation.rs`): `structural_inv_preserved` (`:374`),
-   `semantic_inv_preserved` (`:408`), and `executor_inv_preserved` (`:454`) —
+2. **Aggregators** (`preservation.rs`): `structural_inv_preserved` (`:368`),
+   `semantic_inv_preserved` (`:402`), and `executor_inv_preserved` (`:448`) —
    `executor_inv(old_log) ==> executor_inv(new_log)` for a well-formed tick segment.
 
 3. **`tick()`** (`src/executor/tick.rs:418`):

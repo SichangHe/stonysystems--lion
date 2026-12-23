@@ -19,8 +19,8 @@ verus! {
 /// Where a woken task waits until its executor looks for wakes.
 #[derive(Clone, Copy)]
 pub enum WakeQueue {
+  /// Tasks woken on this thread, by a task or by the reactor.
   Task,
-  Reactor,
   /// Tasks that yielded, to run after the others.
   Deferred,
   /// Wakes from other threads: the two sides of the only `SharedQueue`.
@@ -52,7 +52,6 @@ pub ghost struct CtxIds {
   /// The sets and cells of its queues.
   pub local: Loc,
   pub task: (Loc, CellId),
-  pub reactor: (Loc, CellId),
   pub deferred: (Loc, CellId),
   pub remote_a: (Loc, CellId),
   pub remote_b: (Loc, CellId),
@@ -62,7 +61,6 @@ impl CtxIds {
   pub open spec fn woken(self, queue: WakeQueue) -> WokenKey {
     let (set, cell) = match queue {
       WakeQueue::Task => self.task,
-      WakeQueue::Reactor => self.reactor,
       WakeQueue::Deferred => self.deferred,
       WakeQueue::RemoteA => self.remote_a,
       WakeQueue::RemoteB => self.remote_b,
@@ -84,7 +82,7 @@ pub struct WakeCtx {
   thread_id: std::thread::ThreadId,
   /// By `WakeQueue`. Queued tasks keep this struct alive and it them, until
   /// `LiveTasks::shut_down` empties the queues.
-  queues: [WokenQueue; 3],
+  queues: [WokenQueue; 2],
   remote: SharedQueue,
 }
 
@@ -99,15 +97,14 @@ impl WakeCtx {
   #[verifier::external_body]
   fn from_parts(
     interrupt: InterruptHandle,
-    queues: [WokenQueue; 3],
+    queues: [WokenQueue; 2],
     remote: SharedQueue,
     ids: Ghost<CtxIds>,
     here: Tracked<&IsThread>,
   ) -> (r: Self)
     requires
-      queues@.len() == 3,
+      queues@.len() == 2,
       queues@[WakeQueue::Task as int].key() == ids@.woken(WakeQueue::Task),
-      queues@[WakeQueue::Reactor as int].key() == ids@.woken(WakeQueue::Reactor),
       queues@[WakeQueue::Deferred as int].key() == ids@.woken(WakeQueue::Deferred),
       remote.key().a == ids@.woken(WakeQueue::RemoteA),
       remote.key().b == ids@.woken(WakeQueue::RemoteB),
@@ -131,7 +128,6 @@ impl WakeCtx {
     let tracked (local, _) = TaskSet::new(Set::empty());
     let tracked (live, _) = TaskSet::new(Set::empty());
     let task = WokenQueue::new(Ghost(here@), Ghost(live.id()), Ghost(local.id()));
-    let reactor = WokenQueue::new(Ghost(here@), Ghost(live.id()), Ghost(local.id()));
     let deferred = WokenQueue::new(Ghost(here@), Ghost(live.id()), Ghost(local.id()));
     let remote = SharedQueue::new(Ghost(here@), Ghost(live.id()), Ghost(local.id()));
     let ghost ids = CtxIds {
@@ -139,12 +135,11 @@ impl WakeCtx {
       live: live.id(),
       local: local.id(),
       task: (task.key().set, task.key().cell),
-      reactor: (reactor.key().set, reactor.key().cell),
       deferred: (deferred.key().set, deferred.key().cell),
       remote_a: (remote.key().a.set, remote.key().a.cell),
       remote_b: (remote.key().b.set, remote.key().b.cell),
     };
-    let queues = [task, reactor, deferred];
+    let queues = [task, deferred];
     let ctx = Self::from_parts(interrupt, queues, remote, Ghost(ids), Tracked(&here));
     (ctx, Tracked(here), Tracked(local), Tracked(live))
   }

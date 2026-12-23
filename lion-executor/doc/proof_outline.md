@@ -34,7 +34,7 @@ Aggregated in `proof/invariants.rs`, in two groups (`executor_inv = structural_i
 
 | No. | Property | Type | Meaning (informal) |
 |---|---|---|---|
-| E1 | park_drain_reactor_wake | **liveness** | After a park, the reactor-wake queue must be drained within the same tick |
+| E1 | park_drain_task_wake | **liveness** | After a park, the task-wake queue, where the reactor's wakes go too, must be drained within the same tick |
 | E2 | tick_polls_if_runnable | **liveness** | If the queue holds an entry of an unfinished task at the start of a tick ⟹ a task must be polled within the same tick (if there is work, do it) |
 | E3 | poll_within_tick | safety | Before every PollTask there is a tick_begin within the same tick (poll only within a tick) |
 | E4 | valid_task_polling | safety | Only poll tasks that were actually injected; `result==Invalid ⟺ the task is already Ready / was never injected` |
@@ -85,7 +85,7 @@ what the executor proves" must hold. The per-property review concludes:
 
 | Verdict | Property |
 |---|---|
-| Fully consistent | park_drain_reactor_wake, tick_polls_if_runnable, fifo_task_selection (`fifo_queue_at` / `remove_first_occurrence` / `is_fifo_head_at`, shared from lion-executor-spec) |
+| Fully consistent | park_drain_task_wake, tick_polls_if_runnable, fifo_task_selection (`fifo_queue_at` / `remove_first_occurrence` / `is_fifo_head_at`, shared from lion-executor-spec) |
 | Equivalent (identical under the premise) | tick_has_park / pop_injection / drain_deferred / drain_task_wake |
 | Consistent (only a representation residual) | valid_task_polling |
 

@@ -76,14 +76,6 @@ executor_log_action! {
 }
 
 executor_log_action! {
-  fn log_drain_reactor_wake_action(&mut self, ids: Ghost<Seq<TID>>) =>
-    ExecutorEvent::Outbound(OutboundCall::Drain {
-      source: DrainSource::ReactorWake,
-      task_ids: ids@,
-    })
-}
-
-executor_log_action! {
   fn log_drain_deferred_action(&mut self, ids: Ghost<Seq<TID>>) =>
     ExecutorEvent::Outbound(OutboundCall::Drain {
       source: DrainSource::Deferred,
@@ -283,18 +275,6 @@ impl Executor {
     let kept = if look_remote { self.drain_remote(kept) } else { kept };
     let ghost pre = *self;
     self.log_drain_task_wake_action(kept);
-    proof { inv_after_event(pre, *self, self.log@.last(), old(self).queue() + kept@); }
-  }
-
-  pub fn drain_reactor_ready_into_local(&mut self)
-    requires
-      old(self).inv(),
-    ensures
-      final(self).drained(*old(self), DrainSource::ReactorWake),
-  {
-    let kept = self.drain(WakeQueue::Reactor);
-    let ghost pre = *self;
-    self.log_drain_reactor_wake_action(kept);
     proof { inv_after_event(pre, *self, self.log@.last(), old(self).queue() + kept@); }
   }
 

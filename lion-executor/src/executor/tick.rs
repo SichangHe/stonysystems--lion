@@ -325,8 +325,7 @@ impl Executor {
     self.park();
     let ghost after_park = self.log@;
     let ghost park_pos = after_loop1.len() as int;
-    let ghost drain_reactor_pos = after_loop1.len() as int + 1;
-    let ghost drain_task_pos = after_loop1.len() as int + 2;
+    let ghost drain_task_pos = after_loop1.len() as int + 1;
     proof {
       prefix_transitive(old_log, after_loop1, after_park);
     }
@@ -352,7 +351,6 @@ impl Executor {
       prefix_preserves_at(after_deferred, self.log@, deferred_pos);
       prefix_preserves_at(after_pop, self.log@, first_pop_pos);
       prefix_preserves_at(after_park, self.log@, park_pos);
-      prefix_preserves_at(after_park, self.log@, drain_reactor_pos);
       prefix_preserves_at(after_park, self.log@, drain_task_pos);
 
       assert forall |k: int| tick_start < k < tick_end_pos implies
@@ -386,10 +384,6 @@ impl Executor {
         } else if k < after_loop1.len() as int {
           prefix_preserves_at(after_loop1, self.log@, k);
         } else if k == park_pos {
-        } else if k == drain_reactor_pos {
-          prefix_preserves_at(after_park, self.log@, k);
-          assert(is_drain_reactor_wake_at(self.log@, k));
-          drain_not_park(self.log@[k]);
         } else if k == drain_task_pos {
           prefix_preserves_at(after_park, self.log@, k);
           assert(is_drain_task_wake_at(self.log@, k));
@@ -405,7 +399,7 @@ impl Executor {
       assert(old_log_compatible(old_log, self.log@, tick_start));
       assert(well_formed_tick_segment(
         self.log@, tick_start, deferred_pos, first_pop_pos,
-        park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos,
+        park_pos, drain_task_pos, tick_end_pos,
       ));
 
       // E4: all new PollTask events have valid task polling
@@ -439,9 +433,6 @@ impl Executor {
         } else if i == park_pos {
           prefix_preserves_at(after_park, self.log@, i);
           assert(is_park(self.log@[i]));
-        } else if i == drain_reactor_pos {
-          prefix_preserves_at(after_park, self.log@, i);
-          drain_not_poll_task(self.log@[i]);
         } else if i == drain_task_pos {
           prefix_preserves_at(after_park, self.log@, i);
           drain_not_poll_task(self.log@[i]);
@@ -483,9 +474,6 @@ impl Executor {
         } else if i == park_pos {
           prefix_preserves_at(after_park, self.log@, i);
           assert(is_park(self.log@[i]));
-        } else if i == drain_reactor_pos {
-          prefix_preserves_at(after_park, self.log@, i);
-          drain_not_poll_task(self.log@[i]);
         } else if i == drain_task_pos {
           prefix_preserves_at(after_park, self.log@, i);
           drain_not_poll_task(self.log@[i]);
@@ -531,7 +519,7 @@ impl Executor {
 
       executor_inv_preserved(
         old_log, self.log@, tick_start, deferred_pos, first_pop_pos,
-        park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos,
+        park_pos, drain_task_pos, tick_end_pos,
         new_tick_has_poll,
       );
     }

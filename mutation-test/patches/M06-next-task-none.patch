@@ -8,4 +8,4 @@ diff --git a/lion-executor/src/executor/next_task.rs b/lion-executor/src/executo
 +    return None; // M06
      let mut next = self.pop_current();
      if next.is_none() {
-       self.drain_reactor_ready_into_local();
+       // With a task of this thread to run, wakes from other threads can wait until the park,

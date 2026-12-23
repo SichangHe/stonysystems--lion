@@ -13,7 +13,6 @@ pub open spec fn well_formed_tick_segment(
   deferred_pos: int,
   first_pop_pos: int,
   park_pos: int,
-  drain_reactor_pos: int,
   drain_task_pos: int,
   tick_end_pos: int,
 ) -> bool {
@@ -21,15 +20,13 @@ pub open spec fn well_formed_tick_segment(
   &&& tick_start < deferred_pos
   &&& deferred_pos < first_pop_pos
   &&& first_pop_pos <= park_pos
-  &&& park_pos < drain_reactor_pos
-  &&& drain_reactor_pos < drain_task_pos
+  &&& park_pos < drain_task_pos
   &&& drain_task_pos < tick_end_pos
   &&& tick_end_pos < l.len()
   &&& is_tick_begin_at(l, tick_start)
   &&& is_drain_deferred_at(l, deferred_pos)
   &&& is_pop_injection_at(l, first_pop_pos)
   &&& is_park_at(l, park_pos)
-  &&& is_drain_reactor_wake_at(l, drain_reactor_pos)
   &&& is_drain_task_wake_at(l, drain_task_pos)
   &&& is_tick_end_at(l, tick_end_pos)
   &&& tick_end_pos == l.len() - 1
@@ -37,7 +34,7 @@ pub open spec fn well_formed_tick_segment(
     !is_tick_begin_at(l, k) && !is_tick_end_at(l, k))
   &&& (forall |k: int| tick_start <= k <= tick_end_pos && k != park_pos ==>
     !is_park_at(l, k))
-  &&& no_tick_end_between(l, park_pos, drain_reactor_pos)
+  &&& no_tick_end_between(l, park_pos, drain_task_pos)
 }
 
 pub open spec fn old_log_compatible(old_log: Log, new_log: Log, tick_start: int) -> bool {
@@ -50,13 +47,13 @@ pub open spec fn old_log_compatible(old_log: Log, new_log: Log, tick_start: int)
 proof fn tick_has_park_preserved(
   old_log: Log, new_log: Log,
   tick_start: int, deferred_pos: int, first_pop_pos: int,
-  park_pos: int, drain_reactor_pos: int, drain_task_pos: int, tick_end_pos: int,
+  park_pos: int, drain_task_pos: int, tick_end_pos: int,
 )
   requires
     inv_tick_has_park(old_log),
     old_log_compatible(old_log, new_log, tick_start),
     well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos),
+      park_pos, drain_task_pos, tick_end_pos),
   ensures inv_tick_has_park(new_log),
 {
   assert forall |i: int| is_tick_end_at(new_log, i) implies
@@ -86,13 +83,13 @@ proof fn tick_has_park_preserved(
 proof fn tick_has_pop_injection_preserved(
   old_log: Log, new_log: Log,
   tick_start: int, deferred_pos: int, first_pop_pos: int,
-  park_pos: int, drain_reactor_pos: int, drain_task_pos: int, tick_end_pos: int,
+  park_pos: int, drain_task_pos: int, tick_end_pos: int,
 )
   requires
     inv_tick_has_pop_injection(old_log),
     old_log_compatible(old_log, new_log, tick_start),
     well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos),
+      park_pos, drain_task_pos, tick_end_pos),
   ensures inv_tick_has_pop_injection(new_log),
 {
   assert forall |i: int| is_tick_end_at(new_log, i) implies
@@ -122,13 +119,13 @@ proof fn tick_has_pop_injection_preserved(
 proof fn tick_has_drain_deferred_preserved(
   old_log: Log, new_log: Log,
   tick_start: int, deferred_pos: int, first_pop_pos: int,
-  park_pos: int, drain_reactor_pos: int, drain_task_pos: int, tick_end_pos: int,
+  park_pos: int, drain_task_pos: int, tick_end_pos: int,
 )
   requires
     inv_tick_has_drain_deferred(old_log),
     old_log_compatible(old_log, new_log, tick_start),
     well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos),
+      park_pos, drain_task_pos, tick_end_pos),
   ensures inv_tick_has_drain_deferred(new_log),
 {
   assert forall |i: int| is_tick_end_at(new_log, i) implies
@@ -158,13 +155,13 @@ proof fn tick_has_drain_deferred_preserved(
 proof fn tick_has_drain_task_wake_preserved(
   old_log: Log, new_log: Log,
   tick_start: int, deferred_pos: int, first_pop_pos: int,
-  park_pos: int, drain_reactor_pos: int, drain_task_pos: int, tick_end_pos: int,
+  park_pos: int, drain_task_pos: int, tick_end_pos: int,
 )
   requires
     inv_tick_has_drain_task_wake(old_log),
     old_log_compatible(old_log, new_log, tick_start),
     well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos),
+      park_pos, drain_task_pos, tick_end_pos),
   ensures inv_tick_has_drain_task_wake(new_log),
 {
   assert forall |i: int| is_tick_end_at(new_log, i) implies
@@ -191,35 +188,35 @@ proof fn tick_has_drain_task_wake_preserved(
 }
 
 // E1 preservation
-proof fn park_drain_reactor_wake_preserved(
+proof fn park_drain_task_wake_preserved(
   old_log: Log, new_log: Log,
   tick_start: int, deferred_pos: int, first_pop_pos: int,
-  park_pos: int, drain_reactor_pos: int, drain_task_pos: int, tick_end_pos: int,
+  park_pos: int, drain_task_pos: int, tick_end_pos: int,
 )
   requires
-    inv_park_drain_reactor_wake(old_log),
+    inv_park_drain_task_wake(old_log),
     old_log_compatible(old_log, new_log, tick_start),
     well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos),
-  ensures inv_park_drain_reactor_wake(new_log),
+      park_pos, drain_task_pos, tick_end_pos),
+  ensures inv_park_drain_task_wake(new_log),
 {
   assert forall |i: int| is_park_at(new_log, i) implies
-    exists |j: int| #![auto] j > i && is_drain_reactor_wake_at(new_log, j) &&
+    exists |j: int| #![auto] j > i && is_drain_task_wake_at(new_log, j) &&
       no_tick_end_between(new_log, i, j)
   by {
     if i < old_log.len() as int {
       assert(is_park_at(old_log, i));
-      let j = choose |j: int| j > i && is_drain_reactor_wake_at(old_log, j) &&
+      let j = choose |j: int| j > i && is_drain_task_wake_at(old_log, j) &&
         no_tick_end_between(old_log, i, j);
       assert(j < old_log.len());
-      assert(is_drain_reactor_wake_at(new_log, j));
+      assert(is_drain_task_wake_at(new_log, j));
       assert forall |k: int| i < k < j implies !is_tick_end_at(new_log, k) by {
         assert(!is_tick_end_at(old_log, k));
       }
     } else {
       assert(i == park_pos);
-      assert(is_drain_reactor_wake_at(new_log, drain_reactor_pos));
-      assert forall |k: int| park_pos < k < drain_reactor_pos implies
+      assert(is_drain_task_wake_at(new_log, drain_task_pos));
+      assert forall |k: int| park_pos < k < drain_task_pos implies
         !is_tick_end_at(new_log, k) by {
         assert(!is_tick_end_at(new_log, k));
       }
@@ -231,13 +228,13 @@ proof fn park_drain_reactor_wake_preserved(
 proof fn poll_within_tick_preserved(
   old_log: Log, new_log: Log,
   tick_start: int, deferred_pos: int, first_pop_pos: int,
-  park_pos: int, drain_reactor_pos: int, drain_task_pos: int, tick_end_pos: int,
+  park_pos: int, drain_task_pos: int, tick_end_pos: int,
 )
   requires
     inv_poll_within_tick(old_log),
     old_log_compatible(old_log, new_log, tick_start),
     well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos),
+      park_pos, drain_task_pos, tick_end_pos),
   ensures inv_poll_within_tick(new_log),
 {
   assert forall |i: int| is_poll_task_at(new_log, i) implies
@@ -300,14 +297,14 @@ proof fn valid_task_polling_preserved(
 proof fn tick_polls_if_runnable_preserved(
   old_log: Log, new_log: Log,
   tick_start: int, deferred_pos: int, first_pop_pos: int,
-  park_pos: int, drain_reactor_pos: int, drain_task_pos: int, tick_end_pos: int,
+  park_pos: int, drain_task_pos: int, tick_end_pos: int,
   new_tick_has_poll: bool,
 )
   requires
     inv_tick_polls_if_runnable(old_log),
     old_log_compatible(old_log, new_log, tick_start),
     well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos),
+      park_pos, drain_task_pos, tick_end_pos),
     // For the new tick: if fifo_queue_at(new_log, tick_start) is non-empty, there's a PollTask
     new_tick_has_poll || fifo_queue_at(new_log, tick_start).len() == 0,
     new_tick_has_poll ==> exists |q: int| #![auto] tick_start < q < tick_end_pos &&
@@ -371,31 +368,31 @@ proof fn fifo_task_selection_preserved(
 pub proof fn structural_inv_preserved(
   old_log: Log, new_log: Log,
   tick_start: int, deferred_pos: int, first_pop_pos: int,
-  park_pos: int, drain_reactor_pos: int, drain_task_pos: int, tick_end_pos: int,
+  park_pos: int, drain_task_pos: int, tick_end_pos: int,
 )
   requires
     structural_inv(old_log),
     old_log_compatible(old_log, new_log, tick_start),
     well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos),
+      park_pos, drain_task_pos, tick_end_pos),
   ensures structural_inv(new_log),
 {
-  crate::proof::invariants::eq_park_drain_reactor_wake(old_log);
+  crate::proof::invariants::eq_park_drain_task_wake(old_log);
   crate::proof::invariants::eq_tick_has_park(old_log);
   crate::proof::invariants::eq_tick_has_pop_injection(old_log);
   crate::proof::invariants::eq_tick_has_drain_deferred(old_log);
   crate::proof::invariants::eq_tick_has_drain_task_wake(old_log);
   tick_has_park_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos);
+    first_pop_pos, park_pos, drain_task_pos, tick_end_pos);
   tick_has_pop_injection_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos);
+    first_pop_pos, park_pos, drain_task_pos, tick_end_pos);
   tick_has_drain_deferred_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos);
+    first_pop_pos, park_pos, drain_task_pos, tick_end_pos);
   tick_has_drain_task_wake_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos);
-  park_drain_reactor_wake_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos);
-  crate::proof::invariants::eq_park_drain_reactor_wake(new_log);
+    first_pop_pos, park_pos, drain_task_pos, tick_end_pos);
+  park_drain_task_wake_preserved(old_log, new_log, tick_start, deferred_pos,
+    first_pop_pos, park_pos, drain_task_pos, tick_end_pos);
+  crate::proof::invariants::eq_park_drain_task_wake(new_log);
   crate::proof::invariants::eq_tick_has_park(new_log);
   crate::proof::invariants::eq_tick_has_pop_injection(new_log);
   crate::proof::invariants::eq_tick_has_drain_deferred(new_log);
@@ -405,14 +402,14 @@ pub proof fn structural_inv_preserved(
 pub proof fn semantic_inv_preserved(
   old_log: Log, new_log: Log,
   tick_start: int, deferred_pos: int, first_pop_pos: int,
-  park_pos: int, drain_reactor_pos: int, drain_task_pos: int, tick_end_pos: int,
+  park_pos: int, drain_task_pos: int, tick_end_pos: int,
   new_tick_has_poll: bool,
 )
   requires
     semantic_inv(old_log),
     old_log_compatible(old_log, new_log, tick_start),
     well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos),
+      park_pos, drain_task_pos, tick_end_pos),
     // E4 for new events
     forall |i: int| tick_start <= i <= tick_end_pos && is_poll_task_at(new_log, i) ==> {
       let tid = get_poll_task_id(new_log[i]);
@@ -436,10 +433,10 @@ pub proof fn semantic_inv_preserved(
   crate::proof::invariants::eq_valid_task_polling(old_log);
   crate::proof::invariants::eq_fifo_task_selection(old_log);
   poll_within_tick_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos);
+    first_pop_pos, park_pos, drain_task_pos, tick_end_pos);
   valid_task_polling_preserved(old_log, new_log, tick_start, tick_end_pos);
   tick_polls_if_runnable_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos,
+    first_pop_pos, park_pos, drain_task_pos, tick_end_pos,
     new_tick_has_poll);
   fifo_task_selection_preserved(old_log, new_log, tick_start, tick_end_pos);
   crate::proof::invariants::eq_tick_polls_if_runnable(new_log);
@@ -451,14 +448,14 @@ pub proof fn semantic_inv_preserved(
 pub proof fn executor_inv_preserved(
   old_log: Log, new_log: Log,
   tick_start: int, deferred_pos: int, first_pop_pos: int,
-  park_pos: int, drain_reactor_pos: int, drain_task_pos: int, tick_end_pos: int,
+  park_pos: int, drain_task_pos: int, tick_end_pos: int,
   new_tick_has_poll: bool,
 )
   requires
     executor_inv(old_log),
     old_log_compatible(old_log, new_log, tick_start),
     well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos),
+      park_pos, drain_task_pos, tick_end_pos),
     forall |i: int| tick_start <= i <= tick_end_pos && is_poll_task_at(new_log, i) ==> {
       let tid = get_poll_task_id(new_log[i]);
       let result = get_poll_result(new_log[i]);
@@ -475,9 +472,9 @@ pub proof fn executor_inv_preserved(
   ensures executor_inv(new_log),
 {
   structural_inv_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos);
+    first_pop_pos, park_pos, drain_task_pos, tick_end_pos);
   semantic_inv_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos,
+    first_pop_pos, park_pos, drain_task_pos, tick_end_pos,
     new_tick_has_poll);
 }
 

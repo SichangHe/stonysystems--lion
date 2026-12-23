@@ -828,7 +828,6 @@ impl LiveTasks {
       assert forall |j: int| i + 1 <= j < n implies self.owner_ok(j) by { assert(before.owner_ok(j)); }
     }
     ctx.queue(WakeQueue::Task).shut_down(Tracked(&here), Tracked(self.set.borrow_mut()));
-    ctx.queue(WakeQueue::Reactor).shut_down(Tracked(&here), Tracked(self.set.borrow_mut()));
     ctx.queue(WakeQueue::Deferred).shut_down(Tracked(&here), Tracked(self.set.borrow_mut()));
     ctx.remote().shut_down(Tracked(&here), Tracked(self.set.borrow_mut()));
     self.tasks.clear();
