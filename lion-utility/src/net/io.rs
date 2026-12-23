@@ -364,7 +364,7 @@ impl<S: OsSource + std::fmt::Debug> std::fmt::Debug for Io<S> {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use lion_executor::{spawn, Runtime, RuntimeBuilder};
+  use lion_executor::{spawn, Group, Runtime, RuntimeBuilder};
   use mio::net::UnixStream;
   use std::io::{Read, Write};
   use std::os::unix::net::UnixStream as Peer;
@@ -394,13 +394,13 @@ mod tests {
     reader.await.unwrap();
   }
 
-  fn worker() -> Runtime {
-    RuntimeBuilder::new().always_polled(true).build().unwrap()
+  fn in_group(group: Group, is_worker: bool) -> Runtime {
+    RuntimeBuilder::new().group(group, is_worker).build().unwrap()
   }
 
   #[test]
   fn a_socket_stays_on_its_own_reactor() {
-    for runtime in [Runtime::new().unwrap(), worker()] {
+    for runtime in [Runtime::new().unwrap(), in_group(Group::new(), false), in_group(Group::new(), true)] {
       runtime.block_on(async {
         let (io, peer) = pair();
         read_later(&io, peer).await;
@@ -410,12 +410,17 @@ mod tests {
   }
 
   #[test]
-  fn a_socket_moves_only_to_a_reactor_that_is_always_polled_and_only_from_another() {
+  fn a_socket_moves_only_to_a_worker_and_only_from_a_reactor_of_its_group_that_is_none() {
+    let (group, other) = (Group::new(), Group::new());
     for (from, to, moves) in [
+      (in_group(group, false), in_group(group, true), true),
+      (in_group(group, false), in_group(group, false), false),
+      (in_group(group, true), in_group(group, true), false),
+      (in_group(group, true), in_group(group, false), false),
+      (in_group(other, false), in_group(group, true), false),
+      (Runtime::new().unwrap(), in_group(group, true), false),
+      (in_group(group, false), Runtime::new().unwrap(), false),
       (Runtime::new().unwrap(), Runtime::new().unwrap(), false),
-      (Runtime::new().unwrap(), worker(), true),
-      (worker(), worker(), false),
-      (worker(), Runtime::new().unwrap(), false),
     ] {
       let (io, _peer) = from.block_on(async { pair() });
       to.block_on(async {
@@ -446,11 +451,11 @@ mod tests {
   }
 
   /// A worker's first look at an empty socket.
-  fn move_to_a_worker(io: &Arc<Io<UnixStream>>) {
+  fn move_to_a_worker(io: &Arc<Io<UnixStream>>, group: Group) {
     let moved = {
       let io = io.clone();
       std::thread::spawn(move || {
-        worker().block_on(async {
+        in_group(group, true).block_on(async {
           let mut cx = Context::from_waker(std::task::Waker::noop());
           assert!(io.poll(&mut cx, 1, IoMethod::Read, |mut s, _| s.read(&mut [0])).is_pending());
           io.moved.get().is_some()
@@ -463,7 +468,8 @@ mod tests {
   /// The worker reads, and does nothing for the other direction but to wake it.
   #[test]
   fn a_move_wakes_who_waited_before() {
-    let home = Runtime::new().unwrap();
+    let group = Group::new();
+    let home = in_group(group, false);
     let (io, _peer) = home.block_on(async { pair() });
     let count = Count::new();
     let waker = count.clone().into();
@@ -472,21 +478,22 @@ mod tests {
       while fill().is_ready() {}
     });
     let woken = count.get();
-    move_to_a_worker(&io);
+    move_to_a_worker(&io, group);
     assert_eq!(count.get(), woken + 1);
   }
 
   /// It looked at the first resource, and is not in the list yet when the mover wakes that.
   #[test]
   fn who_starts_to_wait_during_a_move_looks_again() {
-    let home = Runtime::new().unwrap();
+    let group = Group::new();
+    let home = in_group(group, false);
     let (io, _peer) = home.block_on(async { pair() });
     let count = Count::new();
     let waker = count.clone().into();
     home.block_on(async {
       let poll = io.poll(&mut Context::from_waker(&waker), POLLER, IoMethod::Read, |mut s, _| {
         let result = s.read(&mut [0]);
-        move_to_a_worker(&io);
+        move_to_a_worker(&io, group);
         result
       });
       assert!(poll.is_pending());
@@ -507,7 +514,8 @@ mod tests {
         if self.2.get() { self.1.as_raw_fd() } else { self.0.as_raw_fd() }
       }
     }
-    let home = Runtime::new().unwrap();
+    let group = Group::new();
+    let home = in_group(group, false);
     let (socket, peer) = UnixStream::pair().unwrap();
     let mut peer = Peer::from(std::os::fd::OwnedFd::from(peer));
     let file = std::fs::File::open("Cargo.toml").unwrap();
@@ -517,7 +525,7 @@ mod tests {
     io.source().2.set(true);
     let mut cx = Context::from_waker(std::task::Waker::noop());
     let mut poll = || io.poll(&mut cx, POLLER, IoMethod::Read, |source, _| (&source.0).read(&mut [0]));
-    worker().block_on(async { assert!(poll().is_pending()) });
+    in_group(group, true).block_on(async { assert!(poll().is_pending()) });
     assert!(io.moved.get().is_none());
     io.source().2.set(false);
     // It still gets its events from the first reactor.

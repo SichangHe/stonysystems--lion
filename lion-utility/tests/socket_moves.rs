@@ -1,7 +1,7 @@
 //! A socket whose reactor is polled only during `block_on` moves to the first worker that waits for
 //! it. In most tests here, its own reactor is never polled again: any event from there is lost.
 
-use lion_executor::{Runtime, RuntimeBuilder};
+use lion_executor::{Group, Runtime, RuntimeBuilder};
 use lion_utility::net::{AsyncFd, TcpListener, TcpStream, UnixStream};
 use lion_utility::sync::mpsc::{unbounded_channel, UnboundedSender};
 use lion_utility::time::{timeout, Duration};
@@ -9,7 +9,7 @@ use std::future::{poll_fn, Future};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream as Peer;
 use std::pin::{pin, Pin};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, LazyLock};
 use std::task::{Context, Poll, Waker};
 use std::thread;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, Interest, ReadBuf};
@@ -20,8 +20,15 @@ fn runs<T>(runtime: &Runtime, future: impl Future<Output = T>) -> T {
   runtime.block_on(async { timeout(BOUND, future).await.expect("an event was lost") })
 }
 
+static GROUP: LazyLock<Group> = LazyLock::new(Group::new);
+
+/// As the one that `block_on` of a runtime with several threads polls.
+fn home() -> Runtime {
+  RuntimeBuilder::new().group(*GROUP, false).build().unwrap()
+}
+
 fn worker() -> Runtime {
-  RuntimeBuilder::new().always_polled(true).build().unwrap()
+  RuntimeBuilder::new().group(*GROUP, true).build().unwrap()
 }
 
 /// On a thread with a runtime as a worker of several has it.
@@ -50,7 +57,7 @@ fn read_once(stream: &mut UnixStream, cx: &mut Context<'_>) -> Poll<usize> {
 /// The first reactor would have had the event, but is not polled.
 #[test]
 fn data_from_before_the_move_is_found() {
-  let home = Runtime::new().unwrap();
+  let home = home();
   let (mut stream, mut peer) = pair(&home);
   // Not ready any more, for the first reactor.
   home.block_on(async { assert!(read_once(&mut stream, &mut Context::from_waker(Waker::noop())).is_pending()) });
@@ -61,7 +68,7 @@ fn data_from_before_the_move_is_found() {
 /// In the poll that moved the socket, before the task looks again.
 #[test]
 fn data_from_right_after_the_move_is_found() {
-  let home = Runtime::new().unwrap();
+  let home = home();
   let (mut stream, mut peer) = pair(&home);
   let task = move || async move {
     let mut written = false;
@@ -82,7 +89,7 @@ fn data_from_right_after_the_move_is_found() {
 
 #[test]
 fn data_from_after_the_move_is_found() {
-  let home = Runtime::new().unwrap();
+  let home = home();
   let (mut stream, mut peer) = pair(&home);
   let echo = on_worker(move || async move {
     while let Ok(byte) = stream.read_u8().await {
@@ -145,7 +152,7 @@ impl Workers {
 /// byte, and both see the end.
 #[test]
 fn two_workers_move_a_socket_once() {
-  let home = Runtime::new().unwrap();
+  let home = home();
   let workers = Workers::new(2, |_, _, stream| async move {
     loop {
       stream.readable().await.unwrap();
@@ -171,7 +178,7 @@ fn two_workers_move_a_socket_once() {
 #[test]
 fn a_reader_and_a_writer_on_two_workers() {
   const LEN: usize = if cfg!(miri) { 50_000 } else { 30_000_000 };
-  let home = Runtime::new().unwrap();
+  let home = home();
   let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
   let stream = home.block_on(TcpStream::connect(listener.local_addr().unwrap())).unwrap();
   let mut peer = listener.accept().unwrap().0;
@@ -205,7 +212,7 @@ fn a_reader_and_a_writer_on_two_workers() {
 /// The guard's look is at the old registration. It must not clear the new one.
 #[test]
 fn an_async_fd_guard_outlives_the_move() {
-  let home = Runtime::new().unwrap();
+  let home = home();
   let (socket, mut peer) = Peer::pair().unwrap();
   socket.set_nonblocking(true).unwrap();
   let fd = Arc::new(home.block_on(async { AsyncFd::new(socket).unwrap() }));
@@ -256,7 +263,7 @@ fn an_async_fd_guard_outlives_the_move() {
 
 #[test]
 fn a_listener_serves_a_worker_and_block_on() {
-  let home = Runtime::new().unwrap();
+  let home = home();
   let listener = Arc::new(home.block_on(TcpListener::bind("127.0.0.1:0")).unwrap());
   let address = listener.local_addr().unwrap();
   // Used here first.
@@ -296,7 +303,7 @@ fn a_listener_serves_a_worker_and_block_on() {
 /// not deregistered and closed once, the other side would not see the end.
 #[test]
 fn drops_around_a_move() {
-  let home = Runtime::new().unwrap();
+  let home = home();
   let workers = Workers::new(3, |i, round, stream| async move {
     for _ in 0..(round * (i + 1) * 7) % 500 {
       std::hint::spin_loop();
@@ -325,7 +332,7 @@ fn drops_around_a_move() {
 /// Its number is deregistered from the worker's reactor, and then free for another runtime.
 #[test]
 fn a_moved_socket_can_leave_and_come_back() {
-  let home = Runtime::new().unwrap();
+  let home = home();
   let (mut stream, mut peer) = pair(&home);
   let stream = on_worker(move || async move {
     let mut n_polls = 0;

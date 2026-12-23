@@ -21,6 +21,7 @@ pub mod proof;
 pub mod alloc_verified;
 
 pub use handle::ReactorHandle;
+pub use io_driver::Group;
 pub use io_resource::{IoResource, Seen};
 pub use lion_timer_wheel::Timer;
 pub use reactor::{Reactor, ReactorGuard};

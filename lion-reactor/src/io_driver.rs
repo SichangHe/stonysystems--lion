@@ -10,8 +10,8 @@ use crate::types::{
   Source,
 };
 use mio::unix::SourceFd;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use vstd::prelude::*;
 
 verus! {
@@ -21,7 +21,7 @@ verus! {
 pub struct IoDriver {
   registry: mio::Registry,
   released: Mutex<Released>,
-  always_polled: AtomicBool,
+  role: OnceLock<Role>,
 }
 
 /// The address of the resource that an event is for.
@@ -111,7 +111,7 @@ impl Registrations {
     let driver = Arc::new(IoDriver {
       registry: poll.registry().try_clone()?,
       released: Mutex::new(Released { resources: Vec::new(), closed: false }),
-      always_polled: AtomicBool::new(false),
+      role: OnceLock::new(),
     });
     let waker = mio::Waker::new(poll.registry(), INTERRUPT)?;
     let interrupt = InterruptHandleInner::new(waker);
@@ -138,10 +138,11 @@ impl Registrations {
 }
 
 impl crate::reactor::Reactor {
-  /// This reactor's thread does nothing but poll it and run tasks, as long as the runtime lives. So
-  /// it takes over sockets of others that its tasks wait for.
-  pub fn set_always_polled(&self) {
-    self.registrations.driver.always_polled.store(true, Ordering::Relaxed);
+  /// Only the first call counts. If the reactor `is_worker`, its thread does nothing but poll it and run
+  /// tasks until the whole group ends. So it takes over sockets that its tasks wait for from those of
+  /// the group that are not.
+  pub fn join_group(&self, group: Group, is_worker: bool) {
+    let _ = self.registrations.driver.role.set(Role { group, is_worker });
   }
 
   /// Whether the last park saw an event of a source, or there was an interrupt.
@@ -209,6 +210,22 @@ fn collect_io_events(mio_events: &mio::event::Events) -> Vec<IoEvent> {
   events
 }
 
+/// The reactors of one runtime with several threads. No two calls of `new` give the same.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Group(u64);
+
+impl Group {
+  pub fn new() -> Self {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    Group(NEXT.fetch_add(1, Ordering::Relaxed))
+  }
+}
+
+struct Role {
+  group: Group,
+  is_worker: bool,
+}
+
 struct Released {
   resources: Vec<Arc<IoResource>>,
   /// Nothing will poll again.
@@ -221,9 +238,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl IoDriver {
-  /// Whether `Reactor::set_always_polled` was called.
-  pub(crate) fn is_always_polled(&self) -> bool {
-    self.always_polled.load(Ordering::Relaxed)
+  /// Whether a socket of `other` should move here when a task here waits for it.
+  pub(crate) fn takes_over_from(&self, other: &IoDriver) -> bool {
+    match (self.role.get(), other.role.get()) {
+      (Some(here), Some(there)) => here.is_worker && !there.is_worker && here.group == there.group,
+      _ => false,
+    }
   }
 
   pub(crate) fn register(

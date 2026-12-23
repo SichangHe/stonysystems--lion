@@ -28,6 +28,7 @@ use std::sync::Arc;
 use blocking::BlockingPool;
 use lion_reactor::clock::Clock;
 use lion_reactor::Reactor;
+pub use lion_reactor::Group;
 use config::RuntimeConfig;
 use collections::mpsc_queue;
 use types::NewTask;
@@ -45,7 +46,7 @@ impl Runtime {
   RuntimeBuilder::new().build()
   }
 
-  fn with_config(config: RuntimeConfig, clock: Arc<Clock>, pool: BlockingPool, always_polled: bool) -> std::io::Result<Self> {
+  fn with_config(config: RuntimeConfig, clock: Arc<Clock>, pool: BlockingPool, group: Option<(Group, bool)>) -> std::io::Result<Self> {
   let (reactor, interrupt_handle) = match Reactor::new() {
     lion_reactor::IoResult::Ok(r) => r,
     lion_reactor::IoResult::Err(_) => {
@@ -56,8 +57,8 @@ impl Runtime {
     }
   };
 
-  if always_polled {
-    reactor.set_always_polled();
+  if let Some((group, is_worker)) = group {
+    reactor.join_group(group, is_worker);
   }
 
   let (injection_sender, injection_receiver) = mpsc_queue();
@@ -68,7 +69,7 @@ impl Runtime {
     config,
   ));
   let reactor = executor.reactor.shared().clone();
-  let handle = ExecutorHandle::new(injection_sender, executor.wake_ctx.clone(), &reactor, clock, pool.pool().clone());
+  let handle = ExecutorHandle::new(injection_sender, executor.wake_ctx.clone(), &reactor, clock, pool.pool().clone(), group.map(|(group, _)| group));
 
   Ok(Runtime {
     executor: RefCell::new(executor),
@@ -175,7 +176,7 @@ pub struct RuntimeBuilder {
   can_pause: bool,
   start_paused: bool,
   pool: Option<BlockingPool>,
-  always_polled: bool,
+  group: Option<(Group, bool)>,
 }
 
 impl RuntimeBuilder {
@@ -185,7 +186,7 @@ impl RuntimeBuilder {
     can_pause: true,
     start_paused: false,
     pool: None,
-    always_polled: false,
+    group: None,
   }
   }
 
@@ -213,16 +214,16 @@ impl RuntimeBuilder {
     self
   }
 
-  /// If its thread is in `block_on` as long as the runtime lives, it takes over sockets that its
-  /// tasks wait for and that belong to a runtime without this.
-  pub fn always_polled(mut self, always_polled: bool) -> Self {
-    self.always_polled = always_polled;
+  /// For runtimes that act as one and end together. A worker's thread must be in `block_on` until
+  /// then. It takes over sockets that its tasks wait for from those of the group that are no workers.
+  pub fn group(mut self, group: Group, is_worker: bool) -> Self {
+    self.group = Some((group, is_worker));
     self
   }
 
   pub fn build(self) -> std::io::Result<Runtime> {
     let clock = Clock::new(self.can_pause, self.start_paused);
-    Runtime::with_config(self.config, clock, self.pool.unwrap_or_else(BlockingPool::shared), self.always_polled)
+    Runtime::with_config(self.config, clock, self.pool.unwrap_or_else(BlockingPool::shared), self.group)
   }
 }
 

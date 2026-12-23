@@ -84,8 +84,8 @@ impl ReactorHandle {
   /// Also works where the resource's reactor is not the current one. Wakes at once if an event
   /// came on that reactor's thread since the resource was found not ready.
   ///
-  /// Returns whether the current reactor should take the socket over: it is always polled, and
-  /// the socket's own is not.
+  /// Returns whether the current reactor should take the socket over: it is a worker's, and the
+  /// socket's own is another one of the same runtime, but no worker's.
   pub fn set_waker(&self, resource: &IoResource, interest: Interest, waker: Waker) -> bool {
     let (mut waker, mut is_better) = (Some(waker), false);
     // The old wakers are dropped when nothing borrows the reactor: that can run any code.
@@ -94,7 +94,7 @@ impl ReactorHandle {
       if ours {
         return Some(reactor.set_waker(resource, interest, waker.take().unwrap()));
       }
-      is_better = reactor.registrations.driver().is_always_polled() && !resource.driver().is_always_polled();
+      is_better = reactor.registrations.driver().takes_over_from(resource.driver());
       None
     });
     // On its own reactor's thread no event can have come since.

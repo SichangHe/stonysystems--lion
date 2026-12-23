@@ -15,7 +15,7 @@ use crate::collections::MpscSender;
 use crate::types::join_handle::{Joined, LateWaker, Named, OnOwnThread, Shared};
 use crate::types::{waker_of, JoinHandle, NewTask, WakeCtx};
 use crate::blocking::Pool;
-use crate::{tls, Runtime};
+use crate::{tls, Group, RuntimeBuilder};
 
 thread_local! {
   static CURRENT_HANDLE: RefCell<Option<ExecutorHandle>> = const { RefCell::new(None) };
@@ -36,6 +36,7 @@ struct Inner {
   reactor: OwnReactor,
   clock: Arc<Clock>,
   pool: Arc<Pool>,
+  group: Option<Group>,
   /// Each unfinished task has a clone.
   alive: Arc<()>,
 }
@@ -72,9 +73,10 @@ impl ExecutorHandle {
     reactor: &Rc<RefCell<Reactor>>,
     clock: Arc<Clock>,
     pool: Arc<Pool>,
+    group: Option<Group>,
   ) -> Self {
     let reactor = OwnReactor { thread: tls::thread_id(), ptr: Cell::new(Rc::as_ptr(reactor)) };
-    ExecutorHandle { inner: Arc::new(Inner { injection_queue, ctx, reactor, clock, pool, alive: Arc::new(()) }), spawns_on: None }
+    ExecutorHandle { inner: Arc::new(Inner { injection_queue, ctx, reactor, clock, pool, group, alive: Arc::new(()) }), spawns_on: None }
   }
 
   /// As this one, but tasks of its `spawn` go to `other`.
@@ -198,9 +200,13 @@ impl ExecutorHandle {
 
   /// Runs `future` on this thread, which it blocks. What it spawns goes to this runtime, but its
   /// timers and sockets go to a new reactor that ends with this call. If this is the runtime's
-  /// own thread, the runtime's tasks do not run meanwhile.
+  /// own thread, the runtime's tasks do not run meanwhile. The runtime's workers can take the sockets over.
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
-    Runtime::new().expect("failed to create a reactor").block_on_as(self, future)
+    let mut builder = RuntimeBuilder::new();
+    if let Some(group) = self.inner.group {
+      builder = builder.group(group, false);
+    }
+    builder.build().expect("failed to create a reactor").block_on_as(self, future)
   }
 }
 
