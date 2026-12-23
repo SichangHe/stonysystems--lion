@@ -37,8 +37,6 @@ What still differs from Tokio:
 - `Handle::enter` on another thread than the runtime's lets only `spawn` work
 - `block_in_place` does not move the thread's other tasks away; branch `work-stealing`
 - shutting down never waits for blocking closures
-- the blocking pool has a fixed number of threads, each with its own queue
-  - a closure that waits for a later one can hang; need mid, size S, core: no
 
 ## 3. Wrong behaviour under an existing name (done)
 
@@ -116,7 +114,7 @@ What still differs from Tokio:
 - `net::unix::SocketAddr` is std's
 - `net::unix::pipe` is missing
 
-## 6. Files, signals, processes
+## 6. Files, signals, processes (done)
 
 - `signal::ctrl_c`, `signal::unix` are missing
   - need high, size M, core: no
@@ -126,6 +124,16 @@ What still differs from Tokio:
   - need mid, size L, core: no; needs signals and pipes
 - `io::stdin`, `stdout`, `stderr` are missing
   - need mid, size M, core: no
+- the blocking pool has a fixed number of threads, each with its own queue
+  - need mid: a closure that waits for a later one can hang, size S, core: no
+    - now up to 512 threads, as Tokio's, which end after 10 s without work
+
+What still differs from Tokio:
+
+- missing: `File::set_times`, `set_max_buf_size`; `fs::DirBuilder`; `Command::spawn_with`
+- `fs::read_dir` was `std`'s blocking iterator; programs that looped over it must now `.await`
+- `Command::spawn` listens to `SIGCHLD`; Tokio uses a pidfd where Linux has one
+- one thread, `lion-signal`, passes on the signals of all runtimes; Tokio's runtime does it
 
 ## 7. More of `sync` and `time`
 

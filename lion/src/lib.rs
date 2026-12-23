@@ -46,6 +46,7 @@ pub mod task {
 pub mod io {
   /// Traits, helpers and flags that need no runtime. Tokio's code, not verified.
   pub use tokio::io::*;
+  pub use lion_utility_verified::io::{stderr, stdin, stdout, Stderr, Stdin, Stdout};
 
   pub mod unix {
     pub use lion_utility_verified::net::{AsyncFd, AsyncFdReadyGuard, TryIoError};
@@ -68,11 +69,10 @@ pub mod net {
 }
 
 pub mod fs {
-  pub use lion_utility_verified::fs::{
-    read_to_string, read, write, metadata, remove_file, create_dir_all, rename, copy,
-    canonicalize, create_dir, hard_link, read_dir, read_link, remove_dir, remove_dir_all, symlink_metadata,
-  };
+  pub use lion_utility_verified::fs::*;
 }
+
+pub use lion_utility_verified::{process, signal};
 
 pub mod sync {
   // Cross-task signalling primitives now come from the formally verified

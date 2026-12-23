@@ -288,3 +288,9 @@ macro_rules! readiness_methods {
   };
 }
 pub(crate) use readiness_methods;
+
+impl<S: OsSource + std::fmt::Debug> std::fmt::Debug for Io<S> {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    self.source.fmt(f)
+  }
+}

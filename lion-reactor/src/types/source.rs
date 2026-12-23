@@ -39,6 +39,8 @@ unsafe impl OsSource for mio::net::UdpSocket {}
 unsafe impl OsSource for mio::net::UnixStream {}
 unsafe impl OsSource for mio::net::UnixListener {}
 unsafe impl OsSource for mio::net::UnixDatagram {}
+unsafe impl OsSource for mio::unix::pipe::Sender {}
+unsafe impl OsSource for mio::unix::pipe::Receiver {}
 // Also if the number means another file by now, or none.
 unsafe impl<T> OsSource for FdSource<T> {}
 

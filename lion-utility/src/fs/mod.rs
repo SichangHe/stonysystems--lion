@@ -1,9 +1,14 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
-// Filesystem utilities — unverified, moved verbatim from the unverified crate.
-// Plain Rust over the executor blocking pool; trusted under Verus.
+//! Files and directories, over the blocking pool. Plain Rust, not verified.
+
 use std::path::{Path, PathBuf};
 use lion_executor::spawn_blocking;
-use lion_executor::JoinHandle;
+
+mod dir;
+mod file;
+
+pub use dir::{read_dir, DirEntry, ReadDir};
+pub use file::{File, OpenOptions};
 
 pub async fn read_to_string(path: impl AsRef<Path>) -> std::io::Result<String> {
   let path = path.as_ref().to_owned();
@@ -64,11 +69,6 @@ pub async fn hard_link(original: impl AsRef<Path>, link: impl AsRef<Path>) -> st
   spawn_blocking(move || std::fs::hard_link(original, link)).await.unwrap()
 }
 
-pub async fn read_dir(path: impl AsRef<Path>) -> std::io::Result<std::fs::ReadDir> {
-  let path = path.as_ref().to_owned();
-  spawn_blocking(move || std::fs::read_dir(path)).await.unwrap()
-}
-
 pub async fn read_link(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
   let path = path.as_ref().to_owned();
   spawn_blocking(move || std::fs::read_link(path)).await.unwrap()
@@ -87,4 +87,19 @@ pub async fn remove_dir_all(path: impl AsRef<Path>) -> std::io::Result<()> {
 pub async fn symlink_metadata(path: impl AsRef<Path>) -> std::io::Result<std::fs::Metadata> {
   let path = path.as_ref().to_owned();
   spawn_blocking(move || std::fs::symlink_metadata(path)).await.unwrap()
+}
+
+pub async fn set_permissions(path: impl AsRef<Path>, permissions: std::fs::Permissions) -> std::io::Result<()> {
+  let path = path.as_ref().to_owned();
+  spawn_blocking(move || std::fs::set_permissions(path, permissions)).await.unwrap()
+}
+
+pub async fn symlink(original: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
+  let (original, link) = (original.as_ref().to_owned(), link.as_ref().to_owned());
+  spawn_blocking(move || std::os::unix::fs::symlink(original, link)).await.unwrap()
+}
+
+pub async fn try_exists(path: impl AsRef<Path>) -> std::io::Result<bool> {
+  let path = path.as_ref().to_owned();
+  spawn_blocking(move || path.try_exists()).await.unwrap()
 }

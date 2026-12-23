@@ -145,6 +145,14 @@ theorems:
 - **The task budget** (`lion-executor/src/coop.rs`, plain Rust): after 128 operations that were
   ready at once, sockets, timers and `sync` say `Pending` and have the task polled again after the
   others. The utility proofs are about one operation and do not cover this; tests do.
+- **Files and the standard streams** (`lion-utility/src/io/`, `fs/`, plain Rust): reads and writes
+  run on the blocking pool (`lion-executor/src/blocking.rs`, plain Rust), one at a time for each
+  file. A write says it is done before it is; the next write or `flush` gives its error.
+- **Signals and child processes** (`lion-utility/src/{signal,process}.rs`, plain Rust): a signal
+  handler, installed by the crate `signal-hook-registry`, writes to a socket, and one thread wakes
+  the listeners. The handler stays for good, so the signal's default effect stays off. A child that
+  is dropped before its end is waited for after a later `SIGCHLD`, so it stays a zombie if the
+  program removes that handler.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
@@ -557,7 +565,7 @@ total) guard the conventions the verifier cannot.
 | interval | 57 | 63 |
 | tcp | 398 | ~512 |
 | udp | reuses tcp's IoKernel (0 own) | 163 |
-| fs + task + addr | none (unverified) | ~212 |
+| fs + io + signal + process + task + addr | none (unverified) | ~1550 |
 
 **What the kernels prove (machine-checked):** the waiter queue/permit coupling
 (`queue_view(queue) == waiters(log)`, `permit == init + available_permits(log)` —

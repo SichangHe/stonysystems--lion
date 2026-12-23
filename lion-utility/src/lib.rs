@@ -20,6 +20,9 @@
 pub mod time;
 pub mod net;
 pub mod fs;
+pub mod io;
+pub mod process;
+pub mod signal;
 pub mod sync;
 pub mod task;
 pub use task::yield_now;

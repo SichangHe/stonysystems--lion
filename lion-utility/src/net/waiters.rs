@@ -12,9 +12,21 @@ impl Waiters {
   /// Adds this waiter and returns the waker to give to the reactor, which must then look at the
   /// readiness once more.
   pub(crate) fn wait(self: &Arc<Self>, key: usize, waker: Waker) -> lion_reactor::Waker {
+    self.add(key, waker);
+    lion_reactor::Waker::from_std(self.clone().into())
+  }
+
+  pub(crate) fn add(&self, key: usize, waker: Waker) {
     self.remove(key);
     self.0.lock().unwrap_or_else(PoisonError::into_inner).push((key, waker));
-    lion_reactor::Waker::from_std(self.clone().into())
+  }
+
+  /// Who finds nothing waits again.
+  pub(crate) fn wake_all(&self) {
+    let waiters = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+    for (_, waker) in waiters {
+      waker.wake();
+    }
   }
 
   pub(crate) fn remove(&self, key: usize) {
@@ -46,11 +58,7 @@ impl Wake for Waiters {
     self.wake_by_ref();
   }
 
-  /// Wakes all: who finds nothing waits again.
   fn wake_by_ref(self: &Arc<Self>) {
-    let waiters = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
-    for (_, waker) in waiters {
-      waker.wake();
-    }
+    self.wake_all();
   }
 }

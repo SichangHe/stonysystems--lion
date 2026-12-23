@@ -1,12 +1,12 @@
 pub mod addr;
 mod async_fd;
 mod datagram;
-mod io;
+pub(crate) mod io;
 mod stream;
 pub mod tcp;
 pub mod udp;
 pub mod unix;
-mod waiters;
+pub(crate) mod waiters;
 
 pub use addr::{lookup_host, ToSocketAddrs};
 pub use async_fd::{AsyncFd, AsyncFdReadyGuard, TryIoError};
