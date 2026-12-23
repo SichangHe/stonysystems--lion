@@ -7,7 +7,7 @@
 use crate::net::addr::ToSocketAddrs;
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::stream::TcpStream;
-use lion_executor::create_reactor_waker_for_current;
+use lion_executor::reactor_waker;
 use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source, Waker};
 use std::future::Future;
 use std::io::{ErrorKind, Result};
@@ -68,7 +68,7 @@ struct Accept<'a> {
 impl<'a> Future for Accept<'a> {
   type Output = Result<(TcpStream, SocketAddr)>;
 
-  fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let l = self.listener;
     let handle = ReactorHandle::new();
 
@@ -94,7 +94,7 @@ impl<'a> Future for Accept<'a> {
 
     match l.kernel.decide(was_ready, would_block) {
       IoAction::Arm => {
-        let waker = Waker::from_std(create_reactor_waker_for_current());
+        let waker = Waker::from_std(reactor_waker(cx));
         handle.set_waker(&l.resource, Interest::READABLE, waker);
         Poll::Pending
       }

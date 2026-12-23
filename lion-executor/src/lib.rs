@@ -154,7 +154,7 @@ pub use stealing::StealingRuntime;
 pub use types::JoinHandle;
 pub use types::JoinSender;
 pub use types::join_handle::JoinError;
-pub use types::waker::create_reactor_waker_for_current;
+pub use types::waker::reactor_waker;
 pub use blocking::spawn_blocking;
 
 pub struct RuntimeBuilder {

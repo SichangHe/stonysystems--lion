@@ -153,7 +153,8 @@ impl<F: Future<Output = ()> + Send + 'static> Task<F> {
 
 /// The poll that is running on this thread.
 struct Polling {
-  waker: *const Waker,
+  /// Of its waker.
+  data: *const (),
   has_yielded: Cell<bool>,
 }
 
@@ -170,24 +171,23 @@ pub(super) fn with_context<R>(waker: &Waker, f: impl FnOnce(&mut Context<'_>) ->
       POLLING.set(self.0);
     }
   }
-  let polling = Polling { waker, has_yielded: Cell::new(false) };
+  let polling = Polling { data: waker.data(), has_yielded: Cell::new(false) };
   let _restore = Restore(POLLING.replace(&polling));
   let result = f(&mut Context::from_waker(waker));
   (result, polling.has_yielded.get())
 }
 
-fn polling<R>(f: impl FnOnce(&Polling) -> R) -> Option<R> {
+/// Has the current task queued again behind the others, if `cx` is its own. Else returns false.
+pub(crate) fn yield_current(cx: &Context<'_>) -> bool {
   let polling = POLLING.get();
-  // `with_context` keeps it alive for as long as the pointer is set.
-  (!polling.is_null()).then(|| f(unsafe { &*polling }))
-}
-
-/// Has the current task queued again behind the others. `None` outside a poll.
-pub(crate) fn yield_current() -> Option<()> {
-  polling(|p| p.has_yielded.set(true))
-}
-
-pub(crate) fn current_waker() -> Option<Waker> {
-  // `with_context` borrows the waker for as long.
-  polling(|p| unsafe { &*p.waker }.clone())
+  if polling.is_null() {
+    return false;
+  }
+  // SAFETY: `with_context` keeps it alive for as long as the pointer is set.
+  let polling = unsafe { &*polling };
+  let is_own = polling.data == cx.waker().data();
+  if is_own {
+    polling.has_yielded.set(true);
+  }
+  is_own
 }

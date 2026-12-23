@@ -12,7 +12,7 @@
 
 mod task;
 
-pub(crate) use task::{current_waker, yield_current};
+pub(crate) use task::yield_current;
 
 use crate::{ExecutorHandle, CURRENT_HANDLE};
 use lion_reactor::{

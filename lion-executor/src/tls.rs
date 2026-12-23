@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
+use std::task::Context;
 use std::thread::ThreadId;
 use crate::types::TaskRef;
 use vstd::prelude::*;
@@ -41,11 +42,16 @@ pub(crate) fn with_current_task<R>(f: impl FnOnce(*const ()) -> R) -> Option<R> 
   (!data.is_null()).then(|| f(data))
 }
 
-pub fn defer_current() {
-  with_current_task(|data| ManuallyDrop::new(unsafe { TaskRef::from_waker_data(data) }).defer())
-    .map(drop)
-    .or_else(crate::stealing::yield_current)
-    .expect("defer_current called outside of task context");
+/// Has the current task polled again after the others. If `cx` is not the task's own, wakes `cx`.
+pub fn defer(cx: &Context<'_>) {
+  let own = with_current_task(|data| {
+    // SAFETY: the current task's data.
+    let task = || ManuallyDrop::new(unsafe { TaskRef::from_waker_data(data) });
+    (cx.waker().data() == data).then(|| { task().defer(); })
+  });
+  if own.flatten().is_none() && !crate::stealing::yield_current(cx) {
+    cx.waker().wake_by_ref();
+  }
 }
 
 pub(crate) fn thread_id() -> ThreadId {

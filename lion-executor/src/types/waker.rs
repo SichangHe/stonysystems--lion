@@ -242,8 +242,13 @@ pub(crate) fn with_task_context<R>(task: &TaskRef, f: impl FnOnce(&mut Context<'
   f(&mut Context::from_waker(&waker))
 }
 
-pub fn create_reactor_waker_for_current() -> Waker {
-  tls::with_current_task(|data| unsafe { Waker::from_raw(TaskWaker::<true>::clone(data)) })
-    .or_else(crate::stealing::current_waker)
-    .expect("create_reactor_waker_for_current called outside task context")
+/// What a socket gives to the reactor: wakes the current task as the reactor's wakes do. If
+/// `cx` is not the task's own, as in `FuturesUnordered`, only its waker tells whom to poll.
+pub fn reactor_waker(cx: &Context<'_>) -> Waker {
+  tls::with_current_task(|data| {
+    // SAFETY: the current task's data.
+    (cx.waker().data() == data).then(|| unsafe { Waker::from_raw(TaskWaker::<true>::clone(data)) })
+  })
+  .flatten()
+  .unwrap_or_else(|| cx.waker().clone())
 }
