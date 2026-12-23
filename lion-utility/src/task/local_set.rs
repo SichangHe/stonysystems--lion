@@ -22,8 +22,8 @@ struct Set {
   /// All that have not finished, and some that have.
   tasks: RefCell<Vec<AbortHandle>>,
   n_unfinished: Cell<usize>,
-  /// Who waits until all have finished.
-  waiting: RefCell<Vec<Waker>>,
+  /// Who polled the `LocalSet` last, and waits until all have finished.
+  waiting: RefCell<Option<Waker>>,
 }
 
 impl Set {
@@ -81,7 +81,9 @@ impl Drop for Unfinished {
   fn drop(&mut self) {
     self.0.n_unfinished.update(|n| n - 1);
     if self.0.n_unfinished.get() == 0 {
-      self.0.waiting.take().into_iter().for_each(|waker| contain(|| waker.wake()));
+      if let Some(waker) = self.0.waiting.take() {
+        contain(|| waker.wake());
+      }
     }
   }
 }
@@ -124,10 +126,10 @@ impl Future for LocalSet {
     if self.0.n_unfinished.get() == 0 {
       return Poll::Ready(());
     }
-    if !self.0.waiting.borrow().iter().any(|w| w.will_wake(cx.waker())) {
-      // Cloned without the borrow: that can run any code.
-      let waker = cx.waker().clone();
-      self.0.waiting.borrow_mut().push(waker);
+    if !self.0.waiting.borrow().as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+      // Cloned and dropped without the borrow: both can run any code.
+      let new = cx.waker().clone();
+      drop(self.0.waiting.replace(Some(new)));
     }
     Poll::Pending
   }

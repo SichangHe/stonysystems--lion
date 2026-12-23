@@ -130,3 +130,30 @@ fn a_join_set_takes_local_tasks() {
     assert_eq!(tasks.join_all().await.iter().map(|n| **n).sum::<i32>(), 3);
   });
 }
+
+#[test]
+fn a_set_keeps_only_the_last_waker() {
+  use std::future::Future;
+  use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+  use std::sync::Arc;
+  use std::task::{Context, Wake, Waker};
+  struct Count(AtomicU32);
+  impl Wake for Count {
+    fn wake(self: Arc<Self>) {
+      self.0.fetch_add(1, Relaxed);
+    }
+  }
+  Runtime::new().unwrap().block_on(async {
+    let mut set = LocalSet::new();
+    let task = set.spawn_local(yield_now());
+    let counts: Vec<_> = (0..10).map(|_| Arc::new(Count(AtomicU32::new(0)))).collect();
+    for count in &counts {
+      let waker = Waker::from(count.clone());
+      assert!(std::pin::Pin::new(&mut set).poll(&mut Context::from_waker(&waker)).is_pending());
+    }
+    assert!(counts[..9].iter().all(|count| Arc::strong_count(count) == 1));
+    task.await.unwrap();
+    let n_wakes: Vec<_> = counts.iter().map(|count| count.0.load(Relaxed)).collect();
+    assert_eq!(n_wakes, [0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+  });
+}
