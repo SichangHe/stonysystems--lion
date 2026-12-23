@@ -544,11 +544,21 @@ fn sockets_wake_tasks_that_move() {
   assert!(threads.lock().unwrap().len() > 1);
 }
 
-/// The reactor of `block_on`'s thread has the socket, and must work also after it returned.
-/// The reactor's thread notes events while a worker polls the socket over and over.
+/// A worker's reactor notes events while the thread of `block_on` polls the socket over and over.
 #[test]
 #[cfg_attr(miri, ignore)]
 fn no_socket_event_is_lost_during_a_poll_on_another_thread() {
+  poll_a_socket_over_and_over(true);
+}
+
+/// The socket moves to the worker when it first waits.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn no_socket_event_is_lost_when_a_worker_takes_a_socket_over() {
+  poll_a_socket_over_and_over(false);
+}
+
+fn poll_a_socket_over_and_over(worker_connects: bool) {
   use std::io::{Read, Write};
   const N_ROUNDS: usize = 20_000;
   let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -564,9 +574,10 @@ fn no_socket_event_is_lost_during_a_poll_on_another_thread() {
   });
   let rt = runtime(1);
   rt.block_on(async {
-    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let connect = TcpStream::connect(addr);
+    let mut stream = if worker_connects { spawn(connect).await.unwrap() } else { connect.await }.unwrap();
     stream.set_nodelay(true).unwrap();
-    spawn(async move {
+    let echo = async move {
       let mut byte = [0];
       for round in 0..N_ROUNDS {
         stream.write_all(&[round as u8]).await.unwrap();
@@ -584,9 +595,8 @@ fn no_socket_event_is_lost_during_a_poll_on_another_thread() {
         .unwrap();
         assert_eq!(byte, [round as u8]);
       }
-    })
-    .await
-    .unwrap();
+    };
+    if worker_connects { echo.await } else { spawn(echo).await.unwrap() }
   });
   peer.join().unwrap();
 }
