@@ -7,6 +7,7 @@ use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::pin;
+use std::mem::ManuallyDrop;
 use std::ptr::null;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -19,7 +20,8 @@ use crate::blocking::Pool;
 use crate::{tls, Group, RuntimeBuilder};
 
 thread_local! {
-  static CURRENT: RefCell<Option<Current>> = const { RefCell::new(None) };
+  /// Without a destructor, so that `spawn` works in those of other thread-locals. `EnterGuard` drops it.
+  static CURRENT: RefCell<Option<ManuallyDrop<Current>>> = const { RefCell::new(None) };
 }
 
 struct Current {
@@ -123,8 +125,7 @@ impl ExecutorHandle {
   }
 
   pub fn try_current() -> Result<Self, TryCurrentError> {
-    let current = CURRENT.try_with(|c| c.borrow().as_ref().map(|c| c.handle.clone()));
-    current.ok().flatten().ok_or(TryCurrentError(()))
+    CURRENT.with_borrow(|c| c.as_ref().map(|c| c.handle.clone())).ok_or(TryCurrentError(()))
   }
 
   /// While the guard lives, `spawn` means this runtime. So do timers and sockets on the
@@ -255,14 +256,13 @@ impl ExecutorHandle {
   /// Its timers have this runtime's clock, or the clocks cannot pause, so they agree.
   fn host(&self) -> Option<Host> {
     let host = self.own_host().or_else(|| {
-      CURRENT.try_with(|current| {
-        let current = current.borrow();
-        let Current { handle, host } = current.as_ref()?;
+      CURRENT.with_borrow(|current| {
+        let Current { handle, host } = current.as_deref()?;
         let host = host.as_ref()?;
         // The second: in a `block_on` of this handle on a thread that is not the runtime's.
         let is_part = self.inner.group.is_some() && self.inner.group == host.group;
         (is_part || Arc::ptr_eq(&self.inner, &handle.inner)).then(|| host.clone())
-      }).ok().flatten()
+      })
     })?;
     let is_free = host.reactor.try_borrow_mut().is_ok();
     is_free.then_some(host)
@@ -318,9 +318,8 @@ impl fmt::Debug for ExecutorHandle {
   }
 }
 
-/// Does nothing while the thread ends.
 fn swap_current(current: Option<Current>) -> Option<Current> {
-  CURRENT.try_with(|c| c.replace(current)).ok().flatten()
+  CURRENT.replace(current.map(ManuallyDrop::new)).map(ManuallyDrop::into_inner)
 }
 
 /// Guards must be dropped in the reverse order in which they were made.
