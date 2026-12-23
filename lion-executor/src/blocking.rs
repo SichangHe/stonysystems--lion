@@ -3,14 +3,14 @@
 //!
 //! More threads than cores mostly get in each other's way, but a closure may wait for a later one,
 //! so each must start at some time, whatever the others do. So a closure gets a thread at once, an idle or
-//! a new one, only if fewer than one per core are active, or if there can be no spare. Beyond that, a spare
-//! thread runs nothing and watches the queue: if no thread became free for `PATIENCE`, those that run
-//! closures count as blocked until they end them, not as active. The spare then wakes idle threads, or
-//! starts its successor and becomes a worker itself.
+//! a new one, only if fewer than one per core are active. Beyond that, a spare thread runs nothing and
+//! watches the queue: if no thread became free for `PATIENCE`, those that run closures count as blocked
+//! until they end them, not as active. The spare then wakes idle threads, or starts its successor
+//! and becomes a worker itself.
 //!
 //! Invariant, whenever the lock is free: for each waiting closure there is a worker that was started or
-//! woken and is not here yet, or the spare watches, or no thread could be started. In the last case, each
-//! thread that becomes free or takes a closure tries again.
+//! woken and is not here yet, or the spare watches, or no thread is idle and none could be started. In the
+//! last case, each thread that becomes free tries again.
 
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -110,7 +110,7 @@ impl Drop for Owner {
 
 pub(crate) struct Pool {
   state: Mutex<State>,
-  /// For the spare. Notified only while it is `Resting`, or when the pool closes.
+  /// For the spare while it is `Resting`.
   watch: Condvar,
   config: PoolConfig,
   /// So many starts of threads fail.
@@ -124,7 +124,7 @@ struct State {
   /// With the spare and those that start.
   n_threads: usize,
   /// The idle workers. The last one is woken first: its cache is warm, and those that are too many
-  /// wait long enough to end. Whoever wakes one takes it out and counts it in `n_coming`.
+  /// wait long enough to end. Whoever takes one out counts it in `n_coming`.
   idle: Vec<Arc<Condvar>>,
   /// Started or woken, but not here yet. Each of them can take one of `tasks`.
   n_coming: usize,
@@ -266,7 +266,7 @@ impl Pool {
     }
   }
 
-  /// Not under the lock. If no thread starts, an idle one, the spare or those that are busy go on without.
+  /// Not under the lock. If no thread starts, an idle one or those that are busy go on without.
   fn take(self: &Arc<Self>, step: Option<Step>) {
     let role = match step {
       None => return,
@@ -283,10 +283,6 @@ impl Pool {
     }
     assert!(state.n_threads > 0, "cannot start a thread for blocking closures: {e}");
     let idle = state.wake_one();
-    if idle.is_none() && state.spare == Spare::Resting && !state.tasks.is_empty() {
-      state.spare = Spare::Watching;
-      self.watch.notify_one();
-    }
     drop(state);
     if let Some(idle) = idle {
       idle.notify_one();
@@ -356,7 +352,6 @@ impl Pool {
 
   /// The spare. Returns once it is a worker and there is a task, or with `None` if it should end.
   fn watch<'a>(self: &'a Arc<Self>, mut state: MutexGuard<'a, State>) -> Option<MutexGuard<'a, State>> {
-    let mut patience = PATIENCE;
     loop {
       if state.tasks.is_empty() {
         state.spare = Spare::Resting;
@@ -375,10 +370,9 @@ impl Pool {
       let n_moves = state.n_moves;
       let (woken, _) = self
         .watch
-        .wait_timeout_while(state, patience, |_| true)
+        .wait_timeout_while(state, PATIENCE, |_| true)
         .unwrap_or_else(PoisonError::into_inner);
       state = woken;
-      let last_patience = std::mem::replace(&mut patience, PATIENCE);
       if state.tasks.is_empty() || state.n_moves != n_moves {
         state.n_grow = 1;
         continue;
@@ -386,12 +380,7 @@ impl Pool {
       state.n_stops += 1;
       state.n_blocked = state.n_running;
       let n_wanted = state.tasks.len().saturating_sub(state.n_coming).min(state.n_grow);
-      if n_wanted == 0 {
-        // Those that are coming need more time.
-        patience = 2 * last_patience;
-        continue;
-      }
-      if !state.idle.is_empty() {
+      if n_wanted == 0 || !state.idle.is_empty() {
         let n_kept = state.idle.len().saturating_sub(n_wanted);
         let woken = state.idle.split_off(n_kept);
         state.n_coming += woken.len();
@@ -530,30 +519,6 @@ mod tests {
     }
   }
 
-  /// Two threads wait for the last closure, for which no worker can start, and nobody pushes any more.
-  #[test]
-  fn a_resting_spare_replaces_a_worker_that_does_not_start() {
-    let pool = pool(2, 100, Duration::from_secs(3600));
-    let (last, ended) = push_chain(&pool, 2);
-    until(|| pool.lock().tasks.is_empty());
-    let (last_2, ended_2) = push_chain(&pool, 1);
-    until(|| pool.lock().tasks.is_empty());
-    last_2.send(()).unwrap();
-    ended_2.recv_timeout(LONG).unwrap();
-    // The two are blocked, and the third is free.
-    until(|| pool.lock().idle.len() == 1 && pool.lock().spare == Spare::Resting);
-    let (last_2, ended_2) = push_chain(&pool, 1);
-    until(|| pool.lock().n_running == 3);
-    pool.n_failing.store(1, SeqCst);
-    pool.push(Box::new(move || {
-      last.send(()).unwrap();
-      last_2.send(()).unwrap();
-    }));
-    ended.recv_timeout(LONG / 4).unwrap();
-    ended_2.recv_timeout(LONG / 4).unwrap();
-    assert_eq!(pool.n_failing.load(SeqCst), 0);
-  }
-
   #[test]
   #[should_panic(expected = "cannot start a thread")]
   fn a_pool_without_any_thread_panics() {
@@ -628,13 +593,12 @@ mod tests {
   /// Else the threads of one burst would take turns for ever, and slow each other down.
   #[test]
   fn a_burst_wakes_no_more_idle_threads_than_may_be_active() {
-    let n = if cfg!(miri) { 6 } else { 40 };
-    let pool = pool(3, 100, Duration::from_secs(3600));
-    let (last, ended) = push_chain(&pool, n);
+    let pool = pool(3, 100, IDLE);
+    let (last, ended) = push_chain(&pool, 40);
     until(|| pool.lock().tasks.is_empty());
     last.send(()).unwrap();
     ended.recv_timeout(LONG).unwrap();
-    until(|| pool.lock().idle.len() >= n);
+    until(|| pool.lock().idle.len() >= 40);
     let mut state = pool.lock();
     state.tasks.extend((0..20).map(|_| nop()));
     let mut steps = Vec::new();
@@ -650,7 +614,7 @@ mod tests {
 
   #[test]
   fn blocked_threads_do_not_count_as_active() {
-    let pool = pool(2, 100, Duration::from_secs(3600));
+    let pool = pool(2, 100, IDLE);
     let (last, ended) = push_chain(&pool, 2);
     until(|| pool.lock().tasks.is_empty());
     // This one waits for the spare, which finds the two.
