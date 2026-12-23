@@ -14,6 +14,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 use tokio::io::{Interest, Ready};
 
+/// On a thread that is not the runtime's, `Handle::block_on` makes sockets that work alone only until it returns.
+const ENDED: &str = "the runtime of this socket has ended, or the `Handle::block_on` that made it";
+
 /// The key of whoever calls a `poll_*` method of a socket. Only the last one is woken.
 pub(crate) const POLLER: usize = 0;
 
@@ -211,7 +214,7 @@ impl<S: OsSource> Io<S> {
           if !std::ptr::eq(self.current().as_ref(), seen.resource()) {
             cx.waker().wake_by_ref();
           } else if seen.resource().is_abandoned() {
-            return Poll::Ready(Err(std::io::Error::other("the runtime of this socket has ended")));
+            return Poll::Ready(Err(std::io::Error::other(ENDED)));
           }
           Poll::Pending
         }

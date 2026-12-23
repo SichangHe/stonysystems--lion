@@ -28,7 +28,7 @@ fn made<T>(make: impl FnOnce() -> Result<T>) -> T {
 
 async fn fails<T: std::fmt::Debug>(wait: impl Future<Output = Result<T>>) {
   let error = timeout(BOUND, wait).await.expect("it waits for ever").unwrap_err();
-  assert_eq!(error.to_string(), "the runtime of this socket has ended");
+  assert!(error.to_string().starts_with("the runtime of this socket has ended"), "{error}");
 }
 
 #[test]
