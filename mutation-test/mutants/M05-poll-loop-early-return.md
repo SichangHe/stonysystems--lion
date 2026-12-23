@@ -7,5 +7,5 @@ crate: lion-executor
 **Liveness violation**: runnable tasks sit in the queue while the tick polls
 nothing — scheduling stalls; the FIFO→poll link is severed.
 **Predicted catch**: poll_loop's ensures
-`has_live_entry(..) && *old(count) < event_interval ==> exists poll`.
+`fifo_queue_at(..).len() > 0 && *old(count) < event_interval ==> exists poll`.
 **Validity**: compiles; stress must hang (additional runtime check).

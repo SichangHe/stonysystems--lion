@@ -48,12 +48,11 @@ executor_log_action! {
 // Ghost-log shape trust only: appends the PollTask event recording what the
 // verified layer observed; touches nothing else.
 executor_log_action! {
-  pub(super) fn log_poll_task_action(&mut self, id: Ghost<TID>, consumed: Ghost<nat>, result: &PollResult<()>) =>
+  pub(super) fn log_poll_task_action(&mut self, id: Ghost<TID>, result: &PollResult<()>) =>
     ExecutorEvent::Outbound(OutboundCall::PollTask {
       task_id: id@,
       task: Some(TaskView { id: id@ }),
       result: *result,
-      consumed: consumed@,
     })
 }
 
@@ -130,7 +129,7 @@ impl Executor {
         })
       ),
       final(self).queue() == if accepted { old(self).queue().push(old(self).ids@.next()) } else { old(self).queue() },
-      accepted ==> has_live_entry(final(self).log@, final(self).log@.len() as int),
+      accepted ==> fifo_queue_at(final(self).log@, final(self).log@.len() as int).len() > 0,
   {
     if let Some(new) = Self::try_recv_raw(&self.injection_queue) {
       if let Some(turn) = self.task_slab.insert(new, &self.wake_ctx, &mut self.local_queue) {

@@ -12,18 +12,18 @@ use vstd::prelude::*;
 verus! {
 
 impl Executor {
-  /// Pops the next task. Every entry is live, so its poll uses up exactly one entry of `queue()`.
-  fn pop_current(&mut self) -> (ret: Option<(IdPair, Ghost<nat>)>)
+  /// Pops the next task. Every entry is live, so this is the head of `queue()`.
+  fn pop_current(&mut self) -> (ret: Option<IdPair>)
     requires
       old(self).inv(),
     ensures
       final(self).log == old(self).log,
       final(self).same_tasks(*old(self)),
       match ret {
-        Some((p, c)) => final(self).is_live(p)
-          && final(self).inv_with(drop_n(final(self).queue(), c@))
-          && poll_ok_at(final(self).log@, final(self).log@.len() as int, p.ghost_id@, c@),
-        None => final(self).inv() && !has_live_entry(final(self).log@, final(self).log@.len() as int),
+        Some(p) => final(self).is_live(p)
+          && final(self).inv_with(final(self).queue().drop_first())
+          && is_fifo_head_at(final(self).log@, final(self).log@.len() as int, p.ghost_id@),
+        None => final(self).inv() && fifo_queue_at(final(self).log@, final(self).log@.len() as int).len() == 0,
       },
   {
     let ghost queue = self.queue();
@@ -34,10 +34,10 @@ impl Executor {
       live_unfinished(*old(self), queue, ticket@);
       assert(queue[0] == id);
     }
-    Some((IdPair { exec_id: ticket, ghost_id: Ghost(id) }, Ghost(1)))
+    Some(IdPair { exec_id: ticket, ghost_id: Ghost(id) })
   }
 
-  pub fn next_task(&mut self) -> (result: Option<(IdPair, Ghost<nat>)>)
+  pub fn next_task(&mut self) -> (result: Option<IdPair>)
     requires
       old(self).inv(),
     ensures
@@ -47,16 +47,16 @@ impl Executor {
       forall |k: int| old(self).log@.len() as int <= k < final(self).log@.len() as int ==>
         !is_tick_begin(final(self).log@[k]) && !is_tick_end(final(self).log@[k]) &&
         !is_park(final(self).log@[k]) && !is_poll_task(final(self).log@[k]),
-      has_live_entry(old(self).log@, old(self).log@.len() as int) ==> result.is_some(),
+      fifo_queue_at(old(self).log@, old(self).log@.len() as int).len() > 0 ==> result.is_some(),
       result.is_none() ==>
         forall |k: int| old(self).log@.len() as int <= k < final(self).log@.len() as int &&
           is_pop_injection_at(final(self).log@, k) ==>
           !get_pop_injection_task(final(self).log@[k]).is_some(),
       match result {
-        Some((p, c)) => final(self).is_live(p)
-          && final(self).inv_with(drop_n(final(self).queue(), c@))
+        Some(p) => final(self).is_live(p)
+          && final(self).inv_with(final(self).queue().drop_first())
           && tid_was_injected_before(final(self).log@, final(self).log@.len() as int, p.ghost_id@)
-          && poll_ok_at(final(self).log@, final(self).log@.len() as int, p.ghost_id@, c@),
+          && is_fifo_head_at(final(self).log@, final(self).log@.len() as int, p.ghost_id@),
         None => final(self).inv(),
       },
   {
@@ -74,8 +74,8 @@ impl Executor {
     }
     proof {
       if next is Some {
-        let (p, c) = next->0;
-        live_unfinished(*self, drop_n(self.queue(), c@), p.exec_id@);
+        let p = next->0;
+        live_unfinished(*self, self.queue().drop_first(), p.exec_id@);
       }
     }
     next

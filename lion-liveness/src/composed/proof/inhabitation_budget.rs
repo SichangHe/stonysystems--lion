@@ -764,8 +764,7 @@ proof fn exec_append_poll_safety(l1: el::Log)
       assert(l[i] == l1[i]);
       assert((pf.acceptance)(l1, i));
       assert((pf.validity)(l1, i));
-      crate::executor::invariants::fifo_task_selection::poll_ok_prefix(
-        l1, l, i, ee::get_poll_task_id(l1[i]), ee::get_poll_consumed(l1[i]));
+      crate::executor::proof::prefix_monotonicity::fifo_queue_at_prefix_equals(l1, l, i);
     } else {
       let off = i - len1;
       assert(l[i] == bidle_tick()[off]);
@@ -881,7 +880,7 @@ proof fn exec_append_liveness(l1: el::Log)
       j > i && (pt.fulfillment)(l, i, j) && (pt.timely)(l, i, j) by {
     if i < len1 {
       assert(l[i] == l1[i]);
-      crate::executor::invariants::fifo_task_selection::has_live_entry_prefix(l1, l, i);
+      crate::executor::proof::prefix_monotonicity::fifo_queue_at_prefix_equals(l1, l, i);
       assert((pt.acceptance)(l1, i));
       let j = choose |j: int| #![trigger (pt.fulfillment)(l1, i, j)]
         j > i && (pt.fulfillment)(l1, i, j) && (pt.timely)(l1, i, j);

@@ -2,6 +2,7 @@ use vstd::prelude::*;
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;
+use crate::proof::fifo_helpers::fifo_queue_prefix_preserved;
 use crate::types::PollResult;
 
 verus! {
@@ -308,21 +309,21 @@ proof fn tick_polls_if_runnable_preserved(
     well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
       park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos),
     // For the new tick: if fifo_queue_at(new_log, tick_start) is non-empty, there's a PollTask
-    new_tick_has_poll || !has_live_entry(new_log, tick_start),
+    new_tick_has_poll || fifo_queue_at(new_log, tick_start).len() == 0,
     new_tick_has_poll ==> exists |q: int| #![auto] tick_start < q < tick_end_pos &&
       is_poll_task_at(new_log, q),
   ensures inv_tick_polls_if_runnable(new_log),
 {
   assert forall |i: int|
-    is_tick_begin_at(new_log, i) && has_live_entry(new_log, i) implies
+    is_tick_begin_at(new_log, i) && fifo_queue_at(new_log, i).len() > 0 implies
     exists |j: int| #![auto]
       j > i && is_poll_task_at(new_log, j) &&
       (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(new_log, k))
   by {
     if i < old_log.len() as int {
       assert(is_tick_begin_at(old_log, i));
-      crate::spec::fifo_queue::has_live_entry_prefix(old_log, new_log, i);
-      assert(has_live_entry(old_log, i));
+      fifo_queue_prefix_preserved(old_log, new_log, i);
+      assert(fifo_queue_at(old_log, i).len() > 0);
       let j = choose |j: int| j > i && is_poll_task_at(old_log, j) &&
         (forall |k: int| i < k < j ==> !is_tick_end_at(old_log, k));
       assert(j < old_log.len());
@@ -350,19 +351,19 @@ proof fn fifo_task_selection_preserved(
     tick_end_pos == new_log.len() as int - 1,
     forall |i: int| tick_start <= i <= tick_end_pos && is_poll_task_at(new_log, i) ==> {
       let tid = get_poll_task_id(new_log[i]);
-      poll_ok_at(new_log, i, tid, get_poll_consumed(new_log[i]))
+      is_fifo_head_at(new_log, i, tid)
     },
   ensures inv_fifo_task_selection(new_log),
 {
   assert forall |i: int| is_poll_task_at(new_log, i) implies ({
     let tid = get_poll_task_id(new_log[i]);
-    poll_ok_at(new_log, i, tid, get_poll_consumed(new_log[i]))
+    is_fifo_head_at(new_log, i, tid)
   })
   by {
     if i < old_log.len() as int {
       assert(old_log[i] == new_log[i]);
       assert(is_poll_task_at(old_log, i));
-      crate::spec::fifo_queue::poll_ok_prefix(old_log, new_log, i, get_poll_task_id(old_log[i]), get_poll_consumed(old_log[i]));
+      fifo_queue_prefix_preserved(old_log, new_log, i);
     }
   }
 }
@@ -422,10 +423,10 @@ pub proof fn semantic_inv_preserved(
     // E9 for new events
     forall |i: int| tick_start <= i <= tick_end_pos && is_poll_task_at(new_log, i) ==> {
       let tid = get_poll_task_id(new_log[i]);
-      poll_ok_at(new_log, i, tid, get_poll_consumed(new_log[i]))
+      is_fifo_head_at(new_log, i, tid)
     },
     // E2 for new tick
-    new_tick_has_poll || !has_live_entry(new_log, tick_start),
+    new_tick_has_poll || fifo_queue_at(new_log, tick_start).len() == 0,
     new_tick_has_poll ==> exists |q: int| #![auto] tick_start < q < tick_end_pos &&
       is_poll_task_at(new_log, q),
   ensures semantic_inv(new_log),
@@ -466,9 +467,9 @@ pub proof fn executor_inv_preserved(
     },
     forall |i: int| tick_start <= i <= tick_end_pos && is_poll_task_at(new_log, i) ==> {
       let tid = get_poll_task_id(new_log[i]);
-      poll_ok_at(new_log, i, tid, get_poll_consumed(new_log[i]))
+      is_fifo_head_at(new_log, i, tid)
     },
-    new_tick_has_poll || !has_live_entry(new_log, tick_start),
+    new_tick_has_poll || fifo_queue_at(new_log, tick_start).len() == 0,
     new_tick_has_poll ==> exists |q: int| #![auto] tick_start < q < tick_end_pos &&
       is_poll_task_at(new_log, q),
   ensures executor_inv(new_log),
