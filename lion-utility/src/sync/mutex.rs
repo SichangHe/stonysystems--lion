@@ -110,6 +110,24 @@ impl<T: ?Sized> HasSemaphore for Arc<Mutex<T>> {
 }
 
 /// `data` is the mutex's, or a part of it. `S` keeps the mutex.
+///
+/// Threads may share it only if they may share a `U`, though they may always share the `Mutex`:
+///
+/// ```
+/// let mutex = lion_utility::sync::Mutex::new(0);
+/// let guard = mutex.try_lock().unwrap();
+/// std::thread::scope(|s| { s.spawn(|| *guard); });
+/// ```
+/// ```compile_fail,E0277
+/// let mutex = lion_utility::sync::Mutex::new(std::cell::Cell::new(0));
+/// let guard = mutex.try_lock().unwrap();
+/// std::thread::scope(|s| { s.spawn(|| guard.get()); });
+/// ```
+/// ```compile_fail,E0277
+/// let mutex = std::sync::Arc::new(lion_utility::sync::Mutex::new(std::cell::Cell::new(0)));
+/// let guard = mutex.try_lock_owned().unwrap();
+/// std::thread::scope(|s| { s.spawn(|| guard.get()); });
+/// ```
 #[must_use = "if unused the Mutex will immediately unlock"]
 pub struct Guard<S: HasSemaphore, U: ?Sized> {
   data: *mut U,

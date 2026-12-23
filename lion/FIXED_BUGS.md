@@ -5,6 +5,7 @@ Real bugs only; missing features are in `TOKIO_GAPS.md`. Not reported anywhere y
 
 - each bug is in both cc33534, where the branch starts, and upstream `main` at d728be2
   - at d728be2 shown: the program named in brackets goes wrong there, and is `ok` on this branch
+    - the first two bugs are shown with Miri instead
   - at cc33534 from reading only
   - "same file": the file is identical in both; otherwise only the relevant lines were compared
 - the programs are in `lion/examples/fixed_bugs.rs`: `cargo run --example fixed_bugs [-- NAME]`
@@ -15,6 +16,14 @@ Real bugs only; missing features are in `TOKIO_GAPS.md`. Not reported anywhere y
 
 ## First to look at
 
+- two threads can use the data of a locked `Mutex` at once through `&MutexGuard`, though it may
+  be a `Cell`, which only one thread may use: a data race in safe code
+  - the guards were `Sync` by default, whatever the data; found by exxact_lion_pointers.md
+  - 440d907 here, and ee81091 on branch `mutex-guard-sync` for the older code
+  - the doctests of `Guard` in `lion-utility/src/sync/mutex.rs`: such a program must not compile
+  - shown with Miri at d728be2, with only the crate `lion`: "Data race detected", for
+    `MutexGuard` and `OwnedMutexGuard`; the program is at the end
+  - in both: `sync/mutex.rs`, same file
 - the current reactor was a raw pointer, which dangled if the reactor was dropped before its
   guard; a waker that used a timer while the reactor woke it got a second `&mut Reactor`
   - undefined behaviour; 694eb4e
@@ -24,7 +33,9 @@ Real bugs only; missing features are in `TOKIO_GAPS.md`. Not reported anywhere y
     - use after free: `enter` a `Reactor`, drop it, then call `ReactorHandle::register_timer`
     - a waker that calls `register_timer` during `park`: against the rules of both of Miri's
       models of borrowing, Stacked and Tree Borrows
-    - not checked: whether a program that uses only the crate `lion` can get there
+    - with only the crate `lion`, no use after free was found, but both models reject a program
+      that opens a TCP listener in `block_on` and drops the runtime
+      - these models are still experimental, and nothing visible goes wrong
   - in both: `lion-reactor/src/reactor/enter.rs`, same file
 - a socket or `yield_now` inside `FuturesUnordered` or the like hangs: it wakes the task, not
   the waker that polled it, so the combinator never polls it again
@@ -126,9 +137,34 @@ Real bugs only; missing features are in `TOKIO_GAPS.md`. Not reported anywhere y
   - shown [`flavor_is_ignored`]
   - in both: `lion-macro/src/lib.rs`, same file
 
-## The reactor guard under Miri
+## Looked at, and no race found
 
-A test in `lion-reactor/tests/` at d728be2, with `MIRIFLAGS="-Zmiri-disable-isolation"`:
+- one TCP listener, or the two halves of a TCP stream, used by two threads at once at d728be2
+  - safe code can do this, and both threads then get a `&mut` to the same kernel or stream
+    - from reading: against Rust's rules, but a poll writes nothing there, as the kernel's log
+      exists only in proofs
+  - Miri finds no data race, also with 6 other thread schedules under Tree Borrows
+    - with runtimes that are never dropped, or with the check of borrows off; otherwise it stops
+      at the reactor's pointer first
+  - `UdpSocket`: from reading the same; Miri has no UDP
+  - a whole `TcpStream` cannot: its reads and writes need `&mut`
+- apart from races, a socket used on another thread than its reactor's can miss a wake; this is
+  a known problem, not fixed here
+
+## Programs for Miri
+
+With `MIRIFLAGS="-Zmiri-disable-isolation"` at d728be2. A test in `lion/tests/`:
+
+```rust
+let mutex = lion::sync::Mutex::new(std::cell::Cell::new(0));
+let guard = mutex.try_lock().unwrap();
+std::thread::scope(|s| {
+  s.spawn(|| guard.set(1));
+  s.spawn(|| guard.set(2));
+});
+```
+
+A test in `lion-reactor/tests/`:
 
 ```rust
 let guard = {
