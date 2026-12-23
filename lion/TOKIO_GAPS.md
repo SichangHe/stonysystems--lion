@@ -204,8 +204,10 @@ What still differs from Tokio:
 
 What still differs from Tokio:
 
-- the thread that calls `block_on` is one of the `worker_threads`: it has no hooks and keeps its name
-  - with `worker_threads(1)` there is no other
+- with several threads, `Runtime::spawn` spreads tasks over the workers, but tasks of `lion::spawn`
+  stay on the thread that spawns them, and those of `Handle::spawn` go to one thread
+  - for `Runtime::handle`, and inside `Runtime::block_on` and `Runtime::enter`, that is the thread of
+    `block_on`: such tasks run only while someone calls that
 - runtimes share one pool for blocking closures, unless an option about threads is set
 - a blocking closure that waits when its runtime goes, or comes later, still runs; Tokio cancels it
 - `Handle` has no `metrics`; `RuntimeMetrics` has only `num_workers` and `num_alive_tasks`

@@ -183,7 +183,7 @@ pub mod runtime {
       self
     }
 
-    /// Of `new_multi_thread`. Panics if `n` is 0.
+    /// Of `new_multi_thread`, besides the one that calls `block_on`. Panics if `n` is 0.
     #[track_caller]
     pub fn worker_threads(&mut self, n: usize) -> &mut Self {
       assert!(n > 0, "Worker threads cannot be set to 0");
@@ -227,13 +227,15 @@ pub mod runtime {
   /// Counts of a runtime, taken when asked for.
   #[derive(Clone)]
   pub struct RuntimeMetrics {
+    n_workers: usize,
+    /// Of all threads that run tasks.
     handles: Vec<Handle>,
   }
 
   impl RuntimeMetrics {
-    /// The thread that calls `block_on` is one of them.
+    /// The thread that calls `block_on` counts only if it is the only one.
     pub fn num_workers(&self) -> usize {
-      self.handles.len()
+      self.n_workers
     }
 
     /// Tasks that have not finished.
@@ -282,17 +284,21 @@ pub mod runtime {
     }
 
     pub fn metrics(&self) -> RuntimeMetrics {
-      let handles = match self {
-        Runtime::Single(rt) => vec![rt.handle().clone()],
+      let mut handles = match self {
+        Runtime::Single(_) => vec![],
         Runtime::Multi(rt) => rt.handle().handles().to_vec(),
       };
-      RuntimeMetrics { handles }
+      let n_workers = handles.len().max(1);
+      handles.push(self.handle().clone());
+      RuntimeMetrics { n_workers, handles }
     }
 
     pub fn enter(&self) -> EnterGuard<'_> {
       self.main().enter()
     }
 
+    /// With several threads, the task runs also while nobody calls `block_on`. One of `Handle::spawn`
+    /// or `lion::spawn` does not: it goes to the thread that calls `block_on`, or to the caller's.
     pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
       match self {
         Runtime::Single(rt) => rt.spawn(future),

@@ -12,6 +12,7 @@ struct MultiHandleInner {
   next: AtomicUsize,
 }
 
+/// Spreads tasks over the workers, which always run.
 #[derive(Clone)]
 pub struct MultiHandle {
   inner: Arc<MultiHandleInner>,
@@ -42,14 +43,14 @@ impl MultiRuntime {
     Self::with_config(num_threads, None, &ThreadConfig::named("lion-worker"), None)
   }
 
-  /// `threads` is not for the calling thread, which is one of the `num_threads`.
+  /// Starts `num_threads` threads, which `threads` is for. The one that calls `block_on` comes on top.
   pub(crate) fn with_config(
     num_threads: usize,
     event_interval: Option<usize>,
     threads: &ThreadConfig,
     pool: Option<BlockingPool>,
   ) -> std::io::Result<Self> {
-    assert!(num_threads >= 1, "need at least 1 thread");
+    assert!(num_threads >= 1, "need at least 1 worker");
 
     let new_runtime = move || {
       let mut builder = RuntimeBuilder::new().can_pause(false);
@@ -62,13 +63,12 @@ impl MultiRuntime {
       builder.build()
     };
     let main_runtime = new_runtime()?;
-    let mut handles = vec![main_runtime.handle().clone()];
-
-    let mut shutdown_txs = Vec::with_capacity(num_threads - 1);
-    let mut workers = Vec::with_capacity(num_threads - 1);
+    let mut handles = Vec::with_capacity(num_threads);
+    let mut shutdown_txs = Vec::with_capacity(num_threads);
+    let mut workers = Vec::with_capacity(num_threads);
     let (running, workers_gone) = mpsc::channel();
 
-    for _ in 1..num_threads {
+    for _ in 0..num_threads {
       // Park-friendly shutdown: the oneshot receiver registers a waker and the
       // idle worker parks in the reactor; a self-waking flag poll here would
       // busy-spin the worker thread at 100% CPU.
@@ -112,7 +112,7 @@ impl MultiRuntime {
     &self.handle
   }
 
-  /// The one on the thread that made this.
+  /// The one on the thread that made this. Its tasks run only during `block_on`.
   pub fn main_runtime(&self) -> &Runtime {
     &self.main_runtime
   }

@@ -14,16 +14,14 @@ fn thread_name() -> String {
 #[test]
 fn threads_have_their_name() {
   let rt = Builder::new_multi_thread().worker_threads(2).thread_name("mine").build().unwrap();
-  let here = std::thread::current().id();
   let names = rt.block_on(async {
     let mut names = vec![spawn_blocking(thread_name).await.unwrap()];
     for _ in 0..4 {
-      let task = rt.spawn(async { (std::thread::current().id(), thread_name()) });
-      names.extend(Some(task.await.unwrap()).filter(|(id, _)| *id != here).map(|(_, name)| name));
+      names.push(rt.spawn(async { thread_name() }).await.unwrap());
     }
     names
   });
-  assert_eq!(names, ["mine", "mine", "mine"]);
+  assert_eq!(names, ["mine"; 5]);
 }
 
 #[test]
@@ -70,7 +68,7 @@ fn hooks_run_on_each_thread() {
   while !has(&log.lock().unwrap(), "stop") {
     std::thread::sleep(Duration::from_millis(1));
   }
-  assert_eq!(log.lock().unwrap().len(), 4);
+  assert_eq!(log.lock().unwrap().len(), 6);
 }
 
 #[test]
@@ -183,12 +181,26 @@ fn shutdown_waits_no_longer_than_asked() {
         std::thread::sleep(Duration::from_secs(2));
       });
     }
-    rx.recv().unwrap();
-    rx.recv().unwrap();
+    (0..3).for_each(|_| rx.recv().unwrap());
     let start = std::time::Instant::now();
     shut_down(rt);
     let time_ms = start.elapsed().as_millis();
     assert!(bounds_ms.contains(&time_ms), "{time_ms} ms, not {bounds_ms:?}");
   }));
   threads.map(|thread| thread.join().unwrap());
+}
+
+#[test]
+fn tasks_run_without_block_on() {
+  for n_workers in [1, 3] {
+    let rt = Builder::new_multi_thread().worker_threads(n_workers).build().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let here = std::thread::current().id();
+    for _ in 0..4 {
+      let tx = tx.clone();
+      rt.spawn(async move { tx.send(std::thread::current().id()).unwrap() });
+    }
+    let threads: HashSet<_> = (0..4).map(|_| rx.recv_timeout(Duration::from_secs(10)).unwrap()).collect();
+    assert!(threads.len() == n_workers && !threads.contains(&here));
+  }
 }
