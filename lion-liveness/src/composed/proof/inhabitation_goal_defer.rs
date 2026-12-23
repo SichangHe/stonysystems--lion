@@ -1289,11 +1289,9 @@ pub proof fn ds1_composed_progress(tid: TID)
   assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
   reveal(crate::composed::spec::wake_queues::deferred_drain_step);
   assert(crate::composed::spec::wake_queues::deferred_drain_step(s, s2)) by {
-    assert forall |t2: TaskId, d: int|
-      crate::composed::spec::wake_queues::in_deferred_queue(s, t2) &&
-      s.executor_log.len() as int <= d < s2.executor_log.len() &&
-      el::is_drain_deferred_at(s2.executor_log, d)
-      implies el::task_id_in_drain_at(s2.executor_log, d, t2) by {
+    assert forall |t2: TaskId| #[trigger] crate::composed::spec::wake_queues::in_deferred_queue(s, t2)
+      implies crate::composed::spec::wake_queues::queued_or_drained_in_step(
+        s.executor_log, s2.executor_log, t2) by {
       // arrival_witness has empty task_logs ⟹ in_deferred_queue false ⟹ vacuous.
       assert(!s.task_logs.contains_key(t2));
     }
@@ -1362,15 +1360,13 @@ pub proof fn ds2_composed_progress(tid: TID)
   }
   reveal(crate::composed::spec::wake_queues::deferred_drain_step);
   assert(crate::composed::spec::wake_queues::deferred_drain_step(s, s2)) by {
-    assert forall |t2: TaskId, d: int|
-      crate::composed::spec::wake_queues::in_deferred_queue(s, t2) &&
-      s.executor_log.len() as int <= d < s2.executor_log.len() &&
-      el::is_drain_deferred_at(s2.executor_log, d)
-      implies el::task_id_in_drain_at(s2.executor_log, d, t2) by {
+    assert forall |t2: TaskId| #[trigger] crate::composed::spec::wake_queues::in_deferred_queue(s, t2)
+      implies crate::composed::spec::wake_queues::queued_or_drained_in_step(
+        s.executor_log, s2.executor_log, t2) by {
       assert(t2 == tid);  // only tid has a task log ⟹ only tid can be in the deferred queue
       // the only Drain{Deferred} in [8,16) is @10, carrying [tid].
-      dexec2_flags(tid, d);
-      assert(d == 10);
+      dexec2_flags(tid, 10);
+      assert(el::is_drain_at(s2.executor_log, 10));
       assert(el::task_id_in_drain_at(s2.executor_log, 10, tid)) by {
         let ids = ee::get_drain_task_ids(s2.executor_log[10]);
         assert(ids =~= seq![tid]);

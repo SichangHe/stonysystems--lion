@@ -900,11 +900,9 @@ pub proof fn ts1_composed_progress(tid: TID)
   assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
   reveal(crate::composed::spec::wake_queues::deferred_drain_step);
   assert(crate::composed::spec::wake_queues::deferred_drain_step(s, s2)) by {
-    assert forall |t2: TaskId, d: int|
-      crate::composed::spec::wake_queues::in_deferred_queue(s, t2) &&
-      s.executor_log.len() as int <= d < s2.executor_log.len() &&
-      el::is_drain_deferred_at(s2.executor_log, d)
-      implies el::task_id_in_drain_at(s2.executor_log, d, t2) by {
+    assert forall |t2: TaskId| #[trigger] crate::composed::spec::wake_queues::in_deferred_queue(s, t2)
+      implies crate::composed::spec::wake_queues::queued_or_drained_in_step(
+        s.executor_log, s2.executor_log, t2) by {
       assert(!s.task_logs.contains_key(t2));
     }
   }
@@ -944,11 +942,9 @@ pub proof fn ts2_composed_progress(tid: TID)
   assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
   reveal(crate::composed::spec::wake_queues::deferred_drain_step);
   assert(crate::composed::spec::wake_queues::deferred_drain_step(s, s2)) by {
-    assert forall |t2: TaskId, d: int|
-      crate::composed::spec::wake_queues::in_deferred_queue(s, t2) &&
-      s.executor_log.len() as int <= d < s2.executor_log.len() &&
-      el::is_drain_deferred_at(s2.executor_log, d)
-      implies el::task_id_in_drain_at(s2.executor_log, d, t2) by {
+    assert forall |t2: TaskId| #[trigger] crate::composed::spec::wake_queues::in_deferred_queue(s, t2)
+      implies crate::composed::spec::wake_queues::queued_or_drained_in_step(
+        s.executor_log, s2.executor_log, t2) by {
       // ttask_pending has no Defer ⟹ in_deferred_queue false ⟹ vacuous.
       assert(t2 == tid);
       assert(!crate::utilities::spec::log::has_defer_in_current_poll(

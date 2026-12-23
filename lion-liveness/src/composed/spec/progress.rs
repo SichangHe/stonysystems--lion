@@ -142,19 +142,12 @@ pub open spec fn composed_progress(s: ComposedState, s_prime: ComposedState) -> 
   crate::composed::spec::alignment::monotonic_task_reactor_alignment(s_prime) &&
   crate::executor::spec::injection_schedule::pops_deliver_schedule(
     s_prime.executor_log, s_prime.injection_schedule) &&
-  // MODELED Deferred-wake routing (wake-routing Phase A): a deferred task
-  // is taken by this step's Drain{Deferred} — replaces the free wake_delivers_here
-  // defer disjunct. Vacuous when no task is in the deferred queue at s.
+  // MODELED routing of a yield: the task is runnable, or a drain of this step takes it.
   crate::composed::spec::wake_queues::deferred_drain_step(s, s_prime) &&
-  // MODELED ReactorWake routing (wake-routing Phase B): a task whose owned
-  // timer/io WakeTask has fired (reactor_wake_pending) is taken by this step's
-  // Drain{ReactorWake} — the derived-delivery replacement for the free
-  // wake_delivers_here timer/io disjuncts. Vacuous when no fired reactor wake is
-  // pending at s.
+  // MODELED routing of a fired timer/io wake: the same, unless the task also waits for a
+  // task wake.
   crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s_prime)
-  // No such clause for Drain{TaskWake}: a tick may log several, only one of them takes a
-  // given wake, and one may leave the wakes from other threads. Which drain takes a wake is
-  // covered by taskwake_arrival_within alone.
+  // No such clause for a task wake: taskwake_arrival_within covers it alone.
 }
 
 pub open spec fn composed_well_formed(s: ComposedState) -> bool {

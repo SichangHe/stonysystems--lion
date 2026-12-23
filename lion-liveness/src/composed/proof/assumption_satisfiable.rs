@@ -327,9 +327,8 @@ pub open spec fn end_to_end_env(s: ComposedState, tid: TaskId) -> bool {
 // liveness argument was assumed rather than proved. It is DERIVED:
 // reactor_wake_pending is determined entirely by the logs (WakeTask + owner
 // resolution + executor drains, no free field), and reactor_wake_drain_step
-// forces any Drain{ReactorWake} appended in a step to take every task pending
-// at its start. With one Drain{ReactorWake} per tick and pending-persistence,
-// fired wake -> next tick's drain -> runnable FIFO -> poll is a proof chain.
+// says that a task pending at the start of a step is runnable or is drained in it.
+// Then fired wake -> runnable FIFO -> poll is a proof chain.
 // Window anchoring mirrors the module machinery: timer at the canonical
 // (leftmost) registration find_register_timer_idx — under rid reuse this is the
 // same scope limitation as the reactor's leftmost-anchored timer proofs (the
@@ -688,15 +687,65 @@ pub proof fn not_polled_preserves_pending(
     s.executor_log, l_x.executor_log, tid);
 }
 
-// DEFER: DERIVED from the modeled Deferred queue (wake-routing Phase A),
-// replacing the free wake_delivers_here defer disjunct. A task whose current poll
-// deferred (has_defer_in_current_poll) is in the Deferred queue; the modeled
-// deferred_drain_step (in composed_progress) takes it in the next tick's
-// Drain{Deferred} (which tick_has_drain_deferred / single_progress_has_drain_deferred
-// guarantees exists); drain_adds_tid_to_queue puts it in the runnable FIFO;
-// queue_member_eventually_polled_on_trace drains it to a poll. Two cases: the
-// deferred task is either already drained into the FIFO (Case A) or still waiting
-// in the deferred queue, delivered by the first step (Case B). Assumption-free.
+// A task that the drain-step clauses speak of, being runnable at s or drained in the step
+// s → s1, is polled within C + 2 ticks.
+proof fn queued_or_drained_to_poll(
+  s: ComposedState, s1: ComposedState, l_prime: ComposedState, chunk: nat, cap: nat, tid: TaskId,
+)
+  requires
+    crate::composed::spec::progress::composed_well_formed(s),
+    ete_reachable_N(s, l_prime, chunk, cap, tid),
+    ete_reachable_N(s, s1, 1, cap, tid),
+    ete_reachable_N(s1, l_prime, (chunk - 1) as nat, cap, tid),
+    crate::composed::spec::wake_queues::queued_or_drained_in_step(s.executor_log, s1.executor_log, tid),
+    chunk > get_max_queue_length(s) + 1,
+    0 < s.executor_log.len(),
+  ensures
+    executor_log::has_poll_task_for_id_after(l_prime.executor_log, tid, s.executor_log.len() as int),
+{
+  let queue = crate::executor::invariants::fifo_task_selection::fifo_queue_at(
+    s.executor_log, s.executor_log.len() as int);
+  if queue.contains(tid) {
+    let k = choose |k: int| 0 <= k < queue.len() && queue[k] == tid;
+    assert(queue[k] == tid);
+    queue_member_eventually_polled_on_trace(s, l_prime, chunk, cap, tid);
+    return;
+  }
+  let d: int = choose |d: int|
+    #![trigger s1.executor_log[d]]
+    s.executor_log.len() as int <= d < s1.executor_log.len() &&
+    executor_log::is_drain_at(s1.executor_log, d) &&
+    executor_log::task_id_in_drain_at(s1.executor_log, d, tid);
+  let progress = crate::composed::spec::progress::composed_module_spec().progress;
+  let env = |s2: ComposedState, tid2: TaskId| end_to_end_env(s2, tid2);
+  ete_reachable_one_step(s, s1, cap, tid);
+  crate::composed::proof::end_to_end::drain_adds_tid_to_queue(s1.executor_log, tid, d);
+  let enter_idx: int = d + 1;
+  crate::composed::proof::end_to_end::progress_n_preserves_wf(s, s1, 1);
+  crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
+    s1.executor_log, tid, enter_idx, s1.executor_log.len() as int);
+  if exists |pidx: int| enter_idx <= pidx < s1.executor_log.len()
+    && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid) {
+    let pidx: int = choose |pidx: int| enter_idx <= pidx < s1.executor_log.len()
+      && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid);
+    ete_reachable_N_implies_env(s1, l_prime, (chunk - 1) as nat, cap, tid);
+    crate::framework::module_spec::env_progress_n_implies_progress_n(progress, s1, l_prime, (chunk - 1) as nat, env, tid);
+    crate::composed::proof::end_to_end::progress_n_implies_extension(s1, l_prime, (chunk - 1) as nat);
+    assert(crate::executor::spec::log::is_prefix_of(s1.executor_log, l_prime.executor_log));
+    assert(s1.executor_log[pidx] == l_prime.executor_log[pidx]);
+  } else {
+    assert(crate::composed::proof::end_to_end::tid_in_fifo_queue_at(
+      s1.executor_log, s1.executor_log.len() as int, tid));
+    assert(0 < s1.executor_log.len());
+    assert(get_max_queue_length(s1) == get_max_queue_length(s));
+    queue_member_eventually_polled_on_trace(s1, l_prime, (chunk - 1) as nat, cap, tid);
+  }
+}
+
+// DEFER: DERIVED from the modeled Deferred queue. A task whose current poll deferred was
+// drained into the runnable FIFO before s (Case A), or deferred_drain_step (in
+// composed_progress) says that it is runnable or is drained in the first step (Case B);
+// queue_member_eventually_polled_on_trace drains it to a poll. Assumption-free.
 pub proof fn composed_defer_pending_to_poll(
   s: ComposedState, l_prime: ComposedState, chunk: nat, cap: nat, tid: TaskId,
 )
@@ -738,58 +787,20 @@ pub proof fn composed_defer_pending_to_poll(
       s.executor_log, s.executor_log.len() as int, tid));
     queue_member_eventually_polled_on_trace(s, l_prime, chunk, cap, tid);
   } else {
-    // ---- Case B: still in the deferred queue → first step's Drain{Deferred} ----
+    // ---- Case B: no Drain{Deferred} took it yet → runnable, or drained in the first step ----
     assert(crate::composed::spec::wake_queues::in_deferred_queue(s, tid));
-    let progress = crate::composed::spec::progress::composed_module_spec().progress;
-    let env = |s2: ComposedState, tid2: TaskId| end_to_end_env(s2, tid2);
     ete_reachable_N_split(s, l_prime, 1, (chunk - 1) as nat, cap, tid);
     let s1: ComposedState = choose |s1: ComposedState|
       ete_reachable_N(s, s1, 1, cap, tid) && ete_reachable_N(s1, l_prime, (chunk - 1) as nat, cap, tid);
     ete_reachable_one_step(s, s1, cap, tid);
     reveal(crate::composed::spec::progress::composed_progress);
-    // s1's tick has a Drain{Deferred} at d in the new content
-    crate::executor::proof::bounded_drain_poll::single_progress_has_drain_deferred(
-      s.executor_log, s1.executor_log);
-    let d: int = choose |d: int|
-      s.executor_log.len() as int <= d < s1.executor_log.len()
-      && executor_log::is_drain_deferred_at(s1.executor_log, d);
-    // the modeled deferred routing takes tid in that drain
-    assert(executor_log::task_id_in_drain_at(s1.executor_log, d, tid));
-    assert(executor_log::is_drain_at(s1.executor_log, d));
-    crate::composed::proof::end_to_end::drain_adds_tid_to_queue(s1.executor_log, tid, d);
-    let enter_idx: int = d + 1;
-    crate::composed::proof::end_to_end::progress_n_preserves_wf(s, s1, 1);
-    crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
-      s1.executor_log, tid, enter_idx, s1.executor_log.len() as int);
-    if exists |pidx: int| enter_idx <= pidx < s1.executor_log.len()
-      && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid) {
-      let pidx: int = choose |pidx: int| enter_idx <= pidx < s1.executor_log.len()
-        && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid);
-      ete_reachable_N_implies_env(s1, l_prime, (chunk - 1) as nat, cap, tid);
-      crate::framework::module_spec::env_progress_n_implies_progress_n(progress, s1, l_prime, (chunk - 1) as nat, env, tid);
-      crate::composed::proof::end_to_end::progress_n_implies_extension(s1, l_prime, (chunk - 1) as nat);
-      assert(crate::executor::spec::log::is_prefix_of(s1.executor_log, l_prime.executor_log));
-      assert(s1.executor_log[pidx] == l_prime.executor_log[pidx]);
-    } else {
-      assert(crate::composed::proof::end_to_end::tid_in_fifo_queue_at(
-        s1.executor_log, s1.executor_log.len() as int, tid));
-      assert(0 < s1.executor_log.len());
-      assert(get_max_queue_length(s1) == get_max_queue_length(s));
-      queue_member_eventually_polled_on_trace(s1, l_prime, (chunk - 1) as nat, cap, tid);
-    }
+    queued_or_drained_to_poll(s, s1, l_prime, chunk, cap, tid);
   }
 }
 
-// REACTOR-WAKE: DERIVED from the modeled ReactorWake queue (wake-routing
-// Phase B), replacing the free wake_delivers_here timer/io disjuncts. A task whose
-// owned WakeTask has fired (reactor_wake_arrival) is in the ReactorWake queue; the
-// modeled reactor_wake_drain_step (in composed_progress) takes it in the next tick's
-// Drain{ReactorWake} (which single_progress_has_drain_reactor_wake guarantees exists);
-// drain_adds_tid_to_queue puts it in the runnable FIFO; queue_member_eventually_
-// polled_on_trace drains it to a poll. Structurally identical to
-// composed_defer_pending_to_poll (Case A already drained / Case B first step's drain),
-// only the queue predicate and drain source differ. Assumption-free (the WakeTask
-// itself is established upstream by the timer/io reactor contract).
+// REACTOR-WAKE: the same for a task whose owned WakeTask has fired (reactor_wake_arrival),
+// via reactor_wake_drain_step. That clause leaves out a task that also waits for a task wake;
+// composed_taskwake_pending_to_poll handles it.
 pub proof fn composed_reactor_wake_pending_to_poll(
   s: ComposedState, l_prime: ComposedState, chunk: nat, cap: nat, tid: TaskId,
 )
@@ -798,6 +809,8 @@ pub proof fn composed_reactor_wake_pending_to_poll(
     s.task_logs.contains_key(tid),
     executor_log::last_poll_is_pending(s.executor_log, tid),
     crate::composed::spec::wake_queues::reactor_wake_arrival(s, tid),
+    !crate::utilities::spec::log::has_pass_waker_in_current_poll(
+      s.task_logs[tid], (s.task_logs[tid].len() - 1) as int),
     forall |j: int|
       executor_log::last_poll_idx_for_id(s.executor_log, tid) < j < s.executor_log.len() ==>
       !crate::executor::spec::log::is_poll_task_for_id_at(s.executor_log, j, tid),
@@ -830,52 +843,22 @@ pub proof fn composed_reactor_wake_pending_to_poll(
       s.executor_log, s.executor_log.len() as int, tid));
     queue_member_eventually_polled_on_trace(s, l_prime, chunk, cap, tid);
   } else {
-    // ---- Case B: still in the reactor-wake queue → first step's Drain{ReactorWake} ----
+    // ---- Case B: no Drain{ReactorWake} took it yet → runnable, or drained in the first step ----
     assert(crate::composed::spec::wake_queues::reactor_wake_pending(s, tid)) by {
       reveal(crate::composed::spec::wake_queues::reactor_wake_pending);
     }
-    let progress = crate::composed::spec::progress::composed_module_spec().progress;
-    let env = |s2: ComposedState, tid2: TaskId| end_to_end_env(s2, tid2);
     ete_reachable_N_split(s, l_prime, 1, (chunk - 1) as nat, cap, tid);
     let s1: ComposedState = choose |s1: ComposedState|
       ete_reachable_N(s, s1, 1, cap, tid) && ete_reachable_N(s1, l_prime, (chunk - 1) as nat, cap, tid);
     ete_reachable_one_step(s, s1, cap, tid);
     reveal(crate::composed::spec::progress::composed_progress);
-    // s1's tick has a Drain{ReactorWake} at d in the new content
-    crate::executor::proof::bounded_drain_poll::single_progress_has_drain_reactor_wake(
-      s.executor_log, s1.executor_log);
-    let d: int = choose |d: int|
-      s.executor_log.len() as int <= d < s1.executor_log.len()
-      && executor_log::is_drain_reactor_wake_at(s1.executor_log, d);
-    // the modeled reactor-wake routing takes tid in that drain
-    assert(executor_log::task_id_in_drain_at(s1.executor_log, d, tid)) by {
+    assert(crate::composed::spec::wake_queues::queued_or_drained_in_step(
+      s.executor_log, s1.executor_log, tid)) by {
       reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
     }
-    assert(executor_log::is_drain_at(s1.executor_log, d));
-    crate::composed::proof::end_to_end::drain_adds_tid_to_queue(s1.executor_log, tid, d);
-    let enter_idx: int = d + 1;
-    crate::composed::proof::end_to_end::progress_n_preserves_wf(s, s1, 1);
-    crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
-      s1.executor_log, tid, enter_idx, s1.executor_log.len() as int);
-    if exists |pidx: int| enter_idx <= pidx < s1.executor_log.len()
-      && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid) {
-      let pidx: int = choose |pidx: int| enter_idx <= pidx < s1.executor_log.len()
-        && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid);
-      ete_reachable_N_implies_env(s1, l_prime, (chunk - 1) as nat, cap, tid);
-      crate::framework::module_spec::env_progress_n_implies_progress_n(progress, s1, l_prime, (chunk - 1) as nat, env, tid);
-      crate::composed::proof::end_to_end::progress_n_implies_extension(s1, l_prime, (chunk - 1) as nat);
-      assert(crate::executor::spec::log::is_prefix_of(s1.executor_log, l_prime.executor_log));
-      assert(s1.executor_log[pidx] == l_prime.executor_log[pidx]);
-    } else {
-      assert(crate::composed::proof::end_to_end::tid_in_fifo_queue_at(
-        s1.executor_log, s1.executor_log.len() as int, tid));
-      assert(0 < s1.executor_log.len());
-      assert(get_max_queue_length(s1) == get_max_queue_length(s));
-      queue_member_eventually_polled_on_trace(s1, l_prime, (chunk - 1) as nat, cap, tid);
-    }
+    queued_or_drained_to_poll(s, s1, l_prime, chunk, cap, tid);
   }
 }
-
 
 // DISPATCHED pending → tid POLLED: the timer case is DERIVED from the modeled
 // reactor (composed_timer_pending_to_poll, which consumes env_timer_wake_general_at
@@ -907,7 +890,8 @@ pub proof fn composed_pending_to_poll_derived(
   env_N_implies_env(s, tid, cap);
   env_gives_core_clauses(s, tid);
   // last poll of tid is Pending (pending_idx is the last poll, and it is Pending)
-  assert(executor_log::last_poll_is_pending(s.executor_log, tid)) by {
+  assert(executor_log::last_poll_is_pending(s.executor_log, tid)
+    && executor_log::last_poll_idx_for_id(s.executor_log, tid) == pending_idx) by {
     assert(executor_log::is_poll_pending_for_id_at(s.executor_log, pending_idx, tid));
     assert(executor_log::has_poll_for_id(s.executor_log, tid));
     crate::composed::proof::end_to_end::last_poll_idx_properties(s.executor_log, tid);
@@ -920,7 +904,12 @@ pub proof fn composed_pending_to_poll_derived(
       }
     }
   }
-  if crate::utilities::spec::log::has_active_timer_with_waker(s.task_logs[tid], last) {
+  if crate::utilities::spec::log::has_pass_waker_in_current_poll(s.task_logs[tid], last) {
+    // ---- pass-waker: DERIVED via the drain-membership arrival clause (Phase C). First,
+    // because reactor_wake_drain_step leaves out a task that has one of these. ----
+    assert(executor_log::last_poll_idx_for_id(s.executor_log, tid) == pending_idx);
+    composed_taskwake_pending_to_poll(s, l_prime, chunk, cap, tid, pending_idx);
+  } else if crate::utilities::spec::log::has_active_timer_with_waker(s.task_logs[tid], last) {
     // ---- TIMER: DERIVED by CONSUMING the reactor's env-form timer CONTRACT ----
     let rid: ResourceIdView = choose |rid: ResourceIdView|
       crate::utilities::spec::log::has_timer_registered_in_current_poll(s.task_logs[tid], rid, last);
@@ -941,24 +930,12 @@ pub proof fn composed_pending_to_poll_derived(
     assert(!crate::utilities::spec::log::is_io_deregistered_before(
       s.task_logs[tid], rid, s.task_logs[tid].len() as int));
     composed_io_pending_to_poll(s, l_prime, chunk, cap, tid, rid);
-  } else if crate::utilities::spec::log::has_defer_in_current_poll(s.task_logs[tid], last) {
+  } else {
     // ---- DEFER: DERIVED via the modeled Deferred queue (no wake_delivers_here) ----
+    // pending_has_wakeup_source + excluded pass-waker/timer/io ⟹ defer is the source.
+    assert(crate::utilities::spec::log::has_defer_in_current_poll(s.task_logs[tid], last));
     assert(0 < s.executor_log.len());
     composed_defer_pending_to_poll(s, l_prime, chunk, cap, tid);
-  } else {
-    // ---- pass-waker: DERIVED via the drain-membership arrival clause (Phase C) ----
-    // pending_has_wakeup_source + excluded timer/io/defer ⟹ pass_waker is the source.
-    assert(crate::utilities::spec::log::has_pass_waker_in_current_poll(s.task_logs[tid], last));
-    assert(executor_log::last_poll_idx_for_id(s.executor_log, tid) == pending_idx) by {
-      crate::composed::proof::end_to_end::last_poll_idx_properties(s.executor_log, tid);
-      let q = executor_log::last_poll_idx_for_id(s.executor_log, tid);
-      if q > pending_idx {
-        assert(executor_log::is_poll_task_for_id_at(s.executor_log, q, tid));
-      } else if q < pending_idx {
-        assert(executor_log::is_poll_task_for_id_at(s.executor_log, pending_idx, tid));
-      }
-    }
-    composed_taskwake_pending_to_poll(s, l_prime, chunk, cap, tid, pending_idx);
   }
 }
 
@@ -1337,6 +1314,8 @@ pub proof fn composed_timer_pending_to_poll_via_contract(
     crate::utilities::spec::log::has_timer_registered_in_current_poll(
       s.task_logs[tid], rid, (s.task_logs[tid].len() - 1) as int),
     executor_log::last_poll_is_pending(s.executor_log, tid),
+    !crate::utilities::spec::log::has_pass_waker_in_current_poll(
+      s.task_logs[tid], (s.task_logs[tid].len() - 1) as int),
     ete_reachable_N(s, l_prime, chunk, cap, tid),
     // Phase B: +2 (was +1) — after the wake fires at l_wake, delivery costs one drain
     // tick MORE than the old same-tick wake_delivers_here form (the modeled queue
@@ -1389,6 +1368,8 @@ pub proof fn composed_timer_pending_to_poll_via_contract(
   // not-polled-since forall at l_wake (tautological: no poll after the last poll)
   crate::composed::proof::end_to_end::last_poll_idx_properties(l_wake.executor_log, tid);
   // DERIVE delivery via the modeled reactor-wake queue + drain step (no wake_delivers_here)
+  not_polled_preserves_pending(s, l_wake, n_c, cap, tid);
+  assert(l_wake.task_logs[tid] == s.task_logs[tid]);
   composed_reactor_wake_pending_to_poll(l_wake, l_prime, (chunk - n_c) as nat, cap, tid);
 }
 
@@ -1949,6 +1930,8 @@ pub proof fn composed_io_pending_to_poll(
     !crate::utilities::spec::log::is_io_deregistered_before(
       s.task_logs[tid], rid, s.task_logs[tid].len() as int),
     executor_log::last_poll_is_pending(s.executor_log, tid),
+    !crate::utilities::spec::log::has_pass_waker_in_current_poll(
+      s.task_logs[tid], (s.task_logs[tid].len() - 1) as int),
     cap >= 1,
     // Phase B (io): +1 for the modeled queue's extra drain tick, +1 for the
     // (get_io_ready_bound + 1)-round wake window (see via_contract).
@@ -2054,6 +2037,8 @@ pub proof fn composed_io_pending_to_poll_via_contract(
     !crate::utilities::spec::log::is_io_deregistered_before(
       s.task_logs[tid], rid, s.task_logs[tid].len() as int),
     executor_log::last_poll_is_pending(s.executor_log, tid),
+    !crate::utilities::spec::log::has_pass_waker_in_current_poll(
+      s.task_logs[tid], (s.task_logs[tid].len() - 1) as int),
     cap >= 1,
     // Phase B (io): +1 for the modeled queue's extra drain tick, +1 because the
     // wake window is get_io_ready_bound + 1 (dedicated io bound, decoupled from cap).
@@ -2100,6 +2085,8 @@ pub proof fn composed_io_pending_to_poll_via_contract(
   // not-polled-since forall at l_wake (tautological: no poll after the last poll)
   crate::composed::proof::end_to_end::last_poll_idx_properties(l_wake.executor_log, tid);
   // DERIVE delivery via the modeled reactor-wake queue + drain step (no wake_delivers_here)
+  not_polled_preserves_pending(s, l_wake, w, cap, tid);
+  assert(l_wake.task_logs[tid] == s.task_logs[tid]);
   composed_reactor_wake_pending_to_poll(l_wake, l_prime, (chunk - w) as nat, cap, tid);
 }
 

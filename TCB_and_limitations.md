@@ -172,16 +172,19 @@ theorems:
   parameters clear them. The response-filter witnesses instantiate the poll
   budget at `cap ∈ {1, 2}`; the theorem itself is proven for all `cap >= 1`.
 - **Drain membership is modeled, not derived** (trusted data plumbing): drain *occurrence* per tick is proven
-  from executor invariants, but the constraint that a drain takes every queued task
-  (fair, complete draining) is a clause of the composed transition relation, for the
-  Deferred and ReactorWake drains only. For TaskWake there is no such clause: a tick may
-  log several of these drains, only one takes a given wake, and one may leave the wakes
-  from other threads. That some drain takes the wake is part of the
-  TaskWake path's external-arrival assumption (`taskwake_arrival_within`), which
-  is likewise membership-shaped rather than direct-to-FIFO: the cross-task wake's
-  arrival is fused with membership in the FIRST post-window `Drain{TaskWake}` (a
-  parked arrival has no observable event of its own, so this fusion is the
-  irreducible residue of the unmodeled utility kernel); the drain's *existence* is
+  from executor invariants, but that a woken task gets into the run queue is a clause of the
+  composed transition relation. For a yield and for a fired timer or io wake, the clause says:
+  at the start of the tick the task is in the run queue, or a drain of this tick, from any
+  source, takes it. Any source, because the executor keeps a woken task in one queue only, that
+  of its first wake. The timer/io clause says nothing of a task that also waits for a task
+  wake: while another thread is stopped between its push and its interrupt, a busy executor
+  may leave the task in the queue of the other threads. The clause would also be false, and the
+  theorem silent, if such a thread used a waker from an earlier poll of a task that now waits
+  only for a timer or io. For a task wake there is no such clause. That a
+  drain takes it is part of the TaskWake path's external-arrival assumption
+  (`taskwake_arrival_within`): the wake's arrival is fused with membership in the FIRST
+  post-window `Drain{TaskWake}` (a parked arrival has no observable event of its own, so this
+  fusion is the irreducible residue of the unmodeled utility kernel); the drain's *existence* is
   proven (`single_progress_has_drain_task_wake`) and Drain→FIFO→poll is derived.
 - **io resource-hold assumption is currency-guarded** (assumption on correct user-code behavior): the
   environment obliges an io registration to remain registered only while some task
