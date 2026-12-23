@@ -518,6 +518,32 @@ mod tests {
     deregister(&resource, &mut a);
   }
 
+  /// The program closed the descriptor too early, but a copy keeps the socket open, and the OS goes on
+  /// sending events with the resource's address.
+  #[test]
+  fn after_a_failed_deregistration_the_memory_stays_as_long_as_the_reactor() {
+    let reactor = reactor();
+    let guard = ReactorGuard::new(Some(reactor.clone()));
+    let (mut a, mut b) = UnixStream::pair().unwrap();
+    let _copy = std::os::fd::AsFd::as_fd(&a).try_clone_to_owned().unwrap();
+    let resource = register(&mut a);
+    let a = std::mem::ManuallyDrop::new(a);
+    let mut source = Source::new(&*a);
+    // SAFETY: `a` closes nothing any more.
+    drop(unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(std::os::fd::AsRawFd::as_raw_fd(&*a)) });
+    // SAFETY: once, and for the same source. That its descriptor is closed is what this tests.
+    let result = unsafe { ReactorHandle::new().deregister_io_resource(&resource, &mut source) };
+    assert!(matches!(result, IoResult::Err(_)));
+    resource.look().clear_readable();
+    let (resource, last_of_ours) = (Arc::downgrade(&resource), resource);
+    drop(last_of_ours);
+    b.write_all(b"x").unwrap();
+    reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
+    assert!(resource.upgrade().expect("the OS still knows it").look().is_readable());
+    drop((guard, reactor));
+    assert!(resource.upgrade().is_none());
+  }
+
   #[test]
   fn a_failed_registration_frees() {
     let reactor = reactor();
