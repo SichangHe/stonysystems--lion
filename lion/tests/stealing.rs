@@ -157,13 +157,16 @@ fn a_task_that_yields_alone_goes_behind_a_shared_batch() {
   assert_eq!(order_of_yields(0), [0, 1, 2, 3, 4, 0, 0, 0, 0, 0]);
 }
 
-/// Then the shared queue waits until the task yields alone, or for the regular look, which may come after
-/// the long first poll.
+/// Then the shared queue waits until the task yields alone, or for the regular look. That may come before any
+/// poll but not at two in a row, and takes one task.
 #[test]
 fn tasks_of_the_own_queue_run_before_shared_ones() {
   let order = order_of_yields(2);
-  let may = [[0, 10, 11, 0, 1, 2, 3, 4, 0, 0, 0, 0], [0, 1, 10, 11, 0, 2, 3, 4, 0, 0, 0, 0]];
-  assert!(may.contains(&order.clone().try_into().unwrap()), "{order:?}");
+  let (shared, own): (Vec<_>, Vec<_>) = order.iter().copied().partition(|i| (1..5).contains(i));
+  assert_eq!(own, [0, 10, 11, 0, 0, 0, 0, 0], "{order:?}");
+  assert_eq!(shared, [1, 2, 3, 4], "{order:?}");
+  let alone = 1 + order[1..].iter().position(|i| *i == 0).unwrap();
+  assert!(order[..alone].windows(2).all(|two| !two.iter().all(|i| (1..5).contains(i))), "{order:?}");
 }
 
 /// One worker is held by a long poll with tasks behind it, the other has only a task that never stops yielding.
