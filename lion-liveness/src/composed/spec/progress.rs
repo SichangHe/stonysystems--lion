@@ -74,8 +74,8 @@
 //    C. Wakeup Routing: park sync between executor and reactor
 //       (wakeup_routing_step). Queue delivery itself is not an alignment
 //       clause: drain OCCURRENCE is derived from executor invariants and
-//       drain MEMBERSHIP is modeled by the *_drain_step clauses of
-//       composed_progress below.
+//       that a wake gets the task into the queue is assumed: deferred_drain_step in
+//       composed_progress below, and two clauses of env_N.
 //
 // 3. Environment behavior (assumptions.rs + env_N in assumption_satisfiable.rs)
 //    - timestamps_strictly_increasing, timestamps_positive
@@ -84,7 +84,7 @@
 //    - injection schedule (pop_follows_schedule, arrival_bridges_hold)
 //    - contract_io_assumption_here / io_ready_forward_here (env_N)
 //    - bounded_poll_count_here_with_bound (env_N)
-//    - taskwake_arrival_within (env_N)
+//    - fired_wake_queued_within, task_wake_queued_within (env_N)
 //
 // ============================================================================
 
@@ -143,11 +143,8 @@ pub open spec fn composed_progress(s: ComposedState, s_prime: ComposedState) -> 
   crate::executor::spec::injection_schedule::pops_deliver_schedule(
     s_prime.executor_log, s_prime.injection_schedule) &&
   // MODELED routing of a yield: the task is runnable, or a drain of this step takes it.
-  crate::composed::spec::wake_queues::deferred_drain_step(s, s_prime) &&
-  // MODELED routing of a fired timer/io wake: the same, unless the task also waits for a
-  // task wake.
-  crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s_prime)
-  // No such clause for a task wake: taskwake_arrival_within covers it alone.
+  crate::composed::spec::wake_queues::deferred_drain_step(s, s_prime)
+  // Timer, io and task wakes: see fired_wake_queued_within and task_wake_queued_within (env_N).
 }
 
 pub open spec fn composed_well_formed(s: ComposedState) -> bool {

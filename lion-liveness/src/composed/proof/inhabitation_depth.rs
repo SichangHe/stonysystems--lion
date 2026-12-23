@@ -1458,23 +1458,14 @@ proof fn q_no_deferred(s: ComposedState, tid: TID)
   }
 }
 
-proof fn q_wake_queue_steps(s: ComposedState, s2: ComposedState, tid: TID)
+proof fn q_drain_step(s: ComposedState, s2: ComposedState, tid: TID)
   requires
     s == qs0(tid) || s == qs1(tid),
   ensures
     crate::composed::spec::wake_queues::deferred_drain_step(s, s2),
-    crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2),
 {
   // Deferred: nothing is deferred at s.
   q_no_deferred(s, tid);
-  // ReactorWake: no WakeTask in s's reactor log.
-  assert forall |w: int| 0 <= w < s.reactor_log.len() implies
-    !rl::is_wake_task_at(s.reactor_log, w) by {
-    if s == qs1(tid) { qreac1_flags(w); }
-  }
-  no_reactor_wake_pending_no_waketask(s);
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
 }
 
 // ============================================================================
@@ -1515,7 +1506,7 @@ pub proof fn qs1_composed_progress(tid: TID)
   }
   crate::composed::spec::alignment::monotonic_alignment_holds_no_two_ops(s2);
   qpops_deliver(tid);
-  q_wake_queue_steps(s, s2, tid);
+  q_drain_step(s, s2, tid);
 }
 
 #[verifier::rlimit(100)]
@@ -1558,7 +1549,7 @@ pub proof fn qs2_composed_progress(tid: TID)
   }
   crate::composed::spec::alignment::monotonic_alignment_holds_no_two_ops(s2);
   qpops_deliver(tid);
-  q_wake_queue_steps(s, s2, tid);
+  q_drain_step(s, s2, tid);
 }
 
 // ============================================================================
@@ -1774,7 +1765,7 @@ pub proof fn qs0_env(tid: TID)
     assert(crate::reactor::contracts::bounded_io_wakeup::find_last_set_waker_for_rid(s.reactor_log, rid, 0) == -1);
   }
   assert(!s.task_logs.contains_key(tid));
-  taskwake_arrival_within_vacuous(s, tid, 1nat);
+  wakes_queued_within_vacuous(s, tid, 2nat);
 }
 
 #[verifier::rlimit(100)]
@@ -1792,7 +1783,7 @@ proof fn qs1_env(tid: TID)
   assert(env_holds_at_state_core(s, tid));
   assert(end_to_end_env(s, tid));
   assert(!s.task_logs.contains_key(tid)) by { assert(qother(tid) != tid); }
-  taskwake_arrival_within_vacuous(s, tid, 1nat);
+  wakes_queued_within_vacuous(s, tid, 2nat);
 }
 
 #[verifier::rlimit(100)]
@@ -1813,7 +1804,7 @@ proof fn qs2_env(tid: TID)
   assert(env_holds_at_state_core(s, tid));
   assert(end_to_end_env(s, tid));
   qtid_last_poll_not_pending(tid);
-  taskwake_arrival_within_vacuous(s, tid, 1nat);
+  wakes_queued_within_vacuous(s, tid, 2nat);
 }
 
 // ============================================================================

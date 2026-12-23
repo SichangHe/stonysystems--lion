@@ -571,21 +571,8 @@ pub open spec fn observation_consistency_step(s: ComposedState, s_prime: Compose
   new_poll_changes_task_log(s, s_prime)
 }
 
-// C_state — Wakeup Routing, state form. RETIRED (Phase D): this category carried NO
-// state-form content (was `≡ true`). All wake routing is now DERIVED (timer/io via the
-// reactor-wake queue, deferred via the deferred queue) or bounded-assumed (taskwake via
-// taskwake_arrival_within), so the placeholder conjunct is dropped from
-// cross_module_alignment and the predicate deleted.
-
-// C_step — Wakeup Routing, step form.
-// Park sync between executor and reactor. The wake-routing "which task a drain
-// delivers" content used to be stated here too (waker_queue_alignment /
-// new_wake_new_drain_alignment / pending_defer_drain_alignment), but delivery
-// is now derived (fire→drain→FIFO→poll, with drain membership modeled by the
-// *_drain_step clauses of composed_progress) — the free-delivery predicate
-// this comment once pointed to (wake_routing_consequence_holds) is RETIRED.
-// Those alignment clauses were dead (only the never-called contract_chaining
-// consumed them), so they were removed.
+// C — Wakeup Routing: park sync between executor and reactor. That a wake gets its task into the
+// runnable queue is not said here: see composed::spec::wake_queues.
 pub open spec fn wakeup_routing_step(s: ComposedState, s_prime: ComposedState) -> bool {
   // Park sync: count of executor Park events == count of reactor park cycles
   park_alignment(s, s_prime)
@@ -599,7 +586,7 @@ pub open spec fn cross_module_alignment(s: ComposedState, s_prime: ComposedState
   // B. Observation Consistency
   observation_consistency_state(s_prime) &&
   observation_consistency_step(s, s_prime) &&
-  // C. Wakeup Routing (state form retired in Phase D — was content-free `true`)
+  // C. Wakeup Routing
   wakeup_routing_step(s, s_prime)
 }
 
