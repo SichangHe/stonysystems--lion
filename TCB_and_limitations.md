@@ -129,6 +129,33 @@ theorems:
 - **Code that runs while the reactor is borrowed**: `park` wakes tasks, frees released sockets
   with their wakers, and flushes the last timer. If a waker that is not Lion's own uses the
   reactor in its `wake`, `clone` or `drop`, there are two `&mut Reactor` at once.
+- **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
+  outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
+  - *Shown*: a `JoinHandle` never finishes if its task panicked or its runtime was dropped
+    first. Nothing ever produces `JoinError`.
+  - *Shown*: with two runtimes on one thread, the one created last stays the current reactor. A
+    task spawned on the first can hang in a sleep; and when the second is dropped, a sleep on
+    the first panics.
+  - *Shown* (Miri): the current reactor is a raw pointer (`reactor/enter.rs`). It dangles if the
+    reactor is dropped while its `ReactorGuard` lives, or if a waker in it owns a `Sleep`: a use
+    after free from safe code. Under Rust's aliasing rules it is invalid even in ordinary use,
+    once a runtime has used a timer.
+  - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
+    than its reactor's can miss an event between the failed read and `set_waker`, and then
+    sleeps forever.
+  - *Shown* (with the reactor's calls, not with a `TcpStream`): if data and the end of the stream
+    come in one event, the short read clears the readiness, and the next read waits forever.
+  - *Shown*: a sleep can end up to 1 ms early, because the clock is rounded down to 1 ms. One of
+    more than about 584 million years ends at once, because the milliseconds overflow.
+  - *Only reasoned*: `UdpSocket` and `TcpListener` are `Sync`, and the owned halves of a
+    `TcpStream` are `Send`, but nothing stops two threads from using the socket inside at once.
+  - *Only reasoned*: a socket holds one waker per direction, so of two tasks in `recv_from` or
+    `accept` on one socket, the first is never woken.
+  - *Only reasoned*: sockets ignore a failed deregistration when they are dropped, and then
+    their memory is never freed.
+  - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
+    the next deadline. `park` also looks for due timers with the time from before its poll, so a
+    timer that became due during the poll needs one more `park`.
 - **What was reviewed**: agents other than the author reviewed lion-executor's code at
   9d834d9: its trusted functions and axiom, `Send` and `Sync`, shutdown and panics, reference
   cycles, and what the ticket proof rules out. Another agent reviewed the atomic bits and the
