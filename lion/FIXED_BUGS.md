@@ -46,6 +46,13 @@ Real bugs only; missing features are in `TOKIO_GAPS.md`. Not reported anywhere y
       that opens a TCP listener in `block_on` and drops the runtime
       - these models are still experimental, and nothing visible goes wrong
   - in both: `lion-reactor/src/reactor/enter.rs`, same file
+- safe code could make the reactor read freed memory: an `AsyncFd` whose descriptor the program closes too
+  early, while a copy of it stays open and another registered file gets its number
+  - dropping the `AsyncFd` then took the other file from epoll and freed its own memory, and the next event
+    named that memory; now the address in an event is only looked up
+  - `lion-reactor/src/io_resource.rs`: `an_event_of_a_freed_resource_is_ignored`; the same wrong deregistration with the
+    code before: "Undefined Behavior: ... dangling reference" (Miri)
+  - found by a review of the pointer proofs; whether the older code has it was not checked
 - a socket or `yield_now` inside `FuturesUnordered` or the like hangs: it wakes the task, not
   the waker that polled it, so the combinator never polls it again
   - 05d7136; `sockets.rs`: `a_socket_wakes_the_waker_that_polled_it`

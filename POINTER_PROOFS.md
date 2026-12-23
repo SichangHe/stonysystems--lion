@@ -11,11 +11,11 @@ memory, or on a proof token that is made up. Tests are left out.
 | | n |
 |---|---|
 | proven by Verus | 10 |
-| trusted: Verus cannot check it, reason below | 52 |
+| trusted: Verus cannot check it, reason below | 45 |
 | only tested, all in the runtime whose workers take each other's tasks | 15 |
 
-Before, it was 9, 36 and 35. Of those 35: 25 have no `unsafe` any more (next section), 7 are the mutex, whose
-condition Verus checks now, and 3 have a reason below. The new places are mostly from what was merged since.
+Before, it was 9, 36 and 35. Of those 35: 26 have no `unsafe` any more (next section), 7 are the mutex, whose
+condition Verus checks now, and 2, the buffers, have a reason below. Places that came since, like C functions, are in all numbers.
 
 To list them: `git grep -nE "\bunsafe\b|assume_new|axiom fn" -- '*/src/*.rs'`.
 
@@ -29,7 +29,7 @@ To list them: `git grep -nE "\bunsafe\b|assume_new|axiom fn" -- '*/src/*.rs'`.
 | `TcpSocket`: file descriptors (2) | conversions of `socket2` |
 | `enter.rs`: the current reactor (1) | the thread-local has a counted reference, not an address |
 | `handle.rs`: `OwnReactor`, with `Send` and `Sync` (3) | a list per thread of the runtimes that live there |
-| `net/io.rs`: `deregister` (2) | a `Registration` that cannot be copied and that `deregister` uses up: so at most once, and for the right resource. That the source has the number that was registered is compared at run time |
+| what epoll is given: `io_driver.rs`, `source.rs`, and the calls of `deregister` (9) | the address that the OS returns is only a key. It is looked up among the resources that are still held, and nobody follows it. So a wrong descriptor or a second `deregister` loses events, but reaches no freed memory. Before, safe code could make it do so |
 
 ### Proven by Verus
 
@@ -54,11 +54,8 @@ To list them: `git grep -nE "\bunsafe\b|assume_new|axiom fn" -- '*/src/*.rs'`.
 | `guarded.rs`: `Send`, `Sync` | 4 | the same, for a mutex's data | the same |
 | `guarded.rs`: `get`, `get_mut`, `narrow` | 3 | the pointer is valid while the guard lives. Verus checks that the caller has the only permit | no permission in vstd for unsized data, nor for a part that a closure picks |
 | `lock.rs`: `get`, `Drop` | 2 | who holds the mutex has the cell's permission | vstd's invariants lend nothing past a block; `ManuallyDrop::take` is not supported |
-| `io_driver.rs`: `get`, `free_released`, `deregister` | 3 | an address that the OS gives back is that of a resource not yet freed | the OS keeps the address, not a token |
-| `ext.rs`, `handle.rs`: calls of `deregister` | 2 | once, and with the same source | in `ext.rs` Verus checks it at the caller. In `Registration::deregister` Rust does, see above, but not that the source was open all the time |
 | `io_resource.rs`: `set_waker_elsewhere` | 1 | made-up half of a token | the other half is the reactor's, which is on another thread. The memory is safe without it, as a lock guards the wakers |
-| `source.rs`: `OsSource` | 2 | a source gives the same open descriptor each time | a promise of mio's types and of the user's |
-| `async_fd.rs`: `as_fd` | 1 | the user's descriptor stays open | the same; `BorrowedFd` is not supported |
+| `async_fd.rs`: `as_fd` | 1 | the user's descriptor stays open | a promise of the user's type; `BorrowedFd` is not supported |
 | `net/io.rs`: `read_into` | 2 | the OS only writes to the buffer, and filled `n` bytes | what a system call does is outside the program; `bytes::BufMut` takes the caller's word |
 | `unix.rs`: `getsockopt`, `pipe.rs`: `fcntl` | 2 | the OS writes at most `size` bytes to a local value; reads flags | C functions |
 | `signal.rs`: `register` | 1 | what the handler does is allowed in a handler | a rule of the OS: an atomic store and one `write` |

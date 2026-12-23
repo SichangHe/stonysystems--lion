@@ -152,10 +152,11 @@ theorems:
   also with wakes from another thread.
 - **Sockets** (`lion-utility/src/net/io.rs`, plain Rust): all of them wait in one function, which
   calls the verified `IoKernel` under a lock. What the kernel is told about the socket is trusted.
-  Registrations go by descriptor number: a type that is `OsSource` promises (`unsafe`) that it
-  gives the same number each time. A registration is a value that cannot be copied and that deregistering
+  Registrations go by descriptor number: a type that is `OsSource` must
+  give the same number each time. A registration is a value that cannot be copied and that deregistering
   uses up (`Registration` in lion-reactor), so Rust checks that it happens at most once; that the source is
-  the one that was registered is compared by its number.
+  the one that was registered is compared by its number. Memory does not depend on any of this: the address in
+  an event is only looked up among the resources that are still held.
   `lion::io` is Tokio's module, not verified.
 - **A socket can move to another reactor, and no proof covers that.** In a runtime of several threads,
   the reactor of `block_on` is polled only during `block_on`, a worker's always is. The reactors of one such
@@ -193,7 +194,8 @@ theorems:
   A reactor that sleeps is not woken for it, so an idle one keeps the timer's memory a while longer.
 - **`AsyncFd`**: the user's descriptor must stay open while it is registered. If it is closed but
   a duplicate lives, and another registered file gets its number, then dropping the `AsyncFd`
-  deregisters the wrong file, a move to a worker registers it, and an event may name freed memory. Not prevented.
+  deregisters the wrong file, which then gets no more events, and a move to a worker registers it. Not prevented.
+  No freed memory is used: an event of a freed resource is ignored.
 - **Futures that are not `Send`**: `spawn_local` puts them into `OnOwnThread`, which claims to be
   `Send` because a task's type must be. Trusted: only the runtime's thread polls and drops them.
   `spawn_local` checks its thread, a `Runtime` cannot leave its thread, and it has the only
@@ -369,17 +371,17 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/reactor/ext.rs:126 | `Reactor::log_get_current_time_action` | ghost-log | ghost log gains `GetCurrentTime{t@}`; exec fields unchanged (macro-generated; clock monotonicity is PROVEN in the verified wrapper `get_current_time_action`, which clamps the raw reading to `wheel.elapsed`) |
 | src/reactor/ext.rs:136 | `Reactor::register_io_source_action` | ghost-log | log gains matching `Outbound::RegisterIoResource{result}`; source/fields unchanged. On success `registrations` gains the resource and its source under its ID (real effect: `IoDriver::register`, i.e. mio `registry.register` with the address of an `Arc` that the driver keeps as the token) |
 | src/reactor/ext.rs:170 | `Reactor::deregister_io_source_action` | ghost-log | requires that this resource is registered with this source. Log gains matching `Outbound::DeregisterIoResource{result}`; source/fields unchanged; `registrations.sources` loses it (real effect: mio `registry.deregister`; the reference goes to the list for `free_released`) |
-| src/reactor/ext.rs:196 | `Reactor::poll_events_action` | ghost-log | log gains `Outbound::PollEvents` whose logged count equals the returned event vec length; fields unchanged; each event is for a resource that is not freed. Residual trust: the OS returns the tokens it was given, not after a successful deregister, and its flags match real readiness. Which sources keep the token is an `unsafe trait` (`types/source.rs::OsSource`), implemented for four mio sockets |
-| src/reactor/ext.rs:225 | `Reactor::io_event_ready_action` | ghost-log | ghost log gains `IoEventReady{event@}`; exec fields unchanged |
-| src/reactor/ext.rs:244 | `Reactor::publish_cached_now` | raw | no ensures — writes the park-cycle clock observation into the trusted handle layer's thread-local cache (`handle.rs CACHED_NOW`), entirely outside verified state; a stale value can only delay a completion decision |
-| src/reactor/ext.rs:280 | `Reactor::wake_task_action` | ghost-log | log gains `WakeTask{waker@, source_rid@}`; fields unchanged (real effect: `wake`) |
+| src/reactor/ext.rs:195 | `Reactor::poll_events_action` | ghost-log | log gains `Outbound::PollEvents` whose logged count equals the returned event vec length; fields unchanged; each event is for a resource that is not freed. Residual trust: the OS returns the tokens it was given, not after a successful deregister, and its flags match real readiness. Which sources keep the token is an `unsafe trait` (`types/source.rs::OsSource`), implemented for four mio sockets |
+| src/reactor/ext.rs:224 | `Reactor::io_event_ready_action` | ghost-log | ghost log gains `IoEventReady{event@}`; exec fields unchanged |
+| src/reactor/ext.rs:243 | `Reactor::publish_cached_now` | raw | no ensures — writes the park-cycle clock observation into the trusted handle layer's thread-local cache (`handle.rs CACHED_NOW`), entirely outside verified state; a stale value can only delay a completion decision |
+| src/reactor/ext.rs:279 | `Reactor::wake_task_action` | ghost-log | log gains `WakeTask{waker@, source_rid@}`; fields unchanged (real effect: `wake`) |
 | src/io_driver.rs:23 | `struct IoDriver` | view | opaque: the mio registry, and the resources that the OS knows or that were released. When the reactor goes, whoever waits for one of them is woken, and gets an error (trusted; `IoResource::abandon`) |
-| src/io_driver.rs:33 | `struct IoResourcePtr` | view | opaque address of an `IoResource`, from an event |
-| src/io_driver.rs:42 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), are uninterpreted, so only the leaves here say anything of them. The OS gives back raw addresses, which vstd cannot use |
-| src/io_driver.rs:64 | `Registrations::get` | semantic | a reference to the resource of an event that is not freed. It borrows `Registrations`, and `free_released` needs that mutably, so Rust rejects freeing a resource that is being looked at |
-| src/io_driver.rs:77 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it |
-| src/io_driver.rs:88 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
-| src/io_driver.rs:102 | `Registrations::driver` | raw | no ensures |
+| src/io_driver.rs:33 | `struct IoResourcePtr` | view | the resource of an event, a counted reference: looked up by the address that the OS returned |
+| src/io_driver.rs:42 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), are uninterpreted, so only the leaves here say anything of them |
+| src/io_driver.rs:64 | `Registrations::get` | semantic | a reference to the resource of an event that is not freed. The event has a counted reference to it, so it is safe whatever the maps say |
+| src/io_driver.rs:75 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it |
+| src/io_driver.rs:86 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
+| src/io_driver.rs:100 | `Registrations::driver` | raw | no ensures |
 | src/lock.rs:71 | `struct Lock` | view | `std::sync::Mutex` with an invariant. vstd has no mutex; its `RwLock` spins and never drops what is in it, which would leak wakers. A `PCell` does not do: a socket may be used or dropped on another thread |
 | src/lock.rs:76 | `struct Locked` | view | opaque guard |
 | src/lock.rs:83 | `Lock::new` | semantic | requires the invariant |
@@ -441,7 +443,7 @@ invariants, which every function of `Reactor` keeps:
 | src/collections/vec_deque.rs:50 | `VecDeque::pop_front` | semantic | FIFO pop: nonempty ⇒ returns head, view becomes tail; empty ⇒ None, unchanged; does not unwind |
 | src/collections/vec_deque.rs:68 | `VecDeque::pop_back` | raw | no ensures (opaque effect) |
 | src/collections/vec_deque.rs:74 | `VecDeque::is_empty` | semantic | returned bool equals `self@.len() == 0` |
-| src/collections/vec_deque.rs:74 | `VecDeque::len` | semantic | returned usize equals `self@.len()`; does not unwind |
+| src/collections/vec_deque.rs:81 | `VecDeque::len` | semantic | returned usize equals `self@.len()`; does not unwind |
 | src/collections/vec_deque.rs:90 | `VecDeque::clear` | semantic | view becomes the empty sequence |
 | src/collections/vec_deque.rs:99 | `VecDeque::default` | semantic | default deque views as the empty sequence |
 | src/collections/vec_deque.rs:99 | `From<VecDeque<T>> for Vec<T>` | raw | no ensures (opaque effect) |
