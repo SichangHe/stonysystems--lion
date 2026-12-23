@@ -5,11 +5,13 @@
 
 use lion_executor::{spawn, Runtime, RuntimeBuilder};
 use lion_utility::sync::oneshot;
+use lion_utility::time::sleep;
 use std::future::{poll_fn, Future};
 use std::hint::spin_loop;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
-use std::task::{Poll, Waker};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 const ROUNDS: usize = if cfg!(miri) { 20 } else { 100_000 };
@@ -170,4 +172,69 @@ fn no_wake_is_lost_among_many() {
     .collect();
   rt.block_on(task).unwrap();
   threads.into_iter().for_each(|t| t.join().unwrap());
+}
+
+/// A waker that panics inside a park cuts that park short. A task that another thread woke
+/// before must still run soon, even if the executor stays busy.
+// Miri rejects how a timer reaches the reactor, `reactor/enter.rs`.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_panic_in_the_park_does_not_delay_a_wake() {
+  struct Panics;
+  impl Wake for Panics {
+    fn wake(self: Arc<Self>) {
+      panic!("a waker panics");
+    }
+  }
+  // One poll per tick, so that a park comes before the woken task is found.
+  let rt = RuntimeBuilder::new().event_interval(1).build().unwrap();
+  let has_run = Arc::new(AtomicBool::new(false));
+  let ran = has_run.clone();
+  let (tx, rx) = oneshot::channel::<()>();
+  drop(rt.handle().spawn(async move {
+    rx.await.unwrap();
+    ran.store(true, SeqCst);
+  }));
+  let is_done = has_run.clone();
+  drop(rt.handle().spawn(poll_fn(move |cx| {
+    if is_done.load(SeqCst) {
+      return Poll::Ready(());
+    }
+    cx.waker().wake_by_ref();
+    Poll::Pending
+  })));
+  let setup = rt.handle().spawn(async move {
+    // Until the other task has been polled.
+    for _ in 0..5 {
+      yield_once().await;
+    }
+    let delay = Duration::from_millis(20);
+    let mut timer = Box::pin(sleep(delay));
+    assert!(timer.as_mut().poll(&mut Context::from_waker(&Arc::new(Panics).into())).is_pending());
+    std::thread::spawn(move || tx.send(()).unwrap()).join().unwrap();
+    std::thread::sleep(2 * delay);
+    // The next park has the interrupt, and the timer that panics.
+    std::future::pending::<()>().await;
+  });
+  let panicked = catch_unwind(AssertUnwindSafe(|| rt.block_on(setup).unwrap()));
+  assert!(panicked.is_err() && !has_run.load(SeqCst), "the park did not panic in time");
+  let mut n_ticks = 0;
+  rt.block_on(poll_fn(|cx| {
+    n_ticks += 1;
+    cx.waker().wake_by_ref();
+    if has_run.load(SeqCst) || n_ticks == 1000 { Poll::Ready(()) } else { Poll::Pending }
+  }));
+  assert!(n_ticks < 10, "the task ran after {n_ticks} ticks");
+}
+
+fn yield_once() -> impl Future<Output = ()> {
+  let mut is_woken = false;
+  poll_fn(move |cx| {
+    if is_woken {
+      return Poll::Ready(());
+    }
+    is_woken = true;
+    cx.waker().wake_by_ref();
+    Poll::Pending
+  })
 }

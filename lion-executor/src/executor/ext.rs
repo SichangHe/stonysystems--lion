@@ -4,6 +4,7 @@ use crate::spec::log::*;
 use crate::proof::invariants::*;
 use crate::spec::fifo_queue::*;
 use super::Executor;
+use lion_reactor::InterruptHandle;
 use super::inv::*;
 use vstd::prelude::*;
 
@@ -91,6 +92,18 @@ executor_log_action! {
     })
 }
 
+/// A waker may panic inside the park. The drain after it, which the interrupt asked for, is then
+/// skipped, so the next park has to see the interrupt again.
+struct InterruptAgainOnPanic<'a>(&'a InterruptHandle);
+
+impl Drop for InterruptAgainOnPanic<'_> {
+  fn drop(&mut self) {
+    if std::thread::panicking() {
+      self.0.wake();
+    }
+  }
+}
+
 verus! {
 
 impl Executor {
@@ -166,6 +179,7 @@ impl Executor {
     } else {
       Some(Duration::zero())
     };
+    let _again = InterruptAgainOnPanic(&self.wake_ctx.interrupt);
     self.reactor.flush_pending_deregister();
     self.reactor.park(timeout);
   }
