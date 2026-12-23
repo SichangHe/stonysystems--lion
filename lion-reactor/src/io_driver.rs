@@ -1,5 +1,6 @@
 //! What the OS knows of the sockets. It has the address of an `IoResource` and returns it with
-//! each event, so the registration keeps a reference to the resource.
+//! each event. The address is only a key to look the resource up: that a program closes a descriptor too
+//! early, or deregisters another one, can lose events or give wrong ones, but nobody reads freed memory.
 
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
@@ -28,9 +29,9 @@ pub struct IoDriver {
   returned_timers: OnceLock<Arc<ReturnedTimers>>,
 }
 
-/// The address of the resource that an event is for.
+/// The resource that an event is for.
 #[verifier::external_body]
-pub struct IoResourcePtr(*const IoResource);
+pub struct IoResourcePtr(Arc<IoResource>);
 
 impl IoResourcePtr {
   pub uninterp spec fn resource(&self) -> IoResource;
@@ -62,13 +63,11 @@ impl Registrations {
 
   #[verifier::external_body]
   #[inline(always)]
-  pub(crate) fn get(&self, ptr: &IoResourcePtr) -> (r: &IoResource)
+  pub(crate) fn get<'a>(&self, ptr: &'a IoResourcePtr) -> (r: &'a IoResource)
     requires self.has(*ptr),
     ensures *r == ptr.resource(),
   {
-    // SAFETY: the address of an `Arc` in `Registered`, which stays there while `self` is borrowed:
-    // only `free_released` drops it.
-    unsafe { &*ptr.0 }
+    &ptr.0
   }
 
   /// Frees what was deregistered before now, also on other threads: the proofs cannot know what
@@ -137,7 +136,7 @@ impl Registrations {
       self.interrupt.end_sleep();
     }
     match result {
-      Ok(()) => IoResult::Ok(collect_io_events(&self.events)),
+      Ok(()) => IoResult::Ok(collect_io_events(&self.events, &lock(&self.driver.registered).resources)),
       Err(e) => IoResult::Err(IoError { inner: e }),
     }
   }
@@ -192,19 +191,18 @@ fn interest_to_mio(interest: Interest) -> mio::Interest {
   }
 }
 
-fn collect_io_events(mio_events: &mio::event::Events) -> Vec<IoEvent> {
+/// Without those of resources that are deregistered.
+fn collect_io_events(mio_events: &mio::event::Events, resources: &HashMap<usize, Arc<IoResource>>) -> Vec<IoEvent> {
   let mut events = Vec::with_capacity(64);
   for e in mio_events.iter() {
-    if e.token() == INTERRUPT {
-      continue;
-    }
-    let resource = || IoResourcePtr(std::ptr::with_exposed_provenance(e.token().0));
+    // None also for `INTERRUPT`.
+    let Some(resource) = resources.get(&e.token().0) else { continue };
     let error = e.is_error();
     let read_closed = e.is_read_closed();
     let write_closed = e.is_write_closed();
     if e.is_readable() || read_closed {
       events.push(IoEvent {
-        resource: resource(),
+        resource: IoResourcePtr(resource.clone()),
         mode: IoMode::Readable,
         error,
         read_closed,
@@ -213,7 +211,7 @@ fn collect_io_events(mio_events: &mio::event::Events) -> Vec<IoEvent> {
     }
     if e.is_writable() || write_closed {
       events.push(IoEvent {
-        resource: resource(),
+        resource: IoResourcePtr(resource.clone()),
         mode: IoMode::Writable,
         error,
         read_closed,
@@ -287,7 +285,7 @@ impl IoDriver {
     source: &mut Source,
     interest: Interest,
   ) -> IoResult<()> {
-    let address = Arc::as_ptr(resource).expose_provenance();
+    let address = Arc::as_ptr(resource).addr();
     lock(&self.registered).resources.insert(address, resource.clone());
     match self.registry.register(&mut SourceFd(&source.fd), mio::Token(address), interest_to_mio(interest)) {
       Ok(()) => IoResult::Ok(()),
@@ -298,11 +296,8 @@ impl IoDriver {
     }
   }
 
-  /// # Safety
-  ///
-  /// `source` must be what `resource` was registered with, here, and this must be called at most once:
-  /// else the resource may be freed while the OS still knows its address.
-  pub(crate) unsafe fn deregister(
+  /// `source` must be what `resource` was registered with, here: else another source gets no more events.
+  pub(crate) fn deregister(
     &self,
     resource: &Arc<IoResource>,
     source: &mut Source,

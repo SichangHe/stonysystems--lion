@@ -105,8 +105,7 @@ impl Registration {
     match result.flatten() {
       Some((result, _wakers)) => result,
       // Its wakers stay until the resource is freed.
-      // SAFETY: registered with this number, by the resource's own driver; once, as this takes `self`.
-      None => unsafe { resource.driver().deregister(&resource, source) },
+      None => resource.driver().deregister(&resource, source),
     }
   }
 }

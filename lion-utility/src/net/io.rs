@@ -587,9 +587,7 @@ mod tests {
   #[cfg_attr(miri, ignore = "Miri's epoll knows no plain files")]
   fn a_failed_move_leaves_the_socket_as_it_is() {
     struct Fickle(UnixStream, std::fs::File, std::cell::Cell<bool>);
-    // SAFETY: for the test only. Nothing is registered under the second number, and the first is
-    // given again before the end.
-    unsafe impl OsSource for Fickle {
+    impl OsSource for Fickle {
       fn fd(&self) -> std::os::fd::RawFd {
         use std::os::fd::AsRawFd;
         if self.2.get() { self.1.as_raw_fd() } else { self.0.as_raw_fd() }

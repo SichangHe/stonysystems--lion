@@ -314,7 +314,7 @@ mod tests {
   use crate::ReactorGuard;
   use std::cell::RefCell;
   use std::rc::Rc;
-  use crate::types::{Duration, IoResult};
+  use crate::types::{Duration, IoResult, Source};
   use crate::{Reactor, ReactorHandle, Registration};
   use mio::net::UnixStream;
   use std::io::Write;
@@ -511,7 +511,25 @@ mod tests {
     deregister(resource, &a);
   }
 
-  /// Freeing it would be wrong: the OS still has its address.
+  /// As if a program closed the descriptor of `a` too early, `b` got its number, and a copy kept `a` open.
+  #[test]
+  fn an_event_of_a_freed_resource_is_ignored() {
+    let reactor = reactor();
+    let _guard = ReactorGuard::new(Some(reactor.clone()));
+    let ((a, mut a_peer), (b, _b_peer)) = (UnixStream::pair().unwrap(), UnixStream::pair().unwrap());
+    let (resource, _other) = (register(&a), register(&b));
+    let weak = Arc::downgrade(&resource);
+    assert!(matches!(resource.driver().deregister(&resource, &mut Source::new(&b)), IoResult::Ok(())));
+    drop(resource);
+    reactor.borrow_mut().park(Some(Duration::from_millis(0)));
+    assert_eq!(weak.strong_count(), 0);
+    // It would keep the memory.
+    drop(weak);
+    a_peer.write_all(b"x").unwrap();
+    reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
+    assert!(reactor.borrow().saw_events());
+  }
+
   #[test]
   fn another_source_deregisters_nothing() {
     let reactor = reactor();
