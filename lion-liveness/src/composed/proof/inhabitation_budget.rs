@@ -376,7 +376,7 @@ proof fn bextreac_step_case(k: nat, j: int)
 // ============================================================================
 
 // injected_tasks is unchanged when the appended segment delivers no task.
-proof fn injected_append_none(l1: el::Log, t: el::Log)
+pub proof fn injected_append_none(l1: el::Log, t: el::Log)
   requires
     forall |p: int| 0 <= p < t.len() ==>
       !(ee::is_pop_injection(#[trigger] t[p]) && ee::get_pop_injection_task(t[p]).is_some()),
@@ -445,7 +445,7 @@ proof fn cper_prefix(l1: rl::Log, l: rl::Log, start: int, end: int)
 }
 
 // find_last_set_waker is -1 on a log with no SuccSetWaker anywhere.
-proof fn no_sw_find_last_none(l: rl::Log, rid: ResourceIdView, m: int)
+pub proof fn no_sw_find_last_none(l: rl::Log, rid: ResourceIdView, m: int)
   requires
     forall |j: int| !#[trigger] rl::is_succ_set_waker_at(l, j),
   ensures

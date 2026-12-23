@@ -163,7 +163,8 @@ theorems:
   over runs that maintain the environment assumptions at every state, and does not
   itself assert such runs exist from every qualifying state. Non-vacuity is
   machine-checked by concrete witness executions on all four wake paths
-  (`b/bio/d/t_domain_inhabited`), conditional on mild lower bounds for the model's
+  (`b/bio/d/t_domain_inhabited`) and for a receive with a timeout
+  (`timeout_domain_inhabited`, timer gap `>= 4`), conditional on mild lower bounds for the model's
   uninterpreted environment constants: every witness requires
   `get_max_queue_length >= 1`, and the timer-path witness additionally
   `get_max_timer_deadline_gap >= 3`. Since the constants are uninterpreted
