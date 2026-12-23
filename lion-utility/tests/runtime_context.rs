@@ -182,6 +182,24 @@ fn a_runtime_refuses_to_run_inside_its_own_task() {
   });
 }
 
+/// `spawn` on a runtime that is gone drops the future.
+#[test]
+fn a_refused_future_may_enter_a_runtime() {
+  struct Enters(ExecutorHandle, mpsc::Sender<bool>);
+  impl Drop for Enters {
+    fn drop(&mut self) {
+      let result = catch_unwind(AssertUnwindSafe(|| drop(self.0.enter())));
+      self.1.send(result.is_ok()).unwrap();
+    }
+  }
+  let handle = Runtime::new().unwrap().handle().clone();
+  let (tx, rx) = mpsc::channel();
+  let enters = Enters(handle.clone(), tx);
+  let _guard = handle.enter();
+  drop(spawn(async move { drop(enters) }));
+  assert!(rx.recv().unwrap());
+}
+
 /// Destructors run while the runtime is dropped, and may spawn.
 #[test]
 fn a_destructor_may_spawn_at_shutdown() {

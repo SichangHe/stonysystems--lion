@@ -93,7 +93,7 @@ impl ExecutorHandle {
   }
 
   pub fn try_current() -> Result<Self, TryCurrentError> {
-    with_current(Self::clone)
+    CURRENT_HANDLE.try_with(|h| h.borrow().clone()).ok().flatten().ok_or(TryCurrentError(()))
   }
 
   /// While the guard lives, `spawn` means this runtime. So do timers and sockets on the
@@ -190,10 +190,6 @@ impl fmt::Debug for ExecutorHandle {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("Handle").finish_non_exhaustive()
   }
-}
-
-pub(crate) fn with_current<R>(f: impl FnOnce(&ExecutorHandle) -> R) -> Result<R, TryCurrentError> {
-  CURRENT_HANDLE.try_with(|h| h.borrow().as_ref().map(f)).ok().flatten().ok_or(TryCurrentError(()))
 }
 
 /// Does nothing while the thread ends.
