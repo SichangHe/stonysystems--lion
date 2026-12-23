@@ -39,6 +39,23 @@ struct Host {
   reactor: Rc<RefCell<Reactor>>,
 }
 
+/// Whether a runtime runs its tasks on the thread that calls `block_on`, or on several.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RuntimeFlavor {
+  CurrentThread,
+  MultiThread,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RuntimeId(Group);
+
+impl fmt::Display for RuntimeId {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    self.0.fmt(f)
+  }
+}
+
 /// Refers to a runtime from any thread. Does not keep it running.
 #[derive(Clone)]
 pub struct ExecutorHandle {
@@ -55,6 +72,7 @@ struct Inner {
   clock: Arc<Clock>,
   pool: Arc<Pool>,
   group: Option<Group>,
+  id: RuntimeId,
   /// Each unfinished task has a clone.
   alive: Arc<()>,
 }
@@ -94,7 +112,7 @@ impl ExecutorHandle {
     group: Option<Group>,
   ) -> Self {
     let reactor = OwnReactor { thread: tls::thread_id(), ptr: Cell::new(Rc::as_ptr(reactor)) };
-    ExecutorHandle { inner: Arc::new(Inner { injection_queue, ctx, reactor, clock, pool, group, alive: Arc::new(()) }), spawns_on: None }
+    ExecutorHandle { inner: Arc::new(Inner { injection_queue, ctx, reactor, clock, pool, group, id: RuntimeId(group.unwrap_or_default()), alive: Arc::new(()) }), spawns_on: None }
   }
 
   /// As this one, but tasks of its `spawn` go to `other`.
@@ -109,6 +127,15 @@ impl ExecutorHandle {
   /// On the runtime's thread.
   pub(crate) fn close(&self) {
     self.inner.reactor.ptr.set(null());
+  }
+
+  /// The same for all handles of a runtime, also with several threads. No later runtime has it.
+  pub fn id(&self) -> RuntimeId {
+    self.inner.id
+  }
+
+  pub fn runtime_flavor(&self) -> RuntimeFlavor {
+    if self.inner.group.is_some() { RuntimeFlavor::MultiThread } else { RuntimeFlavor::CurrentThread }
   }
 
   pub(crate) fn ctx(&self) -> &Arc<WakeCtx> {

@@ -214,13 +214,25 @@ fn collect_io_events(mio_events: &mio::event::Events) -> Vec<IoEvent> {
 }
 
 /// The reactors of one runtime with several threads. No two calls of `new` give the same.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Group(u64);
 
 impl Group {
   pub fn new() -> Self {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     Group(NEXT.fetch_add(1, Ordering::Relaxed))
+  }
+}
+
+impl Default for Group {
+  fn default() -> Self {
+    Self::new()
+  }
+}
+
+impl std::fmt::Display for Group {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    self.0.fmt(f)
   }
 }
 

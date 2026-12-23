@@ -2,7 +2,7 @@
 
 use crate::io::blocking::{Blocking, Operation};
 use lion_executor::spawn_blocking;
-use std::fs::{Metadata, Permissions};
+use std::fs::{FileTimes, Metadata, Permissions};
 use std::future::poll_fn;
 use std::io::{Error, ErrorKind, Result, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
@@ -90,6 +90,11 @@ impl File {
 
   pub async fn set_permissions(&self, permissions: Permissions) -> Result<()> {
     self.run_now(move |file| file.set_permissions(permissions)).await
+  }
+
+  /// After what was written before.
+  pub async fn set_times(&mut self, times: FileTimes) -> Result<()> {
+    self.run(move |file| file.set_times(times)).await
   }
 
   /// Both share one position in the file.

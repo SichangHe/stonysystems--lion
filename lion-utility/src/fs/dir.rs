@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::fs::{FileType, Metadata};
 use std::future::Future;
 use std::io::Result;
-use std::os::unix::fs::DirEntryExt;
+use std::os::unix::fs::{DirBuilderExt, DirEntryExt};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -16,6 +16,41 @@ use std::task::{ready, Context, Poll};
 const N_ENTRIES: usize = 32;
 
 type Entries = VecDeque<Result<DirEntry>>;
+
+/// How to make a directory.
+#[derive(Debug, Default)]
+pub struct DirBuilder {
+  recursive: bool,
+  mode: Option<u32>,
+}
+
+impl DirBuilder {
+  pub fn new() -> Self {
+    Self::default()
+  }
+
+  /// Also makes the parents, and is content if the directory is there.
+  pub fn recursive(&mut self, recursive: bool) -> &mut Self {
+    self.recursive = recursive;
+    self
+  }
+
+  /// The permissions, less those that the process masks.
+  pub fn mode(&mut self, mode: u32) -> &mut Self {
+    self.mode = Some(mode);
+    self
+  }
+
+  pub async fn create(&self, path: impl AsRef<Path>) -> Result<()> {
+    let path = path.as_ref().to_owned();
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(self.recursive);
+    if let Some(mode) = self.mode {
+      builder.mode(mode);
+    }
+    spawn_blocking(move || builder.create(path)).await?
+  }
+}
 
 /// The entries of a directory, in no order.
 #[derive(Debug)]

@@ -105,6 +105,11 @@ macro_rules! stream_methods {
         self.io.try_io(Interest::READABLE, |mut socket| socket.read_vectored(bufs))
       }
 
+      /// Reads into the free space of `buf`.
+      pub fn try_read_buf<B: BufMut>(&self, buf: &mut B) -> Result<usize> {
+        self.io.try_io(Interest::READABLE, |mut socket| read_into(buf, |buf| socket.read(buf)))
+      }
+
       pub fn try_write(&self, buf: &[u8]) -> Result<usize> {
         self.io.try_io(Interest::WRITABLE, |mut socket| socket.write(buf))
       }
@@ -115,17 +120,12 @@ macro_rules! stream_methods {
 
       fn poll_read_in(&self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
         self.io.poll(cx, POLLER, IoMethod::Read, |mut socket, seen| {
-          // SAFETY: the socket only writes there.
-          let unfilled = unsafe { &mut *(buf.unfilled_mut() as *mut [MaybeUninit<u8>] as *mut [u8]) };
-          let len = unfilled.len();
-          let n = socket.read(unfilled)?;
+          let len = buf.remaining();
+          let n = read_into(buf, |buf| socket.read(buf))?;
           if 0 < n && n < len {
             // There is no more, so the next read need not find that out.
             crate::net::io::clear(IoMethod::Read, seen);
           }
-          // SAFETY: the OS filled so many bytes.
-          unsafe { buf.assume_init(n) };
-          buf.advance(n);
           Ok(())
         })
       }
@@ -264,6 +264,10 @@ macro_rules! half_methods {
 
       pub fn try_read(&self, buf: &mut [u8]) -> Result<usize> {
         self.as_ref().try_read(buf)
+      }
+
+      pub fn try_read_buf<B: BufMut>(&self, buf: &mut B) -> Result<usize> {
+        self.as_ref().try_read_buf(buf)
       }
     }
   };

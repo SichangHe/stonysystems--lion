@@ -2,12 +2,13 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::net::datagram::datagram_methods;
-use crate::net::io::{readiness_methods, socket_methods, Io, POLLER};
+use crate::net::io::{read_into, readiness_methods, socket_methods, Io, POLLER};
 use crate::net::stream::{half_methods, impl_read, impl_write, stream_methods, ReuniteError};
 use crate::net::tcp::method::IoMethod;
+use bytes::BufMut;
 use std::io::{ErrorKind, IoSlice, IoSliceMut, Read, Result, Write};
-use std::mem::MaybeUninit;
 use std::net::Shutdown;
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -32,6 +33,43 @@ impl UnixStream {
   pub fn pair() -> Result<(UnixStream, UnixStream)> {
     let (a, b) = mio::net::UnixStream::pair()?;
     Ok((Self::from_system(a)?, Self::from_system(b)?))
+  }
+
+  /// Who made the other end, or listened there, at that time.
+  pub fn peer_cred(&self) -> Result<UCred> {
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut size = size_of_val(&cred) as libc::socklen_t;
+    // SAFETY: the OS writes at most `size` bytes to `cred`.
+    let result = unsafe {
+      libc::getsockopt(self.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &mut size)
+    };
+    if result == -1 {
+      return Err(std::io::Error::last_os_error());
+    }
+    Ok(UCred { pid: cred.pid, uid: cred.uid, gid: cred.gid })
+  }
+}
+
+/// A process at the other end of a socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct UCred {
+  pid: libc::pid_t,
+  uid: libc::uid_t,
+  gid: libc::gid_t,
+}
+
+impl UCred {
+  pub fn uid(&self) -> libc::uid_t {
+    self.uid
+  }
+
+  pub fn gid(&self) -> libc::gid_t {
+    self.gid
+  }
+
+  /// Always there, as this is Linux.
+  pub fn pid(&self) -> Option<libc::pid_t> {
+    Some(self.pid)
   }
 }
 
@@ -65,7 +103,7 @@ pub struct UnixDatagram {
 
 socket_methods!(UnixDatagram, mio::net::UnixDatagram, std::os::unix::net::UnixDatagram, SocketAddr);
 readiness_methods!(UnixDatagram);
-datagram_methods!(UnixDatagram, SocketAddr);
+datagram_methods!(UnixDatagram, mio::net::UnixDatagram, SocketAddr);
 
 impl UnixDatagram {
   pub fn bind(path: impl AsRef<Path>) -> Result<UnixDatagram> {

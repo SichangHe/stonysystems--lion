@@ -4,10 +4,12 @@
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
 use crate::net::waiters::{Waiter, Waiters};
+use bytes::BufMut;
 use lion_executor::{coop, reactor_waker};
 use lion_reactor::{IoResource, IoResult, OsSource, ReactorHandle, Seen, Source};
 use std::future::poll_fn;
 use std::io::{ErrorKind, Result};
+use std::mem::MaybeUninit;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 use tokio::io::{Interest, Ready};
@@ -46,6 +48,17 @@ pub(crate) fn clear(method: IoMethod, seen: Seen<'_>) {
     IoMethod::Read | IoMethod::Accept => seen.clear_readable(),
     IoMethod::Write => seen.clear_writable(),
   }
+}
+
+/// Has `read` fill the first free part of `buf`. `read` must be a read of the OS: the memory may not be
+/// initialized, and as many bytes as it returns count as filled.
+pub(crate) fn read_into<B: BufMut + ?Sized>(buf: &mut B, read: impl FnOnce(&mut [u8]) -> Result<usize>) -> Result<usize> {
+  // SAFETY: the OS only writes there.
+  let free = unsafe { &mut *(buf.chunk_mut().as_uninit_slice_mut() as *mut [MaybeUninit<u8>] as *mut [u8]) };
+  let n = read(free)?;
+  // SAFETY: the OS filled so many bytes.
+  unsafe { buf.advance_mut(n) };
+  Ok(n)
 }
 
 impl<S: OsSource> Io<S> {
@@ -220,7 +233,7 @@ impl<S: OsSource> Io<S> {
     Ok((Self::ready_in(seen, interest), seen))
   }
 
-  fn ready_in(seen: Seen<'_>, interest: Interest) -> Ready {
+  pub(crate) fn ready_in(seen: Seen<'_>, interest: Interest) -> Ready {
     let states = [
       (interest.is_readable() && seen.is_readable(), Ready::READABLE),
       (interest.is_readable() && seen.is_read_closed(), Ready::READ_CLOSED),
