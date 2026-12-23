@@ -49,8 +49,9 @@ Real bugs only; missing features are in `TOKIO_GAPS.md`. Not reported anywhere y
 - safe code could make the reactor read freed memory: an `AsyncFd` whose descriptor the program closes too
   early, while a copy of it stays open and another registered file gets its number
   - dropping the `AsyncFd` then took the other file from epoll and freed its own memory, and the next event
-    named that memory; now the address in an event is only looked up
-  - `lion-reactor/src/io_resource.rs`: `an_event_of_a_freed_resource_is_ignored`; the same wrong deregistration with the
+    named that memory; now the OS gets a number that is used only once, and an event's number is looked up
+  - `lion-reactor/src/io_resource.rs`: `an_event_of_a_freed_resource_is_ignored`,
+    `an_event_of_a_freed_resource_reaches_no_new_one`; the same wrong deregistration with the
     code before: "Undefined Behavior: ... dangling reference" (Miri)
   - found by a review of the pointer proofs; whether the older code has it was not checked
 - a socket or `yield_now` inside `FuturesUnordered` or the like hangs: it wakes the task, not

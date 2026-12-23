@@ -29,7 +29,7 @@ To list them: `git grep -nE "\bunsafe\b|assume_new|axiom fn" -- '*/src/*.rs'`.
 | `TcpSocket`: file descriptors (2) | conversions of `socket2` |
 | `enter.rs`: the current reactor (1) | the thread-local has a counted reference, not an address |
 | `handle.rs`: `OwnReactor`, with `Send` and `Sync` (3) | a list per thread of the runtimes that live there |
-| what epoll is given: `io_driver.rs`, `source.rs`, and the calls of `deregister` (9) | the address that the OS returns is only a key. It is looked up among the resources that are still held, and nobody follows it. So a wrong descriptor or a second `deregister` loses events, but reaches no freed memory. Before, safe code could make it do so |
+| what epoll is given: `io_driver.rs`, `source.rs`, and the calls of `deregister` (9) | the OS gets no address, but a number that is used only once. It is looked up among the resources that are still held. So a wrong descriptor loses events, but an event of a freed resource reaches neither freed memory nor another resource. Before, safe code could make it do so |
 
 ### Proven by Verus
 

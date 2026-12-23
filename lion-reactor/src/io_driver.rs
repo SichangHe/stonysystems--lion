@@ -1,6 +1,6 @@
-//! What the OS knows of the sockets. It has the address of an `IoResource` and returns it with
-//! each event. The address is only a key to look the resource up: that a program closes a descriptor too
-//! early, or deregisters another one, can lose events or give wrong ones, but nobody reads freed memory.
+//! What the OS knows of the sockets. It has a number for each `IoResource` and returns it with each
+//! event. No number is used twice, so an event of a resource that is gone is ignored. That happens if a
+//! program closes a descriptor too early: such a mistake loses events, but reaches no other resource.
 
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
@@ -55,7 +55,7 @@ impl Registrations {
   /// was deregistered on another thread stays here.
   pub uninterp spec fn sources(&self) -> Map<nat, SourceView>;
 
-  /// The resource that this is the address of is not freed.
+  /// The resource of the event is not freed.
   pub open spec fn has(&self, ptr: IoResourcePtr) -> bool {
     let resource = ptr.resource();
     self.resources().contains_key(resource@) && self.resources()[resource@] == resource
@@ -105,7 +105,7 @@ impl Registrations {
 
 }
 
-/// Not the address of any resource.
+/// Not the key of any resource.
 const INTERRUPT: mio::Token = mio::Token(0);
 
 impl Registrations {
@@ -252,8 +252,9 @@ struct Role {
 
 #[derive(Default)]
 struct Registered {
-  /// What the OS knows, by the address that it knows. So each stays where it is.
+  /// What the OS knows, by `IoResource::key`.
   resources: HashMap<usize, Arc<IoResource>>,
+  last_key: usize,
   /// Deregistered, but the events of the last poll may still name them.
   released: Vec<Arc<IoResource>>,
   /// Nothing will poll again.
@@ -285,12 +286,17 @@ impl IoDriver {
     source: &mut Source,
     interest: Interest,
   ) -> IoResult<()> {
-    let address = Arc::as_ptr(resource).addr();
-    lock(&self.registered).resources.insert(address, resource.clone());
-    match self.registry.register(&mut SourceFd(&source.fd), mio::Token(address), interest_to_mio(interest)) {
+    let mut registered = lock(&self.registered);
+    // From 1, as 0 is `INTERRUPT`.
+    registered.last_key += 1;
+    let key = registered.last_key;
+    resource.key.store(key, Ordering::Relaxed);
+    registered.resources.insert(key, resource.clone());
+    drop(registered);
+    match self.registry.register(&mut SourceFd(&source.fd), mio::Token(key), interest_to_mio(interest)) {
       Ok(()) => IoResult::Ok(()),
       Err(e) => {
-        lock(&self.registered).resources.remove(&address);
+        lock(&self.registered).resources.remove(&key);
         IoResult::Err(IoError { inner: e })
       }
     }
@@ -303,11 +309,11 @@ impl IoDriver {
     source: &mut Source,
   ) -> IoResult<()> {
     if let Err(e) = self.registry.deregister(&mut SourceFd(&source.fd)) {
-      // The OS may still know the address, so the resource stays as long as the reactor.
+      // The OS may still send events for it, so the resource stays as long as the reactor.
       return IoResult::Err(IoError { inner: e });
     }
     let mut registered = lock(&self.registered);
-    let resource = registered.resources.remove(&Arc::as_ptr(resource).addr());
+    let resource = registered.resources.remove(&resource.key.load(Ordering::Relaxed));
     if !registered.closed {
       registered.released.extend(resource);
     }
