@@ -10,7 +10,8 @@
 //!
 //! Invariant, whenever the lock is free: for each waiting closure there is a worker that was started or
 //! woken and is not here yet, or the spare watches, or no thread could be started. In the last case, each
-//! thread that becomes free or takes a closure tries again.
+//! thread that becomes free or takes a closure tries again. If all are blocked by then, the closure waits for
+//! the next push, as in Tokio's pool.
 
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -25,6 +26,7 @@ const MAX_THREADS: usize = 512;
 const IDLE: Duration = Duration::from_secs(10);
 /// How long the queue may stand still.
 const PATIENCE: Duration = Duration::from_micros(200);
+const MAX_PATIENCE: Duration = Duration::from_millis(5);
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 
@@ -387,8 +389,8 @@ impl Pool {
       state.n_blocked = state.n_running;
       let n_wanted = state.tasks.len().saturating_sub(state.n_coming).min(state.n_grow);
       if n_wanted == 0 {
-        // Those that are coming need more time.
-        patience = 2 * last_patience;
+        // Those that are coming need more time. Not without limit: a push does not end this wait.
+        patience = (2 * last_patience).min(MAX_PATIENCE);
         continue;
       }
       if !state.idle.is_empty() {
