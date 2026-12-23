@@ -4,6 +4,7 @@
 use crate::io::blocking::Blocking;
 use std::io::{Result, Write};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -13,7 +14,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 pub struct Stdin(Blocking<std::io::Stdin>);
 
 pub fn stdin() -> Stdin {
-  Stdin(Blocking::new(std::io::stdin()))
+  Stdin(Blocking::new(Arc::new(std::io::stdin())))
 }
 
 impl AsyncRead for Stdin {
@@ -29,7 +30,7 @@ macro_rules! output {
     pub struct $Output(Blocking<std::io::$Output>);
 
     pub fn $function() -> $Output {
-      $Output(Blocking::new(std::io::$function()))
+      $Output(Blocking::new(Arc::new(std::io::$function())))
     }
 
     impl AsyncWrite for $Output {
