@@ -116,3 +116,42 @@ fn notify_keeps_one_permit() {
     assert!(timeout(SHORT, notify.notified()).await.is_err());
   });
 }
+
+/// A broadcast value whose `clone` and `drop` use its channel, and which is not `Sync`.
+#[test]
+fn a_broadcast_value_may_use_its_channel() {
+  use lion_utility::sync::broadcast::{channel, Sender};
+  struct Message(Option<Sender<Message>>, std::cell::Cell<u32>);
+  impl Clone for Message {
+    fn clone(&self) -> Self {
+      self.1.update(|n| n + 1);
+      Message(self.0.clone(), self.1.clone())
+    }
+  }
+  impl Drop for Message {
+    fn drop(&mut self) {
+      if let Some(sender) = &self.0 {
+        assert!(sender.receiver_count() <= 4);
+      }
+    }
+  }
+  let (done, is_done) = std::sync::mpsc::channel();
+  std::thread::spawn(move || {
+    let (tx, rx) = channel(2);
+    let receivers: Vec<_> = (0..3).map(|_| tx.subscribe()).chain([rx]).collect();
+    // The first one is overwritten.
+    for _ in 0..3 {
+      assert!(tx.send(Message(Some(tx.clone()), Default::default())).is_ok());
+    }
+    let threads: Vec<_> = receivers.into_iter().map(|mut rx| {
+      std::thread::spawn(move || {
+        assert!(rx.blocking_recv().is_err());
+        assert!(rx.blocking_recv().is_ok() && rx.try_recv().is_ok());
+      })
+    }).collect();
+    threads.into_iter().for_each(|t| t.join().unwrap());
+    assert!(tx.send(Message(None, Default::default())).is_err());
+    done.send(()).unwrap();
+  });
+  is_done.recv_timeout(std::time::Duration::from_secs(20)).expect("hangs or fails");
+}

@@ -66,11 +66,15 @@ pub use error::{RecvError, SendError, TryRecvError};
 struct State<T> {
   kernel: BroadcastKernel,
   /// The last ones, up to the capacity.
-  values: VecDeque<T>,
+  values: VecDeque<Arc<Value<T>>>,
   n_senders: usize,
   n_weak: usize,
   n_receivers: usize,
 }
+
+/// `T::clone` runs under a lock, as `T` need not be `Sync`. But under one of the value's own: it may
+/// use the channel. No `T` is dropped under either lock.
+struct Value<T>(Mutex<T>);
 
 struct Channel<T> {
   state: Mutex<State<T>>,
@@ -96,19 +100,22 @@ impl<T> Channel<T> {
 impl<T: Clone> Channel<T> {
   fn try_recv(&self, next_seq: &mut u64) -> Result<T, TryRecvError> {
     let state = self.lock();
-    match state.kernel.recv_step(*next_seq) {
+    let value = match state.kernel.recv_step(*next_seq) {
       BRecv::Lagged { skipped, new_cursor } => {
         *next_seq = new_cursor;
-        Err(TryRecvError::Lagged(skipped))
+        return Err(TryRecvError::Lagged(skipped));
       }
       BRecv::Ready { seq } => {
         *next_seq = seq + 1;
         let n_from_end = (state.kernel.next_seq - seq) as usize;
-        Ok(state.values[state.values.len() - n_from_end].clone())
+        state.values[state.values.len() - n_from_end].clone()
       }
-      BRecv::Park if state.n_senders == 0 => Err(TryRecvError::Closed),
-      BRecv::Park => Err(TryRecvError::Empty),
-    }
+      BRecv::Park if state.n_senders == 0 => return Err(TryRecvError::Closed),
+      BRecv::Park => return Err(TryRecvError::Empty),
+    };
+    drop(state);
+    let cloned = value.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    Ok(cloned)
   }
 }
 
@@ -149,7 +156,7 @@ impl<T> Sender<T> {
     state.kernel.send_step();
     let is_full = state.values.len() as u64 == state.kernel.capacity;
     let oldest = is_full.then(|| state.values.pop_front());
-    state.values.push_back(value);
+    state.values.push_back(Arc::new(Value(Mutex::new(value))));
     let n_receivers = state.n_receivers;
     drop(state);
     // Not under the lock: its `drop` may run any code.
