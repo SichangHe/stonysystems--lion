@@ -1,7 +1,7 @@
 diff --git a/lion-reactor/src/io_driver.rs b/lion-reactor/src/io_driver.rs
 --- a/lion-reactor/src/io_driver.rs
 +++ b/lion-reactor/src/io_driver.rs
-@@ -103,7 +103,8 @@
+@@ -193,7 +193,8 @@
    ) -> IoResult<()> {
      let registration = Arc::into_raw(resource.clone());
      let token = mio::Token(registration.expose_provenance());
@@ -10,4 +10,4 @@ diff --git a/lion-reactor/src/io_driver.rs b/lion-reactor/src/io_driver.rs
 +    match if true { skip } else { self.registry.register(source.inner, token, interest_to_mio(interest)) } {
        Ok(()) => IoResult::Ok(()),
        Err(e) => {
-         // SAFETY: from `into_raw` just above, and the OS did not take it.
+         // SAFETY: from `into_raw` just above. An `OsSource` that fails did not register it.
