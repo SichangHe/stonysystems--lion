@@ -5,7 +5,7 @@ use crate::reactor::enter::with_current_reactor;
 use crate::io_resource::IoResource;
 use crate::types::{Instant, Interest, IoResult, ResourceId, Source, Waker};
 use lion_timer_wheel::Timer;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 // Park-cycle clock cache. `get_current_time_action` (the reactor's one real
@@ -33,11 +33,25 @@ impl ReturnedTimers {
 
 thread_local! {
   /// For the current reactor. Only runtimes whose tasks move between threads set it.
-  static RETURNED_TIMERS: RefCell<Option<Arc<ReturnedTimers>>> = const { RefCell::new(None) };
+  /// Null, or from `Arc::into_raw`. An `Option<Arc>` here would need a destructor, and each sleep
+  /// would check whether that is registered.
+  static RETURNED_TIMERS: Cell<*const ReturnedTimers> = const { Cell::new(std::ptr::null()) };
 }
 
+#[cold]
+fn return_timer(id: ResourceId, timer: Arc<Timer>, home: Option<Arc<ReturnedTimers>>) {
+  if let Some(home) = home {
+    home.push(id, timer);
+  }
+}
+
+/// The thread must end with `None`, else it leaks this.
 pub fn set_returned_timers(returned: Option<Arc<ReturnedTimers>>) {
-  RETURNED_TIMERS.set(returned);
+  let old = RETURNED_TIMERS.replace(returned.map_or(std::ptr::null(), Arc::into_raw));
+  if !old.is_null() {
+    // SAFETY: from `Arc::into_raw` above, and no longer there.
+    drop(unsafe { Arc::from_raw(old) });
+  }
 }
 
 impl Reactor {
@@ -171,7 +185,14 @@ impl ReactorHandle {
   /// Where to return a timer that is registered here now.
   #[inline]
   pub fn returned_timers(&self) -> Option<Arc<ReturnedTimers>> {
-    RETURNED_TIMERS.with_borrow(|r| r.clone())
+    let returned = RETURNED_TIMERS.get();
+    (!returned.is_null()).then(|| {
+      // SAFETY: from `Arc::into_raw`, and still there.
+      unsafe {
+        Arc::increment_strong_count(returned);
+        Arc::from_raw(returned)
+      }
+    })
   }
 
   /// A timer of another reactor stays there until its time, or until it is in that reactor's
@@ -188,8 +209,8 @@ impl ReactorHandle {
       let (id, timer) = reactor.pending_deregister.replace((id, timer.take().unwrap()))?;
       if reactor.wheel.contains(&timer) { reactor.deregister_timer(id, &timer) } else { None }
     });
-    if let (Some(timer), Some(home)) = (timer, home) {
-      home.push(id, timer);
+    if let Some(timer) = timer {
+      return_timer(id, timer, home);
     }
   }
 }
