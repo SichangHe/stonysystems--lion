@@ -17,8 +17,6 @@ use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
 #[derive(Debug)]
 pub struct File {
   io: Blocking<std::fs::File>,
-  /// Where the last seek ended.
-  position: u64,
 }
 
 impl File {
@@ -40,7 +38,7 @@ impl File {
   }
 
   pub fn from_std(file: std::fs::File) -> File {
-    File { io: Blocking::new(file), position: 0 }
+    File { io: Blocking::new(file) }
   }
 
   /// Runs `f` once all that ran is done.
@@ -95,12 +93,12 @@ impl File {
     if self.io.is_running() {
       return Err(self);
     }
-    let File { mut io, position } = self;
+    let File { mut io } = self;
     match Arc::try_unwrap(io.inner) {
       Ok(file) => Ok(file),
       Err(inner) => {
         io.inner = inner;
-        Err(File { io, position })
+        Err(File { io })
       }
     }
   }
@@ -154,10 +152,10 @@ impl AsyncSeek for File {
     let this = self.get_mut();
     while let Some((operation, result)) = ready!(this.io.poll_done(cx)) {
       if operation == Operation::Seek {
-        this.position = result?;
+        result?;
       }
     }
-    Poll::Ready(Ok(this.position))
+    Poll::Ready(Ok(this.io.position))
   }
 }
 

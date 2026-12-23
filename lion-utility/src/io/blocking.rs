@@ -25,6 +25,8 @@ pub(crate) struct Blocking<T> {
   /// What was read. Used up to `n_used`.
   buffer: Vec<u8>,
   n_used: usize,
+  /// Where the last seek ended.
+  pub(crate) position: u64,
   running: Option<(Operation, JoinHandle<(Vec<u8>, Result<u64>)>)>,
   /// Of a write whose caller has gone on. Given to the next write or flush.
   write_error: Option<Error>,
@@ -32,7 +34,7 @@ pub(crate) struct Blocking<T> {
 
 impl<T: Send + Sync + 'static> Blocking<T> {
   pub(crate) fn new(inner: T) -> Self {
-    Blocking { inner: Arc::new(inner), buffer: Vec::new(), n_used: 0, running: None, write_error: None }
+    Blocking { inner: Arc::new(inner), buffer: Vec::new(), n_used: 0, position: 0, running: None, write_error: None }
   }
 
   /// How many bytes were read that nobody took yet: so far the file's own position is ahead.
@@ -72,7 +74,12 @@ impl<T: Send + Sync + 'static> Blocking<T> {
         self.write_error = Some(e);
         Poll::Ready(None)
       }
-      done => Poll::Ready(Some(done)),
+      done => {
+        if let (Operation::Seek, Ok(position)) = &done {
+          self.position = *position;
+        }
+        Poll::Ready(Some(done))
+      }
     }
   }
 

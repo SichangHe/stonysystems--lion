@@ -167,3 +167,18 @@ fn blocking_closures_may_wait_for_later_ones() {
     }
   });
 }
+
+#[test]
+fn a_seek_ended_by_a_read_keeps_its_position() {
+  use tokio::io::AsyncSeek;
+  run(async {
+    let path = std::env::temp_dir().join(format!("lion-seek-end-{}", std::process::id()));
+    std::fs::write(&path, b"0123456789").unwrap();
+    let mut file = File::open(&path).await.unwrap();
+    std::fs::remove_file(path).unwrap();
+    std::pin::Pin::new(&mut file).start_seek(SeekFrom::Start(5)).unwrap();
+    assert_eq!(file.read_u8().await.unwrap(), b'5');
+    let end = std::future::poll_fn(|cx| std::pin::Pin::new(&mut file).poll_complete(cx));
+    assert_eq!(end.await.unwrap(), 5);
+  });
+}
