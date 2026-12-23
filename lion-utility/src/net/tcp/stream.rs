@@ -66,6 +66,15 @@ impl TcpStream {
     SockRef::from(self).set_linger(linger)
   }
 
+  /// Whether data that comes is acknowledged at once. The OS may change it at any time.
+  pub fn quickack(&self) -> Result<bool> {
+    SockRef::from(self).quickack()
+  }
+
+  pub fn set_quickack(&self, quickack: bool) -> Result<()> {
+    SockRef::from(self).set_quickack(quickack)
+  }
+
   /// Dropping it then resets the connection, and what was not sent is lost.
   pub fn set_zero_linger(&self) -> Result<()> {
     self.set_linger(Some(Duration::ZERO))

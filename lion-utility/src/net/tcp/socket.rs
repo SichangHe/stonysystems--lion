@@ -5,6 +5,7 @@
 // `verus::trusted`.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use crate::net::options::packet_options;
 use crate::net::tcp::listener::TcpListener;
 use crate::net::tcp::stream::TcpStream;
 use socket2::{Domain, Protocol, Socket, Type};
@@ -16,6 +17,8 @@ use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, RawFd};
 pub struct TcpSocket {
   inner: Socket,
 }
+
+packet_options!(TcpSocket);
 
 macro_rules! options {
   ($($get:ident = $system_get:ident -> $Got:ty, $set:ident = $system_set:ident($Set:ty);)*) => {

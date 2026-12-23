@@ -95,9 +95,17 @@ impl Command {
 
   /// Blocks this thread until the program has started.
   pub fn spawn(&mut self) -> Result<Child> {
+    self.spawn_with(|command| command.spawn())
+  }
+
+  /// As `spawn`, but `start` starts the program.
+  pub fn spawn_with(
+    &mut self,
+    start: impl FnOnce(&mut std::process::Command) -> Result<std::process::Child>,
+  ) -> Result<Child> {
     // Before the start, so that its end is heard.
     let ended = signal(SignalKind::child())?;
-    let mut process = self.std.spawn()?;
+    let mut process = start(&mut self.std)?;
     let (stdin, stdout, stderr) = (process.stdin.take(), process.stdout.take(), process.stderr.take());
     let mut child = Child {
       process: Some(process),

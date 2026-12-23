@@ -8,7 +8,7 @@ use crate::net::tcp::method::IoMethod;
 use bytes::BufMut;
 use std::io::{ErrorKind, IoSlice, IoSliceMut, Read, Result, Write};
 use std::net::Shutdown;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -16,6 +16,15 @@ use std::task::{ready, Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, Interest, ReadBuf, Ready};
 
 pub use std::os::unix::net::SocketAddr;
+
+#[allow(non_camel_case_types)]
+pub type uid_t = libc::uid_t;
+#[allow(non_camel_case_types)]
+pub type gid_t = libc::gid_t;
+#[allow(non_camel_case_types)]
+pub type pid_t = libc::pid_t;
+#[allow(non_camel_case_types)]
+pub type mode_t = libc::mode_t;
 
 pub struct UnixStream {
   io: Io<mio::net::UnixStream>,
@@ -28,6 +37,11 @@ stream_methods!(UnixStream, mio::net::UnixStream, SocketAddr);
 impl UnixStream {
   pub async fn connect(path: impl AsRef<Path>) -> Result<UnixStream> {
     Self::connected(mio::net::UnixStream::connect(path)?).await
+  }
+
+  /// As `connect`, also for addresses that are no path.
+  pub async fn connect_addr(addr: &SocketAddr) -> Result<UnixStream> {
+    Self::connected(mio::net::UnixStream::connect_addr(addr)?).await
   }
 
   pub fn pair() -> Result<(UnixStream, UnixStream)> {
@@ -84,6 +98,11 @@ impl UnixListener {
     Self::from_system(mio::net::UnixListener::bind(path)?)
   }
 
+  /// As `bind`, also for addresses that are no path.
+  pub fn bind_addr(addr: &SocketAddr) -> Result<UnixListener> {
+    Self::from_system(mio::net::UnixListener::bind_addr(addr)?)
+  }
+
   /// Any number of tasks may accept. Cancel safe.
   pub async fn accept(&self) -> Result<(UnixStream, SocketAddr)> {
     let (stream, addr) = self.io.run(IoMethod::Accept, |listener| listener.accept()).await?;
@@ -133,5 +152,108 @@ impl UnixDatagram {
 
   pub fn shutdown(&self, how: Shutdown) -> Result<()> {
     self.io.source().shutdown(how)
+  }
+}
+
+/// A Unix socket that is no stream, listener or datagram socket yet, to set options before.
+#[derive(Debug)]
+pub struct UnixSocket {
+  inner: socket2::Socket,
+}
+
+impl UnixSocket {
+  pub fn new_stream() -> Result<UnixSocket> {
+    Self::new(socket2::Type::STREAM)
+  }
+
+  pub fn new_datagram() -> Result<UnixSocket> {
+    Self::new(socket2::Type::DGRAM)
+  }
+
+  fn new(kind: socket2::Type) -> Result<UnixSocket> {
+    Ok(UnixSocket { inner: socket2::Socket::new(socket2::Domain::UNIX, kind.nonblocking(), None)? })
+  }
+
+  /// An error with this message if it is not of this kind.
+  fn check(&self, kind: socket2::Type, message: &str) -> Result<()> {
+    if self.inner.r#type()? == kind { Ok(()) } else { Err(std::io::Error::other(message)) }
+  }
+
+  pub fn bind(&self, path: impl AsRef<Path>) -> Result<()> {
+    self.inner.bind(&socket2::SockAddr::unix(path)?)
+  }
+
+  pub fn listen(self, backlog: u32) -> Result<UnixListener> {
+    self.check(socket2::Type::STREAM, "listen cannot be called on a datagram socket")?;
+    self.inner.listen(backlog.try_into().unwrap_or(i32::MAX))?;
+    UnixListener::from_system(mio::net::UnixListener::from_std(OwnedFd::from(self.inner).into()))
+  }
+
+  pub async fn connect(self, path: impl AsRef<Path>) -> Result<UnixStream> {
+    self.check(socket2::Type::STREAM, "connect cannot be called on a datagram socket")?;
+    match self.inner.connect(&socket2::SockAddr::unix(path)?) {
+      Err(e) if e.raw_os_error() != Some(libc::EINPROGRESS) => return Err(e),
+      _ => {}
+    }
+    UnixStream::connected(mio::net::UnixStream::from_std(OwnedFd::from(self.inner).into())).await
+  }
+
+  pub fn datagram(self) -> Result<UnixDatagram> {
+    self.check(socket2::Type::DGRAM, "datagram cannot be called on a stream socket")?;
+    UnixDatagram::from_system(mio::net::UnixDatagram::from_std(OwnedFd::from(self.inner).into()))
+  }
+
+  /// To be called before `bind`, so that the path never has other permissions.
+  pub fn set_permissions(&self, permissions: Permissions) -> Result<()> {
+    if self.inner.local_addr()?.as_pathname().is_some() {
+      return Err(std::io::Error::other("set_permissions cannot be called on a bound socket"));
+    }
+    // SAFETY: only a number and a descriptor that is open.
+    match unsafe { libc::fchmod(self.as_raw_fd(), permissions.mode()) } {
+      -1 => Err(std::io::Error::last_os_error()),
+      _ => Ok(()),
+    }
+  }
+}
+
+impl AsRawFd for UnixSocket {
+  fn as_raw_fd(&self) -> RawFd {
+    self.inner.as_raw_fd()
+  }
+}
+
+impl AsFd for UnixSocket {
+  fn as_fd(&self) -> BorrowedFd<'_> {
+    // SAFETY: open as long as `self`.
+    unsafe { BorrowedFd::borrow_raw(self.as_raw_fd()) }
+  }
+}
+
+impl FromRawFd for UnixSocket {
+  unsafe fn from_raw_fd(fd: RawFd) -> UnixSocket {
+    // SAFETY: the caller's.
+    UnixSocket { inner: unsafe { FromRawFd::from_raw_fd(fd) } }
+  }
+}
+
+impl IntoRawFd for UnixSocket {
+  fn into_raw_fd(self) -> RawFd {
+    self.inner.into_raw_fd()
+  }
+}
+
+/// Of the path that a `UnixSocket` gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Permissions {
+  mode: mode_t,
+}
+
+impl Permissions {
+  pub fn from_mode(mode: mode_t) -> Permissions {
+    Permissions { mode }
+  }
+
+  pub fn mode(&self) -> mode_t {
+    self.mode
   }
 }

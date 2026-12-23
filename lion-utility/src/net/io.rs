@@ -6,7 +6,7 @@ use crate::net::tcp::method::IoMethod;
 use crate::net::waiters::{Waiter, Waiters};
 use bytes::BufMut;
 use lion_executor::{coop, reactor_waker};
-use lion_reactor::{IoResource, IoResult, OsSource, ReactorHandle, Seen, Source};
+use lion_reactor::{IoResource, IoResult, Kept, OsSource, ReactorHandle, Seen, Source};
 use std::future::poll_fn;
 use std::io::{ErrorKind, Result};
 use std::mem::MaybeUninit;
@@ -130,6 +130,12 @@ impl<S: OsSource> Io<S> {
 
   fn current(&self) -> &Arc<IoResource> {
     self.moved.get().unwrap_or(&self.resource)
+  }
+
+  /// `seen` must be a look at this socket.
+  pub(crate) fn keep(&self, seen: Seen<'_>) -> Kept {
+    let is_first = std::ptr::eq(self.resource.as_ref(), seen.resource());
+    Kept::new(if is_first { &self.resource } else { self.current() }.clone(), seen)
   }
 
   /// Registers the source with the current reactor instead of its first. If that fails, all stays as
@@ -268,12 +274,20 @@ impl<S: OsSource> Io<S> {
 
   /// `WouldBlock` without running `operation` if no direction of `interest` is ready.
   pub(crate) fn try_io<T>(&self, interest: Interest, operation: impl FnOnce(&S) -> Result<T>) -> Result<T> {
+    Self::attempt(self.current().look(), interest, || operation(self.source()))
+  }
+
+  pub(crate) fn try_io_mut<T>(&mut self, interest: Interest, operation: impl FnOnce(&mut S) -> Result<T>) -> Result<T> {
+    let resource = self.current().clone();
+    Self::attempt(resource.look(), interest, || operation(self.source_mut()))
+  }
+
+  fn attempt<T>(seen: Seen<'_>, interest: Interest, operation: impl FnOnce() -> Result<T>) -> Result<T> {
     check(interest)?;
-    let seen = self.current().look();
     if Self::ready_in(seen, interest).is_empty() {
       return Err(ErrorKind::WouldBlock.into());
     }
-    let result = operation(self.source());
+    let result = operation();
     if matches!(&result, Err(e) if e.kind() == ErrorKind::WouldBlock) {
       if interest.is_readable() {
         clear(IoMethod::Read, seen);
@@ -294,6 +308,21 @@ impl<S: OsSource> Io<S> {
     loop {
       self.ready(interest).await?;
       match self.try_io(interest, &mut operation) {
+        Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+        result => return result,
+      }
+    }
+  }
+
+  /// As `async_io`.
+  pub(crate) async fn async_io_mut<T>(
+    &mut self,
+    interest: Interest,
+    mut operation: impl FnMut(&mut S) -> Result<T>,
+  ) -> Result<T> {
+    loop {
+      self.ready(interest).await?;
+      match self.try_io_mut(interest, &mut operation) {
         Err(e) if e.kind() == ErrorKind::WouldBlock => {}
         result => return result,
       }
