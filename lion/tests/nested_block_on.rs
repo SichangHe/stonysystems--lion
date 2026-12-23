@@ -18,8 +18,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const BOUND: Duration = Duration::from_secs(if cfg!(miri) { 1000 } else { 5 });
+
+/// Longer under Miri, which is slow.
 const fn ms(n: u64) -> Duration {
-  Duration::from_millis(n)
+  Duration::from_millis(if cfg!(miri) { 50 * n } else { n })
 }
 
 /// A lost flag costs 100 ms, after which every park ends. A busy machine may be late too, but not each time.
@@ -252,12 +254,12 @@ fn a_timer_of_another_task_that_is_due_meanwhile() {
   one_of_five_is_quick(|| {
     on_worker(async {
       let sleeps = lion::spawn(async {
-        sleep(ms(10)).await;
+        sleep(ms(50)).await;
         Instant::now()
       });
       yield_now().await;
       yield_now().await;
-      inside(sleep(ms(30)));
+      inside(sleep(ms(70)));
       let over = Instant::now();
       let woken = sleeps.await.unwrap();
       assert!(woken >= over);
