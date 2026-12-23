@@ -8,10 +8,10 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
-**Count**: 120 trusted `external_body` items — lion-reactor 49, lion-executor 61,
-lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 35 `semantic`,
-25 `ghost-log`, 37 `raw`, 23 `view` (definitions in §3). The ghost-log families
-are macro-generated, so a raw grep undercounts (103 attribute lines for 120
+**Count**: 135 trusted `external_body` items — lion-reactor 49, lion-executor 61,
+lion-timer-wheel 6, lion-slab 4, lion-utility 15. By trust kind: 43 `semantic`,
+25 `ghost-log`, 41 `raw`, 26 `view` (definitions in §3). The ghost-log families
+are macro-generated, so a raw grep undercounts (118 attribute lines for 135
 items); the §3 tables plus the two macro-invocation lists are the authoritative
 inventory. Beyond these: three axioms and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
@@ -277,8 +277,8 @@ file:line is the `reactor_log_action!` / `executor_log_action!` invocation site 
 the single external_body attribute lives in the macro body (reactor ext.rs:26,
 executor ext.rs:32), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
-of this, `grep -rn "verifier::external_body"` is auxiliary only (103 attribute
-lines stand for the 120 items); the AUTHORITATIVE inventory is these tables plus
+of this, `grep -rn "verifier::external_body"` is auxiliary only (118 attribute
+lines stand for the 135 items); the AUTHORITATIVE inventory is these tables plus
 the two macro-invocation lists. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -295,7 +295,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 120 items = 35 semantic + 25 ghost-log + 37 raw + 23 view.
+Tally: 135 items = 43 semantic + 25 ghost-log + 41 raw + 26 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -511,10 +511,28 @@ SAFE code: a bounds-checked body mirroring the verified `get` (no unsafe anywher
 in the crate). It stays external only because Verus cannot express `&mut` returns,
 so its behavior is still invisible to verification.
 
-### lion-utility (0 items)
+### lion-utility (15 items)
 
-No `external_body` attributes — but NOT trust-free: its trust is structured
-differently (whole-module trusted glue rather than per-function edges). See the
+| file:line | fn name | category | trusted postcondition |
+|---|---|---|---|
+| src/sync/guarded.rs:22 | `struct Lock` | view | `std::sync::Mutex` with an invariant; vstd has none |
+| src/sync/guarded.rs:29 | `Lock::new` | semantic | requires the invariant |
+| src/sync/guarded.rs:39 | `Lock::with` | semantic | runs a closure on the contents, which satisfy the invariant; Verus checks that the closure keeps it. Trusted: also if the closure panics. Only a waker's `clone` or `drop` can, and neither runs in the middle of a change |
+| src/sync/guarded.rs:61 | `struct Data` | view | a mutex's data. Not a `PCell`: then an `Arc<Mutex<[u8; 3]>>` would not turn into an `Arc<Mutex<[u8]>>` |
+| src/sync/guarded.rs:66 | `Data::new` | semantic | belongs to the semaphore that it is told |
+| src/sync/guarded.rs:82 | `Data::whole` | semantic | a pointer to the data, of the same semaphore |
+| src/sync/guarded.rs:100 | `struct Part` | view | a raw pointer to a part of a `Data`. Trusted: whoever has it keeps the mutex alive and in its place |
+| src/sync/guarded.rs:108 | `Part::get` | raw | no ensures; requires the only permit of the part's semaphore |
+| src/sync/guarded.rs:117 | `Part::get_mut` | semantic | the same, borrowed exclusively; leaves the permit as it is |
+| src/sync/guarded.rs:130 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
+| src/sync/queue.rs:115 | `clone_waker` | raw | no ensures |
+| src/sync/queue.rs:121 | `update_waker` | raw | no ensures; `clone_from` |
+| src/sync/queue.rs:128 | `position` | semantic | an index within bounds, found by the standard binary search; not that it is the right one |
+| src/sync/queue.rs:337 | `Wakers::wake` | raw | no ensures |
+| src/sync/semaphore.rs:315 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
+
+Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
+trust-free: most of the crate is whole-module trusted glue. See the
 dedicated "lion-utility (glue layer)" section under §4 below.
 
 ---
@@ -565,10 +583,10 @@ above.
 
 ### lion-utility (glue layer)
 
-lion-utility has ZERO `external_body` attributes — that is the point: its trust is
+Except for the semaphore and the mutex, lion-utility's trust is
 structured differently from the other crates. Each utility is a VERIFIED KERNEL (a
 pure Verus state machine; ~2,400 verified lines total) plus WHOLE-MODULE TRUSTED
-GLUE (~2,700 lines): every glue file carries
+GLUE (~2,200 lines): every glue file carries
 `#![cfg_attr(verus_keep_ghost, verus::trusted)]` and contains no `verus!{}` code at
 all — it is plain Rust that Verus never sees. Consequently the kernels' `requires`
 clauses (e.g. `signal_step`'s `permit < u64::MAX`, `ChannelKernel::fill`'s
@@ -578,14 +596,14 @@ total) guard the conventions the verifier cannot.
 
 | utility | verified kernel (lines) | trusted glue (lines) |
 |---|---|---|
-| waiter (shared) | 902 (kernel+coupling+proof+liveness) | — (backs the wakeup side of everything below) |
-| queue (shared) | reuses waiter (0 own) | ~180 (keeps the wakers for all below) |
+| waiter (shared) | 908 (kernel+coupling+proof+liveness) | — (backs the wakeup side of everything below) |
+| queue (shared) | ~332 | ~45 (keeps the wakers for all below) |
 | oneshot | 119 | ~210 |
 | mpsc | 169 | ~720 |
 | broadcast | 97 | ~330 |
 | watch | 69 | ~310 |
-| semaphore | 113 | ~320 |
-| mutex | reuses semaphore's (0 own) | ~220 |
+| semaphore | 381 + ~421 | ~190 (passes calls on) |
+| mutex | ~190 | ~139 + 160 (`guarded.rs`, listed in §3) |
 | notify | reuses waiter (0 own) | ~170 |
 | sleep | 505 | 86 |
 | timeout | 34 | 60 |
@@ -599,10 +617,16 @@ total) guard the conventions the verifier cannot.
 no phantom/lost waiters, a signal wakes the true FIFO head, exact permit
 accounting, and a verified cancellation step `remove_step` +
 `CancelWaker` event); channel FIFO with no holes / no loss / no duplication /
-capacity bounds; a semaphore's permits, free and held, add up to its total, so a mutex is never
-held twice; and decision correctness (tcp's `Arm ⟺ would-block`, timeout's
+capacity bounds; a semaphore's permits, free and held, add up to its total; and decision correctness (tcp's `Arm ⟺ would-block`, timeout's
 `Pending ⟺ both sub-futures pending`, broadcast's `Lagged ⟺ cursor < oldest`,
 interval's `deadline == first + fires×period`).
+
+**The semaphore and the mutex** are verified beyond a kernel. A permit is a token that code cannot
+copy (`Grant`), also while it waits in the queue for a waiter to look. So each `Permit` and each
+mutex guard has permits of its own semaphore, and who reaches a mutex's data has the only one.
+Not proven: that a permit is ever given back, that a waiter gets its own grant and not another's,
+and what plain Rust promises: `add_permits` needs a semaphore that may grow, so a mutex's semaphore
+must not be reachable from outside (`sync/owner.rs`); `Notify` and `mpsc` call the queue unchecked.
 
 **What the glue is trusted for:** the identity binding between the real
 `std::task::Waker` and the kernel's `WakerView = int` id; the call protocol (right

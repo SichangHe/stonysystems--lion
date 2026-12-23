@@ -24,6 +24,11 @@ Real bugs only; missing features are in `TOKIO_GAPS.md`. Not reported anywhere y
   - shown with Miri at d728be2, with only the crate `lion`: "Data race detected", for
     `MutexGuard` and `OwnedMutexGuard`; the program is at the end
   - in both: `sync/mutex.rs`, same file
+- a second permit could be added to a `Mutex`, and then two threads had it locked at once, in safe
+  code: `(&&mutex).semaphore().add_permits(1)` with the trait `sync::semaphore::HasSemaphore`
+  - only from 440d907 to 180fa2c on this branch, hidden from the docs; not in the older code
+  - found by the proof of the mutex; the trait is in a private module now
+  - shown by a test that got two guards; now it does not compile
 - the current reactor was a raw pointer, which dangled if the reactor was dropped before its
   guard; a waker that used a timer while the reactor woke it got a second `&mut Reactor`
   - undefined behaviour; 694eb4e

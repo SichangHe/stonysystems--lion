@@ -18,7 +18,7 @@
 | executor `handle.rs`: `OwnReactor` | the address of the runtime's reactor is used on the runtime's thread only, and cleared before the reactor goes. From `tokio-parity` |
 | reactor `lock.rs`: `get`, `open`, `Drop` | holding the mutex is holding the cell's permission. `open` is proven since D |
 | reactor `reactor/enter.rs`: `CURRENT_REACTOR` | the reactor is alive, not moved, and not borrowed elsewhere. **Was false**, Miri showed it; C fixes it |
-| utility `mutex.rs` (3 `unsafe`, `Send` and `Sync` of the mutex and of its guard) | a guard exists only while the semaphore's one permit is held |
+| utility `mutex.rs` (3 `unsafe`, `Send` and `Sync` of the mutex and of its guard) | a guard exists only while the semaphore's one permit is held. Proven now, see below |
 | utility `net/`: `UnsafeCell`, `Send` and `Sync` of sockets | gone. It was false for sockets shared between threads. `net/io.rs` has a lock around the kernel and calls the OS through `&`, so Rust itself decides who may share a socket |
 | utility `tcp/socket.rs`, `stream.rs`: file descriptors, `assume_init` | ownership of a descriptor; the kernel filled `n` bytes |
 | utility `notify.rs`, executor `coop.rs`, `join_handle.rs`: pinned futures | the future is not moved out of its pin |
@@ -66,33 +66,46 @@ Sockets shared between threads: one can still sleep forever there if an event co
 failed read and `set_waker` (`TCB_and_limitations.md`, known problems). That is no longer a
 question of memory.
 
-## Next: the mutex, on branch `parity-pointers`
+## The mutex and semaphore, on branch `parity-pointers`
 
-Goal: from the verified `PermitKernel`, prove that who reaches a mutex's data has its only permit.
-Today the kernel counts in ghost numbers, and nothing ties a `Permit` to a count: plain Rust must
-call `give_back` as often as `take`.
+Proven from the verified `PermitKernel`: who reaches a mutex's data has the only permit of that
+mutex's semaphore, and no two have it at once.
 
-1. The kernel gives out *tokens*: a state machine counts the permits, `take` returns a `Grant` with a
-   token for `n` permits, and `give_back` takes the `Grant`. So a permit cannot be used twice or
-   given back twice, also not by plain Rust, which cannot copy a token. Proven: with a limit of one
-   permit, two grants cannot exist at once.
-2. A waiter that was served keeps its `Grant` in the queue until it looks. The queue is verified
-   to give out only what was put into it.
-3. `Permit` holds the `Grant`; its type invariant says that the grant is of this semaphore.
-4. The guard's accesses require the grant of this mutex. Trusted remain small leaves: a cell that gives
-   its data to who has the only permit, and a part of the data, found by the closure of `map`.
+- `PermitKernel::take` gives a `Grant`, a token for `n` permits that cannot be copied, and
+  `give_back` takes it. `Grant::lemma_only_one`: with a limit of one permit, two cannot exist.
+- A waiter that was served has its `Grant` in the queue until it looks. The verified `Queue` gives
+  out only what was put into it.
+- The type invariants of `Permit` and `Guard` say that the grant is of this semaphore.
+- `guarded.rs` has the trusted leaves; `TCB_and_limitations.md` lists them.
+
+The mutex had 7 unsafe places before, and has 7 now: `Send` and `Sync` of the data and of a pointer to
+a part of it, two accesses, and `map`. What changed is that Verus checks the condition for the
+accesses, which before was a comment.
 
 What Verus cannot express, so stays trusted:
 
-- `std::sync::Mutex` around the semaphore's state, as in the reactor's `lock.rs`.
+- `std::sync::Mutex` around the semaphore's state. But a closure on its contents is checked to
+  keep the invariant, so no token is made up as in the reactor's `lock.rs`.
 - vstd's `PCell` for the data: its permission names the type of the data, and then Rust does
-  not turn an `Arc<Mutex<[u8; 3]>>` into an `Arc<Mutex<[u8]>>`, which works today and is tested.
-  So the cell has to be our own, and says nothing of the data's value.
+  not turn an `Arc<Mutex<[u8; 3]>>` into an `Arc<Mutex<[u8]>>`, which works and is tested.
 - `map`: vstd gives no permission for a part of a value that a closure picks out of a `&mut`.
 - That a guard's pointer stays valid: the guard borrows or counts the mutex, but Verus does not
-  know that the cell lies in it.
+  know that the data lies in it.
 - `Send` and `Sync`: Verus takes them from Rust.
-- `Drop` may not open a lock that can panic, so it stays plain Rust that calls verified code.
+- `Drop` and the `Future`: plain Rust that calls one verified function each.
+- The macro's `count` tokens do not compile in a build without Verus, so `permit_kernel.rs` has only
+  their names there.
+
+The proof found a hole: safe code could add a permit to a mutex (`lion/FIXED_BUGS.md`).
+
+Time against 180fa2c on one core, best of 9: `lock` 15.4 -> 13.4 ns, handing over to a waiter 66 -> 57,
+`try_lock` 10.4 -> 9.0, `try_acquire_many` 9.3 -> 10.3. It depends on what the compiler inlines:
+other choices made `lock` 60% slower.
+
+Planted, each rejected: a permit given back twice, or to another semaphore; permits given without
+taking them, or more than are free; a mutex with 2 permits, or on a semaphore that can grow; a
+guard without looking at the number of permits; data reached after the lock was given up; two
+guards from one permit; a semaphore's count replaced under its lock.
 
 Check with every change: proofs of lion-executor (they build lion-reactor's too), tests of `lion`,
 lion-utility and lion-reactor, and Miri on `task_alloc`. Build the crate `lion`: only it needs a
