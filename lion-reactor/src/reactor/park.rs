@@ -1,4 +1,5 @@
 use crate::reactor::Reactor;
+use crate::types::waker::resume_waker_panic;
 use crate::types::{Duration, Instant, IoEvent, IoMode, IoResult, ResourceId, Waker};
 use crate::invariants::*;
 use crate::invariants::data_inv::*;
@@ -1159,6 +1160,7 @@ impl Reactor {
             reactor_inv_split(log_final);
           }
         }
+        resume_waker_panic();
         return result;
       }
     };
@@ -1297,6 +1299,7 @@ impl Reactor {
         reactor_inv_split(log_final);
       }
     }
+    resume_waker_panic();
     result
   }
 }

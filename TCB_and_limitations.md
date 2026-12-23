@@ -8,10 +8,10 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
-**Count**: 114 trusted `external_body` items — lion-reactor 51, lion-executor 53,
+**Count**: 115 trusted `external_body` items — lion-reactor 52, lion-executor 53,
 lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 37 `semantic`,
-17 `ghost-log`, 36 `raw`, 24 `view` (definitions in §3). The ghost-log family of
-lion-reactor is macro-generated, so a raw grep undercounts (103 attribute lines for 114
+17 `ghost-log`, 37 `raw`, 24 `view` (definitions in §3). The ghost-log family of
+lion-reactor is macro-generated, so a raw grep undercounts (104 attribute lines for 115
 items); the §3 tables plus the macro-invocation list are the authoritative
 inventory. lion-executor writes its log in verified code. Beyond these: one axiom and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
@@ -112,10 +112,10 @@ theorems:
 - **What nothing proves about a `park`**: that it handles every event it polled, waits no longer
   than asked, or frees what was released. A `park` that skips its events verifies. The proofs
   say what a handled event does.
-- **After a waker panics inside `park`**, the other timers that were due stay in the wheel's
-  `pending` list, and if the caller catches the panic and goes on, `register_timer` and
-  `deregister_timer` run although they require that list to be empty. Their code handles it, but
-  only a test covers that (`handle.rs::timers_work_after_a_waker_panicked`).
+- **If a waker panics inside `park`**, the panic waits until all timers and events of that park are
+  handled, as the OS does not send events twice. Of several panics, the first goes on and the
+  others are leaked. Plain Rust (`types/waker.rs`); `lion-utility/tests/waker_panics.rs` checks it. A
+  waker's `clone` or destructor that panics there is not caught, so later events are lost.
 - **Code that runs while the reactor is borrowed**: `park` wakes tasks, frees released sockets
   with their wakers, and flushes the last timer. The current reactor is a counted `RefCell`, so
   a waker that is not Lion's own cannot get a second `&mut Reactor` there. If it registers a
@@ -125,8 +125,6 @@ theorems:
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
   - *Shown*: a `JoinHandle` never finishes if its task panicked or its runtime was dropped
     first. Nothing ever produces `JoinError`.
-  - *Only reasoned*: if a waker panics inside `park`, the later events of that poll are lost,
-    and the OS does not send them again. If the caller goes on, their sockets may wait forever.
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
     than its reactor's can miss an event between the failed read and `set_waker`, and then
     sleeps forever.
@@ -266,7 +264,7 @@ the single external_body attribute lives in the macro body (reactor ext.rs:26,
 executor ext.rs:32), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
 of this, `grep -rn "verifier::external_body"` is auxiliary only (104 attribute
-lines stand for the 114 items); the AUTHORITATIVE inventory is these tables plus
+lines stand for the 115 items); the AUTHORITATIVE inventory is these tables plus
 the two macro-invocation lists. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -283,7 +281,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 114 items = 37 semantic + 17 ghost-log + 36 raw + 24 view.
+Tally: 115 items = 37 semantic + 17 ghost-log + 37 raw + 24 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -291,7 +289,7 @@ the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
 the real body would wrap or panic. Reaching that state needs ~2^64 live
 registrations, so it is physically unreachable; noted here for completeness.
 
-### lion-reactor (51 items)
+### lion-reactor (52 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
@@ -328,7 +326,8 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/lock.rs:62 | `Locked::get` | semantic | a shared reference to the contents |
 | src/lock.rs:69 | `Locked::take` | semantic | moves the contents out. If they are never put back, later uses panic |
 | src/lock.rs:83 | `Taken::put` | semantic | requires the invariant; unlocks |
-| src/types/waker.rs:23 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
+| src/types/waker.rs:27 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
+| src/types/waker.rs:83 | `resume_waker_panic` | raw | no ensures — at the end of a park, continues the first panic of a waker in it |
 | src/reactor/timer.rs:564 | `Reactor::next_deadline` | raw | no ensures (opaque effect) — reads wheel's next deadline |
 | src/reactor/timer.rs:573 | `Reactor::flush_pending_deregister` | raw | no ensures (state havoced) — deregisters the timer that was deferred, if it is still in the wheel. A call site of `deregister_timer`, see below |
 | src/types/source.rs:6 | `struct Source` | view | opaque wrapper of `&mut dyn mio::event::Source` |
@@ -487,7 +486,7 @@ dedicated "lion-utility (glue layer)" section under §4 below.
 
 ## 4. Per-crate trust summaries
 
-**lion-reactor (51).** The OS boundary itself: mio epoll registration/polling
+**lion-reactor (52).** The OS boundary itself: mio epoll registration/polling
 and handle creation (`mio_setup`), the raw clock read (`Instant::now` — the
 monotonicity the timer proofs use is established by a verified clamp, not
 trusted), `std::task::Waker` cloning/waking, plus the macro-generated ghost-log
