@@ -20,10 +20,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, ReadBuf};
 
-const BOUND: Duration = Duration::from_secs(5);
+const BOUND: Duration = Duration::from_secs(if cfg!(miri) { 1000 } else { 5 });
 
+/// Longer under Miri, which is slow.
 const fn ms(n: u64) -> Duration {
-  Duration::from_millis(n)
+  Duration::from_millis(if cfg!(miri) { 50 * n } else { n })
 }
 
 fn many() -> Runtime {
