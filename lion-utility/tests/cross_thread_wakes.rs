@@ -1,7 +1,9 @@
 // Wakes from other threads. The proofs cover that a woken task is queued, but not that its
 // executor wakes up for it: a wake pushes, then interrupts; the executor resets the interrupt,
 // and sleeps only if there was none. If either side has this wrong, a wake can be missed until
-// the park times out, after 100 ms, which these tests notice.
+// the park times out, after 100 ms, which these tests notice. For a wake that interrupts before
+// it pushes, run the whole file: the tests load each other's CPUs, and caught it in each of 3
+// runs. One at a time, they all missed it once.
 
 use lion_executor::{spawn, Runtime, RuntimeBuilder};
 use lion_utility::sync::oneshot;
