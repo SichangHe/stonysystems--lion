@@ -13,15 +13,16 @@
 | `task_raw.rs`: `into_parts` (2), `Drop` for `TaskRef` and `LiveTask` | the token made up is the one in the value that goes away |
 | `waker.rs`, `tls.rs`: `from_waker_data`, `CURRENT_TASK` | a waker's data pointer stands for one counted reference |
 | `waker.rs`: `WakeCtx` (6 leaves) | no pointers; opaque because of a type cycle. `is_here` makes up `IsThread` |
-| `task_raw.rs`: `Send`/`Sync` for `TaskRef`, `LiveTask`, `WokenQueue`, `SharedQueue`; `join_handle.rs`: `Send` for `JoinSender` | plain cells are used on the owner thread or under the lock |
+| `task_raw.rs`: `Send`/`Sync` for `TaskRef`, `LiveTask`, `WokenQueue`, `SharedQueue`; `handle.rs`: `Send` and `Sync` for `OwnReactor` | plain cells are used on the owner thread or under the lock |
 | reactor `io_driver.rs`, `handle.rs`, `ext.rs`: `register`, `get`, `deregister` | the address given to epoll is a counted `Arc<IoResource>`; it is given back once |
 | executor `handle.rs`: `OwnReactor` | the address of the runtime's reactor is used on the runtime's thread only, and cleared before the reactor goes. From `tokio-parity` |
 | reactor `lock.rs`: `get`, `open`, `Drop` | holding the mutex is holding the cell's permission. `open` is proven since D |
 | reactor `reactor/enter.rs`: `CURRENT_REACTOR` | the reactor is alive, not moved, and not borrowed elsewhere. **Was false**, Miri showed it; C fixes it |
-| utility `mutex.rs` (6 `unsafe`, `Send`, `Sync`) | a guard exists only while the semaphore's one permit is held |
-| utility `tcp/stream.rs`, `tcp/listener.rs`, `udp.rs`: `UnsafeCell`, `Send`, `Sync` | one thread at a time uses a socket. **False today** for sockets shared between threads |
-| utility `tcp/socket.rs`, `tcp/stream.rs`: file descriptors, `assume_init` | ownership of a descriptor; the kernel filled `n` bytes |
-| utility `mpsc.rs`, `notify.rs`, `oneshot.rs`, `semaphore.rs`, `mutex.rs`: `get_unchecked_mut` | the future is not moved out of its pin |
+| utility `mutex.rs` (3 `unsafe`, `Send` and `Sync` of the mutex and of its guard) | a guard exists only while the semaphore's one permit is held |
+| utility `net/`: `UnsafeCell`, `Send` and `Sync` of sockets | gone. It was false for sockets shared between threads. `net/io.rs` has a lock around the kernel and calls the OS through `&`, so Rust itself decides who may share a socket |
+| utility `tcp/socket.rs`, `stream.rs`: file descriptors, `assume_init` | ownership of a descriptor; the kernel filled `n` bytes |
+| utility `notify.rs`, executor `coop.rs`, `join_handle.rs`: pinned futures | the future is not moved out of its pin |
+| executor `join_handle.rs`: `Send` for `OnOwnThread`, `Send` and `Sync` for `AbortHandle` | a future that is not `Send` stays on its runtime's thread; an `AbortHandle` reaches no output |
 | timer wheel | no raw pointers; its leaves are about `Vec` and a static |
 
 ## What the pinned Verus gives (read in its source, not from memory)
@@ -59,9 +60,39 @@ about 4% more CPU per sleep. It is not extra work: with 50 sleeping tasks on a s
 a sleep takes 948 instructions before and 955 after, as much more as a yield does. The rest is
 then how code or data lie in memory; nobody has looked further.
 
-Next, once this branch and `tokio-parity` have met: `utility/mutex.rs`, which that branch rewrote; and
-whether sockets shared between threads, "false today" above, still are with its new `net/io.rs`.
-The old mutex let two threads use a `Cell` in it at once, in safe code; branch `mutex-guard-sync` fixes it.
+These counts are from before the merge with `tokio-parity`, on branch `pointer-proofs`.
+
+Sockets shared between threads: one can still sleep forever there if an event comes between its
+failed read and `set_waker` (`TCB_and_limitations.md`, known problems). That is no longer a
+question of memory.
+
+## Next: the mutex, on branch `parity-pointers`
+
+Goal: from the verified `PermitKernel`, prove that who reaches a mutex's data has its only permit.
+Today the kernel counts in ghost numbers, and nothing ties a `Permit` to a count: plain Rust must
+call `give_back` as often as `take`.
+
+1. The kernel gives out *tokens*: a state machine counts the permits, `take` returns a `Grant` with a
+   token for `n` permits, and `give_back` takes the `Grant`. So a permit cannot be used twice or
+   given back twice, also not by plain Rust, which cannot copy a token. Proven: with a limit of one
+   permit, two grants cannot exist at once.
+2. A waiter that was served keeps its `Grant` in the queue until it looks. The queue is verified
+   to give out only what was put into it.
+3. `Permit` holds the `Grant`; its type invariant says that the grant is of this semaphore.
+4. The guard's accesses require the grant of this mutex. Trusted remain small leaves: a cell that gives
+   its data to who has the only permit, and a part of the data, found by the closure of `map`.
+
+What Verus cannot express, so stays trusted:
+
+- `std::sync::Mutex` around the semaphore's state, as in the reactor's `lock.rs`.
+- vstd's `PCell` for the data: its permission names the type of the data, and then Rust does
+  not turn an `Arc<Mutex<[u8; 3]>>` into an `Arc<Mutex<[u8]>>`, which works today and is tested.
+  So the cell has to be our own, and says nothing of the data's value.
+- `map`: vstd gives no permission for a part of a value that a closure picks out of a `&mut`.
+- That a guard's pointer stays valid: the guard borrows or counts the mutex, but Verus does not
+  know that the cell lies in it.
+- `Send` and `Sync`: Verus takes them from Rust.
+- `Drop` may not open a lock that can panic, so it stays plain Rust that calls verified code.
 
 Check with every change: proofs of lion-executor (they build lion-reactor's too), tests of `lion`,
 lion-utility and lion-reactor, and Miri on `task_alloc`. Build the crate `lion`: only it needs a
