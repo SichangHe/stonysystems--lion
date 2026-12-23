@@ -1,8 +1,16 @@
 pub mod addr;
+mod async_fd;
+mod datagram;
+mod io;
+mod stream;
 pub mod tcp;
 pub mod udp;
+pub mod unix;
 mod waiters;
 
 pub use addr::{lookup_host, ToSocketAddrs};
+pub use async_fd::{AsyncFd, AsyncFdReadyGuard, TryIoError};
+pub use stream::ReuniteError;
 pub use tcp::{TcpStream, TcpListener, TcpSocket, OwnedReadHalf, OwnedWriteHalf};
 pub use udp::UdpSocket;
+pub use unix::{UnixDatagram, UnixListener, UnixStream};

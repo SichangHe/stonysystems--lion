@@ -1,3 +1,6 @@
+use mio::{unix::SourceFd, Registry, Token};
+use std::io::Result;
+use std::os::fd::{AsRawFd, RawFd};
 use vstd::prelude::*;
 use crate::spec::types::SourceView;
 
@@ -34,6 +37,36 @@ unsafe impl OsSource for mio::net::TcpListener {}
 unsafe impl OsSource for mio::net::TcpStream {}
 unsafe impl OsSource for mio::net::UdpSocket {}
 unsafe impl OsSource for mio::net::UnixStream {}
+unsafe impl OsSource for mio::net::UnixListener {}
+unsafe impl OsSource for mio::net::UnixDatagram {}
+// Also if the number means another file by now, or none.
+unsafe impl<T> OsSource for FdSource<T> {}
+
+/// What `T` says is its file descriptor, asked once.
+pub struct FdSource<T> {
+  fd: RawFd,
+  pub inner: T,
+}
+
+impl<T: AsRawFd> FdSource<T> {
+  pub fn new(inner: T) -> Self {
+    FdSource { fd: inner.as_raw_fd(), inner }
+  }
+}
+
+impl<T> mio::event::Source for FdSource<T> {
+  fn register(&mut self, registry: &Registry, token: Token, interest: mio::Interest) -> Result<()> {
+    SourceFd(&self.fd).register(registry, token, interest)
+  }
+
+  fn reregister(&mut self, registry: &Registry, token: Token, interest: mio::Interest) -> Result<()> {
+    SourceFd(&self.fd).reregister(registry, token, interest)
+  }
+
+  fn deregister(&mut self, registry: &Registry) -> Result<()> {
+    SourceFd(&self.fd).deregister(registry)
+  }
+}
 
 impl<'a> Source<'a> {
   pub fn new(source: &'a mut impl OsSource) -> Self {

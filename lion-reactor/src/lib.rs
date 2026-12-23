@@ -24,5 +24,6 @@ pub use io_resource::IoResource;
 pub use lion_timer_wheel::Timer;
 pub use reactor::{Reactor, ReactorGuard};
 pub use types::{
-  Duration, Instant, Interest, InterruptHandle, IoError, IoResult, ResourceId, Source, Waker,
+  Duration, FdSource, Instant, Interest, InterruptHandle, IoError, IoResult, OsSource, ResourceId,
+  Source, Waker,
 };

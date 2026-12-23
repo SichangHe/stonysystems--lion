@@ -72,3 +72,18 @@ impl<T: ToSocketAddrs + ?Sized> ToSocketAddrs for &T {
     (**self).known_addrs()
   }
 }
+
+/// Tries the addresses in turn. The error is the last one's.
+pub(crate) async fn first_ok<T>(
+  addr: impl ToSocketAddrs,
+  mut attempt: impl AsyncFnMut(SocketAddr) -> Result<T>,
+) -> Result<T> {
+  let mut error = Error::new(std::io::ErrorKind::InvalidInput, "could not resolve to any addresses");
+  for addr in resolve(addr).await? {
+    match attempt(addr).await {
+      Ok(value) => return Ok(value),
+      Err(e) => error = e,
+    }
+  }
+  Err(error)
+}

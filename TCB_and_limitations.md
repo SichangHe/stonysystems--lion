@@ -132,6 +132,12 @@ theorems:
 - **Tokio's code, not verified**: `lion` re-exports `select!`, `join!`, `try_join!`, `pin!`,
   `task_local!` and `task::LocalKey`. They use no part of Tokio's runtime; `lion/tests/macros.rs`
   runs each one on Lion, also with wakes from another thread.
+- **Sockets** (`lion-utility/src/net/io.rs`, plain Rust): all of them wait in one function, which
+  calls the verified `IoKernel` under a lock. What the kernel is told about the socket is trusted.
+  `lion::io` is Tokio's module, not verified.
+- **`AsyncFd`**: the user's descriptor must stay open while it is registered. If it is closed but
+  a duplicate lives, and another registered file gets its number, then dropping the `AsyncFd`
+  deregisters the wrong file, and an event may name freed memory. Not prevented.
 - **Futures that are not `Send`**: `spawn_local` puts them into `OnOwnThread`, which claims to be
   `Send` because a task's type must be. Trusted: only the runtime's thread polls and drops them.
   `spawn_local` checks its thread, a `Runtime` cannot leave its thread, and it has the only
@@ -144,10 +150,6 @@ theorems:
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
     than its reactor's can miss an event between the failed read and `set_waker`, and then
     sleeps forever.
-  - *Only reasoned*: `UdpSocket` and `TcpListener` are `Sync`, and the owned halves of a
-    `TcpStream` are `Send`, but nothing stops two threads from using the socket inside at once.
-  - *Only reasoned*: `TcpStream::poll_read_ready` sets the stream's one waker for reading, so of
-    two tasks that wait with it on one stream, the first is never woken.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped, and then
     their memory is never freed.
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
@@ -322,8 +324,8 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/waker.rs:23 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
 | src/reactor/timer.rs:564 | `Reactor::next_deadline` | raw | no ensures (opaque effect) — reads wheel's next deadline |
 | src/reactor/timer.rs:573 | `Reactor::flush_pending_deregister` | raw | no ensures (state havoced) — deregisters the timer that was deferred, if it is still in the wheel. A call site of `deregister_timer`, see below |
-| src/types/source.rs:6 | `struct Source` | view | opaque wrapper of `&mut dyn mio::event::Source` |
-| src/types/source.rs:14 | `Source::view` | view | uninterpreted spec view onto `SourceView` |
+| src/types/source.rs:9 | `struct Source` | view | opaque wrapper of `&mut dyn mio::event::Source` |
+| src/types/source.rs:17 | `Source::view` | view | uninterpreted spec view onto `SourceView` |
 | src/types/interrupt_handle.rs:36 | `struct InterruptHandle` | view | opaque wrapper (Arc + AtomicBool + mio::Waker) |
 | src/types/interrupt_handle.rs:44 | `InterruptHandle::view` | view | uninterpreted spec view (`int`) |
 | src/types/interrupt_handle.rs:51 | `InterruptHandle::clone` | raw | no ensures (opaque effect) |

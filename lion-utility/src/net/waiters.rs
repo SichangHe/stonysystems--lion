@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Wake, Waker};
 
-/// The wakers, each with the address of its pinned future as its key.
+/// The wakers, each with the key of its waiter.
 #[derive(Default)]
 pub(crate) struct Waiters(Mutex<Vec<(usize, Waker)>>);
 
@@ -22,6 +22,22 @@ impl Waiters {
     let removed = waiters.iter().position(|(k, _)| *k == key).map(|i| waiters.swap_remove(i));
     drop(waiters);
     drop(removed);
+  }
+}
+
+/// One future that waits. Forgets its waker when dropped.
+pub(crate) struct Waiter<'a>(pub(crate) &'a Waiters);
+
+impl Waiter<'_> {
+  /// Its address, so it must stay where it is once this was called.
+  pub(crate) fn key(&self) -> usize {
+    self as *const Self as usize
+  }
+}
+
+impl Drop for Waiter<'_> {
+  fn drop(&mut self) {
+    self.0.remove(self.key());
   }
 }
 

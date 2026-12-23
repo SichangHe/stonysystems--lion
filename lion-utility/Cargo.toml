@@ -14,7 +14,10 @@ lion-reactor = { path = "../lion-reactor", package = "lion-reactor" }
 lion-executor = { path = "../lion-executor", package = "lion-executor" }
 mio = { version = "1.0", features = ["os-poll", "net"] }
 socket2 = { version = "0.5", features = ["all"] }
-tokio = { version = "1", default-features = false, features = ["io-util"] }
+tokio = { version = "1", default-features = false, features = ["io-util", "net"] }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["macros"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ["cfg(verus_keep_ghost)"] }

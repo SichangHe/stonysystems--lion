@@ -40,6 +40,7 @@ fn data_and_the_end_of_a_stream_may_come_together() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no UDP")]
 fn many_tasks_accept_and_receive_on_one_socket() {
   run(async {
     let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
@@ -75,7 +76,7 @@ fn poll_read_ready_waits_without_spinning() {
   run(async {
     let (stream, mut peer) = pair().await;
     // Uses up the readiness assumed at first.
-    let read = stream.try_io((), || Err::<(), _>(std::io::ErrorKind::WouldBlock.into()));
+    let read = stream.try_io(tokio::io::Interest::READABLE, || Err::<(), _>(std::io::ErrorKind::WouldBlock.into()));
     assert!(read.is_err());
     let n_polls = Arc::new(AtomicUsize::new(0));
     let counted = n_polls.clone();

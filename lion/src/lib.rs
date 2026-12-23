@@ -44,17 +44,27 @@ pub mod task {
 }
 
 pub mod io {
-  // Lion's TcpStream implements tokio's AsyncRead/AsyncWrite; the read/write
-  // extension traits are runtime-agnostic, so re-export tokio's io surface to
-  // match its API (lets the same source use `<rt>::io::AsyncReadExt`).
+  /// Traits, helpers and flags that need no runtime. Tokio's code, not verified.
   pub use tokio::io::*;
+
+  pub mod unix {
+    pub use lion_utility_verified::net::{AsyncFd, AsyncFdReadyGuard, TryIoError};
+  }
 }
 
 pub mod net {
-  // TCP comes from the formally verified lion-utility crate; UdpSocket is not
-  // yet ported, so it still comes from the legacy unverified crate.
-  pub use lion_utility_verified::net::{lookup_host, TcpListener, TcpSocket, TcpStream, ToSocketAddrs};
-  pub use lion_utility_verified::net::UdpSocket;
+  pub use lion_utility_verified::net::{lookup_host, TcpListener, TcpSocket, TcpStream, ToSocketAddrs, UdpSocket};
+  pub use lion_utility_verified::net::{UnixDatagram, UnixListener, UnixStream};
+
+  pub mod tcp {
+    pub use lion_utility_verified::net::tcp::{OwnedReadHalf, OwnedWriteHalf, ReadHalf, WriteHalf};
+    pub use lion_utility_verified::net::ReuniteError;
+  }
+
+  pub mod unix {
+    pub use lion_utility_verified::net::unix::{OwnedReadHalf, OwnedWriteHalf, ReadHalf, SocketAddr, WriteHalf};
+    pub use lion_utility_verified::net::ReuniteError;
+  }
 }
 
 pub mod fs {

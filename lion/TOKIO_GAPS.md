@@ -90,12 +90,12 @@ What still differs from Tokio:
 - the budget does not count `JoinHandle` and files, and there is no `poll_proceed` or `cooperative`
 - `spawn_local` panics in `Handle::block_on` on another thread than the runtime's
 
-## 5. Sockets
+## 5. Sockets (done)
 
 - `TcpStream`: no `split`, `readable`, `writable`, `ready`, `try_read`, `try_write`, `peek`,
   `into_std`, `reunite`, and few options
   - need high, size M, core: no
-- `UdpSocket`: no `connect`, `send`, `recv`, `try_*`, `poll_*`, `peek_from`, and no options
+- `UdpSocket`: no `connect`, `send`, `recv`, `try_*`, `poll_*`, `peek_from`, and few options
   - need high, size M, core: no
 - `UnixStream`, `UnixListener`, `UnixDatagram` are missing
   - need mid, size M, core: `OsSource` for more mio types
@@ -103,6 +103,18 @@ What still differs from Tokio:
   - need mid, size M, core: `OsSource`; upstream 3496113 has one for the old reactor
 - `TcpSocket` has few options
   - need mid, size S, core: no
+- `connect` gives up after the first address that fails; Tokio's tries the others
+  - need high: `localhost` often has two addresses, size S, core: no
+- dropping an `OwnedWriteHalf` does not end the stream for the other side; Tokio's does
+  - need high, size S, core: no
+
+What still differs from Tokio:
+
+- missing: the `*_buf` methods, which take a `bytes::BufMut`; `peer_cred`; `peek_sender`
+- missing: `AsyncFd`'s `*_mut` and `poll_*` methods, `try_new`
+- missing options: `quickack`, `set_zero_linger`, `tos`, `tclass_v6`, `bind_device`
+- `net::unix::SocketAddr` is std's
+- `net::unix::pipe` is missing
 
 ## 6. Files, signals, processes
 

@@ -12,7 +12,7 @@ pub use interrupt_handle::{InterruptHandle, InterruptHandleInner};
 pub use io_event::{IoEvent, IoMode};
 pub use io_result::{IoError, IoResult};
 pub use resource_id::ResourceId;
-pub use source::{OsSource, Source};
+pub use source::{FdSource, OsSource, Source};
 pub use time::{Duration, Instant};
 pub use waker::Waker;
 #[cfg(verus_keep_ghost)]

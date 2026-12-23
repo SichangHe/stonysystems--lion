@@ -190,6 +190,14 @@ impl IoResource {
     self.readiness.load(Ordering::Acquire) & (WRITABLE | WRITE_CLOSED) != 0
   }
 
+  pub fn is_read_closed(&self) -> bool {
+    self.readiness.load(Ordering::Acquire) & READ_CLOSED != 0
+  }
+
+  pub fn is_write_closed(&self) -> bool {
+    self.readiness.load(Ordering::Acquire) & WRITE_CLOSED != 0
+  }
+
   #[inline]
   pub fn clear_readable(&self) {
     self.readiness.fetch_and(!READABLE, Ordering::AcqRel);
