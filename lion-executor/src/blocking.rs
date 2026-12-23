@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use crate::types::{JoinHandle, JoinSender};
@@ -14,10 +15,8 @@ struct Worker {
 
 pub struct BlockingPool {
   workers: Vec<Worker>,
-  next: std::cell::Cell<usize>,
+  next: AtomicUsize,
 }
-
-unsafe impl Sync for BlockingPool {}
 
 impl BlockingPool {
   pub fn new(num_threads: usize) -> Self {
@@ -50,7 +49,7 @@ impl BlockingPool {
 
     BlockingPool {
       workers,
-      next: std::cell::Cell::new(0),
+      next: AtomicUsize::new(0),
     }
   }
 
@@ -67,8 +66,7 @@ impl BlockingPool {
     };
 
     let n = self.workers.len();
-    let idx = self.next.get() % n;
-    self.next.set(idx + 1);
+    let idx = self.next.fetch_add(1, Ordering::Relaxed) % n;
 
     let worker = &self.workers[idx];
     worker.queue.lock().unwrap().push_back(task);
