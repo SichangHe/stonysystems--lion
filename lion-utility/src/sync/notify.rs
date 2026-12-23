@@ -26,6 +26,8 @@ struct NotifyInner {
   // owns the queue *order*; this maps the id it returns back to the real waker.
   wakers: Vec<(u64, Arc<AtomicU8>, Waker)>,
   next_id: u64,
+  // How many times `notify_waiters` ran: it also reaches a `Notified` that waits only later.
+  n_broadcasts: u64,
 }
 
 pub struct Notify {
@@ -65,6 +67,7 @@ impl Notify {
         kernel: WaiterKernel::new(),
         wakers: Vec::new(),
         next_id: 0,
+        n_broadcasts: 0,
       }),
     }
   }
@@ -80,6 +83,7 @@ impl Notify {
 
   pub fn notify_waiters(&self) {
     let mut g = self.inner.lock().unwrap();
+    g.n_broadcasts += 1;
     let mut to_wake: Vec<Waker> = Vec::new();
     // Drain exactly the currently-parked waiters (never store a permit): only
     // call signal_step while the kernel queue is non-empty. Flags are set under
@@ -106,6 +110,7 @@ impl Notify {
     Notified {
       notify: self,
       id: 0,
+      n_broadcasts: self.inner.lock().unwrap().n_broadcasts,
       flag: Arc::new(AtomicU8::new(PENDING)),
       parked: false,
       completed: false,
@@ -116,6 +121,8 @@ impl Notify {
 pub struct Notified<'a> {
   notify: &'a Notify,
   id: u64,
+  // `n_broadcasts` when this was made.
+  n_broadcasts: u64,
   flag: Arc<AtomicU8>,
   parked: bool,
   completed: bool,
@@ -132,6 +139,10 @@ impl<'a> Future for Notified<'a> {
     }
     let mut g = this.notify.inner.lock().unwrap();
     if !this.parked {
+      if this.n_broadcasts != g.n_broadcasts {
+        this.completed = true;
+        return Poll::Ready(());
+      }
       // First effective poll: let the kernel decide ready-vs-park.
       this.id = g.next_id;
       g.next_id += 1;
