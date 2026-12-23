@@ -90,9 +90,7 @@ fn missed_ticks_follow_the_behavior() {
     assert!(next > start + 265 * MS && next <= late + period);
     let (start, late, next) = after_a_late_tick(MissedTickBehavior::Skip).await;
     assert!(next <= late + period);
-    // Two clock reads apart from a multiple.
-    let after_multiple = (next - start).as_nanos() % period.as_nanos();
-    assert!(after_multiple < MS.as_nanos(), "{after_multiple} ns after a multiple");
+    assert_eq!((next - start).as_nanos() % period.as_nanos(), 0);
   });
 }
 

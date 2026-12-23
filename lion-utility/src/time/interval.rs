@@ -70,11 +70,11 @@ impl Interval {
     let now = Instant::now();
     let late = now - due;
     match self.missed_tick_behavior {
-      MissedTickBehavior::Delay if late > LATE => self.reset_after(self.period),
+      MissedTickBehavior::Delay if late > LATE => self.reset_from(now, self.period),
       MissedTickBehavior::Skip if late > LATE => {
         let since_multiple = late.as_nanos() % self.period.as_nanos();
         // Less than the period, which is less than what the clock cannot express.
-        self.reset_after(self.period - Duration::from_nanos_u128(since_multiple));
+        self.reset_from(now, self.period - Duration::from_nanos_u128(since_multiple));
       }
       _ => {
         let next = if self.ledger.deadline.checked_add(self.ledger.period).is_some() {
@@ -98,7 +98,11 @@ impl Interval {
   }
 
   pub fn reset_after(&mut self, after: Duration) {
-    self.reset_at(Instant::now().checked_add(after).unwrap_or_else(Instant::far_future));
+    self.reset_from(Instant::now(), after);
+  }
+
+  fn reset_from(&mut self, now: Instant, after: Duration) {
+    self.reset_at(now.checked_add(after).unwrap_or_else(Instant::far_future));
   }
 
   pub fn reset_at(&mut self, deadline: Instant) {
