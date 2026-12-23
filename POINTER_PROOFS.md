@@ -16,7 +16,7 @@
 | `task_raw.rs`: `Send`/`Sync` for `TaskRef`, `LiveTask`, `WokenQueue`, `SharedQueue`; `join_handle.rs`: `Send` for `JoinSender` | plain cells are used on the owner thread or under the lock |
 | reactor `io_driver.rs`, `handle.rs`, `ext.rs`: `register`, `get`, `deregister` | the address given to epoll is a counted `Arc<IoResource>`; it is given back once |
 | reactor `lock.rs`: `get`, `open`, `Drop` | holding the mutex is holding the cell's permission |
-| reactor `reactor/enter.rs`: `CURRENT_REACTOR` | the reactor is alive, not moved, and not borrowed elsewhere. **False today**, Miri shows it |
+| reactor `reactor/enter.rs`: `CURRENT_REACTOR` | the reactor is alive, not moved, and not borrowed elsewhere. **Was false**, Miri showed it; C fixes it |
 | utility `mutex.rs` (6 `unsafe`, `Send`, `Sync`) | a guard exists only while the semaphore's one permit is held |
 | utility `tcp/stream.rs`, `tcp/listener.rs`, `udp.rs`: `UnsafeCell`, `Send`, `Sync` | one thread at a time uses a socket. **False today** for sockets shared between threads |
 | utility `tcp/socket.rs`, `tcp/stream.rs`: file descriptors, `assume_init` | ownership of a descriptor; the kernel filled `n` bytes |
@@ -38,8 +38,8 @@
 
 ## State
 
-A is done; its costs are to be measured before more is built on it. C is done by the
-`tokio-parity` branch, whose commit this branch will take over. Next: B, then D.
+A is done; its costs are to be measured before more is built on it. C is done, by a
+commit of the `tokio-parity` branch. Next: B, then D.
 
 Bugs planted in A, each rejected by Verus where it was planted: freed twice; freed while others
 refer to it; freed with the future still in it; freed with a wrong size; the future dropped twice,

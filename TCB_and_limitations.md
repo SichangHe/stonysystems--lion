@@ -8,10 +8,10 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
-**Count**: 122 trusted `external_body` items — lion-reactor 49, lion-executor 63,
+**Count**: 120 trusted `external_body` items — lion-reactor 49, lion-executor 61,
 lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 35 `semantic`,
-25 `ghost-log`, 38 `raw`, 24 `view` (definitions in §3). The ghost-log families
-are macro-generated, so a raw grep undercounts (105 attribute lines for 122
+25 `ghost-log`, 37 `raw`, 23 `view` (definitions in §3). The ghost-log families
+are macro-generated, so a raw grep undercounts (103 attribute lines for 120
 items); the §3 tables plus the two macro-invocation lists are the authoritative
 inventory. Beyond these: four axioms and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
@@ -119,7 +119,7 @@ theorems:
   runtime. One that is dropped there is deregistered from the OS, but its reactor's proofs do
   not hear of it, and its wakers live until that reactor polls again. One that is polled there
   stores its waker, but the log entry goes to the wrong reactor, and the wake can be lost. Also
-  not covered: `reactor/enter.rs`, the raw pointer to the current reactor.
+  not covered: `reactor/enter.rs`, which holds the current reactor.
 - **What nothing proves about a `park`**: that it handles every event it polled, waits no longer
   than asked, or frees what was released. A `park` that skips its events verifies. The proofs
   say what a handled event does.
@@ -128,19 +128,15 @@ theorems:
   `deregister_timer` run although they require that list to be empty. Their code handles it, but
   only a test covers that (`handle.rs::timers_work_after_a_waker_panicked`).
 - **Code that runs while the reactor is borrowed**: `park` wakes tasks, frees released sockets
-  with their wakers, and flushes the last timer. If a waker that is not Lion's own uses the
-  reactor in its `wake`, `clone` or `drop`, there are two `&mut Reactor` at once.
+  with their wakers, and flushes the last timer. The current reactor is a counted `RefCell`, so
+  a waker that is not Lion's own cannot get a second `&mut Reactor` there. If it registers a
+  timer or socket, or sets a waker, it panics; a timer that it drops stays until its time.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
   - *Shown*: a `JoinHandle` never finishes if its task panicked or its runtime was dropped
     first. Nothing ever produces `JoinError`.
-  - *Shown*: with two runtimes on one thread, the one created last stays the current reactor. A
-    task spawned on the first can hang in a sleep; and when the second is dropped, a sleep on
-    the first panics.
-  - *Shown* (Miri): the current reactor is a raw pointer (`reactor/enter.rs`). It dangles if the
-    reactor is dropped while its `ReactorGuard` lives, or if a waker in it owns a `Sleep`: a use
-    after free from safe code. Under Rust's aliasing rules it is invalid even in ordinary use,
-    once a runtime has used a timer.
+  - *Only reasoned*: with two runtimes on one thread, `lion::spawn` uses the one created last,
+    also inside the other's `block_on`. Dropping either one leaves `spawn` without a runtime.
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
     than its reactor's can miss an event between the failed read and `set_waker`, and then
     sleeps forever.
@@ -262,8 +258,8 @@ file:line is the `reactor_log_action!` / `executor_log_action!` invocation site 
 the single external_body attribute lives in the macro body (reactor ext.rs:26,
 executor ext.rs:32), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
-of this, `grep -rn "verifier::external_body"` is auxiliary only (105 attribute
-lines stand for the 122 items); the AUTHORITATIVE inventory is these tables plus
+of this, `grep -rn "verifier::external_body"` is auxiliary only (103 attribute
+lines stand for the 120 items); the AUTHORITATIVE inventory is these tables plus
 the two macro-invocation lists. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -280,7 +276,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 122 items = 35 semantic + 25 ghost-log + 38 raw + 24 view.
+Tally: 120 items = 35 semantic + 25 ghost-log + 37 raw + 23 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -360,7 +356,7 @@ invariants, which every function of `Reactor` keeps:
 | `deregister_io_resource` → `deregister_io_resource` | `is_registered`, and with this source | the resource's driver was just compared with the reactor's; once, by the caller's `unsafe` promise: only in the sockets' `Drop` |
 | `deregister_io_resource` → `IoDriver::deregister` | the resource was registered with this driver, and is deregistered once | the driver comes from the resource; the same promise |
 
-### lion-executor (63 items)
+### lion-executor (61 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
@@ -385,7 +381,6 @@ invariants, which every function of `Reactor` keeps:
 | src/collections/mpsc_queue.rs:8 | `struct MpscSender<T>` | view | opaque wrapper of `std::sync::mpsc::Sender` |
 | src/collections/mpsc_queue.rs:14 | `struct MpscReceiver<T>` | view | opaque wrapper of `std::sync::mpsc::Receiver` |
 | src/types/reactor.rs:7 | `struct Reactor` | view | opaque wrapper of lion-reactor `Reactor` |
-| src/types/reactor.rs:12 | `struct ReactorGuard` | view | opaque wrapper of `LionReactorGuard` |
 | src/types/reactor.rs:18 | `Reactor::new` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:14 | `Duration::view` | view | uninterpreted spec view (`nat`) |
 | src/types/duration.rs:21 | `Duration::zero` | raw | no ensures (opaque effect) |
@@ -426,7 +421,6 @@ invariants, which every function of `Reactor` keeps:
 | src/executor/ext.rs:168 | `Executor::park_action` | ghost-log | log gains `Park`; local_queue and live tasks (`same_tasks`) unchanged (real effect: reactor flush + park; a panic there sets the interrupt again) |
 | src/executor/ext.rs:187 | `Executor::reset_interrupt_action` | raw | no ensures (opaque effect) — resets the park interrupt, returns whether there was one |
 | src/executor/ext.rs:193 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
-| src/executor/enter.rs:8 | `Executor::enter` | raw | no ensures (opaque effect) — installs reactor TLS context |
 
 Three axioms about `FuturePerm` (`src/types/task_raw.rs`), which holds the permissions for a future
 of a type that its holder does not know. `erase` makes one from the `FutureMemory<F>` of a known
@@ -518,7 +512,7 @@ nothing else). `Reactor::new` is verified: only the mio handles are opaque. Wher
 shared with other threads, a mutex with an invariant is trusted; what it protects, and the
 use of the freed-or-not memory of sockets, is verified (`src/io_resource.rs`).
 
-**lion-executor (63).** Scheduling plumbing: claim-free raw access to the
+**lion-executor (61).** Scheduling plumbing: claim-free raw access to the
 injection channel (`try_recv_raw`), the single point where arbitrary user code runs
 (`poll_future`, a free function with no executor access), the memory of
 a task and its `Drop` and waker glue, the

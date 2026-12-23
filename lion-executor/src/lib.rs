@@ -22,12 +22,13 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::Poll;
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
-use lion_reactor::Reactor;
+use lion_reactor::{Reactor, ReactorGuard};
 use config::RuntimeConfig;
 use handle::InnerHandle;
 use collections::mpsc_queue;
-use types::{NewTask, ReactorGuard, WakeCtx};
+use types::{NewTask, WakeCtx};
 use executor::Executor;
 
 #[derive(Clone)]
@@ -48,7 +49,7 @@ thread_local! {
 pub struct Runtime {
   executor: RefCell<Box<Executor>>,
   handle: ExecutorHandle,
-  _guard: ReactorGuard,
+  reactor: Rc<RefCell<Reactor>>,
 }
 
 impl Runtime {
@@ -68,13 +69,13 @@ impl Runtime {
   };
 
   let (injection_sender, injection_receiver) = mpsc_queue();
-  let mut executor = Box::new(Executor::new(
+  let executor = Box::new(Executor::new(
     reactor,
     injection_receiver,
     interrupt_handle,
     config,
   ));
-  let guard = executor.enter();
+  let reactor = executor.reactor.shared().clone();
   let inner_handle = InnerHandle::new(injection_sender, executor.wake_ctx.clone());
   let handle = ExecutorHandle { inner: inner_handle };
 
@@ -85,7 +86,7 @@ impl Runtime {
   Ok(Runtime {
     executor: RefCell::new(executor),
     handle,
-    _guard: guard,
+    reactor,
   })
   }
 
@@ -94,6 +95,7 @@ impl Runtime {
   }
 
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+    let _guard = ReactorGuard::new(Some(self.reactor.clone()));
     let mut future = pin!(future);
     // Stands in for `future`, which stays on this stack.
     let task = NewTask::new(std::future::ready(()), self.handle.inner.ctx.clone()).into_block_on();
