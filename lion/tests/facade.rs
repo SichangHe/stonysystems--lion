@@ -46,3 +46,18 @@ fn block_in_place_can_block_on() {
     });
   }
 }
+
+async fn spawn_and_sleep() {
+  let task = lion::spawn(async { lion::time::sleep(SHORT).await; 1 });
+  assert_eq!(task.await.unwrap(), 1);
+}
+
+#[lion::test]
+async fn a_test_runs_on_one_thread() {
+  spawn_and_sleep().await;
+}
+
+#[lion::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_test_runs_on_many_threads() {
+  spawn_and_sleep().await;
+}
