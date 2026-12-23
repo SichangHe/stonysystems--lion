@@ -1,12 +1,12 @@
 diff --git a/lion-executor/src/executor/ext.rs b/lion-executor/src/executor/ext.rs
 --- a/lion-executor/src/executor/ext.rs
 +++ b/lion-executor/src/executor/ext.rs
-@@ -180,9 +180,7 @@
+@@ -205,9 +205,7 @@ impl Executor {
    #[verifier::external_body]
    pub fn take_cross_thread_wakes(&self)
    {
 -    while let Some(task) = self.cross_thread_wakes.try_recv() {
--      task.wake(WakeQueue::Task);
+-      task.wake();
 -    }
 +    // C1: wakes of other threads never taken
    }

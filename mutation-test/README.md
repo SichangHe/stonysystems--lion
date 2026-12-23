@@ -43,10 +43,12 @@ mutant), then human-reviewed and locked before execution.
 
 **After the run**: the code has changed since, and only the patches follow it. C1 and M05–M09
 were fitted to the new executor (Verus still catches M05–M09 and passes C1). M10 is deleted:
-the ledger it broke is gone. results/ and RESULTS.md show the original run. Two mutants are
+the ledger it broke is gone. M07 now loses yields, since the drains of the wake queues are gone,
+and M08 is in `LiveTasks::insert`. results/ and RESULTS.md show the original run. Two mutants are
 milder now: M09 takes the second task and puts the head last, which only breaks the order, and
 C1 loses only wakes from other threads. Both pass stress; under C1,
-`lion-utility/tests/task_alloc.rs::wakes_from_other_threads_arrive` hangs. M05–M08 hang stress.
+`lion-utility/tests/task_alloc.rs::wakes_from_other_threads_arrive` hangs. M05–M08 hung stress before M07
+and M08 changed; stress was not run on the new M07 and M08.
 
 ## Expected output
 

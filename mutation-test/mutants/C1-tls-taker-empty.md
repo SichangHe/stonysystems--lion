@@ -9,6 +9,6 @@ the experiment ran; wakes on the executor's own thread are verified now.
 fatal liveness bug.
 **Prediction**: **SURVIVED** (verify stays green) — the function's ensures make
 zero claims; the mutation sits inside the declared trust boundary. On the model
-side the taskwake_arrival_within assumption covers delivery, and that
+side the task_wake_queued_within assumption covers delivery, and that
 assumption is now false of the real system. Stress passes now;
 `wakes_from_other_threads_arrive` in lion-utility must hang.
