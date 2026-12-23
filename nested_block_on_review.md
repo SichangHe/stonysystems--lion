@@ -1,7 +1,7 @@
 # Review of nested-block-on 3bb831f against 7f7c8a1
 (authored by agents)
 
-Tests: `lion/tests/nested_block_on_review.rs`. Five of its 16 fail here: two for finding 1, two for
+Tests: `lion/tests/nested_block_on_review.rs`. Five of its 14 fail here: two for finding 1, two for
 finding 2, one for finding 3.
 
 ## 1. A socket's event can be lost if the nested call runs in the middle of that socket's poll
@@ -53,7 +53,7 @@ hour. The clock goes forward by an hour. Before, the inner reactor had no timer,
 By reading: `flush_pending_deregister` and freeing in the middle of a poll; an `AsyncFd` guard, whose clear
 compares the count; budget and task IDs.
 
-The 11 tests that pass were repeated 7 times. The suites of lion-executor and lion-reactor pass on 3bb831f.
+The 9 tests that pass were repeated 7 times. The suites of lion-executor and lion-reactor pass on 3bb831f.
 
 ## Not checked
 - Verus, Miri, speed
