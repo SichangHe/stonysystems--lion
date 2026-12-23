@@ -40,30 +40,6 @@ pub(crate) const fn any_unit() -> (r: Ghost<spec_fn(()) -> bool>)
   Ghost(|unit: ()| true)
 }
 
-/// Gives a signal to anyone.
-pub(crate) struct Always;
-
-impl Gives<()> for Always {
-  type Id = ();
-
-  open spec fn source(self) {
-    ()
-  }
-
-  open spec fn is_whole(self) -> bool {
-    true
-  }
-
-  open spec fn gives(self) -> spec_fn(()) -> bool {
-    |unit: ()| true
-  }
-
-  #[inline(always)]
-  fn give(&mut self, _n: u64) -> Option<()> {
-    Some(())
-  }
-}
-
 /// Reserves places in a channel.
 impl Gives<()> for ChannelKernel {
   type Id = ();

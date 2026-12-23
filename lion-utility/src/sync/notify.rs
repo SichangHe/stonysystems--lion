@@ -1,17 +1,60 @@
 //! `Notify`: a waiter goes on when another task says so. No data goes with it.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use crate::sync::queue::{any_unit, Always, Look, Queue};
+use crate::sync::queue::{Gives, Look, Queue};
 use lion_executor::coop;
 use std::future::{poll_fn, Future};
 use std::ops::Deref;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
+use vstd::prelude::*;
+
+verus! {
+
+/// From which end of the queue a waiter was served. If it goes away before it looks, the next one
+/// is served from there, too.
+#[derive(Clone, Copy)]
+enum End {
+  First,
+  Last,
+}
+
+const fn any_end() -> (r: Ghost<spec_fn(End) -> bool>)
+  ensures forall |end: End| #[trigger] r@(end),
+{
+  Ghost(|end: End| true)
+}
+
+/// Gives a notification to anyone.
+struct Always;
+
+impl Gives<End> for Always {
+  type Id = ();
+
+  open spec fn source(self) {
+    ()
+  }
+
+  open spec fn is_whole(self) -> bool {
+    true
+  }
+
+  open spec fn gives(self) -> spec_fn(End) -> bool {
+    |end: End| true
+  }
+
+  #[inline(always)]
+  fn give(&mut self, _n: u64) -> Option<End> {
+    Some(End::First)
+  }
+}
+
+}
 
 struct State {
   /// Keeps the permit of a `notify_one` that found nobody.
-  queue: Queue<()>,
+  queue: Queue<End>,
   /// How many times `notify_waiters` ran: it also reaches a `Notified` that waits only later.
   n_broadcasts: u64,
 }
@@ -34,7 +77,7 @@ impl std::fmt::Debug for Notify {
 
 impl Notify {
   pub const fn new() -> Self {
-    Notify { state: Mutex::new(State { queue: Queue::new(any_unit()), n_broadcasts: 0 }) }
+    Notify { state: Mutex::new(State { queue: Queue::new(any_end()), n_broadcasts: 0 }) }
   }
 
   pub const fn const_new() -> Self {
@@ -46,7 +89,7 @@ impl Notify {
   }
 
   /// Wakes who `serve` finds, or keeps one permit.
-  fn notify(&self, serve: impl FnOnce(&mut Queue<()>) -> Option<Waker>) {
+  fn notify(&self, serve: impl FnOnce(&mut Queue<End>) -> Option<Waker>) {
     let mut state = self.lock();
     if state.queue.is_empty() {
       return state.queue.store_permit();
@@ -63,7 +106,7 @@ impl Notify {
 
   /// As `notify_one`, but wakes the one that came last.
   pub fn notify_last(&self) {
-    self.notify(|queue| queue.serve_last(()));
+    self.notify(|queue| queue.serve_last(End::Last));
   }
 
   /// Wakes all that called `notified` before.
@@ -169,8 +212,10 @@ impl<N: Deref<Target = Notify>> Drop for NotifiedBy<N> {
   fn drop(&mut self) {
     if let Step::Waits(id) = self.step {
       let (unseen, _waker) = self.notify.lock().queue.leave(id);
-      if unseen.is_some() {
-        self.notify.notify_one();
+      match unseen {
+        Some(End::First) => self.notify.notify_one(),
+        Some(End::Last) => self.notify.notify_last(),
+        None => {}
       }
     }
   }

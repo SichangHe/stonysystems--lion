@@ -270,6 +270,25 @@ fn notified_can_wait_without_a_poll() {
   });
 }
 
+/// A notification that nobody saw goes on from the same end of the queue.
+#[test]
+fn a_dropped_waiter_passes_its_notification_on() {
+  run(async {
+    for is_last in [false, true] {
+      let notify = Notify::new();
+      let mut waiting: Vec<_> = (0..4).map(|_| Box::pin(notify.notified())).collect();
+      assert!(waiting.iter_mut().all(|waiter| !waiter.as_mut().enable()));
+      if is_last { notify.notify_last() } else { notify.notify_one() }
+      // Twice.
+      for _ in 0..2 {
+        drop(waiting.remove(if is_last { waiting.len() - 1 } else { 0 }));
+      }
+      let served: Vec<_> = waiting.iter_mut().map(|waiter| waiter.as_mut().enable()).collect();
+      assert_eq!(served, [!is_last, is_last]);
+    }
+  });
+}
+
 #[test]
 fn watch_tells_only_of_changes() {
   run(async {
