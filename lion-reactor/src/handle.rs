@@ -80,7 +80,8 @@ impl ReactorHandle {
       .expect("ReactorHandle used outside reactor context");
   }
 
-  /// Uses the allocation of the timer that was deregistered last, if it can.
+  /// Uses the allocation of the timer that was deregistered last, if it can. A deadline that
+  /// has passed is due at the next `park` after the clock's next step.
   #[inline]
   pub fn register_timer(
     &self,
@@ -89,6 +90,7 @@ impl ReactorHandle {
   ) -> IoResult<(ResourceId, Arc<Timer>)> {
     // The old waker is dropped when nothing borrows the reactor: that can run any code.
     let (result, _old_waker) = with_current_reactor(|reactor| {
+      let deadline = Instant { inner: deadline.inner.max(reactor.wheel.elapsed + 1) };
       let mut old_waker = None;
       let timer = match reactor.pending_deregister.take() {
         Some((id, timer)) => {
@@ -132,5 +134,87 @@ impl ReactorHandle {
       let (id, timer) = reactor.pending_deregister.replace((id, timer))?;
       if reactor.wheel.contains(&timer) { reactor.deregister_timer(id, &timer) } else { None }
     });
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::reactor::enter::ReactorGuard;
+  use std::cell::RefCell;
+  use std::rc::Rc;
+  use crate::types::Duration;
+  use std::panic::{catch_unwind, AssertUnwindSafe};
+  use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+  struct Count { wakes: AtomicUsize, panics: bool }
+
+  impl std::task::Wake for Count {
+    fn wake(self: Arc<Self>) {
+      self.wakes.fetch_add(1, SeqCst);
+      if self.panics { panic!("a waker") }
+    }
+  }
+
+  fn count(panics: bool) -> Arc<Count> {
+    Arc::new(Count { wakes: AtomicUsize::new(0), panics })
+  }
+
+  fn reactor() -> Rc<RefCell<Reactor>> {
+    match Reactor::new() {
+      IoResult::Ok((reactor, _)) => Rc::new(RefCell::new(reactor)),
+      IoResult::Err(e) => panic!("{e:?}"),
+    }
+  }
+
+  fn register(deadline: Instant, waker: &Arc<Count>) -> (ResourceId, Arc<Timer>) {
+    match ReactorHandle::new().register_timer(deadline, Waker::from_std(waker.clone().into())) {
+      IoResult::Ok(r) => r,
+      IoResult::Err(e) => panic!("{e:?}"),
+    }
+  }
+
+  #[test]
+  fn a_deadline_in_the_past_is_due_soon() {
+    let reactor = reactor();
+    reactor.borrow_mut().park(Some(Duration::from_millis(5)));
+    let now = reactor.borrow().wheel.elapsed;
+    let waker = count(false);
+    let guard = ReactorGuard::new(&reactor);
+    register(Instant { inner: 0 }, &waker);
+    drop(guard);
+    while reactor.borrow().wheel.elapsed <= now {
+      reactor.borrow_mut().park(Some(Duration::from_millis(5)));
+    }
+    assert_eq!(waker.wakes.load(SeqCst), 1);
+  }
+
+  /// The timers that were due with the panicking one stay in the wheel's list of due timers.
+  #[test]
+  fn timers_work_after_a_waker_panicked() {
+    let reactor = reactor();
+    reactor.borrow_mut().park(Some(Duration::from_millis(5)));
+    let deadline = Instant { inner: reactor.borrow().wheel.elapsed + 2 };
+    let (panics, waker) = (count(true), count(false));
+    let guard = ReactorGuard::new(&reactor);
+    let mut due = vec![register(deadline, &waker), register(deadline, &waker)];
+    due.push(register(deadline, &panics));
+    drop(guard);
+    let parked = catch_unwind(AssertUnwindSafe(|| loop {
+      reactor.borrow_mut().park(Some(Duration::from_millis(5)));
+    }));
+    assert!(parked.is_err());
+    let woken = waker.wakes.load(SeqCst);
+    let guard = ReactorGuard::new(&reactor);
+    for (id, timer) in due {
+      ReactorHandle::new().deregister_timer(id, timer);
+      register(deadline, &waker);
+    }
+    drop(guard);
+    let now = reactor.borrow().wheel.elapsed;
+    while reactor.borrow().wheel.elapsed <= now + 1 {
+      reactor.borrow_mut().park(Some(Duration::from_millis(5)));
+    }
+    assert_eq!(waker.wakes.load(SeqCst), woken + 3);
   }
 }
