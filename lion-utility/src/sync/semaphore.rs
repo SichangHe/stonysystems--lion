@@ -6,6 +6,7 @@
 // target call sites); add them on demand.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use lion_executor::coop;
 use crate::sync::waiter::kernel::{SignalAction, WaitAction, WaiterKernel};
 use std::future::Future;
 use std::pin::Pin;
@@ -213,16 +214,18 @@ impl<'a> Future for Acquire<'a> {
   type Output = Result<SemaphorePermit<'a>, AcquireError>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = unsafe { self.get_unchecked_mut() };
-    match poll_acquire_inner(&this.sem.inner, &this.granted, &mut this.id, &mut this.parked, cx) {
-      Poll::Ready(Ok(())) => {
-        // The permit now lives in the SemaphorePermit (released by its Drop).
-        this.completed = true;
-        Poll::Ready(Ok(SemaphorePermit { sem: this.sem, permits: 1 }))
+    coop::limited(cx, |cx| {
+      let this = unsafe { self.get_unchecked_mut() };
+      match poll_acquire_inner(&this.sem.inner, &this.granted, &mut this.id, &mut this.parked, cx) {
+        Poll::Ready(Ok(())) => {
+          // The permit now lives in the SemaphorePermit (released by its Drop).
+          this.completed = true;
+          Poll::Ready(Ok(SemaphorePermit { sem: this.sem, permits: 1 }))
+        }
+        Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+        Poll::Pending => Poll::Pending,
       }
-      Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
-      Poll::Pending => Poll::Pending,
-    }
+    })
   }
 }
 

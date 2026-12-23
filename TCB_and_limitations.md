@@ -136,6 +136,9 @@ theorems:
   `Send` because a task's type must be. Trusted: only the runtime's thread polls and drops them.
   `spawn_local` checks its thread, a `Runtime` cannot leave its thread, and it has the only
   receiver of new tasks. `lion-utility/tests/spawn_local.rs` checks where they are dropped.
+- **The task budget** (`lion-executor/src/coop.rs`, plain Rust): after 128 operations that were
+  ready at once, sockets, timers and `sync` say `Pending` and have the task polled again after the
+  others. The utility proofs are about one operation and do not cover this; tests do.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread

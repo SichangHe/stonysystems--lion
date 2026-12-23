@@ -6,6 +6,7 @@
 // the real wakers, and performs wake().
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use lion_executor::coop;
 use crate::sync::waiter::kernel::{SignalAction, WaitAction, WaiterKernel};
 use std::future::Future;
 use std::pin::Pin;
@@ -132,39 +133,41 @@ impl<'a> Future for Notified<'a> {
   type Output = ();
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-    let this = unsafe { self.get_unchecked_mut() };
-    if this.flag.load(Ordering::Acquire) != PENDING {
-      this.completed = true;
-      return Poll::Ready(());
-    }
-    let mut g = this.notify.inner.lock().unwrap();
-    if !this.parked {
-      if this.n_broadcasts != g.n_broadcasts {
+    coop::limited(cx, |cx| {
+      let this = unsafe { self.get_unchecked_mut() };
+      if this.flag.load(Ordering::Acquire) != PENDING {
         this.completed = true;
         return Poll::Ready(());
       }
-      // First effective poll: let the kernel decide ready-vs-park.
-      this.id = g.next_id;
-      g.next_id += 1;
-      match g.kernel.wait_step(this.id) {
-        WaitAction::Ready => {
+      let mut g = this.notify.inner.lock().unwrap();
+      if !this.parked {
+        if this.n_broadcasts != g.n_broadcasts {
           this.completed = true;
-          Poll::Ready(())
+          return Poll::Ready(());
         }
-        WaitAction::Park(id) => {
-          this.parked = true;
-          g.wakers.push((id, this.flag.clone(), cx.waker().clone()));
-          Poll::Pending
+        // First effective poll: let the kernel decide ready-vs-park.
+        this.id = g.next_id;
+        g.next_id += 1;
+        match g.kernel.wait_step(this.id) {
+          WaitAction::Ready => {
+            this.completed = true;
+            Poll::Ready(())
+          }
+          WaitAction::Park(id) => {
+            this.parked = true;
+            g.wakers.push((id, this.flag.clone(), cx.waker().clone()));
+            Poll::Pending
+          }
         }
+      } else {
+        // Already parked (not yet woken): refresh the stored waker, stay pending.
+        let id = this.id;
+        if let Some(pos) = g.wakers.iter().position(|(wid, _, _)| *wid == id) {
+          g.wakers[pos].2 = cx.waker().clone();
+        }
+        Poll::Pending
       }
-    } else {
-      // Already parked (not yet woken): refresh the stored waker, stay pending.
-      let id = this.id;
-      if let Some(pos) = g.wakers.iter().position(|(wid, _, _)| *wid == id) {
-        g.wakers[pos].2 = cx.waker().clone();
-      }
-      Poll::Pending
-    }
+    })
   }
 }
 

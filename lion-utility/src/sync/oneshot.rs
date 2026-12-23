@@ -6,6 +6,7 @@
 // performs wake(). verus::trusted under Verus, plain Rust under cargo.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use lion_executor::coop;
 use crate::sync::oneshot_kernel::{OneshotKernel, RecvDecision};
 use crate::sync::waiter::kernel::{SignalAction, WaitAction, WaiterKernel};
 use std::future::Future;
@@ -121,52 +122,54 @@ impl<T> Future for Receiver<T> {
   type Output = Result<T, RecvError>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = unsafe { self.get_unchecked_mut() };
-    let mut g = this.inner.lock().unwrap();
-    loop {
-      match g.okernel.recv_step() {
-        RecvDecision::Ready => {
-          if this.parked {
-            withdraw_rx(&mut g, this.id);
-            this.parked = false;
+    coop::limited(cx, |cx| {
+      let this = unsafe { self.get_unchecked_mut() };
+      let mut g = this.inner.lock().unwrap();
+      loop {
+        match g.okernel.recv_step() {
+          RecvDecision::Ready => {
+            if this.parked {
+              withdraw_rx(&mut g, this.id);
+              this.parked = false;
+            }
+            return Poll::Ready(Ok(g.value.take().unwrap()));
           }
-          return Poll::Ready(Ok(g.value.take().unwrap()));
-        }
-        RecvDecision::Closed => {
-          if this.parked {
-            withdraw_rx(&mut g, this.id);
-            this.parked = false;
+          RecvDecision::Closed => {
+            if this.parked {
+              withdraw_rx(&mut g, this.id);
+              this.parked = false;
+            }
+            return Poll::Ready(Err(RecvError));
           }
-          return Poll::Ready(Err(RecvError));
-        }
-        RecvDecision::Park => {
-          if this.parked {
-            // Already enqueued: refresh the stored waker, stay pending.
-            if let Some((wid, w)) = g.rx_waker.as_mut() {
-              if *wid == this.id {
-                *w = cx.waker().clone();
+          RecvDecision::Park => {
+            if this.parked {
+              // Already enqueued: refresh the stored waker, stay pending.
+              if let Some((wid, w)) = g.rx_waker.as_mut() {
+                if *wid == this.id {
+                  *w = cx.waker().clone();
+                }
               }
-            }
-            return Poll::Pending;
-          }
-          let id = g.next_id;
-          g.next_id += 1;
-          match g.wkernel.wait_step(id) {
-            WaitAction::Ready => {
-              // A stored signal was consumed (send/close signaled before we
-              // parked): NOT enqueued — re-check the oneshot state.
-              continue;
-            }
-            WaitAction::Park(_) => {
-              this.id = id;
-              this.parked = true;
-              g.rx_waker = Some((id, cx.waker().clone()));
               return Poll::Pending;
+            }
+            let id = g.next_id;
+            g.next_id += 1;
+            match g.wkernel.wait_step(id) {
+              WaitAction::Ready => {
+                // A stored signal was consumed (send/close signaled before we
+                // parked): NOT enqueued — re-check the oneshot state.
+                continue;
+              }
+              WaitAction::Park(_) => {
+                this.id = id;
+                this.parked = true;
+                g.rx_waker = Some((id, cx.waker().clone()));
+                return Poll::Pending;
+              }
             }
           }
         }
       }
-    }
+    })
   }
 }
 

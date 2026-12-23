@@ -6,6 +6,7 @@
 // under cargo.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use lion_executor::coop;
 use crate::sync::broadcast_kernel::{BRecv, BroadcastKernel};
 use crate::sync::waiter::kernel::{SignalAction, WaitAction, WaiterKernel};
 use std::collections::VecDeque;
@@ -194,53 +195,55 @@ impl<'a, T: Clone> Future for Recv<'a, T> {
   type Output = Result<T, RecvError>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = self.get_mut();
-    let mut g = this.rx.inner.lock().unwrap();
+    coop::limited(cx, |cx| {
+      let this = self.get_mut();
+      let mut g = this.rx.inner.lock().unwrap();
 
-    loop {
-    match g.bkern.recv_step(this.rx.next_seq) {
-      BRecv::Lagged { skipped, new_cursor } => {
-        this.rx.next_seq = new_cursor;
-        return Poll::Ready(Err(RecvError::Lagged(skipped)));
+      loop {
+      match g.bkern.recv_step(this.rx.next_seq) {
+        BRecv::Lagged { skipped, new_cursor } => {
+          this.rx.next_seq = new_cursor;
+          return Poll::Ready(Err(RecvError::Lagged(skipped)));
+        }
+        BRecv::Ready { seq } => {
+          let mut val = None;
+          for slot in g.buffer.iter() {
+            if slot.seq == seq {
+              val = Some(slot.value.clone());
+              break;
+            }
+          }
+          this.rx.next_seq = seq + 1;
+          return Poll::Ready(Ok(val.unwrap()));
+        }
+        BRecv::Park => {}
       }
-      BRecv::Ready { seq } => {
-        let mut val = None;
-        for slot in g.buffer.iter() {
-          if slot.seq == seq {
-            val = Some(slot.value.clone());
-            break;
+
+      if g.closed {
+        return Poll::Ready(Err(RecvError::Closed));
+      }
+
+      if !this.parked {
+        this.id = g.next_id;
+        g.next_id += 1;
+        match g.rx_kernel.wait_step(this.id) {
+          // Stale stored permit consumed (unreachable under drain-only wake_all,
+          // handled mechanically per F2): not enqueued — re-check the ring.
+          WaitAction::Ready => continue,
+          WaitAction::Park(_) => {
+            g.waiters.push((this.id, cx.waker().clone()));
+            this.parked = true;
           }
         }
-        this.rx.next_seq = seq + 1;
-        return Poll::Ready(Ok(val.unwrap()));
-      }
-      BRecv::Park => {}
-    }
-
-    if g.closed {
-      return Poll::Ready(Err(RecvError::Closed));
-    }
-
-    if !this.parked {
-      this.id = g.next_id;
-      g.next_id += 1;
-      match g.rx_kernel.wait_step(this.id) {
-        // Stale stored permit consumed (unreachable under drain-only wake_all,
-        // handled mechanically per F2): not enqueued — re-check the ring.
-        WaitAction::Ready => continue,
-        WaitAction::Park(_) => {
-          g.waiters.push((this.id, cx.waker().clone()));
-          this.parked = true;
+      } else {
+        let id = this.id;
+        if let Some(pos) = g.waiters.iter().position(|(wid, _)| *wid == id) {
+          g.waiters[pos].1 = cx.waker().clone();
         }
       }
-    } else {
-      let id = this.id;
-      if let Some(pos) = g.waiters.iter().position(|(wid, _)| *wid == id) {
-        g.waiters[pos].1 = cx.waker().clone();
+      return Poll::Pending;
       }
-    }
-    return Poll::Pending;
-    }
+    })
   }
 }
 

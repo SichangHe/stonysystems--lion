@@ -1,0 +1,80 @@
+#![cfg_attr(verus_keep_ghost, verus::trusted)]
+//! A budget for each turn of a task: after so many operations that were ready at once, the next
+//! ones say `Pending`, and the task goes on after the others. As Tokio's `task::coop`.
+
+use std::cell::Cell;
+use std::future::{poll_fn, Future};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use crate::tls;
+
+/// As Tokio's.
+const N_OPERATIONS: u8 = 128;
+
+thread_local! {
+  /// `None`: no limit.
+  static N_LEFT: Cell<Option<u8>> = const { Cell::new(None) };
+}
+
+/// Sets the budget back when dropped.
+pub(crate) struct Restore(Option<u8>);
+
+impl Drop for Restore {
+  fn drop(&mut self) {
+    N_LEFT.set(self.0);
+  }
+}
+
+pub(crate) fn start_turn() -> Restore {
+  Restore(N_LEFT.replace(Some(N_OPERATIONS)))
+}
+
+/// Polls `operation` if the task has budget left. Only a ready one costs budget.
+#[inline]
+pub fn limited<T>(cx: &mut Context<'_>, operation: impl FnOnce(&mut Context<'_>) -> Poll<T>) -> Poll<T> {
+  let n_left = N_LEFT.get();
+  if n_left == Some(0) {
+    tls::defer(cx);
+    return Poll::Pending;
+  }
+  let result = operation(cx);
+  if result.is_ready() {
+    N_LEFT.set(n_left.map(|n| n - 1));
+  }
+  result
+}
+
+/// Runs `f` without a limit.
+pub fn without_limit<T>(f: impl FnOnce() -> T) -> T {
+  let _restore = Restore(N_LEFT.replace(None));
+  f()
+}
+
+pub fn has_budget_remaining() -> bool {
+  N_LEFT.get() != Some(0)
+}
+
+/// Counts as one operation. For loops that call nothing which counts.
+pub async fn consume_budget() {
+  poll_fn(|cx| limited(cx, |_| Poll::Ready(()))).await
+}
+
+/// `future` without a limit.
+pub fn unconstrained<F>(future: F) -> Unconstrained<F> {
+  Unconstrained { future }
+}
+
+#[must_use = "Unconstrained does nothing unless polled"]
+pub struct Unconstrained<F> {
+  future: F,
+}
+
+impl<F: Future> Future for Unconstrained<F> {
+  type Output = F::Output;
+
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+    // SAFETY: the field is never moved.
+    let future = unsafe { self.map_unchecked_mut(|s| &mut s.future) };
+    without_limit(|| future.poll(cx))
+  }
+}

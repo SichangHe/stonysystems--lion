@@ -78,7 +78,7 @@ What still differs from Tokio:
 - sockets and `yield_now` hang inside `FuturesUnordered` and the like: they wake the task, not
   the waker that polled them (done)
   - need high, size S, core: a waker function
-- nothing makes a task that is always ready give way, as Tokio's budget (`task::coop`) does
+- nothing makes a task that is always ready give way, as Tokio's budget (`task::coop`) does (done)
   - need mid, size M, core: no
 
 What still differs from Tokio:
@@ -87,6 +87,7 @@ What still differs from Tokio:
   - they stay with the first runtime that drives the set
   - a dropped set aborts them; their futures go when their turn comes, not at once
 - `spawn_local` works without a `LocalSet`
+- the budget does not count `JoinHandle` and files, and there is no `poll_proceed` or `cooperative`
 - `spawn_local` panics in `Handle::block_on` on another thread than the runtime's
 
 ## 5. Sockets

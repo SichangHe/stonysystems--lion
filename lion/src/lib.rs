@@ -21,6 +21,12 @@ pub mod task {
   pub use crate::{spawn, JoinError, JoinHandle};
   pub use lion_executor::{try_id, AbortHandle, Id};
   pub use lion_utility_verified::task::{spawn_local, JoinSet, LocalEnterGuard, LocalSet};
+  pub use lion_executor::coop::{consume_budget, unconstrained, Unconstrained};
+
+  pub mod coop {
+    pub use lion_executor::coop::{consume_budget, has_budget_remaining, unconstrained, Unconstrained};
+  }
+
   // Tokio's code, not verified.
   pub use tokio::task::{futures, LocalKey};
 

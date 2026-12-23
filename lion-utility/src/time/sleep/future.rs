@@ -6,6 +6,7 @@
 // the real reactor effects and feeds their results back.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use lion_executor::coop;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -87,49 +88,51 @@ impl Future for Sleep {
   type Output = ();
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-    let this = self.get_mut();
-    // Park-cycle cached clock (== wheel.elapsed == max logged timestamp):
-    // avoids a clock_gettime per poll. Deciding against an older clock can
-    // only delay completion by at most one reactor cycle — never early — and
-    // `deadline > cached` implies register_timer's `deadline > elapsed`
-    // precondition exactly. Falls back to the real clock before first park.
-    let now = ReactorHandle::cached_now().unwrap_or_else(Tick::now);
+    coop::limited(cx, |cx| {
+      let this = self.get_mut();
+      // Park-cycle cached clock (== wheel.elapsed == max logged timestamp):
+      // avoids a clock_gettime per poll. Deciding against an older clock can
+      // only delay completion by at most one reactor cycle — never early — and
+      // `deadline > cached` implies register_timer's `deadline > elapsed`
+      // precondition exactly. Falls back to the real clock before first park.
+      let now = ReactorHandle::cached_now().unwrap_or_else(Tick::now);
 
-    // Observe the real clock + register result; the kernel decides Suspend/Complete.
-    let reg: Option<u64> = if now.inner >= this.kernel.deadline {
-      None
-    } else {
-      let handle = ReactorHandle::new();
-      this.release_timer();
-      // NOTE: logically this should be `reactor_waker(cx)`, so that
-      // a timer expiry reaches the executor through the ReactorWake queue like every
-      // other reactor-owned wakeup — that is what `net::tcp` and `net::udp` do when
-      // they register with the reactor. Registering the task's own waker here instead
-      // is a deliberate deviation kept from performance tuning of the Sleep path; it
-      // is not a design change. The wakeup is unaffected: a `WakeSource::Task` wake
-      // lands in the TaskWake queue, which the executor drains at the same points it
-      // drains the ReactorWake queue (`next_task` and `park`), so the expiry still
-      // wakes the task.
-      let waker = Waker::from_std(cx.waker().clone());
-      let deadline = Tick { inner: this.kernel.deadline };
-      match handle.register_timer(deadline, waker) {
-        IoResult::Ok((rid, timer)) => {
-          this.timer = Some((rid, timer));
-          Some(rid.0)
+      // Observe the real clock + register result; the kernel decides Suspend/Complete.
+      let reg: Option<u64> = if now.inner >= this.kernel.deadline {
+        None
+      } else {
+        let handle = ReactorHandle::new();
+        this.release_timer();
+        // NOTE: logically this should be `reactor_waker(cx)`, so that
+        // a timer expiry reaches the executor through the ReactorWake queue like every
+        // other reactor-owned wakeup — that is what `net::tcp` and `net::udp` do when
+        // they register with the reactor. Registering the task's own waker here instead
+        // is a deliberate deviation kept from performance tuning of the Sleep path; it
+        // is not a design change. The wakeup is unaffected: a `WakeSource::Task` wake
+        // lands in the TaskWake queue, which the executor drains at the same points it
+        // drains the ReactorWake queue (`next_task` and `park`), so the expiry still
+        // wakes the task.
+        let waker = Waker::from_std(cx.waker().clone());
+        let deadline = Tick { inner: this.kernel.deadline };
+        match handle.register_timer(deadline, waker) {
+          IoResult::Ok((rid, timer)) => {
+            this.timer = Some((rid, timer));
+            Some(rid.0)
+          }
+          IoResult::Err(_) => None,
         }
-        IoResult::Err(_) => None,
-      }
-    };
+      };
 
-    match this.kernel.poll_step(now.inner, reg) {
-      SleepAction::Suspend => Poll::Pending,
-      SleepAction::Complete => Poll::Ready(()),
-      // Deadline not reached but the reactor refused the timer registration:
-      // there is no wake source, so neither Pending (lost wakeup) nor Ready
-      // (early completion) is sound — matching Tokio's time-driver failure
-      // semantics, panic.
-      SleepAction::Fail => panic!("lion: reactor timer registration failed"),
-    }
+      match this.kernel.poll_step(now.inner, reg) {
+        SleepAction::Suspend => Poll::Pending,
+        SleepAction::Complete => Poll::Ready(()),
+        // Deadline not reached but the reactor refused the timer registration:
+        // there is no wake source, so neither Pending (lost wakeup) nor Ready
+        // (early completion) is sound — matching Tokio's time-driver failure
+        // semantics, panic.
+        SleepAction::Fail => panic!("lion: reactor timer registration failed"),
+      }
+    })
   }
 }
 

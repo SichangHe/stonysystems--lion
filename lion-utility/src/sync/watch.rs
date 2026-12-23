@@ -5,6 +5,7 @@
 // under Verus, plain Rust under cargo.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use lion_executor::coop;
 use crate::sync::waiter::kernel::{SignalAction, WaitAction, WaiterKernel};
 use crate::sync::watch_kernel::WatchKernel;
 use std::future::Future;
@@ -223,40 +224,42 @@ impl<'a, T> Future for Changed<'a, T> {
   type Output = Result<(), RecvError>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = self.get_mut();
-    let mut g = this.rx.inner.lock().unwrap();
-    loop {
-      if g.wkern.version != this.rx.seen_version {
-        this.rx.seen_version = g.wkern.version;
-        return Poll::Ready(Ok(()));
-      }
-      if g.tx_dropped {
-        return Poll::Ready(Err(RecvError));
-      }
-      if this.parked {
-        let id = this.id;
-        if let Some(pos) = g.waiters.iter().position(|(wid, _)| *wid == id) {
-          g.waiters[pos].1 = cx.waker().clone();
+    coop::limited(cx, |cx| {
+      let this = self.get_mut();
+      let mut g = this.rx.inner.lock().unwrap();
+      loop {
+        if g.wkern.version != this.rx.seen_version {
+          this.rx.seen_version = g.wkern.version;
+          return Poll::Ready(Ok(()));
         }
-        return Poll::Pending;
-      }
-      let id = g.next_id;
-      g.next_id += 1;
-      match g.rx_kernel.wait_step(id) {
-        WaitAction::Ready => {
-          // Kernel consumed a stored wake hint instead of enqueuing us
-          // (unreachable under wake_all's drain-only signaling, handled
-          // mechanically): NOT parked — re-check the version immediately.
-          continue;
+        if g.tx_dropped {
+          return Poll::Ready(Err(RecvError));
         }
-        WaitAction::Park(_) => {
-          this.id = id;
-          g.waiters.push((id, cx.waker().clone()));
-          this.parked = true;
+        if this.parked {
+          let id = this.id;
+          if let Some(pos) = g.waiters.iter().position(|(wid, _)| *wid == id) {
+            g.waiters[pos].1 = cx.waker().clone();
+          }
           return Poll::Pending;
         }
+        let id = g.next_id;
+        g.next_id += 1;
+        match g.rx_kernel.wait_step(id) {
+          WaitAction::Ready => {
+            // Kernel consumed a stored wake hint instead of enqueuing us
+            // (unreachable under wake_all's drain-only signaling, handled
+            // mechanically): NOT parked — re-check the version immediately.
+            continue;
+          }
+          WaitAction::Park(_) => {
+            this.id = id;
+            g.waiters.push((id, cx.waker().clone()));
+            this.parked = true;
+            return Poll::Pending;
+          }
+        }
       }
-    }
+    })
   }
 }
 

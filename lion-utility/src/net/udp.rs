@@ -7,6 +7,7 @@
 // under cargo.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use lion_executor::coop;
 use crate::net::addr::{resolve, ToSocketAddrs};
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
@@ -103,34 +104,36 @@ impl<'a> Future for RecvFrom<'a> {
   type Output = Result<(usize, SocketAddr)>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = self.get_mut();
-    let key = this.key();
-    let handle = ReactorHandle::new();
-    let resource = &this.socket.resource;
+    coop::limited(cx, |cx| {
+      let this = self.get_mut();
+      let key = this.key();
+      let handle = ReactorHandle::new();
+      let resource = &this.socket.resource;
 
-    let was_ready = resource.is_readable();
-    let mut would_block = false;
-    let mut completed: Poll<Result<(usize, SocketAddr)>> = Poll::Pending;
-    if was_ready {
-      match this.socket.inner.recv_from(this.buf) {
-        Ok((n, addr)) => completed = Poll::Ready(Ok((n, addr))),
-        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
-          would_block = true;
-          resource.clear_readable();
+      let was_ready = resource.is_readable();
+      let mut would_block = false;
+      let mut completed: Poll<Result<(usize, SocketAddr)>> = Poll::Pending;
+      if was_ready {
+        match this.socket.inner.recv_from(this.buf) {
+          Ok((n, addr)) => completed = Poll::Ready(Ok((n, addr))),
+          Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
+            would_block = true;
+            resource.clear_readable();
+          }
+          Err(e) => completed = Poll::Ready(Err(e)),
         }
-        Err(e) => completed = Poll::Ready(Err(e)),
       }
-    }
 
-    let kernel = unsafe { &mut *this.socket.kernel.get() };
-    match kernel.poll_step(IoMethod::Read, was_ready, would_block) {
-      IoAction::Arm => {
-        let waker = this.socket.receivers.wait(key, reactor_waker(cx));
-        handle.set_waker(resource, Interest::READABLE, waker);
-        Poll::Pending
+      let kernel = unsafe { &mut *this.socket.kernel.get() };
+      match kernel.poll_step(IoMethod::Read, was_ready, would_block) {
+        IoAction::Arm => {
+          let waker = this.socket.receivers.wait(key, reactor_waker(cx));
+          handle.set_waker(resource, Interest::READABLE, waker);
+          Poll::Pending
+        }
+        IoAction::Complete => completed,
       }
-      IoAction::Complete => completed,
-    }
+    })
   }
 }
 
@@ -156,34 +159,36 @@ impl<'a> Future for SendTo<'a> {
   type Output = Result<usize>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = self.get_mut();
-    let key = this.key();
-    let handle = ReactorHandle::new();
-    let resource = &this.socket.resource;
+    coop::limited(cx, |cx| {
+      let this = self.get_mut();
+      let key = this.key();
+      let handle = ReactorHandle::new();
+      let resource = &this.socket.resource;
 
-    let was_ready = resource.is_writable();
-    let mut would_block = false;
-    let mut completed: Poll<Result<usize>> = Poll::Pending;
-    if was_ready {
-      match this.socket.inner.send_to(this.buf, this.target) {
-        Ok(n) => completed = Poll::Ready(Ok(n)),
-        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
-          would_block = true;
-          resource.clear_writable();
+      let was_ready = resource.is_writable();
+      let mut would_block = false;
+      let mut completed: Poll<Result<usize>> = Poll::Pending;
+      if was_ready {
+        match this.socket.inner.send_to(this.buf, this.target) {
+          Ok(n) => completed = Poll::Ready(Ok(n)),
+          Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
+            would_block = true;
+            resource.clear_writable();
+          }
+          Err(e) => completed = Poll::Ready(Err(e)),
         }
-        Err(e) => completed = Poll::Ready(Err(e)),
       }
-    }
 
-    let kernel = unsafe { &mut *this.socket.kernel.get() };
-    match kernel.poll_step(IoMethod::Write, was_ready, would_block) {
-      IoAction::Arm => {
-        let waker = this.socket.senders.wait(key, reactor_waker(cx));
-        handle.set_waker(resource, Interest::WRITABLE, waker);
-        Poll::Pending
+      let kernel = unsafe { &mut *this.socket.kernel.get() };
+      match kernel.poll_step(IoMethod::Write, was_ready, would_block) {
+        IoAction::Arm => {
+          let waker = this.socket.senders.wait(key, reactor_waker(cx));
+          handle.set_waker(resource, Interest::WRITABLE, waker);
+          Poll::Pending
+        }
+        IoAction::Complete => completed,
       }
-      IoAction::Complete => completed,
-    }
+    })
   }
 }
 

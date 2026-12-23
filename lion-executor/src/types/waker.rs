@@ -11,7 +11,7 @@ use vstd::thread::{thread_id, IsThread, ThreadId};
 use super::queues::{SharedQueue, WokenKey, WokenQueue};
 use super::task::TaskRef;
 use super::task_state::TaskSet;
-use crate::tls;
+use crate::{coop, tls};
 
 verus! {
 
@@ -237,6 +237,7 @@ pub(crate) fn with_task_context<R>(task: &TaskRef, f: impl FnOnce(&mut Context<'
   }
   let data = task.raw() as *const ();
   let _restore = Restore(tls::CURRENT_TASK.replace(data));
+  let _budget = coop::start_turn();
   let raw = RawWaker::new(data, TaskWaker::<false>::VTABLE);
   let waker = ManuallyDrop::new(unsafe { Waker::from_raw(raw) });
   f(&mut Context::from_waker(&waker))

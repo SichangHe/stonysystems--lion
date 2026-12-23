@@ -6,6 +6,7 @@
 // sharing of a listener) model.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use lion_executor::coop;
 use crate::net::addr::{resolve, ToSocketAddrs};
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
@@ -90,38 +91,40 @@ impl<'a> Future for Accept<'a> {
   type Output = Result<(TcpStream, SocketAddr)>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let key = self.key();
-    let l = self.listener;
-    let handle = ReactorHandle::new();
-    let kernel = unsafe { &mut *l.kernel.get() };
+    coop::limited(cx, |cx| {
+      let key = self.key();
+      let l = self.listener;
+      let handle = ReactorHandle::new();
+      let kernel = unsafe { &mut *l.kernel.get() };
 
-    let was_ready = l.resource.is_readable();
-    let mut would_block = false;
-    let mut completed: Option<Poll<Self::Output>> = None;
-    if was_ready {
-      match l.inner.accept() {
-        Ok((stream, addr)) => {
-          completed = Some(match TcpStream::from_mio(stream) {
-            Ok(s) => Poll::Ready(Ok((s, addr))),
-            Err(e) => Poll::Ready(Err(e)),
-          });
+      let was_ready = l.resource.is_readable();
+      let mut would_block = false;
+      let mut completed: Option<Poll<Self::Output>> = None;
+      if was_ready {
+        match l.inner.accept() {
+          Ok((stream, addr)) => {
+            completed = Some(match TcpStream::from_mio(stream) {
+              Ok(s) => Poll::Ready(Ok((s, addr))),
+              Err(e) => Poll::Ready(Err(e)),
+            });
+          }
+          Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
+            would_block = true;
+            l.resource.clear_readable();
+          }
+          Err(e) => { completed = Some(Poll::Ready(Err(e))); }
         }
-        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
-          would_block = true;
-          l.resource.clear_readable();
-        }
-        Err(e) => { completed = Some(Poll::Ready(Err(e))); }
       }
-    }
 
-    match kernel.poll_step(IoMethod::Accept, was_ready, would_block) {
-      IoAction::Arm => {
-        let waker = l.acceptors.wait(key, reactor_waker(cx));
-        handle.set_waker(&l.resource, Interest::READABLE, waker);
-        Poll::Pending
+      match kernel.poll_step(IoMethod::Accept, was_ready, would_block) {
+        IoAction::Arm => {
+          let waker = l.acceptors.wait(key, reactor_waker(cx));
+          handle.set_waker(&l.resource, Interest::READABLE, waker);
+          Poll::Pending
+        }
+        IoAction::Complete => completed.expect("Complete decision implies an accept result"),
       }
-      IoAction::Complete => completed.expect("Complete decision implies an accept result"),
-    }
+    })
   }
 }
 

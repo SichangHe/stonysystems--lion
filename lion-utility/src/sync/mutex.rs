@@ -4,6 +4,7 @@
 // adds the data cell and the guard types.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use lion_executor::coop;
 use crate::sync::semaphore::{drop_acquire_inner, poll_acquire_inner, Acquire, Semaphore, SemaphorePermit};
 use std::cell::UnsafeCell;
 use std::future::Future;
@@ -78,12 +79,14 @@ impl<'a, T: ?Sized> Future for Lock<'a, T> {
   type Output = MutexGuard<'a, T>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = unsafe { self.get_unchecked_mut() };
-    match Pin::new(&mut this.acquire).poll(cx) {
-      Poll::Ready(Ok(permit)) => Poll::Ready(MutexGuard { mutex: this.mutex, _permit: permit }),
-      Poll::Ready(Err(_)) => unreachable!("mutex semaphore never closes"),
-      Poll::Pending => Poll::Pending,
-    }
+    coop::limited(cx, |cx| {
+      let this = unsafe { self.get_unchecked_mut() };
+      match Pin::new(&mut this.acquire).poll(cx) {
+        Poll::Ready(Ok(permit)) => Poll::Ready(MutexGuard { mutex: this.mutex, _permit: permit }),
+        Poll::Ready(Err(_)) => unreachable!("mutex semaphore never closes"),
+        Poll::Pending => Poll::Pending,
+      }
+    })
   }
 }
 
@@ -117,16 +120,18 @@ impl<T: ?Sized> Future for LockOwned<T> {
   type Output = OwnedMutexGuard<T>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = unsafe { self.get_unchecked_mut() };
-    let m = this.mutex.as_ref().expect("LockOwned polled after completion");
-    match poll_acquire_inner(&m.sem.inner, &this.granted, &mut this.id, &mut this.parked, cx) {
-      Poll::Ready(Ok(())) => {
-        let mutex = this.mutex.take().unwrap();
-        Poll::Ready(OwnedMutexGuard { mutex })
+    coop::limited(cx, |cx| {
+      let this = unsafe { self.get_unchecked_mut() };
+      let m = this.mutex.as_ref().expect("LockOwned polled after completion");
+      match poll_acquire_inner(&m.sem.inner, &this.granted, &mut this.id, &mut this.parked, cx) {
+        Poll::Ready(Ok(())) => {
+          let mutex = this.mutex.take().unwrap();
+          Poll::Ready(OwnedMutexGuard { mutex })
+        }
+        Poll::Ready(Err(_)) => unreachable!("mutex semaphore never closes"),
+        Poll::Pending => Poll::Pending,
       }
-      Poll::Ready(Err(_)) => unreachable!("mutex semaphore never closes"),
-      Poll::Pending => Poll::Pending,
-    }
+    })
   }
 }
 

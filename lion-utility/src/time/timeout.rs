@@ -5,6 +5,7 @@
 // timer). This layer only relays the two polls and follows the decision.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use lion_executor::coop;
 use super::timeout_kernel::{poll_step, TimeoutAction};
 use super::{sleep, Duration, Instant, Sleep};
 use std::fmt;
@@ -42,7 +43,8 @@ impl<F: Future> Future for Timeout<F> {
       Poll::Pending => false,
     };
     let sleep_ready =
-      if fut_ready { false } else { matches!(self.sleep.as_mut().poll(cx), Poll::Ready(())) };
+      // Without a limit: a future that uses up the budget each turn must not outrun its timeout.
+      !fut_ready && coop::without_limit(|| self.sleep.as_mut().poll(cx)).is_ready();
     match poll_step(fut_ready, sleep_ready) {
       TimeoutAction::ReadyOk => Poll::Ready(Ok(out.unwrap())),
       TimeoutAction::ReadyElapsed => Poll::Ready(Err(Elapsed)),

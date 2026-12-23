@@ -6,6 +6,7 @@
 // event log it maintains stays faithful to the real I/O.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use lion_executor::coop;
 use crate::net::addr::{resolve, ToSocketAddrs};
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
@@ -100,76 +101,80 @@ impl std::fmt::Debug for TcpStream {
 
 impl AsyncRead for TcpStream {
   fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
-    let this = self.get_mut();
-    let handle = ReactorHandle::new();
+    coop::limited(cx, |cx| {
+      let this = self.get_mut();
+      let handle = ReactorHandle::new();
 
-    // Observe the raw facts; the kernel decides Arm vs Complete.
-    let was_ready = this.resource.is_readable();
-    let mut would_block = false;
-    let mut completed: Poll<Result<()>> = Poll::Ready(Ok(()));
-    if was_ready {
-      let unfilled = unsafe {
-        let u = buf.unfilled_mut();
-        std::slice::from_raw_parts_mut(u.as_mut_ptr() as *mut u8, u.len())
-      };
-      let len = unfilled.len();
-      match this.inner.read(unfilled) {
-        Ok(n) => {
-          if 0 < n && n < len { this.resource.clear_readable(); }
-          unsafe { buf.assume_init(n); }
-          buf.advance(n);
-          completed = Poll::Ready(Ok(()));
+      // Observe the raw facts; the kernel decides Arm vs Complete.
+      let was_ready = this.resource.is_readable();
+      let mut would_block = false;
+      let mut completed: Poll<Result<()>> = Poll::Ready(Ok(()));
+      if was_ready {
+        let unfilled = unsafe {
+          let u = buf.unfilled_mut();
+          std::slice::from_raw_parts_mut(u.as_mut_ptr() as *mut u8, u.len())
+        };
+        let len = unfilled.len();
+        match this.inner.read(unfilled) {
+          Ok(n) => {
+            if 0 < n && n < len { this.resource.clear_readable(); }
+            unsafe { buf.assume_init(n); }
+            buf.advance(n);
+            completed = Poll::Ready(Ok(()));
+          }
+          Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
+            would_block = true;
+            this.resource.clear_readable();
+          }
+          Err(e) => { completed = Poll::Ready(Err(e)); }
         }
-        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
-          would_block = true;
-          this.resource.clear_readable();
-        }
-        Err(e) => { completed = Poll::Ready(Err(e)); }
       }
-    }
 
-    match this.kernel.poll_step(IoMethod::Read, was_ready, would_block) {
-      IoAction::Arm => {
-        let waker = Waker::from_std(reactor_waker(cx));
-        handle.set_waker(&this.resource, Interest::READABLE, waker);
-        Poll::Pending
+      match this.kernel.poll_step(IoMethod::Read, was_ready, would_block) {
+        IoAction::Arm => {
+          let waker = Waker::from_std(reactor_waker(cx));
+          handle.set_waker(&this.resource, Interest::READABLE, waker);
+          Poll::Pending
+        }
+        IoAction::Complete => completed,
       }
-      IoAction::Complete => completed,
-    }
+    })
   }
 }
 
 impl AsyncWrite for TcpStream {
   fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
-    let this = self.get_mut();
-    let handle = ReactorHandle::new();
+    coop::limited(cx, |cx| {
+      let this = self.get_mut();
+      let handle = ReactorHandle::new();
 
-    let was_ready = this.resource.is_writable();
-    let mut would_block = false;
-    let mut completed: Poll<Result<usize>> = Poll::Ready(Ok(0));
-    if was_ready {
-      let len = buf.len();
-      match this.inner.write(buf) {
-        Ok(n) => {
-          if 0 < n && n < len { this.resource.clear_writable(); }
-          completed = Poll::Ready(Ok(n));
+      let was_ready = this.resource.is_writable();
+      let mut would_block = false;
+      let mut completed: Poll<Result<usize>> = Poll::Ready(Ok(0));
+      if was_ready {
+        let len = buf.len();
+        match this.inner.write(buf) {
+          Ok(n) => {
+            if 0 < n && n < len { this.resource.clear_writable(); }
+            completed = Poll::Ready(Ok(n));
+          }
+          Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
+            would_block = true;
+            this.resource.clear_writable();
+          }
+          Err(e) => { completed = Poll::Ready(Err(e)); }
         }
-        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
-          would_block = true;
-          this.resource.clear_writable();
-        }
-        Err(e) => { completed = Poll::Ready(Err(e)); }
       }
-    }
 
-    match this.kernel.poll_step(IoMethod::Write, was_ready, would_block) {
-      IoAction::Arm => {
-        let waker = Waker::from_std(reactor_waker(cx));
-        handle.set_waker(&this.resource, Interest::WRITABLE, waker);
-        Poll::Pending
+      match this.kernel.poll_step(IoMethod::Write, was_ready, would_block) {
+        IoAction::Arm => {
+          let waker = Waker::from_std(reactor_waker(cx));
+          handle.set_waker(&this.resource, Interest::WRITABLE, waker);
+          Poll::Pending
+        }
+        IoAction::Complete => completed,
       }
-      IoAction::Complete => completed,
-    }
+    })
   }
 
   fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {

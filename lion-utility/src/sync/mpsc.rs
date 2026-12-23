@@ -6,6 +6,7 @@
 // performs wake(). verus::trusted under Verus, plain Rust under cargo.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use lion_executor::coop;
 use crate::sync::channel_kernel::ChannelKernel;
 use crate::sync::waiter::kernel::{SignalAction, WaitAction, WaiterKernel};
 use std::collections::VecDeque;
@@ -234,47 +235,49 @@ impl<'a, T> Future for Reserve<'a, T> {
   type Output = Result<Permit<'a, T>, SendError<()>>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = unsafe { self.get_unchecked_mut() };
-    let mut g = this.tx.inner.lock().unwrap();
-    loop {
-      if g.rx_closed {
-        return Poll::Ready(Err(SendError(())));
-      }
-      if g.ckernel.reserve() {
-        if this.parked {
-          // Completed directly while (possibly) still parked: withdraw so a
-          // later wake hint is not consumed by this finished waiter.
-          remove_tx_waiter(&mut g, this.id);
+    coop::limited(cx, |cx| {
+      let this = unsafe { self.get_unchecked_mut() };
+      let mut g = this.tx.inner.lock().unwrap();
+      loop {
+        if g.rx_closed {
+          return Poll::Ready(Err(SendError(())));
         }
-        this.completed = true;
-        return Poll::Ready(Ok(Permit { tx: this.tx, done: false }));
-      }
-      // Full: still parked from a previous poll — refresh the stored waker.
-      if this.parked && g.tx_wakers.iter().any(|(wid, _)| *wid == this.id) {
-        let id = this.id;
-        if let Some(pos) = g.tx_wakers.iter().position(|(wid, _)| *wid == id) {
-          g.tx_wakers[pos].1 = cx.waker().clone();
+        if g.ckernel.reserve() {
+          if this.parked {
+            // Completed directly while (possibly) still parked: withdraw so a
+            // later wake hint is not consumed by this finished waiter.
+            remove_tx_waiter(&mut g, this.id);
+          }
+          this.completed = true;
+          return Poll::Ready(Ok(Permit { tx: this.tx, done: false }));
         }
-        return Poll::Pending;
-      }
-      // Park (once per park-episode): the kernel decides Ready vs Park.
-      let id = g.tx_next_id;
-      g.tx_next_id += 1;
-      match g.tx_kernel.wait_step(id) {
-        WaitAction::Ready => {
-          // Kernel consumed a stored slot hint instead of enqueuing us
-          // (unreachable under U2's drain-only tx wakes, handled mechanically):
-          // we are NOT parked, so re-attempt the reserve fast path.
-          continue;
-        }
-        WaitAction::Park(_) => {
-          this.id = id;
-          g.tx_wakers.push((id, cx.waker().clone()));
-          this.parked = true;
+        // Full: still parked from a previous poll — refresh the stored waker.
+        if this.parked && g.tx_wakers.iter().any(|(wid, _)| *wid == this.id) {
+          let id = this.id;
+          if let Some(pos) = g.tx_wakers.iter().position(|(wid, _)| *wid == id) {
+            g.tx_wakers[pos].1 = cx.waker().clone();
+          }
           return Poll::Pending;
         }
+        // Park (once per park-episode): the kernel decides Ready vs Park.
+        let id = g.tx_next_id;
+        g.tx_next_id += 1;
+        match g.tx_kernel.wait_step(id) {
+          WaitAction::Ready => {
+            // Kernel consumed a stored slot hint instead of enqueuing us
+            // (unreachable under U2's drain-only tx wakes, handled mechanically):
+            // we are NOT parked, so re-attempt the reserve fast path.
+            continue;
+          }
+          WaitAction::Park(_) => {
+            this.id = id;
+            g.tx_wakers.push((id, cx.waker().clone()));
+            this.parked = true;
+            return Poll::Pending;
+          }
+        }
       }
-    }
+    })
   }
 }
 
@@ -319,53 +322,55 @@ impl<'a, T> Future for Send<'a, T> {
   type Output = Result<(), SendError<T>>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = unsafe { self.get_unchecked_mut() };
-    let mut g = this.tx.inner.lock().unwrap();
-    loop {
-      if g.rx_closed {
-        return Poll::Ready(Err(SendError(this.value.take().unwrap())));
-      }
-      if g.ckernel.try_push() {
-        g.buffer.push_back(this.value.take().unwrap());
-        if this.parked {
-          // Completed directly while (possibly) still parked: withdraw so a
-          // later wake hint is not consumed by this finished waiter.
-          remove_tx_waiter(&mut g, this.id);
+    coop::limited(cx, |cx| {
+      let this = unsafe { self.get_unchecked_mut() };
+      let mut g = this.tx.inner.lock().unwrap();
+      loop {
+        if g.rx_closed {
+          return Poll::Ready(Err(SendError(this.value.take().unwrap())));
         }
-        this.completed = true;
-        let w = wake_rx_bounded(&mut g);
-        drop(g);
-        if let Some(w) = w {
-          w.wake();
+        if g.ckernel.try_push() {
+          g.buffer.push_back(this.value.take().unwrap());
+          if this.parked {
+            // Completed directly while (possibly) still parked: withdraw so a
+            // later wake hint is not consumed by this finished waiter.
+            remove_tx_waiter(&mut g, this.id);
+          }
+          this.completed = true;
+          let w = wake_rx_bounded(&mut g);
+          drop(g);
+          if let Some(w) = w {
+            w.wake();
+          }
+          return Poll::Ready(Ok(()));
         }
-        return Poll::Ready(Ok(()));
-      }
-      // Full: still parked from a previous poll — refresh the stored waker.
-      if this.parked && g.tx_wakers.iter().any(|(wid, _)| *wid == this.id) {
-        let id = this.id;
-        if let Some(pos) = g.tx_wakers.iter().position(|(wid, _)| *wid == id) {
-          g.tx_wakers[pos].1 = cx.waker().clone();
-        }
-        return Poll::Pending;
-      }
-      // Park (once per park-episode): the kernel decides Ready vs Park.
-      let id = g.tx_next_id;
-      g.tx_next_id += 1;
-      match g.tx_kernel.wait_step(id) {
-        WaitAction::Ready => {
-          // Kernel consumed a stored slot hint instead of enqueuing us
-          // (unreachable under U2's drain-only tx wakes, handled mechanically):
-          // we are NOT parked, so re-attempt the push fast path.
-          continue;
-        }
-        WaitAction::Park(_) => {
-          this.id = id;
-          g.tx_wakers.push((id, cx.waker().clone()));
-          this.parked = true;
+        // Full: still parked from a previous poll — refresh the stored waker.
+        if this.parked && g.tx_wakers.iter().any(|(wid, _)| *wid == this.id) {
+          let id = this.id;
+          if let Some(pos) = g.tx_wakers.iter().position(|(wid, _)| *wid == id) {
+            g.tx_wakers[pos].1 = cx.waker().clone();
+          }
           return Poll::Pending;
         }
+        // Park (once per park-episode): the kernel decides Ready vs Park.
+        let id = g.tx_next_id;
+        g.tx_next_id += 1;
+        match g.tx_kernel.wait_step(id) {
+          WaitAction::Ready => {
+            // Kernel consumed a stored slot hint instead of enqueuing us
+            // (unreachable under U2's drain-only tx wakes, handled mechanically):
+            // we are NOT parked, so re-attempt the push fast path.
+            continue;
+          }
+          WaitAction::Park(_) => {
+            this.id = id;
+            g.tx_wakers.push((id, cx.waker().clone()));
+            this.parked = true;
+            return Poll::Pending;
+          }
+        }
       }
-    }
+    })
   }
 }
 
@@ -422,42 +427,44 @@ impl<'a, T> Future for Recv<'a, T> {
   type Output = Option<T>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = self.get_mut();
-    let mut g = this.rx.inner.lock().unwrap();
-    loop {
-      if g.ckernel.pop() {
-        let value = g.buffer.pop_front().unwrap();
-        let w = wake_one_tx_bounded(&mut g);
-        drop(g);
-        if let Some(w) = w {
-          w.wake();
+    coop::limited(cx, |cx| {
+      let this = self.get_mut();
+      let mut g = this.rx.inner.lock().unwrap();
+      loop {
+        if g.ckernel.pop() {
+          let value = g.buffer.pop_front().unwrap();
+          let w = wake_one_tx_bounded(&mut g);
+          drop(g);
+          if let Some(w) = w {
+            w.wake();
+          }
+          return Poll::Ready(Some(value));
         }
-        return Poll::Ready(Some(value));
-      }
-      if g.sender_count == 0 {
-        return Poll::Ready(None);
-      }
-      if this.parked {
-        break;
-      }
-      let id = g.rx_next_id;
-      g.rx_next_id += 1;
-      match g.rx_kernel.wait_step(id) {
-        WaitAction::Ready => {
-          // Kernel consumed a stored rx wake hint (a value was produced while
-          // no receiver was parked; per U2 rx permits can accumulate). Ready
-          // means we are NOT enqueued — re-attempt the pop instead of parking.
-          continue;
+        if g.sender_count == 0 {
+          return Poll::Ready(None);
         }
-        WaitAction::Park(_) => {
-          this.id = id;
-          this.parked = true;
+        if this.parked {
           break;
         }
+        let id = g.rx_next_id;
+        g.rx_next_id += 1;
+        match g.rx_kernel.wait_step(id) {
+          WaitAction::Ready => {
+            // Kernel consumed a stored rx wake hint (a value was produced while
+            // no receiver was parked; per U2 rx permits can accumulate). Ready
+            // means we are NOT enqueued — re-attempt the pop instead of parking.
+            continue;
+          }
+          WaitAction::Park(_) => {
+            this.id = id;
+            this.parked = true;
+            break;
+          }
+        }
       }
-    }
-    g.rx_waker = Some(cx.waker().clone());
-    Poll::Pending
+      g.rx_waker = Some(cx.waker().clone());
+      Poll::Pending
+    })
   }
 }
 
@@ -592,35 +599,37 @@ impl<'a, T> Future for UnboundedRecv<'a, T> {
   type Output = Option<T>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = self.get_mut();
-    let mut g = this.rx.inner.lock().unwrap();
-    loop {
-      if g.ckernel.pop() {
-        return Poll::Ready(Some(g.buffer.pop_front().unwrap()));
-      }
-      if g.sender_count == 0 {
-        return Poll::Ready(None);
-      }
-      if this.parked {
-        break;
-      }
-      let id = g.rx_next_id;
-      g.rx_next_id += 1;
-      match g.rx_kernel.wait_step(id) {
-        WaitAction::Ready => {
-          // Stored rx wake hint consumed (value produced with no parked
-          // receiver): NOT enqueued — re-attempt the pop instead of parking.
-          continue;
+    coop::limited(cx, |cx| {
+      let this = self.get_mut();
+      let mut g = this.rx.inner.lock().unwrap();
+      loop {
+        if g.ckernel.pop() {
+          return Poll::Ready(Some(g.buffer.pop_front().unwrap()));
         }
-        WaitAction::Park(_) => {
-          this.id = id;
-          this.parked = true;
+        if g.sender_count == 0 {
+          return Poll::Ready(None);
+        }
+        if this.parked {
           break;
         }
+        let id = g.rx_next_id;
+        g.rx_next_id += 1;
+        match g.rx_kernel.wait_step(id) {
+          WaitAction::Ready => {
+            // Stored rx wake hint consumed (value produced with no parked
+            // receiver): NOT enqueued — re-attempt the pop instead of parking.
+            continue;
+          }
+          WaitAction::Park(_) => {
+            this.id = id;
+            this.parked = true;
+            break;
+          }
+        }
       }
-    }
-    g.rx_waker = Some(cx.waker().clone());
-    Poll::Pending
+      g.rx_waker = Some(cx.waker().clone());
+      Poll::Pending
+    })
   }
 }
 
