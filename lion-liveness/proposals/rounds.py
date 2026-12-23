@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 sys.setrecursionlimit(10_000)
 
-from steal_model import Policy, initial, steps, tarjan, where
+from steal_model import Policy, initial, steps, tarjan, where  # noqa: E402
 
 
 def longest(p: Policy) -> dict[tuple[str, int], int]:
