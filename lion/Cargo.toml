@@ -14,4 +14,5 @@ lion-macro = { path = "../lion-macro" }
 tokio = { version = "1", features = ["sync", "macros", "io-util", "net", "rt"] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
