@@ -310,6 +310,27 @@ mod tests {
     assert_eq!(Arc::strong_count(&wakes), 1);
   }
 
+  /// The event comes after the other thread found nothing to read, and before its waker is there.
+  #[test]
+  fn a_waker_set_on_another_thread_after_the_event_is_woken() {
+    let mut reactor = reactor();
+    let guard = reactor.enter();
+    let (mut a, mut b) = UnixStream::pair().unwrap();
+    let resource = register(&mut a);
+    resource.clear_readable(resource.readiness());
+    drop(guard);
+    b.write_all(b"x").unwrap();
+    reactor.park(Some(Duration::from_millis(1000)));
+    let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
+    let waker = Waker::from_std(wakes.clone().into());
+    std::thread::scope(|s| {
+      s.spawn(|| ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker));
+    });
+    assert_eq!(wakes.0.load(SeqCst), 1);
+    let _guard = reactor.enter();
+    deregister(&resource, &mut a);
+  }
+
   /// Both sockets are ready in one poll, and the first wake deregisters both.
   #[test]
   fn an_event_may_come_after_deregistering() {

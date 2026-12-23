@@ -387,6 +387,28 @@ fn timers_wake_tasks_that_move() {
   stop.store(true, SeqCst);
 }
 
+/// Otherwise each such timeout would keep its task's memory until its time.
+#[test]
+fn a_sleep_dropped_on_a_worker_leaves_its_old_reactor() {
+  struct Noop;
+  impl std::task::Wake for Noop {
+    fn wake(self: Arc<Self>) {}
+  }
+  let rt = runtime(1);
+  let noop = Arc::new(Noop);
+  rt.block_on(async {
+    let mut sleep = Box::pin(sleep(Duration::from_millis(3_600_000)));
+    let waker = noop.clone().into();
+    assert!(sleep.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+    drop(waker);
+    assert_eq!(Arc::strong_count(&noop), 2);
+    spawn(async move { drop(sleep) }).await.unwrap();
+    // Its reactor looks at the returned timers.
+    yield_now().await;
+  });
+  assert_eq!(Arc::strong_count(&noop), 1);
+}
+
 /// Reads and writes of one connection run in two tasks, which move while they wait.
 #[test]
 #[cfg_attr(miri, ignore)]

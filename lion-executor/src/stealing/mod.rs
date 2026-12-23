@@ -186,7 +186,8 @@ impl Shared {
     let n_sharing = if from == self.n_workers() { self.n_workers() } else { 2 };
     let n = their_tasks.tasks.len().div_ceil(n_sharing);
     // The atomic step: with both locks held, the tickets of the batch go from their `TaskSet`
-    // to ours. The first one stays in ours while the task is polled.
+    // to ours. A log for the liveness proof must note this at the `len.store`s, as others read
+    // `len` without the lock; so also in `push` and `pop`. The first one stays in ours while the task is polled.
     let mut batch = their_tasks.tasks.drain(..n);
     let first = batch.next();
     our_tasks.tasks.extend(batch);
@@ -535,5 +536,26 @@ impl Drop for StealingRuntime {
     if let Some(guest) = self.guest.take() {
       drop(guest.call_back());
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// A wake takes the ticket of an idle task, and queues it only after the runtime is gone.
+  #[test]
+  fn a_task_queued_after_shutdown_frees_everything() {
+    let runtime = StealingRuntime::new(1).unwrap();
+    runtime.shared.spawn(std::future::pending());
+    let task = lock(&runtime.shared.live).tasks[0].clone();
+    // If the task was not idle, this has it polled once more.
+    while !task.note_wake() {
+      thread::yield_now();
+    }
+    let shared = Arc::downgrade(&runtime.shared);
+    drop(runtime);
+    Shared::queue(task);
+    assert_eq!(shared.strong_count(), 0);
   }
 }

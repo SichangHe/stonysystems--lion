@@ -110,7 +110,7 @@ impl Task<dyn Future<Output = ()> + Send> {
   /// Notes a wake. Returns whether the task was idle: then the caller has its ticket now.
   /// This writes even if the task is woken already: only then does its next poll see what the
   /// caller wrote before.
-  fn note_wake(&self) -> bool {
+  pub(super) fn note_wake(&self) -> bool {
     self.state.fetch_or(WOKEN, SeqCst) == 0
   }
 }
