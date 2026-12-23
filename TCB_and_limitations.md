@@ -148,16 +148,24 @@ theorems:
   gives the same number each time.
   `lion::io` is Tokio's module, not verified.
 - **A socket can move to another reactor, and no proof covers that.** In a runtime of several threads,
-  the reactor of `block_on` is polled only during `block_on`, a worker's always is
-  (`RuntimeBuilder::always_polled`, a promise). A socket of the first kind of reactor moves, at most once, to
-  the first worker that waits for it: `Io::move_here`, plain Rust. The new reactor and a fresh `IoKernel` start
-  as for a new socket, and their proofs hold for it from there. The old reactor's log does not hear that it
-  left, as for a socket dropped on another thread. Argued at `move_here`, not proven: that the second call of
-  the `unsafe` `deregister_io_resource` happens once and with the right source, and that no waiter is left
-  with the old reactor. Of a second registration that fails, nothing remains.
-  `lion-utility/tests/socket_move_model.py` tries all orders of the steps for two waiters, but not
-  weaker memory orders; `socket_moves.rs` there and the tests in `net/io.rs` check fixed orders, load, and
-  Miri. A socket that was moved, or made on a worker, gets no events once that runtime is gone.
+  the reactor of `block_on` is polled only during `block_on`, a worker's always is. The reactors of one such
+  runtime, with those of `Handle::block_on` on it, share a `Group` (`RuntimeBuilder::group`). A socket of
+  one that is no worker's moves, at most once, to the first worker of the same group that waits for it:
+  `Io::move_here`, plain Rust. Sockets of other runtimes never move, as their own may outlive this one. The
+  new reactor and a fresh `IoKernel` start as for a new socket, and their proofs hold for it from there. The
+  old reactor's log does not hear that it left, as for a socket dropped on another thread. Argued at
+  `move_here`, not proven: that the second call of the `unsafe` `deregister_io_resource` happens once and with
+  the right source, and that no waiter is left with the old reactor. Of a second registration that
+  fails, nothing remains. `lion-utility/tests/socket_move_model.py` tries all orders of the steps for two
+  waiters, but not weaker memory orders; `socket_moves.rs` there and the tests in `net/io.rs` check fixed
+  orders, load, and Miri.
+- **A moved socket loses no reactor that would have gone on, with two exceptions.** Argued, not proven:
+  workers end only after `MultiRuntime::tell_workers`. Dropping it, `shutdown_timeout` and
+  `shutdown_background` need the runtime for themselves, so no `block_on` of it runs then or comes later. The
+  main reactor is thus polled for the last time before the first worker ends. A worker that is late ends
+  after its current turn. The exceptions: a `Handle::block_on` on another thread can go on after the
+  workers, and a waker that panics in a worker's park ends that worker alone. Sockets that moved there then get no
+  events.
 - **`AsyncFd`**: the user's descriptor must stay open while it is registered. If it is closed but
   a duplicate lives, and another registered file gets its number, then dropping the `AsyncFd`
   deregisters the wrong file, a move to a worker registers it, and an event may name freed memory. Not prevented.
@@ -356,7 +364,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/lock.rs:104 | `Locked::contents` | semantic | what the mutex holds is what `Lock::new` put there: the cell and the permission for it, inside a vstd `LocalInvariant`. That the contents change only in place and are whole again afterwards is verified on top of this (`open`) |
 | src/lock.rs:114 | `Locked::get` | semantic | a shared reference to the contents, which satisfy the invariant. A vstd invariant lends nothing beyond the block that opens it, and no panic may happen in the block, as it may when a waker is cloned |
 | src/types/waker.rs:26 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
-| src/types/waker.rs:76 | `resume_waker_panic` | raw | no ensures — at the end of a park, continues the first panic of a waker in it |
+| src/types/waker.rs:79 | `resume_waker_panic` | raw | no ensures — at the end of a park, continues the first panic of a waker in it |
 | src/reactor/timer.rs:564 | `Reactor::next_deadline` | raw | no ensures (opaque effect) — reads wheel's next deadline |
 | src/reactor/timer.rs:573 | `Reactor::flush_pending_deregister` | raw | no ensures (state havoced) — deregisters the timer that was deferred, if it is still in the wheel. A call site of `deregister_timer`, see below |
 | src/types/source.rs:8 | `struct Source` | view | opaque wrapper of `&mut dyn mio::event::Source` |
