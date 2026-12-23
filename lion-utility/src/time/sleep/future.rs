@@ -9,31 +9,32 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use lion_reactor::{Duration, Instant, ReactorHandle, ResourceId, Timer, Waker, IoResult};
+use crate::time::Instant;
+use lion_reactor::{Instant as Tick, IoResult, ReactorHandle, ResourceId, Timer, Waker};
+use std::time::Duration;
 use std::sync::Arc;
 use crate::time::sleep::kernel::{SleepKernel, SleepAction};
 
 pub struct Sleep {
+  deadline: Instant,
+  /// Has the deadline in the reactor's time, rounded up to its ticks of 1 ms.
   kernel: SleepKernel,
   /// The timer registered last, with its id.
   timer: Option<(ResourceId, Arc<Timer>)>,
 }
 
 impl Sleep {
-  pub fn new(deadline: Instant) -> Self {
-    Sleep { kernel: SleepKernel::new(deadline.inner), timer: None }
-  }
-
-  pub fn until(deadline: Instant) -> Self {
-    Self::new(deadline)
-  }
-
-  pub fn for_duration(duration: Duration) -> Self {
-    Self::new(Instant::now() + duration)
+  pub(crate) fn new(deadline: Instant) -> Self {
+    let tick = Tick::not_before(deadline.into_std());
+    Sleep { deadline, kernel: SleepKernel::new(tick.inner), timer: None }
   }
 
   pub fn deadline(&self) -> Instant {
-    Instant { inner: self.kernel.deadline }
+    self.deadline
+  }
+
+  pub fn is_elapsed(&self) -> bool {
+    Instant::now() >= self.deadline
   }
 
   #[inline]
@@ -43,14 +44,25 @@ impl Sleep {
     }
   }
 
-  pub fn reset(&mut self, deadline: Instant) {
+  pub fn reset(self: Pin<&mut Self>, deadline: Instant) {
+    self.get_mut().set_deadline(deadline);
+  }
+
+  /// As `reset`. Nothing here is pinned.
+  pub(crate) fn set_deadline(&mut self, deadline: Instant) {
     self.release_timer();
-    self.kernel.reset_step(deadline.inner);
+    self.deadline = deadline;
+    self.kernel.reset_step(Tick::not_before(deadline.into_std()).inner);
   }
 }
 
-// Free functions mirroring the lion::time / tokio::time surface.
-/// Sleeps until `duration` has elapsed.
+impl std::fmt::Debug for Sleep {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("Sleep").field("deadline", &self.deadline).finish_non_exhaustive()
+  }
+}
+
+/// Sleeps until `duration` has elapsed, and up to about 1 ms more. Zero does not sleep.
 ///
 /// # Panics
 ///
@@ -58,13 +70,17 @@ impl Sleep {
 /// registration before the deadline (the kernel's `Fail` decision): with no
 /// wake source, completing early or suspending forever would both be unsound.
 /// This matches Tokio's time-driver failure semantics.
-pub fn sleep(duration: impl Into<Duration>) -> Sleep {
-  Sleep::for_duration(duration.into())
+pub fn sleep(duration: Duration) -> Sleep {
+  let now = Instant::now();
+  if duration.is_zero() {
+    return Sleep { deadline: now, kernel: SleepKernel::new(0), timer: None };
+  }
+  Sleep::new(now.checked_add(duration).unwrap_or_else(Instant::far_future))
 }
 
 /// Sleeps until `deadline`. Same panic contract as [`sleep`].
 pub fn sleep_until(deadline: Instant) -> Sleep {
-  Sleep::until(deadline)
+  Sleep::new(deadline)
 }
 
 impl Future for Sleep {
@@ -77,7 +93,7 @@ impl Future for Sleep {
     // only delay completion by at most one reactor cycle — never early — and
     // `deadline > cached` implies register_timer's `deadline > elapsed`
     // precondition exactly. Falls back to the real clock before first park.
-    let now = ReactorHandle::cached_now().unwrap_or_else(Instant::now);
+    let now = ReactorHandle::cached_now().unwrap_or_else(Tick::now);
 
     // Observe the real clock + register result; the kernel decides Suspend/Complete.
     let reg: Option<u64> = if now.inner >= this.kernel.deadline {
@@ -95,7 +111,7 @@ impl Future for Sleep {
       // drains the ReactorWake queue (`next_task` and `park`), so the expiry still
       // wakes the task.
       let waker = Waker::from_std(cx.waker().clone());
-      let deadline = Instant { inner: this.kernel.deadline };
+      let deadline = Tick { inner: this.kernel.deadline };
       match handle.register_timer(deadline, waker) {
         IoResult::Ok((rid, timer)) => {
           this.timer = Some((rid, timer));
