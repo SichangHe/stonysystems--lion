@@ -102,6 +102,7 @@ impl Runtime {
 
   /// With `current` as the current runtime, but this one's reactor and tasks.
   fn block_on_as<F: Future>(&self, current: &ExecutorHandle, future: F) -> F::Output {
+    assert!(self.executor.try_borrow_mut().is_ok(), "`block_on` inside a task of the same runtime");
     let _guard = current.enter_with(Some(self.reactor.clone()));
     let mut future = pin!(future);
     // Stands in for `future`, which stays on this stack.
@@ -115,9 +116,7 @@ impl Runtime {
         tls::set_block_on_woken(true);
         return result;
       }
-      let mut executor = self.executor.try_borrow_mut()
-        .expect("`block_on` inside a task of the same runtime");
-      executor.tick();
+      self.executor.borrow_mut().tick();
     }
   }
 }

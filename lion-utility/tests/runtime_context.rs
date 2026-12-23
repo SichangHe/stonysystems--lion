@@ -5,7 +5,10 @@ use lion_utility::net::{TcpListener, TcpStream};
 use lion_utility::time::sleep;
 use lion_utility::yield_now;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::future::Future;
+use std::pin::pin;
 use std::sync::mpsc;
+use std::task::{Context, Waker};
 use std::time::Duration;
 
 const SHORT: Duration = Duration::from_millis(5);
@@ -51,6 +54,36 @@ fn runtimes_may_be_dropped_in_any_order() {
     drop(first);
     second.block_on(sleep(SHORT));
   });
+}
+
+/// What a guard entered stays usable, though nothing runs it.
+#[test]
+fn a_guard_outlives_its_runtime() {
+  let rt = Runtime::new().unwrap();
+  let handle = rt.handle().clone();
+  let guard = handle.enter();
+  drop(rt);
+  let mut cx = Context::from_waker(Waker::noop());
+  let mut timer = pin!(sleep(Duration::from_secs(100)));
+  assert!(timer.as_mut().poll(&mut cx).is_pending());
+  let _socket = TcpListener::from_std(std::net::TcpListener::bind("127.0.0.1:0").unwrap()).unwrap();
+  drop(guard);
+  assert!(ExecutorHandle::try_current().is_err());
+}
+
+#[test]
+fn guards_in_the_wrong_order_panic_and_nothing_dangles() {
+  let (first, second) = (Runtime::new().unwrap(), Runtime::new().unwrap());
+  let (first_handle, second_handle) = (first.handle().clone(), second.handle().clone());
+  let guard = first_handle.enter();
+  let inner = second_handle.enter();
+  assert!(catch_unwind(AssertUnwindSafe(|| drop(guard))).is_err());
+  drop((first, second, inner));
+  // The first reactor is the current one again, and leaked.
+  let mut cx = Context::from_waker(Waker::noop());
+  assert!(pin!(sleep(Duration::from_secs(100))).poll(&mut cx).is_pending());
+  let rt = Runtime::new().unwrap();
+  rt.block_on(async { spawn(sleep(SHORT)).await.unwrap() });
 }
 
 #[test]
