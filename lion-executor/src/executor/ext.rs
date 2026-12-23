@@ -1,5 +1,5 @@
 use crate::tls;
-use crate::types::{Duration, Joins, NewTask, PanicPayload, PollResult, TID, TaskView, WakeQueue};
+use crate::types::{Duration, Joins, NewTask, PanicPayload, PollResult, Sleep, SleepStage, TID, TaskView, WakeQueue};
 use crate::spec::log::*;
 use crate::proof::invariants::*;
 use crate::spec::fifo_queue::*;
@@ -81,7 +81,7 @@ impl Executor {
   // Raw channel pop. Takes only the receiver — no executor access, no ghost
   // effects, no semantic claims about what comes out of the mpsc.
   #[verifier::external_body]
-  fn try_recv_raw(rx: &crate::collections::MpscReceiver<NewTask>) -> Option<NewTask>
+  fn try_recv_raw<T>(rx: &crate::collections::MpscReceiver<T>) -> Option<T>
   {
     rx.try_recv()
   }
@@ -178,9 +178,11 @@ impl Executor {
     payload.resume()
   }
 
-  /// The caller logs the park.
+  /// The caller logs the park, once it has seen who woke up.
   #[verifier::external_body]
   pub fn park_action(&mut self, require_timeout: bool)
+    requires
+      old(self).sleep@@.stage is Asleep,
     ensures
       final(self).log == old(self).log,
       final(self).same_queues(*old(self)),
@@ -202,11 +204,24 @@ impl Executor {
   }
 
   /// Puts the tasks that other threads woke into the local queue.
-  #[verifier::external_body]
-  pub fn take_cross_thread_wakes(&self)
+  /// TERMINATION is unproven: a thread that sends wakes faster than this takes them would keep it here.
+  #[verifier::exec_allows_no_decreases_clause]
+  pub fn take_cross_thread_wakes(&mut self)
+    ensures
+      *final(self) == (Executor { sleep: final(self).sleep, ..*old(self) }),
+      final(self).sleep@.id() == old(self).sleep@.id(),
+      final(self).sleep@@ == (match old(self).sleep@@.stage {
+        SleepStage::Asleep => Sleep { stage: SleepStage::TookWakes, ..old(self).sleep@@ },
+        _ => old(self).sleep@@,
+      }),
   {
-    while let Some(task) = self.cross_thread_wakes.try_recv() {
+    while let Some(task) = Self::try_recv_raw(&self.cross_thread_wakes)
+      invariant *self == *old(self),
+    {
       task.wake();
+    }
+    proof {
+      if self.sleep@@.stage is Asleep { self.sleep.borrow_mut().take_wakes(); }
     }
   }
 
@@ -233,6 +248,7 @@ impl Executor {
         self.log == old(self).log,
         self.same_tasks(*old(self)),
         self.local == old(self).local,
+        self.sleep == old(self).sleep,
         self.deferred@.instance_id() == old(self).deferred@.instance_id(),
         self.turn@.id() == old(self).turn@.id(),
         self.turn@@ == Set::<nat>::empty(),

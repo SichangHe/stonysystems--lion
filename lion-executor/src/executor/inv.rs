@@ -57,6 +57,7 @@ impl Executor {
     &&& self.turn@.id() == self.wake_ctx.ids().turn
     &&& self.local@.instance_id() == self.wake_ctx.ids().local.sm
     &&& self.deferred@.instance_id() == self.wake_ctx.ids().deferred.sm
+    &&& self.is_awake()
     &&& forall |r: TID| #![trigger self.live_map@.contains_key(r)] #![trigger self.task_slab@.contains(r)]
           self.live_map@.contains_key(r) <==> self.task_slab@.contains(r)
     &&& forall |r1: TID, r2: TID| #[trigger] self.live_map@.contains_key(r1)
@@ -68,6 +69,11 @@ impl Executor {
     &&& inv_valid_task_polling(self.log@)
     &&& all_queue_tids_injected(self.log@, queue)
     &&& self.queue_ok(local, queue)
+  }
+
+  /// The executor has looked at the local queue since its last sleep.
+  pub open spec fn is_awake(self) -> bool {
+    self.sleep@.id() == self.wake_ctx.ids().local.sm && self.sleep@@.stage is Awake
   }
 
   /// Holds between any two steps of the executor.
@@ -88,6 +94,7 @@ impl Executor {
     &&& self.turn == old.turn
     &&& self.local == old.local
     &&& self.deferred == old.deferred
+    &&& self.sleep == old.sleep
   }
 
   /// One `Drain` event from `source` was logged and its tasks joined the queue.
@@ -173,6 +180,7 @@ pub proof fn inv_after_event(pre: Executor, post: Executor, e: ExecutorEvent, lo
     post.turn == pre.turn,
     post.local@.instance_id() == pre.local@.instance_id(),
     post.deferred@.instance_id() == pre.deferred@.instance_id(),
+    post.is_awake(),
     post.log@ == pre.log@.push(e),
     pre.names(local.since(pre.local@.value())) == if is_drain(e) { get_drain_task_ids(e) } else { get_joined(e) },
     !is_poll_task(e),
@@ -224,6 +232,7 @@ pub proof fn inv_after_wakes(pre: Executor, post: Executor, local: Joins)
     post.turn == pre.turn,
     post.local@.instance_id() == pre.local@.instance_id(),
     post.deferred@.instance_id() == pre.deferred@.instance_id(),
+    post.is_awake(),
     post.log@ == with_wakes(pre.log@, pre.names(local.since(pre.local@.value()))),
   ensures
     post.inv_at(local, post.queue()),
@@ -246,6 +255,7 @@ pub proof fn inv_after_injection(pre: Executor, post: Executor, local: Joins, r:
     post.local@.value() == local.push(r),
     post.local@.instance_id() == pre.local@.instance_id(),
     post.deferred@.instance_id() == pre.deferred@.instance_id(),
+    post.is_awake(),
     !pre.task_slab@.contains(r),
     post.log@ == pre.log@.push(ExecutorEvent::Outbound(OutboundCall::PopInjection {
       task: Some(TaskView { id: pre.ids@.next() }) })),
@@ -305,6 +315,7 @@ pub proof fn inv_after_poll(pre: Executor, post: Executor, p: IdPair, e: Executo
     post.turn@@ == Set::<nat>::empty(),
     post.local@.instance_id() == pre.local@.instance_id(),
     post.deferred@.instance_id() == pre.deferred@.instance_id(),
+    post.is_awake(),
     post.local@.value().extends(pre.local@.value()),
     post.task_slab.contains_all(post.local@.value().queue()),
     get_joined(e) == pre.names(post.local@.value().since(pre.local@.value())),

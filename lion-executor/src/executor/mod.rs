@@ -10,7 +10,7 @@ mod inv;
 
 use crate::collections::MpscReceiver;
 use crate::spec::log::Log;
-use crate::types::{GhostIdAllocator, LiveTasks, NewTask, QueueSm, Reactor, TaskRef, TaskSet, WakeCtx, TID};
+use crate::types::{GhostIdAllocator, LiveTasks, NewTask, QueueSm, Reactor, SleepToken, TaskRef, TaskSet, WakeCtx, TID};
 use std::sync::Arc;
 use vstd::prelude::*;
 
@@ -24,6 +24,8 @@ pub struct Executor {
   /// task out.
   pub local: Tracked<QueueSm::seen>,
   pub deferred: Tracked<QueueSm::seen>,
+  /// Makes every sleep in `park` end with a look at the local queue.
+  pub sleep: Tracked<SleepToken>,
   pub injection_queue: MpscReceiver<NewTask>,
   pub cross_thread_wakes: MpscReceiver<TaskRef>,
   pub wake_ctx: Arc<WakeCtx>,
