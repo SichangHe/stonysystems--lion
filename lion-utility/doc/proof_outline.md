@@ -65,7 +65,7 @@ lion-liveness.
 
 ### Queue (`sync/queue.rs`) — who waits, for Notify / Semaphore / Mutex and the senders of mpsc
 - State: `waiters`, one line in order of increasing ID, each waits (with its waker) or is served (with what it got, until it looks); `first`, where the first one is that waits, or the length; `has_permit` for `Notify`; `next_id`.
-- Proven: IDs are distinct, and the binary search finds a waiter by its ID or says that it is not there; the first that waits is served, and gets what was given for its number; every waker that is taken out is given back to the caller; `none_missed`: when serving stops, nobody waits for permits that are there. `State::inv` in `semaphore.rs` keeps the last under the lock.
+- Proven: IDs are distinct, and the binary search finds a waiter by its ID or says that it is not there; the first that waits is served (by `serve_last` the last), and gets what was given for its number; every waker that is taken out is given back to the caller; `none_missed`: when serving stops, nobody waits for permits that are there. `State::inv` in `semaphore.rs` keeps the last under the lock.
 - Chosen: one line with a marker. It costs that who comes last is found by going back over the served ones, so many `notify_last` in a row before anybody looks take quadratic time. The alternative, two lines, needed 1.5 times the proof.
 - Not proven: `poll` replaces an old waker (`Waker::will_wake` has no specification); what `wake` does.
 
@@ -83,7 +83,7 @@ lion-liveness.
 
 ## 2. Channel data-side kernels (§1b)
 
-Each channel = a **data kernel (this section)** + a **WaiterKernel (wakeup)** + thin glue (moving the real `T`).
+Each channel = a **data kernel (this section)** + **who waits** (`Queue`, directly or in a `Notify`, or `Single`) + thin glue (moving the real `T`).
 
 ### OneshotKernel (`sync/oneshot_kernel.rs`)
 - State machine: `Empty → Full → Taken | Closed`, ghost `sent`/`delivered`.
@@ -130,10 +130,10 @@ and carries the cancellation (`Drop`) paths — all guarded by regression tests
 | `time/sleep/future.rs` | Pin/Context, reactor registration | drives SleepKernel.poll_step |
 | `net/tcp/{stream,listener,socket}.rs`, `net/addr.rs` | mio syscall/readiness, real waker, UnsafeCell (into_split) | IoKernel.poll_step/new/drop_step |
 | `sync/notify.rs`, `semaphore.rs`, `mutex.rs` | Mutex/Arc/AtomicBool, real Waker | verified `Queue`; what it needs is checked in `semaphore.rs` and `mutex.rs`, by convention in `notify.rs` |
-| `sync/oneshot.rs` | Mutex/Arc, real Waker, moving `T` | OneshotKernel + WaiterKernel |
+| `sync/oneshot.rs` | Mutex/Arc, real Waker, moving `T` | OneshotKernel + WaiterKernel (`Single`) |
 | `sync/mpsc.rs` | Mutex/Arc, real Waker, moving `VecDeque<T>` | ChannelKernel + `Queue` + WaiterKernel (`Single`) |
-| `sync/watch.rs` | Mutex/Arc, real Waker, `T` | WatchKernel + WaiterKernel |
-| `sync/broadcast.rs` | Mutex/Arc, real Waker, ring `VecDeque<Slot<T>>` | BroadcastKernel + WaiterKernel |
+| `sync/watch.rs` | Mutex/Arc, real Waker, `T` | WatchKernel + `Notify` |
+| `sync/broadcast.rs` | Mutex/Arc, real Waker, ring `VecDeque<Slot<T>>` | BroadcastKernel + `Notify` |
 | `time/timeout.rs` | Pin/Box, sub-future poll | TimeoutKernel.poll_step |
 | `time/interval.rs` | real Instant, Sleep | IntervalKernel.tick_step |
 | `fs/mod.rs` | all of std::fs (runtime-independent, trusted wholesale) | no kernel (pure blocking-IO wrapper) |

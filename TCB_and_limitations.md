@@ -561,7 +561,7 @@ so its behavior is still invisible to verification.
 | src/sync/guarded.rs:130 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
 | src/sync/queue.rs:162 | `clone_waker` | raw | no ensures |
 | src/sync/queue.rs:169 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
-| src/sync/queue.rs:598 | `Wakers::wake` | raw | no ensures |
+| src/sync/queue.rs:602 | `Wakers::wake` | raw | no ensures |
 | src/sync/semaphore.rs:399 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
 
 Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
@@ -663,7 +663,8 @@ total) guard the conventions the verifier cannot.
 | udp | reuses tcp's IoKernel (0 own) | 163 |
 | fs + io + signal + process + task + addr | none (unverified) | ~1550 |
 
-**What the kernels prove (machine-checked):** the waiter queue/permit coupling
+**What the kernels prove (machine-checked):** the waiter queue/permit coupling of `WaiterKernel`,
+which only the channels' `Single` uses
 (`queue_view(queue) == waiters(log)`, `permit == init + available_permits(log)` —
 no phantom/lost waiters, a signal wakes the true FIFO head, exact permit
 accounting, and a verified cancellation step `remove_step` +
@@ -685,7 +686,7 @@ and what plain Rust promises: `add_permits` needs a semaphore that may grow, so 
 must not be reachable from outside (`sync/owner.rs`); `Notify` and `mpsc` call the queue unchecked.
 
 **The queue** (`sync/queue.rs`) is verified, with its search: all waiters are in one line in order of their
-IDs, which are distinct; the first that waits is served, with what was given for its number, and its
+IDs, which are distinct; the first that waits is served (by `notify_last` the last), with what was given for its number, and its
 waker is handed out; who waits stays in the line until it is served, leaves or all are sent away. The invariant
 under the semaphore's lock says that nobody waits for permits that are there. After 2^64 waits in one
 queue there are no more IDs, and the next wait panics (580 years at one per ns).
@@ -705,7 +706,7 @@ reactor-mediated kernels (sleep, tcp) discharge the waker-matching invariant wit
 FABRICATED ghost wakers (`let ghost w: WakerView = arbitrary();`) — that both the
 tick waker and the registered waker denote the real `cx.waker()` is pure trust.
 The WaiterKernel is stronger here: its ids are glue-supplied and coupled to the
-verified queue. But since `Queue` does without it, only `Single`, the one receiver of a channel, uses it, and
+verified queue. But since `Queue` does without it, only `Single`, the one receiver or sender of a channel, uses it, and
 that is plain Rust: nothing verified connects the kernel's log to a real waker.
 
 **Honest chain to the composed proof** (there is NO machine-checked link — the
@@ -713,9 +714,9 @@ two sides use different vocabularies, `WakerView`/`WakeWaker` vs UID/`Woken`, an
 share no statement):
 
 1. a peer task signals (send / unlock / notify) — environmental assumption;
-2. the kernel emits `WakeWaker` for the true FIFO-head waiter — MACHINE-CHECKED
-   (the crate's real per-primitive content);
-3. the glue maps the id to the real `Waker` and calls `wake()` — trusted, now
+2. `Queue` hands out the real `Waker` of the first that waits — MACHINE-CHECKED; for the one
+   receiver or sender of a channel, plain Rust (`Single`) takes it;
+3. the caller calls `wake()` on it — trusted, now
    regression-tested including the cancellation paths;
 4. the wake arrives in the executor's TaskWake drain within a bound —
    lion-liveness's `taskwake_arrival_within` ASSUMPTION (see §2 above);
@@ -726,7 +727,7 @@ guard against — a cancelled waiter silently swallowing a granted permit (a mut
 held forever), or phantom permit accumulation leaving a parked sender unwakeable
 with a free slot — are invisible to the verifier, since they live in the glue's
 conventions rather than in the kernels. Cancellation safety (`Drop` impls on all
-waiting futures backed by the verified `CancelWaker`/`remove_step` kernel step),
+waiting futures backed by the verified `Queue::leave`),
 mechanical consumption of every kernel decision, interval re-arming from its
 verified deadline ledger, and sleep failing loud on registration failure are
 therefore each pinned by the regression suites (`tests/cancel.rs`,
