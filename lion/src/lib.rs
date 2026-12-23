@@ -75,10 +75,13 @@ pub mod fs {
 pub use lion_utility_verified::{process, signal};
 
 pub mod sync {
-  // Cross-task signalling primitives now come from the formally verified
-  // lion-utility crate: each is thin trusted glue over the verified WaiterKernel
-  // (safety + PassWaker-Contract liveness), with the value/buffer as data-glue.
+  // Thin plain Rust over verified kernels.
   pub use lion_utility_verified::sync::*;
+  // Tokio's code, not verified. It needs no runtime.
+  pub use tokio::sync::{
+    Barrier, BarrierWaitResult, OnceCell, OwnedRwLockMappedWriteGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard,
+    RwLock, RwLockMappedWriteGuard, RwLockReadGuard, RwLockWriteGuard, SetError, SetOnce, SetOnceError,
+  };
 }
 
 pub mod time {

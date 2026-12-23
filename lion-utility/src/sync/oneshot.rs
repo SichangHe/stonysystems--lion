@@ -1,120 +1,169 @@
-// Trusted glue: a oneshot channel over TWO verified kernels — OneshotKernel
-// (the value-transfer state machine: send-once, at-most-once delivery) decides
-// every data transition, and WaiterKernel routes the receiver's wakeup (park =
-// wait_step Park, wake = signal_step Woke(id) mapped through the one-entry
-// id->waker slot). The glue only moves the real T as the kernels direct and
-// performs wake(). verus::trusted under Verus, plain Rust under cargo.
+//! A channel for one value. The verified `OneshotKernel` decides whether it comes.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use crate::sync::block_on;
+use crate::sync::oneshot_kernel::{OState, OneshotKernel, RecvDecision};
+use crate::sync::queue::Single;
 use lion_executor::coop;
-use crate::sync::oneshot_kernel::{OneshotKernel, RecvDecision};
-use crate::sync::waiter::kernel::{SignalAction, WaitAction, WaiterKernel};
-use std::future::Future;
+use std::future::{poll_fn, Future};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 
-#[derive(Debug)]
-pub struct RecvError;
+pub mod error {
+  #[derive(Clone, Debug, PartialEq, Eq)]
+  pub struct RecvError(pub(super) ());
 
-impl std::fmt::Display for RecvError {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    write!(f, "channel closed")
+  impl std::fmt::Display for RecvError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+      write!(f, "channel closed")
+    }
+  }
+
+  impl std::error::Error for RecvError {}
+
+  #[derive(Clone, Debug, PartialEq, Eq)]
+  pub enum TryRecvError {
+    Empty,
+    Closed,
+  }
+
+  impl std::fmt::Display for TryRecvError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+      match self {
+        TryRecvError::Empty => write!(f, "channel empty"),
+        TryRecvError::Closed => write!(f, "channel closed"),
+      }
+    }
+  }
+
+  impl std::error::Error for TryRecvError {}
+}
+
+pub use error::RecvError;
+use error::TryRecvError;
+
+struct State<T> {
+  /// `Closed` if either side left before the value was sent.
+  kernel: OneshotKernel,
+  value: Option<T>,
+  receiver: Single,
+  /// Waits in `closed`.
+  sender: Single,
+}
+
+impl<T> State<T> {
+  fn is_closed(&self) -> bool {
+    matches!(self.kernel.st, OState::Closed)
   }
 }
 
-impl std::error::Error for RecvError {}
+struct Channel<T> {
+  state: Mutex<State<T>>,
+}
 
-struct OneshotInner<T> {
-  okernel: OneshotKernel,
-  wkernel: WaiterKernel,
-  value: Option<T>,
-  // The single-receiver id->waker map (oneshot has ONE receiver, so one entry).
-  rx_waker: Option<(u64, Waker)>,
-  rx_dropped: bool,
-  next_id: u64,
+impl<T> Channel<T> {
+  fn lock(&self) -> MutexGuard<'_, State<T>> {
+    self.state.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+
+  /// One side goes. A value that was sent stays.
+  fn close(&self) {
+    let mut state = self.lock();
+    state.kernel.close_step();
+    let wakers = [state.receiver.unpark(), state.sender.unpark()];
+    drop(state);
+    wakers.into_iter().flatten().for_each(Waker::wake);
+  }
+
+  fn try_recv(&self) -> Result<T, TryRecvError> {
+    let mut state = self.lock();
+    match state.kernel.recv_step() {
+      RecvDecision::Ready => state.value.take().ok_or(TryRecvError::Closed),
+      RecvDecision::Closed => Err(TryRecvError::Closed),
+      RecvDecision::Park => Err(TryRecvError::Empty),
+    }
+  }
 }
 
 pub struct Sender<T> {
-  inner: Arc<Mutex<OneshotInner<T>>>,
+  channel: Arc<Channel<T>>,
 }
 
 pub struct Receiver<T> {
-  inner: Arc<Mutex<OneshotInner<T>>>,
-  id: u64,
-  parked: bool,
+  channel: Arc<Channel<T>>,
+  is_terminated: bool,
 }
 
 pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
-  let inner = Arc::new(Mutex::new(OneshotInner {
-    okernel: OneshotKernel::new(),
-    wkernel: WaiterKernel::new(),
-    value: None,
-    rx_waker: None,
-    rx_dropped: false,
-    next_id: 0,
-  }));
-  (Sender { inner: inner.clone() }, Receiver { inner, id: 0, parked: false })
-}
-
-// Route one wkernel signal to the real waker (the single-receiver analog of
-// notify's deliver_one): Woke(id) maps through the id->waker slot; Stored means
-// no receiver was parked — the stored permit makes a later wait_step return
-// Ready, which the receiver's poll answers by re-checking the oneshot state.
-fn deliver<T>(g: &mut OneshotInner<T>) -> Option<Waker> {
-  match g.wkernel.signal_step(0) {
-    SignalAction::Woke(id) => match g.rx_waker.take() {
-      Some((wid, w)) if wid == id => Some(w),
-      other => {
-        // Stale queue entry (receiver already withdrawn): no waker to run.
-        g.rx_waker = other;
-        None
-      }
-    },
-    SignalAction::Stored => None,
-  }
-}
-
-// A (formerly) parked receiver leaves: withdraw it from the kernel queue and
-// tidy the waker slot. If remove_step reports it was already dequeued (woken
-// but never polled) there is nothing to forward — this is the only receiver.
-fn withdraw_rx<T>(g: &mut OneshotInner<T>, id: u64) {
-  let _ = g.wkernel.remove_step(id);
-  if g.rx_waker.as_ref().map_or(false, |(wid, _)| *wid == id) {
-    g.rx_waker = None;
-  }
+  let state = State { kernel: OneshotKernel::new(), value: None, receiver: Single::new(), sender: Single::new() };
+  let channel = Arc::new(Channel { state: Mutex::new(state) });
+  (Sender { channel: channel.clone() }, Receiver { channel, is_terminated: false })
 }
 
 impl<T> Sender<T> {
+  /// Gives the value back if the receiver is gone.
   pub fn send(self, value: T) -> Result<(), T> {
-    let mut g = self.inner.lock().unwrap();
-    if g.rx_dropped {
+    let mut state = self.channel.lock();
+    if !state.kernel.send_step() {
       return Err(value);
     }
-    // OneshotKernel decides whether the value is accepted (first send).
-    if g.okernel.send_step() {
-      g.value = Some(value);
-      let w = deliver(&mut g);
-      drop(g);
-      if let Some(w) = w {
-        w.wake();
+    state.value = Some(value);
+    let waker = state.receiver.unpark();
+    drop(state);
+    waker.map(Waker::wake);
+    Ok(())
+  }
+
+  pub fn is_closed(&self) -> bool {
+    self.channel.lock().is_closed()
+  }
+
+  /// Until the receiver is gone.
+  pub async fn closed(&mut self) {
+    poll_fn(|cx| self.poll_closed(cx)).await
+  }
+
+  pub fn poll_closed(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    coop::limited(cx, |cx| {
+      let mut state = self.channel.lock();
+      if state.is_closed() {
+        return Poll::Ready(());
       }
-      Ok(())
-    } else {
-      Err(value)
-    }
+      state.sender.park(cx.waker());
+      Poll::Pending
+    })
   }
 }
 
 impl<T> Drop for Sender<T> {
   fn drop(&mut self) {
-    let mut g = self.inner.lock().unwrap();
-    g.okernel.close_step();
-    let w = deliver(&mut g);
-    drop(g);
-    if let Some(w) = w {
-      w.wake();
-    }
+    self.channel.close();
+  }
+}
+
+impl<T> Receiver<T> {
+  /// Nothing can be sent any more. What was sent before can still be received.
+  pub fn close(&mut self) {
+    self.channel.close();
+  }
+
+  pub fn is_terminated(&self) -> bool {
+    self.is_terminated
+  }
+
+  pub fn is_empty(&self) -> bool {
+    self.channel.lock().value.is_none()
+  }
+
+  pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
+    let result = self.channel.try_recv();
+    self.is_terminated |= !matches!(result, Err(TryRecvError::Empty));
+    result
+  }
+
+  pub fn blocking_recv(self) -> Result<T, RecvError> {
+    block_on(self)
   }
 }
 
@@ -122,63 +171,40 @@ impl<T> Future for Receiver<T> {
   type Output = Result<T, RecvError>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    let this = self.get_mut();
     coop::limited(cx, |cx| {
-      let this = unsafe { self.get_unchecked_mut() };
-      let mut g = this.inner.lock().unwrap();
-      loop {
-        match g.okernel.recv_step() {
-          RecvDecision::Ready => {
-            if this.parked {
-              withdraw_rx(&mut g, this.id);
-              this.parked = false;
-            }
-            return Poll::Ready(Ok(g.value.take().unwrap()));
-          }
-          RecvDecision::Closed => {
-            if this.parked {
-              withdraw_rx(&mut g, this.id);
-              this.parked = false;
-            }
-            return Poll::Ready(Err(RecvError));
-          }
-          RecvDecision::Park => {
-            if this.parked {
-              // Already enqueued: refresh the stored waker, stay pending.
-              if let Some((wid, w)) = g.rx_waker.as_mut() {
-                if *wid == this.id {
-                  *w = cx.waker().clone();
-                }
-              }
-              return Poll::Pending;
-            }
-            let id = g.next_id;
-            g.next_id += 1;
-            match g.wkernel.wait_step(id) {
-              WaitAction::Ready => {
-                // A stored signal was consumed (send/close signaled before we
-                // parked): NOT enqueued — re-check the oneshot state.
-                continue;
-              }
-              WaitAction::Park(_) => {
-                this.id = id;
-                this.parked = true;
-                g.rx_waker = Some((id, cx.waker().clone()));
-                return Poll::Pending;
-              }
-            }
-          }
+      let mut state = this.channel.lock();
+      let result = match state.kernel.recv_step() {
+        RecvDecision::Ready => state.value.take().ok_or(RecvError(())),
+        RecvDecision::Closed => Err(RecvError(())),
+        RecvDecision::Park => {
+          state.receiver.park(cx.waker());
+          return Poll::Pending;
         }
-      }
+      };
+      this.is_terminated = true;
+      Poll::Ready(result)
     })
   }
 }
 
 impl<T> Drop for Receiver<T> {
   fn drop(&mut self) {
-    let mut g = self.inner.lock().unwrap();
-    g.rx_dropped = true;
-    if self.parked {
-      withdraw_rx(&mut g, self.id);
-    }
+    self.channel.close();
+    // Not under the lock: its `drop` may run any code.
+    let value = self.channel.lock().value.take();
+    drop(value);
+  }
+}
+
+impl<T> std::fmt::Debug for Sender<T> {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("oneshot::Sender").finish_non_exhaustive()
+  }
+}
+
+impl<T> std::fmt::Debug for Receiver<T> {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("oneshot::Receiver").finish_non_exhaustive()
   }
 }

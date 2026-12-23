@@ -1,30 +1,40 @@
-// Trusted glue: an async Mutex as a 1-permit Semaphore + UnsafeCell, exactly as
-// tokio layers it. verus::trusted under Verus, plain Rust under cargo. All lock
-// arbitration is the verified WaiterKernel inside the Semaphore; this module only
-// adds the data cell and the guard types.
+//! `Mutex`: a semaphore with one permit, and the data.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use lion_executor::coop;
-use crate::sync::semaphore::{drop_acquire_inner, poll_acquire_inner, Acquire, Semaphore, SemaphorePermit};
+use crate::sync::block_on;
+use crate::sync::semaphore::{Acquire, HasSemaphore, Permit, Semaphore};
 use std::cell::UnsafeCell;
-use std::future::Future;
+use std::fmt::{Debug, Display, Formatter};
 use std::ops::{Deref, DerefMut};
-use std::pin::Pin;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 
 pub struct Mutex<T: ?Sized> {
-  sem: Semaphore,
+  semaphore: Semaphore,
   data: UnsafeCell<T>,
 }
 
+// SAFETY: only who holds the permit reaches the data.
 unsafe impl<T: ?Sized + Send> Send for Mutex<T> {}
 unsafe impl<T: ?Sized + Send> Sync for Mutex<T> {}
 
+#[derive(Debug)]
+pub struct TryLockError(());
+
+impl Display for TryLockError {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    write!(f, "operation would block")
+  }
+}
+
+impl std::error::Error for TryLockError {}
+
 impl<T> Mutex<T> {
-  pub fn new(value: T) -> Self {
-    Mutex { sem: Semaphore::new(1), data: UnsafeCell::new(value) }
+  pub const fn new(data: T) -> Self {
+    Mutex { semaphore: Semaphore::new(1), data: UnsafeCell::new(data) }
+  }
+
+  pub const fn const_new(data: T) -> Self {
+    Self::new(data)
   }
 
   pub fn into_inner(self) -> T {
@@ -33,136 +43,173 @@ impl<T> Mutex<T> {
 }
 
 impl<T: ?Sized> Mutex<T> {
-  pub fn lock(&self) -> Lock<'_, T> {
-    Lock { mutex: self, acquire: self.sem.acquire() }
+  pub async fn lock(&self) -> MutexGuard<'_, T> {
+    let permit = Acquire::new(self, 1).await.expect("nobody closes it");
+    Guard { data: self.data.get(), permit }
   }
 
-  pub fn try_lock(&self) -> Result<MutexGuard<'_, T>, ()> {
-    match self.sem.try_acquire() {
-      Ok(permit) => Ok(MutexGuard { mutex: self, _permit: permit }),
-      Err(()) => Err(()),
-    }
+  pub async fn lock_owned(self: Arc<Self>) -> OwnedMutexGuard<T> {
+    let permit = Acquire::new(self, 1).await.expect("nobody closes it");
+    Guard { data: permit.semaphore().data.get(), permit }
+  }
+
+  pub fn try_lock(&self) -> Result<MutexGuard<'_, T>, TryLockError> {
+    let permit = Permit::try_new(self, 1).map_err(|_| TryLockError(()))?;
+    Ok(Guard { data: self.data.get(), permit })
+  }
+
+  pub fn try_lock_owned(self: Arc<Self>) -> Result<OwnedMutexGuard<T>, TryLockError> {
+    let permit = Permit::try_new(self, 1).map_err(|_| TryLockError(()))?;
+    Ok(Guard { data: permit.semaphore().data.get(), permit })
+  }
+
+  pub fn blocking_lock(&self) -> MutexGuard<'_, T> {
+    block_on(self.lock())
+  }
+
+  pub fn blocking_lock_owned(self: Arc<Self>) -> OwnedMutexGuard<T> {
+    block_on(self.lock_owned())
   }
 
   pub fn get_mut(&mut self) -> &mut T {
-    unsafe { &mut *self.data.get() }
+    self.data.get_mut()
   }
+}
 
-  pub fn lock_owned(self: Arc<Self>) -> LockOwned<T> {
-    LockOwned { mutex: Some(self), granted: Arc::new(AtomicBool::new(false)), id: 0, parked: false }
+impl<T> From<T> for Mutex<T> {
+  fn from(data: T) -> Self {
+    Self::new(data)
   }
+}
 
-  pub fn try_lock_owned(self: Arc<Self>) -> Result<OwnedMutexGuard<T>, ()> {
-    let acquired = match self.sem.try_acquire() {
-      Ok(permit) => {
-        permit.forget();
-        true
-      }
-      Err(()) => false,
-    };
-    if acquired {
-      Ok(OwnedMutexGuard { mutex: self })
-    } else {
-      Err(())
+impl<T: Default> Default for Mutex<T> {
+  fn default() -> Self {
+    Self::new(T::default())
+  }
+}
+
+impl<T: ?Sized + Debug> Debug for Mutex<T> {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    match self.try_lock() {
+      Ok(guard) => f.debug_struct("Mutex").field("data", &&*guard).finish(),
+      Err(_) => f.debug_struct("Mutex").field("data", &format_args!("<locked>")).finish(),
     }
   }
 }
 
-// Cancellation safety: dropping a parked Lock drops its inner Acquire, whose
-// Drop withdraws the waiter / forwards an unpolled grant — no impl needed here.
-pub struct Lock<'a, T: ?Sized> {
-  mutex: &'a Mutex<T>,
-  acquire: Acquire<'a>,
-}
-
-impl<'a, T: ?Sized> Future for Lock<'a, T> {
-  type Output = MutexGuard<'a, T>;
-
-  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    coop::limited(cx, |cx| {
-      let this = unsafe { self.get_unchecked_mut() };
-      match Pin::new(&mut this.acquire).poll(cx) {
-        Poll::Ready(Ok(permit)) => Poll::Ready(MutexGuard { mutex: this.mutex, _permit: permit }),
-        Poll::Ready(Err(_)) => unreachable!("mutex semaphore never closes"),
-        Poll::Pending => Poll::Pending,
-      }
-    })
+impl<T: ?Sized> HasSemaphore for &Mutex<T> {
+  fn semaphore(&self) -> &Semaphore {
+    &self.semaphore
   }
 }
 
-pub struct MutexGuard<'a, T: ?Sized> {
-  mutex: &'a Mutex<T>,
-  _permit: SemaphorePermit<'a>,
-}
-
-impl<'a, T: ?Sized> Deref for MutexGuard<'a, T> {
-  type Target = T;
-  fn deref(&self) -> &T {
-    unsafe { &*self.mutex.data.get() }
+impl<T: ?Sized> HasSemaphore for Arc<Mutex<T>> {
+  fn semaphore(&self) -> &Semaphore {
+    &self.semaphore
   }
 }
 
-impl<'a, T: ?Sized> DerefMut for MutexGuard<'a, T> {
-  fn deref_mut(&mut self) -> &mut T {
-    unsafe { &mut *self.mutex.data.get() }
+/// `data` is the mutex's, or a part of it. `S` keeps the mutex.
+#[must_use = "if unused the Mutex will immediately unlock"]
+pub struct Guard<S: HasSemaphore, U: ?Sized> {
+  data: *mut U,
+  permit: Permit<S>,
+}
+
+pub type MutexGuard<'a, T> = Guard<&'a Mutex<T>, T>;
+pub type OwnedMutexGuard<T> = Guard<Arc<Mutex<T>>, T>;
+pub type MappedMutexGuard<'a, U> = Guard<&'a Semaphore, U>;
+pub type OwnedMappedMutexGuard<T, U = T> = Guard<Arc<Mutex<T>>, U>;
+
+// SAFETY: a guard is as good as a `&mut U`.
+unsafe impl<S: HasSemaphore + Send, U: ?Sized + Send> Send for Guard<S, U> {}
+unsafe impl<S: HasSemaphore + Sync, U: ?Sized + Send + Sync> Sync for Guard<S, U> {}
+
+impl<S: HasSemaphore, U: ?Sized> Guard<S, U> {
+  /// Keeps the lock, but gives only the part that `f` finds.
+  fn try_part<V: ?Sized>(self, f: impl FnOnce(&mut U) -> Option<&mut V>) -> Result<Guard<S, V>, Self> {
+    // SAFETY: this guard has the lock, and the new one takes it over.
+    match f(unsafe { &mut *self.data }) {
+      Some(part) => Ok(Guard { data: part, permit: self.permit }),
+      None => Err(self),
+    }
   }
 }
 
-// ── Owned variants (Arc<Mutex<T>>::lock_owned) ──
-pub struct LockOwned<T: ?Sized> {
-  mutex: Option<Arc<Mutex<T>>>,
-  granted: Arc<AtomicBool>,
-  id: u64,
-  parked: bool,
+impl<'a, T: ?Sized> MutexGuard<'a, T> {
+  pub fn map<U: ?Sized>(this: Self, f: impl FnOnce(&mut T) -> &mut U) -> MappedMutexGuard<'a, U> {
+    match Self::try_map(this, |data| Some(f(data))) {
+      Ok(mapped) => mapped,
+      Err(_) => unreachable!(),
+    }
+  }
+
+  pub fn try_map<U: ?Sized>(
+    this: Self,
+    f: impl FnOnce(&mut T) -> Option<&mut U>,
+  ) -> Result<MappedMutexGuard<'a, U>, Self> {
+    let Guard { data, permit } = this.try_part(f)?;
+    Ok(Guard { data, permit: permit.map_owner(|mutex| &mutex.semaphore) })
+  }
+
+  pub fn mutex(this: &Self) -> &'a Mutex<T> {
+    this.permit.semaphore()
+  }
 }
 
-impl<T: ?Sized> Future for LockOwned<T> {
-  type Output = OwnedMutexGuard<T>;
+impl<T: ?Sized> OwnedMutexGuard<T> {
+  pub fn mutex(this: &Self) -> &Arc<Mutex<T>> {
+    this.permit.semaphore()
+  }
+}
 
-  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    coop::limited(cx, |cx| {
-      let this = unsafe { self.get_unchecked_mut() };
-      let m = this.mutex.as_ref().expect("LockOwned polled after completion");
-      match poll_acquire_inner(&m.sem.inner, &this.granted, &mut this.id, &mut this.parked, cx) {
-        Poll::Ready(Ok(())) => {
-          let mutex = this.mutex.take().unwrap();
-          Poll::Ready(OwnedMutexGuard { mutex })
+macro_rules! keeps_its_owner {
+  ([$($generics:tt)*] $S:ty) => {
+    impl<$($generics)*, U: ?Sized> Guard<$S, U> {
+      pub fn map<V: ?Sized>(this: Self, f: impl FnOnce(&mut U) -> &mut V) -> Guard<$S, V> {
+        match this.try_part(|data| Some(f(data))) {
+          Ok(mapped) => mapped,
+          Err(_) => unreachable!(),
         }
-        Poll::Ready(Err(_)) => unreachable!("mutex semaphore never closes"),
-        Poll::Pending => Poll::Pending,
       }
-    })
-  }
-}
 
-impl<T: ?Sized> Drop for LockOwned<T> {
-  fn drop(&mut self) {
-    // `mutex` is None exactly when poll completed (the guard owns the lock).
-    if let Some(m) = self.mutex.take() {
-      drop_acquire_inner(&m.sem.inner, &self.granted, self.id, self.parked);
+      pub fn try_map<V: ?Sized>(
+        this: Self,
+        f: impl FnOnce(&mut U) -> Option<&mut V>,
+      ) -> Result<Guard<$S, V>, Self> {
+        this.try_part(f)
+      }
     }
+  };
+}
+
+keeps_its_owner!([T: ?Sized] Arc<Mutex<T>>);
+keeps_its_owner!(['a] &'a Semaphore);
+
+impl<S: HasSemaphore, U: ?Sized> Deref for Guard<S, U> {
+  type Target = U;
+
+  fn deref(&self) -> &U {
+    // SAFETY: this guard has the lock.
+    unsafe { &*self.data }
   }
 }
 
-pub struct OwnedMutexGuard<T: ?Sized> {
-  mutex: Arc<Mutex<T>>,
-}
-
-impl<T: ?Sized> Deref for OwnedMutexGuard<T> {
-  type Target = T;
-  fn deref(&self) -> &T {
-    unsafe { &*self.mutex.data.get() }
+impl<S: HasSemaphore, U: ?Sized> DerefMut for Guard<S, U> {
+  fn deref_mut(&mut self) -> &mut U {
+    // SAFETY: as above.
+    unsafe { &mut *self.data }
   }
 }
 
-impl<T: ?Sized> DerefMut for OwnedMutexGuard<T> {
-  fn deref_mut(&mut self) -> &mut T {
-    unsafe { &mut *self.mutex.data.get() }
+impl<S: HasSemaphore, U: ?Sized + Debug> Debug for Guard<S, U> {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    (**self).fmt(f)
   }
 }
 
-impl<T: ?Sized> Drop for OwnedMutexGuard<T> {
-  fn drop(&mut self) {
-    self.mutex.sem.release(1);
+impl<S: HasSemaphore, U: ?Sized + Display> Display for Guard<S, U> {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    (**self).fmt(f)
   }
 }

@@ -102,19 +102,29 @@ impl ChannelKernel {
     }
   }
 
-  // Reserve a slot (Sender::reserve): succeeds iff there is free capacity.
-  pub fn reserve(&mut self) -> (ok: bool)
+  // How many slots are neither filled nor reserved.
+  pub fn n_free(&self) -> (n: u64)
+    requires
+      ch_wf(*self),
+    ensures
+      n == self.capacity - self.buffered - self.reserved,
+  {
+    self.capacity - self.buffered - self.reserved
+  }
+
+  // Reserve n slots (Sender::reserve): succeeds iff there is free capacity for all.
+  pub fn reserve(&mut self, n: u64) -> (ok: bool)
     requires
       ch_wf(*old(self)),
     ensures
       ch_wf(*final(self)),
-      ok == (old(self).buffered + old(self).reserved < old(self).capacity),
-      ok ==> final(self).reserved == old(self).reserved + 1,
+      ok == (old(self).buffered + old(self).reserved + n <= old(self).capacity),
+      ok ==> final(self).reserved == old(self).reserved + n,
       !ok ==> final(self).reserved == old(self).reserved,
       final(self).buffered == old(self).buffered && final(self).sent@ == old(self).sent@,
   {
-    if self.buffered + self.reserved < self.capacity {
-      self.reserved = self.reserved + 1;
+    if n <= self.n_free() {
+      self.reserved = self.reserved + n;
       true
     } else {
       false
@@ -142,17 +152,17 @@ impl ChannelKernel {
     }
   }
 
-  // Release a reserved slot without filling it (Permit dropped).
-  pub fn unreserve(&mut self)
+  // Release n reserved slots without filling them (Permit dropped).
+  pub fn unreserve(&mut self, n: u64)
     requires
       ch_wf(*old(self)),
-      old(self).reserved > 0,
+      old(self).reserved >= n,
     ensures
       ch_wf(*final(self)),
-      final(self).reserved == old(self).reserved - 1,
+      final(self).reserved == old(self).reserved - n,
       final(self).buffered == old(self).buffered && final(self).sent@ == old(self).sent@,
   {
-    self.reserved = self.reserved - 1;
+    self.reserved = self.reserved - n;
   }
 }
 

@@ -1,58 +1,23 @@
-// Trusted glue: a real Notify wrapping the verified WaiterKernel. This module is
-// the trust boundary (Mutex, Arc/AtomicBool, real Waker, Pin) — `verus::trusted`
-// under Verus, plain Rust under cargo. Every control decision (consume a permit
-// vs park, wake a waiter vs store a permit, and *which* waiter) is made by the
-// kernel's verified wait_step/signal_step; the glue only assigns waker ids, holds
-// the real wakers, and performs wake().
+//! `Notify`: a waiter goes on when another task says so. No data goes with it.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use crate::sync::queue::Queue;
 use lion_executor::coop;
-use crate::sync::waiter::kernel::{SignalAction, WaitAction, WaiterKernel};
-use std::future::Future;
+use std::future::{poll_fn, Future};
+use std::ops::Deref;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 
-// Woken-flag values: how a parked waiter's notification was delivered. A Drop of
-// a woken-but-never-polled Notified must forward a notify_one delivery (one-shot,
-// would otherwise be lost) but not a notify_waiters one (broadcast).
-const PENDING: u8 = 0;
-const NOTIFIED_ONE: u8 = 1;
-const NOTIFIED_ALL: u8 = 2;
-
-struct NotifyInner {
-  kernel: WaiterKernel,
-  // Real-waker storage for parked waiters: (id, woken-flag, waker). The kernel
-  // owns the queue *order*; this maps the id it returns back to the real waker.
-  wakers: Vec<(u64, Arc<AtomicU8>, Waker)>,
-  next_id: u64,
-  // How many times `notify_waiters` ran: it also reaches a `Notified` that waits only later.
+struct State {
+  /// Keeps the permit of a `notify_one` that found nobody.
+  queue: Queue,
+  /// How many times `notify_waiters` ran: it also reaches a `Notified` that waits only later.
   n_broadcasts: u64,
 }
 
 pub struct Notify {
-  inner: Mutex<NotifyInner>,
-}
-
-// One notify_one delivery: the kernel decides who/whether, skipping ids whose
-// waiter was dropped. The woken flag is set under the lock (so a concurrent Drop
-// never sees dequeued-but-unflagged); the caller performs wake() after unlocking.
-// Shared by notify_one and Notified::drop's forwarding path.
-fn deliver_one(g: &mut NotifyInner) -> Option<Waker> {
-  loop {
-    match g.kernel.signal_step(0) {
-      SignalAction::Woke(id) => {
-        if let Some(pos) = g.wakers.iter().position(|(wid, _, _)| *wid == id) {
-          let (_, flag, waker) = g.wakers.remove(pos);
-          flag.store(NOTIFIED_ONE, Ordering::Release);
-          return Some(waker);
-        }
-        // dead id (waiter dropped) — kernel already removed it; keep going.
-      }
-      SignalAction::Stored => return None,
-    }
-  }
+  state: Mutex<State>,
 }
 
 impl Default for Notify {
@@ -61,142 +26,142 @@ impl Default for Notify {
   }
 }
 
+impl std::fmt::Debug for Notify {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("Notify").finish_non_exhaustive()
+  }
+}
+
 impl Notify {
-  pub fn new() -> Self {
-    Notify {
-      inner: Mutex::new(NotifyInner {
-        kernel: WaiterKernel::new(),
-        wakers: Vec::new(),
-        next_id: 0,
-        n_broadcasts: 0,
-      }),
-    }
+  pub const fn new() -> Self {
+    Notify { state: Mutex::new(State { queue: Queue::new(), n_broadcasts: 0 }) }
   }
 
+  pub const fn const_new() -> Self {
+    Self::new()
+  }
+
+  fn lock(&self) -> MutexGuard<'_, State> {
+    self.state.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+
+  /// Wakes who `serve` finds, or keeps one permit.
+  fn notify(&self, serve: impl FnOnce(&mut Queue) -> Option<Waker>) {
+    let mut state = self.lock();
+    if state.queue.is_empty() {
+      return state.queue.store_permit();
+    }
+    let waker = serve(&mut state.queue);
+    drop(state);
+    waker.map(Waker::wake);
+  }
+
+  /// If nobody waits, the next one to come does not wait.
   pub fn notify_one(&self) {
-    let mut g = self.inner.lock().unwrap();
-    let w = deliver_one(&mut g);
-    drop(g);
-    if let Some(w) = w {
-      w.wake();
-    }
+    self.notify(|queue| queue.serve(|_| true));
   }
 
+  /// As `notify_one`, but wakes the one that came last.
+  pub fn notify_last(&self) {
+    self.notify(Queue::serve_last);
+  }
+
+  /// Wakes all that called `notified` before.
   pub fn notify_waiters(&self) {
-    let mut g = self.inner.lock().unwrap();
-    g.n_broadcasts += 1;
-    let mut to_wake: Vec<Waker> = Vec::new();
-    // Drain exactly the currently-parked waiters (never store a permit): only
-    // call signal_step while the kernel queue is non-empty. Flags are set under
-    // the lock so a concurrent Drop never sees dequeued-but-unflagged.
-    while g.kernel.queue.len() > 0 {
-      match g.kernel.signal_step(0) {
-        SignalAction::Woke(id) => {
-          if let Some(pos) = g.wakers.iter().position(|(wid, _, _)| *wid == id) {
-            let (_, flag, waker) = g.wakers.remove(pos);
-            flag.store(NOTIFIED_ALL, Ordering::Release);
-            to_wake.push(waker);
-          }
-        }
-        SignalAction::Stored => break,
-      }
-    }
-    drop(g);
-    for waker in to_wake {
-      waker.wake();
-    }
+    let mut state = self.lock();
+    state.n_broadcasts += 1;
+    let wakers = state.queue.send_away();
+    drop(state);
+    wakers.wake();
   }
 
   pub fn notified(&self) -> Notified<'_> {
-    Notified {
-      notify: self,
-      id: 0,
-      n_broadcasts: self.inner.lock().unwrap().n_broadcasts,
-      flag: Arc::new(AtomicU8::new(PENDING)),
-      parked: false,
-      completed: false,
+    NotifiedBy::new(self)
+  }
+
+  pub fn notified_owned(self: Arc<Self>) -> OwnedNotified {
+    NotifiedBy::new(self)
+  }
+
+  /// Until `look` finds something. Each change it looks for must call `notify_waiters` after.
+  pub(crate) async fn wait_until<R>(&self, mut look: impl FnMut() -> Option<R>) -> R {
+    if let Some(found) = poll_fn(|cx| coop::limited(cx, |_| Poll::Ready(look()))).await {
+      return found;
+    }
+    loop {
+      let notified = self.notified();
+      // Again: a change after this wakes `notified`.
+      if let Some(found) = look() {
+        return found;
+      }
+      notified.await;
     }
   }
 }
 
-pub struct Notified<'a> {
-  notify: &'a Notify,
-  id: u64,
-  // `n_broadcasts` when this was made.
-  n_broadcasts: u64,
-  flag: Arc<AtomicU8>,
-  parked: bool,
-  completed: bool,
+enum Step {
+  /// With `n_broadcasts` as it was then.
+  Made(u64),
+  /// With its ID in the queue.
+  Waits(u64),
+  Done,
 }
 
-impl<'a> Future for Notified<'a> {
+pub struct NotifiedBy<N: Deref<Target = Notify>> {
+  notify: N,
+  step: Step,
+}
+
+pub type Notified<'a> = NotifiedBy<&'a Notify>;
+pub type OwnedNotified = NotifiedBy<Arc<Notify>>;
+
+impl<N: Deref<Target = Notify>> NotifiedBy<N> {
+  fn new(notify: N) -> Self {
+    let n_broadcasts = notify.lock().n_broadcasts;
+    NotifiedBy { notify, step: Step::Made(n_broadcasts) }
+  }
+
+  fn poll_with(&mut self, waker: &Waker) -> Poll<()> {
+    let mut state = self.notify.lock();
+    let is_done = match self.step {
+      Step::Made(n) => state.n_broadcasts != n || state.queue.take_permit(),
+      Step::Waits(id) => state.queue.poll(id, waker).is_ready(),
+      Step::Done => true,
+    };
+    if is_done {
+      self.step = Step::Done;
+      return Poll::Ready(());
+    }
+    if let Step::Made(_) = self.step {
+      self.step = Step::Waits(state.queue.park(1, waker));
+    }
+    Poll::Pending
+  }
+
+  /// Waits from now on, without a poll. `true` if it is notified already.
+  pub fn enable(self: Pin<&mut Self>) -> bool {
+    // SAFETY: nothing is moved, and nothing here relies on its place.
+    unsafe { self.get_unchecked_mut() }.poll_with(Waker::noop()).is_ready()
+  }
+}
+
+impl<N: Deref<Target = Notify>> Future for NotifiedBy<N> {
   type Output = ();
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-    coop::limited(cx, |cx| {
-      let this = unsafe { self.get_unchecked_mut() };
-      if this.flag.load(Ordering::Acquire) != PENDING {
-        this.completed = true;
-        return Poll::Ready(());
-      }
-      let mut g = this.notify.inner.lock().unwrap();
-      if !this.parked {
-        if this.n_broadcasts != g.n_broadcasts {
-          this.completed = true;
-          return Poll::Ready(());
-        }
-        // First effective poll: let the kernel decide ready-vs-park.
-        this.id = g.next_id;
-        g.next_id += 1;
-        match g.kernel.wait_step(this.id) {
-          WaitAction::Ready => {
-            this.completed = true;
-            Poll::Ready(())
-          }
-          WaitAction::Park(id) => {
-            this.parked = true;
-            g.wakers.push((id, this.flag.clone(), cx.waker().clone()));
-            Poll::Pending
-          }
-        }
-      } else {
-        // Already parked (not yet woken): refresh the stored waker, stay pending.
-        let id = this.id;
-        if let Some(pos) = g.wakers.iter().position(|(wid, _, _)| *wid == id) {
-          g.wakers[pos].2 = cx.waker().clone();
-        }
-        Poll::Pending
-      }
-    })
+    // SAFETY: as in `enable`.
+    let this = unsafe { self.get_unchecked_mut() };
+    coop::limited(cx, |cx| this.poll_with(cx.waker()))
   }
 }
 
-impl<'a> Drop for Notified<'a> {
+impl<N: Deref<Target = Notify>> Drop for NotifiedBy<N> {
   fn drop(&mut self) {
-    if self.completed || !self.parked {
-      // Finished normally (flag consumed or Ready on first poll), or never
-      // parked — nothing was enqueued, nothing to cancel.
-      return;
-    }
-    let mut g = self.notify.inner.lock().unwrap();
-    if g.kernel.remove_step(self.id) {
-      // Still parked: fully withdrawn (kernel queue + real-waker entry).
-      if let Some(pos) = g.wakers.iter().position(|(wid, _, _)| *wid == self.id) {
-        g.wakers.remove(pos);
+    if let Step::Waits(id) = self.step {
+      let n_unseen = self.notify.lock().queue.leave(id);
+      if n_unseen > 0 {
+        self.notify.notify_one();
       }
-    } else if self.flag.load(Ordering::Acquire) == NOTIFIED_ONE {
-      // notify_one picked us (dequeued + flagged) but we were never polled:
-      // forward the one-shot notification so it is not lost.
-      if g.kernel.permit < u64::MAX {
-        let w = deliver_one(&mut g);
-        drop(g);
-        if let Some(w) = w {
-          w.wake();
-        }
-      }
-      // else: permit saturated — unreachable in practice (F9); drop the forward.
     }
-    // else: NOTIFIED_ALL (broadcast — every parked waiter was already woken,
-    // nothing to forward) — the signal path already removed our entries.
   }
 }

@@ -137,22 +137,34 @@ What still differs from Tokio:
 
 ## 7. More of `sync` and `time`
 
-- `RwLock`, `OnceCell`, `SetOnce`, `Barrier` are missing
+- wrong behaviour under an existing name, found while adding methods (done)
+  - need high, size M, core: no
+    - a closed `mpsc` channel ended only when all senders were gone
+    - what was queued when an `mpsc` receiver was dropped lived as long as the senders
+      - who waited for the answer to a queued request hung
+    - `watch` and `broadcast` did not tell a sender that nobody listens
+    - two `borrow`s of a `watch` value on one thread hung
+    - `Notify` kept more than one permit
+- `RwLock`, `OnceCell`, `SetOnce`, `Barrier` are missing (done)
   - need high for `RwLock`, size S, core: no
-    - Tokio's work without its runtime, so `lion` can re-export them; they are not verified
-- channels: `mpsc::Sender::try_send` does not say if it was full or closed; no `blocking_send`,
-  `blocking_recv`, `recv_many`, `poll_recv`, `len`, weak senders; `oneshot` lacks `try_recv`,
-  `closed`, `is_closed`, `blocking_recv`
-  - need high, size M, core: no
-- `Semaphore`: no owned or multiple permits; `Notify`: no `enable`, no owned future
-  - need high, size M, core: no
+    - re-exported from Tokio, not written for Lion, not verified
+- channels, `Semaphore`, `Notify` and `Mutex` have only the most used methods (done)
+  - need high, size L, core: no
 - `time::Duration` and `Instant` are Lion's own types with few methods; Tokio's `Duration` is
-  `std`'s
-  - need high, size M, core: no
-- `timeout_at`, `Interval::reset`, `MissedTickBehavior` are missing
-  - need mid, size S, core: no
+  `std`'s (done, in group 3)
+- `timeout_at`, `Interval::reset`, `MissedTickBehavior` are missing (done, in group 3)
 - `time::pause`, `advance` are missing
   - need mid, only in tests, size M, core: reactor's clock
+
+What still differs from Tokio:
+
+- waiting for many permits takes none until all are there; Tokio's collects them one by one
+  - seen only in `available_permits`
+- the futures of `Semaphore` and guards of `Mutex` are aliases of generic types
+- a `broadcast` value lives until it is overwritten or the last receiver goes; Tokio's until all
+  receivers have seen it
+- `broadcast` keeps exactly the asked capacity; Tokio's rounds up to a power of two
+- missing: `broadcast::Sender::{len, is_empty}`
 
 ## 8. Runtime options and counters
 

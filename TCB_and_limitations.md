@@ -130,8 +130,9 @@ theorems:
   a waker that is not Lion's own cannot get a second `&mut Reactor` there. If it registers a
   timer or socket, or sets a waker, it panics; a timer that it drops stays until its time.
 - **Tokio's code, not verified**: `lion` re-exports `select!`, `join!`, `try_join!`, `pin!`,
-  `task_local!` and `task::LocalKey`. They use no part of Tokio's runtime; `lion/tests/macros.rs`
-  runs each one on Lion, also with wakes from another thread.
+  `task_local!`, `task::LocalKey`, and of `sync` `RwLock`, `OnceCell`, `SetOnce` and `Barrier`.
+  They use no part of Tokio's runtime; `lion/tests/{macros,tokio_sync}.rs` run each one on Lion,
+  also with wakes from another thread.
 - **Sockets** (`lion-utility/src/net/io.rs`, plain Rust): all of them wait in one function, which
   calls the verified `IoKernel` under a lock. What the kernel is told about the socket is trusted.
   `lion::io` is Tokio's module, not verified.
@@ -555,11 +556,14 @@ total) guard the conventions the verifier cannot.
 | utility | verified kernel (lines) | trusted glue (lines) |
 |---|---|---|
 | waiter (shared) | 902 (kernel+coupling+proof+liveness) | — (backs the wakeup side of everything below) |
-| oneshot | 129 | 120 |
-| mpsc | 186 | ~500 |
-| broadcast | 94 | ~250 |
-| watch | 77 | ~240 |
-| mutex / notify / semaphore | reuse waiter (0 own) | 152 / 135 / 204 |
+| queue (shared) | reuses waiter (0 own) | ~180 (keeps the wakers for all below) |
+| oneshot | 119 | ~210 |
+| mpsc | 169 | ~720 |
+| broadcast | 97 | ~330 |
+| watch | 69 | ~310 |
+| semaphore | 113 | ~320 |
+| mutex | reuses semaphore's (0 own) | ~220 |
+| notify | reuses waiter (0 own) | ~170 |
 | sleep | 505 | 86 |
 | timeout | 34 | 60 |
 | interval | 57 | 63 |
@@ -572,7 +576,8 @@ total) guard the conventions the verifier cannot.
 no phantom/lost waiters, a signal wakes the true FIFO head, exact permit
 accounting, and a verified cancellation step `remove_step` +
 `CancelWaker` event); channel FIFO with no holes / no loss / no duplication /
-capacity bounds; and decision correctness (tcp's `Arm ⟺ would-block`, timeout's
+capacity bounds; a semaphore's permits, free and held, add up to its total, so a mutex is never
+held twice; and decision correctness (tcp's `Arm ⟺ would-block`, timeout's
 `Pending ⟺ both sub-futures pending`, broadcast's `Lagged ⟺ cursor < oldest`,
 interval's `deadline == first + fires×period`).
 
@@ -584,7 +589,8 @@ reactor-mediated kernels (sleep, tcp) discharge the waker-matching invariant wit
 FABRICATED ghost wakers (`let ghost w: WakerView = arbitrary();`) — that both the
 tick waker and the registered waker denote the real `cx.waker()` is pure trust.
 The WaiterKernel is stronger here: its ids are glue-supplied and coupled to the
-verified queue.
+verified queue. A waiter may ask for many permits or places: the kernel says who is first, but
+that the first one is served as soon as there are enough is trusted (`sync/queue.rs`).
 
 **Honest chain to the composed proof** (there is NO machine-checked link — the
 two sides use different vocabularies, `WakerView`/`WakeWaker` vs UID/`Woken`, and

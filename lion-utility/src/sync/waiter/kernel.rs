@@ -70,7 +70,7 @@ pub open spec fn well_formed(k: WaiterKernel) -> bool {
 }
 
 impl WaiterKernel {
-  pub fn new() -> (k: WaiterKernel)
+  pub const fn new() -> (k: WaiterKernel)
     ensures
       well_formed(k),
       k.log@ == Seq::<UtilityEvent<SyncMethod, ()>>::empty(),
