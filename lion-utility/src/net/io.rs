@@ -172,8 +172,9 @@ impl<S: OsSource> Io<S> {
             IoMethod::Read | IoMethod::Accept => lion_reactor::Interest::READABLE,
             IoMethod::Write => lion_reactor::Interest::WRITABLE,
           };
-          // Wakes at once if an event came since `seen`, which only another thread can have noted.
-          if ReactorHandle::new().set_waker(seen.resource(), interest, waker) {
+          // Wakes at once if an event came since `seen`. Another thread can have noted one, or a park of
+          // this reactor in the code of a waker: the clone of `cx`'s, or the destructor of an earlier one.
+          if ReactorHandle::new().set_waker(seen, interest, waker) {
             self.move_here();
           }
           // After this added itself to the waiters: see `move_here`.
@@ -499,6 +500,33 @@ mod tests {
       assert!(poll.is_pending());
     });
     assert_eq!(count.get(), 1);
+  }
+
+  /// Closed for good, so always ready, but nothing comes: as a FIFO whose first writer is gone.
+  #[test]
+  fn a_closed_side_without_news_wakes_nobody() {
+    let (home, other) = (Runtime::new().unwrap(), Runtime::new().unwrap());
+    let (io, peer) = home.block_on(async { pair() });
+    drop(peer);
+    home.block_on(io.poll_until_closed());
+    for runtime in [&home, &other] {
+      let count = Count::new();
+      let waker = count.clone().into();
+      runtime.block_on(async {
+        let mut cx = Context::from_waker(&waker);
+        let nothing = |_: &_, _: Seen<'_>| -> Result<()> { Err(ErrorKind::WouldBlock.into()) };
+        assert!(io.poll(&mut cx, POLLER, IoMethod::Read, nothing).is_pending());
+      });
+      assert_eq!(count.get(), 0);
+    }
+  }
+
+  impl Io<UnixStream> {
+    async fn poll_until_closed(&self) {
+      while !self.current().look().is_read_closed() {
+        lion_executor::spawn_blocking(|| ()).await.unwrap();
+      }
+    }
   }
 
   /// The worker's epoll refuses a plain file, whose number the source gives from the second time on.

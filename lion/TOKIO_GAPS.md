@@ -37,6 +37,8 @@ What still differs from Tokio:
   own, gone when it returns
   - a socket made there works afterwards only in tasks on the runtime's workers
 - `Handle::enter` on another thread than the runtime's lets only `spawn` work
+  - this counts for `Runtime::handle().enter()` in a task on a worker too; `Handle::block_on` after it has a
+    new reactor, so sockets that the worker has get no events during that call
 - `block_in_place` does not move the thread's other tasks away; branch `work-stealing`
   - so `block_in_place(|| Handle::current().block_on(..))` waits for ever for a task of the same thread, e.g.
     one of `lion::spawn`; Tokio's goes on
@@ -77,8 +79,6 @@ What still differs from Tokio:
   code than `Handle::block_on`, also in `block_in_place`, where Tokio's goes on
   - so `block_on`, or a task on another worker, that waits for the socket waits until that task is done:
     for ever if that one waits for the reader
-- a FIFO whose writer closed stays ready: polled on another thread, it wakes itself again and again until
-  a new writer sends (only reasoned; not compared with Tokio)
 - without arguments `#[lion::main]` runs all on one thread; Tokio's has one per CPU
 - `spawn` on a runtime of many threads stays on its thread; only `Handle`s of `MultiRuntime` spread
 
@@ -202,6 +202,8 @@ What still differs from Tokio:
   receivers have seen it
 - `broadcast` keeps exactly the asked capacity; Tokio's rounds up to a power of two
 - missing: `broadcast::Sender::{len, is_empty}`
+- paused time jumps to the next timer also if that is one of a task outside, while `Handle::block_on` in a task
+  waits for another thread; Tokio does not allow that call
 - paused time jumps to the next timer only if no socket is ready either; Tokio does not look
 - `time::pause` moves the time up to 1 ms on, to a whole tick, so that timers end exactly on time
 
