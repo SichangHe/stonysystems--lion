@@ -8,6 +8,16 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
+**This branch (`work-stealing`) is not verified.** Verus was not run on it, and the counts and
+line numbers below are from before it. New and unproven, so all of it is trusted:
+- `lion-executor/src/stealing/`: the runtime whose workers take tasks from each other, with its
+  own task type, queues, locks and sleep protocol.
+- `lion-reactor`: the readiness word of a socket with its event count, a waker set on another
+  thread than the reactor's (it uses a ghost token made up with `assume_new`), and timers that
+  come back from other threads.
+- `lion-utility/src/net`: `IoKernel::decide` replaces the proven `poll_step` in the glue, and the
+  sockets no longer keep the kernel's event log. This also concerns the older runtimes.
+
 **Count**: 122 trusted `external_body` items — lion-reactor 49, lion-executor 63,
 lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 36 `semantic`,
 25 `ghost-log`, 37 `raw`, 24 `view` (definitions in §3). The ghost-log families
@@ -139,15 +149,10 @@ theorems:
     reactor is dropped while its `ReactorGuard` lives, or if a waker in it owns a `Sleep`: a use
     after free from safe code. Under Rust's aliasing rules it is invalid even in ordinary use,
     once a runtime has used a timer.
-  - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
-    than its reactor's can miss an event between the failed read and `set_waker`, and then
-    sleeps forever.
   - *Shown* (with the reactor's calls, not with a `TcpStream`): if data and the end of the stream
     come in one event, the short read clears the readiness, and the next read waits forever.
   - *Shown*: a sleep can end up to 1 ms early, because the clock is rounded down to 1 ms. One of
     more than about 584 million years ends at once, because the milliseconds overflow.
-  - *Only reasoned*: `UdpSocket` and `TcpListener` are `Sync`, and the owned halves of a
-    `TcpStream` are `Send`, but nothing stops two threads from using the socket inside at once.
   - *Only reasoned*: a socket holds one waker per direction, so of two tasks in `recv_from` or
     `accept` on one socket, the first is never woken.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped, and then
