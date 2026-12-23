@@ -23,8 +23,9 @@ pub enum Event {
   Take { w: Wid, from: Place, n: nat },
   /// The poll that `w` started ended. Kept apart from `Take`: a steal may come between them.
   PollEnd { w: Wid, ready: bool },
-  /// `w` looked at every queue and found nothing.
+  /// `w` looked at every queue, found nothing and sleeps from now on.
   FoundNothing { w: Wid },
+  WakeUp { w: Wid },
 }
 
 pub type Log = Seq<Event>;
@@ -32,6 +33,7 @@ pub type Log = Seq<Event>;
 pub ghost struct Runtime {
   pub queues: Map<Place, Seq<Tid>>,
   pub polling: Map<Wid, Tid>,
+  pub asleep: Set<Wid>,
 }
 
 pub open spec fn queue(r: Runtime, p: Place) -> Seq<Tid> {
@@ -51,10 +53,12 @@ pub open spec fn apply(r: Runtime, e: Event) -> Runtime {
           left.insert(Place::Local(w), queue(r, Place::Local(w)) + q.subrange(1, n as int))
         },
         polling: r.polling.insert(w, q[0]),
+        ..r
       }
     },
     Event::PollEnd { w, .. } => Runtime { polling: r.polling.remove(w), ..r },
-    Event::FoundNothing { .. } => r,
+    Event::FoundNothing { w } => Runtime { asleep: r.asleep.insert(w), ..r },
+    Event::WakeUp { w } => Runtime { asleep: r.asleep.remove(w), ..r },
   }
 }
 
@@ -63,7 +67,7 @@ pub open spec fn at(l: Log, i: int) -> Runtime
   decreases i,
 {
   if i <= 0 {
-    Runtime { queues: Map::empty(), polling: Map::empty() }
+    Runtime { queues: Map::empty(), polling: Map::empty(), asleep: Set::empty() }
   } else {
     apply(at(l, i - 1), l[i - 1])
   }
@@ -94,7 +98,7 @@ pub open spec fn ahead(l: Log, i: int, t: Tid) -> nat {
 pub open spec fn take_ok(l: Log, k: int) -> bool {
   l[k] matches Event::Take { w, from, n } ==> {
     &&& 1 <= n <= queue(at(l, k), from).len()
-    &&& !at(l, k).polling.contains_key(w)
+    &&& !at(l, k).polling.contains_key(w) && !at(l, k).asleep.contains(w)
     &&& from == Place::Local(w) ==> n == 1
     // More than one task, or another worker's task, only with an empty queue of its own.
     &&& n > 1 || (from is Local && from != Place::Local(w)) ==> queue(at(l, k), Place::Local(w)).len() == 0
@@ -180,13 +184,21 @@ pub open spec fn moves(l: Log, k: int, w: Wid) -> bool {
   }
 }
 
-/// Every one of the `n` workers begins a poll or finds nothing in `[i, j)`.
+/// In `[i, j)`, every one of the `n` workers begins a poll, finds nothing, or is asleep at some
+/// moment, and at least one of them is not just asleep.
+///
+/// A sleeping worker does no harm to a task in a local queue, since that queue's worker is awake.
+/// A task in the shared queue needs one worker awake: that is what the sleep protocol is for.
 pub open spec fn all_moved(l: Log, n: nat, i: int, j: int) -> bool {
-  forall |w: Wid| #![trigger n_polls(l, w, i, j)] w < n ==> exists |k: int| i <= k < j && #[trigger] moves(l, k, w)
+  &&& forall |w: Wid| #![trigger n_polls(l, w, i, j)] w < n ==> {
+        ||| exists |k: int| i <= k < j && #[trigger] moves(l, k, w)
+        ||| exists |k: int| i <= k < j && (#[trigger] at(l, k)).asleep.contains(w)
+      }
+  &&& exists |w: Wid, k: int| w < n && i <= k < j && #[trigger] moves(l, k, w)
 }
 
-/// `[i, j)` can be cut into `n_rounds` pieces in each of which every worker moved. This is all
-/// the theorem needs from the OS, from the locks, and from polls that end.
+/// `[i, j)` can be cut into `n_rounds` pieces as `all_moved` says. This is all the theorem needs
+/// from the OS, the locks, polls that end, and the sleep protocol.
 pub open spec fn has_rounds(l: Log, n: nat, i: int, j: int, n_rounds: nat) -> bool
   decreases n_rounds,
 {
