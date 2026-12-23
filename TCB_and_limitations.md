@@ -11,7 +11,9 @@ grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src
 **This branch (`work-stealing`) is not verified.** Verus was not run on it, and the counts and
 line numbers below are from before it. New and unproven, so all of it is trusted:
 - `lion-executor/src/stealing/`: the runtime whose workers take tasks from each other, with its
-  own task type, queues, locks and sleep protocol.
+  own task type, queues, locks and sleep protocol. On x86-64, one `unsafe` call reads the CPU's
+  cycle counter (`ticks`, with `_rdtsc`). It only chooses when a busy worker looks at its reactor
+  before 128 polls are over; no timer or deadline uses it.
 - `lion-reactor`: the readiness word of a socket with its event count, a waker set on another
   thread than the reactor's (it uses a ghost token made up with `assume_new`), and timers that
   come back from other threads.

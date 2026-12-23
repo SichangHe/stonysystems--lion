@@ -27,17 +27,38 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Relaxed, SeqCst}};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Wake, Waker};
 use std::thread;
-use std::time::{Duration, Instant};
 use task::{with_context, AfterPoll, TaskRef};
 
 /// A worker with tasks looks at its reactor and at the shared queue once in so many polls, or
 /// after `MAX_WAIT`.
 const EVENT_INTERVAL: u32 = 128;
-const MAX_WAIT: Duration = Duration::from_millis(1);
+const MAX_WAIT: u64 = 1000 * TICKS_PER_US;
 
 /// Polls between two reads of the clock, unless they take longer than `LONG_POLL` on average.
 const CLOCK_INTERVAL: u32 = 4;
-const LONG_POLL: Duration = Duration::from_micros(2);
+const LONG_POLL: u64 = 2 * TICKS_PER_US;
+
+/// Roughly: common CPUs count 2000 to 5000 per microsecond, so `MAX_WAIT` is 0.4 to 1 ms.
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+const TICKS_PER_US: u64 = 2048;
+#[cfg(not(all(target_arch = "x86_64", not(miri))))]
+const TICKS_PER_US: u64 = 1000;
+
+/// The CPU's cycle counter, which is much cheaper to read than the clock. It may jump, also
+/// backwards, when the thread moves to another CPU. Only for `EventTimer`: nothing that has to be
+/// right may use it.
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+fn ticks() -> u64 {
+  // SAFETY: every x86-64 CPU has this instruction, and it touches no memory.
+  unsafe { std::arch::x86_64::_rdtsc() }
+}
+
+/// Nanoseconds.
+#[cfg(not(all(target_arch = "x86_64", not(miri))))]
+fn ticks() -> u64 {
+  static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+  START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+}
 
 /// No code that may panic halfway through a change runs under these locks.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -322,43 +343,46 @@ impl Driver {
   }
 }
 
-/// Tells when a worker with tasks is to look at its reactor. The clock costs as much as a short
-/// poll, so it is read at each poll only if the polls since the last look were long. When they
+/// Tells when a worker with tasks is to look at its reactor. Even `ticks` costs something next to a
+/// short poll, so it is read at each poll only if the polls since the last look were long. When they
 /// become long, the next look may come only after `CLOCK_INTERVAL` of them.
 struct EventTimer {
   n_polls: u32,
-  last_look: Instant,
+  last_look: u64,
   polls_are_long: bool,
 }
 
 impl EventTimer {
-  fn new() -> Self {
-    EventTimer { n_polls: 0, last_look: Instant::now(), polls_are_long: false }
+  fn new(now: u64) -> Self {
+    EventTimer { n_polls: 0, last_look: now, polls_are_long: false }
   }
 
-  /// To be called before each poll.
-  fn is_due(&mut self) -> bool {
+  /// To be called before each poll. `ticks` is a parameter for the tests.
+  fn is_due(&mut self, ticks: impl FnOnce() -> u64) -> bool {
     self.n_polls += 1;
     // Never twice in a row: each time may put a shared task ahead of the worker's own, which would
     // starve. So with polls above `MAX_WAIT`, the reactor's turn comes at every second one.
     if self.n_polls < 2 || !self.polls_are_long && self.n_polls % CLOCK_INTERVAL != 0 {
       return false;
     }
-    let now = Instant::now();
-    let elapsed = now - self.last_look;
-    if self.n_polls < EVENT_INTERVAL && elapsed < MAX_WAIT {
+    let now = ticks();
+    // `None`: the counter went backwards. That says nothing about the time, so look now.
+    let elapsed = now.checked_sub(self.last_look);
+    if self.n_polls < EVENT_INTERVAL && elapsed.is_some_and(|e| e < MAX_WAIT) {
       return false;
     }
-    self.polls_are_long = elapsed > LONG_POLL * self.n_polls;
+    if let Some(elapsed) = elapsed {
+      self.polls_are_long = elapsed > LONG_POLL * self.n_polls as u64;
+    }
     self.n_polls = 0;
     self.last_look = now;
     true
   }
 
   /// The worker slept, and has looked at its reactor.
-  fn restart(&mut self) {
+  fn restart(&mut self, now: u64) {
     self.n_polls = 0;
-    self.last_look = Instant::now();
+    self.last_look = now;
   }
 }
 
@@ -373,19 +397,19 @@ impl Worker {
     WORKER.set(Some((Arc::as_ptr(&self.shared), self.idx)));
     CURRENT_HANDLE.set(Some(ExecutorHandle::stealing(self.shared.clone())));
     self.driver.enter();
-    let mut event_timer = EventTimer::new();
+    let mut event_timer = EventTimer::new(ticks());
     // Whether `Idle::n_searching` counts this worker.
     let mut is_searching = false;
     while !self.shared.shuts_down.load(SeqCst) {
       let mut next = None;
-      if event_timer.is_due() {
+      if event_timer.is_due(ticks) {
         self.driver.park(false);
         // One task then goes ahead of those in the own queue, so that none waits forever.
         next = self.shared.injected().pop();
       }
       let Some(task) = next.or_else(|| self.next_task()) else {
         is_searching = self.sleep(is_searching);
-        event_timer.restart();
+        event_timer.restart(ticks());
         continue;
       };
       if is_searching {
@@ -609,6 +633,32 @@ impl Drop for StealingRuntime {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// After how many polls each look comes, if the counter reads `at(i)` before poll `i`.
+  fn looks(n_polls: u64, at: impl Fn(u64) -> u64) -> Vec<u64> {
+    let mut timer = EventTimer::new(at(0));
+    let mut last = 0;
+    let due = (1..=n_polls).filter(|i| timer.is_due(|| at(*i)));
+    due.map(|i| i - std::mem::replace(&mut last, i)).collect()
+  }
+
+  #[test]
+  fn event_timer_looks_in_time_whatever_the_counter_does() {
+    const START: u64 = 1 << 40;
+    // Short polls, or a counter that stands still: only the number of polls counts.
+    assert_eq!(looks(512, |i| START + i), [128; 4]);
+    assert_eq!(looks(512, |_| START), [128; 4]);
+    // Long ones: first after `CLOCK_INTERVAL`, then never at two polls in a row.
+    assert_eq!(looks(10, |i| START + i * 2 * MAX_WAIT), [4, 2, 2, 2]);
+    // A step back, however large, is due at the next read, once, and so is a step ahead.
+    for after in [0, START - 1, START + 2 * MAX_WAIT, u64::MAX - 1000] {
+      let steps = looks(300, |i| if i < 10 { START } else { after + i / 100 });
+      assert_eq!(steps[0], 12, "to {after}");
+      assert!(steps[1..].iter().all(|n| (2..=128).contains(n)) && steps.len() >= 3, "{steps:?}");
+    }
+    // It goes backwards all the time.
+    assert!(looks(512, |i| START - i).iter().all(|n| *n <= 4));
+  }
 
   /// A wake takes the ticket of an idle task, and queues it only after the runtime is gone.
   #[test]
