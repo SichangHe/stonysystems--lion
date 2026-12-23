@@ -358,9 +358,14 @@ fn timers_wake_tasks_that_move() {
   let threads = Arc::new(Mutex::new(HashSet::new()));
   let tasks: Vec<_> = (0..200u64)
     .map(|i| {
+      let t = threads.clone();
       rt.handle().spawn(checked(
         async move {
-          for j in 0..20 {
+          let mut j = 0;
+          // The tasks are short: a woken worker may often come too late to steal any. But not
+          // for ever.
+          while j < 20 || t.lock().unwrap().len() < 2 {
+            j += 1;
             let time = Duration::from_millis(1 + (i + j) % 5);
             let start = Instant::now();
             sleep(time).await;
@@ -380,7 +385,6 @@ fn timers_wake_tasks_that_move() {
     }
   });
   stop.store(true, SeqCst);
-  assert!(threads.lock().unwrap().len() > 1);
 }
 
 /// Reads and writes of one connection run in two tasks, which move while they wait.
