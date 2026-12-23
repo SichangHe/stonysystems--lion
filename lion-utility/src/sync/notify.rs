@@ -1,7 +1,7 @@
 //! `Notify`: a waiter goes on when another task says so. No data goes with it.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use crate::sync::queue::{any_unit, Always, Queue};
+use crate::sync::queue::{any_unit, Always, Look, Queue};
 use lion_executor::coop;
 use std::future::{poll_fn, Future};
 use std::ops::Deref;
@@ -122,20 +122,30 @@ impl<N: Deref<Target = Notify>> NotifiedBy<N> {
   }
 
   fn poll_with(&mut self, waker: &Waker) -> Poll<()> {
-    let mut state = self.notify.lock();
-    let is_done = match self.step {
-      Step::Made(n) => state.n_broadcasts != n || state.queue.take_permit(),
-      Step::Waits(id) => state.queue.poll(id, waker).is_ready(),
-      Step::Done => true,
-    };
-    if is_done {
-      self.step = Step::Done;
-      return Poll::Ready(());
+    // Declared before the lock is taken, so dropped after it is released.
+    let mut own = None;
+    loop {
+      let mut state = self.notify.lock();
+      let is_done = match self.step {
+        Step::Made(n) => state.n_broadcasts != n || state.queue.take_permit(),
+        Step::Waits(id) => match state.queue.poll(id, waker, &mut own) {
+          Look::Ready(_) => true,
+          Look::Pending => return Poll::Pending,
+          Look::NeedsWaker => false,
+        },
+        Step::Done => true,
+      };
+      if is_done {
+        self.step = Step::Done;
+        return Poll::Ready(());
+      }
+      if let (Step::Made(_), Some(own)) = (&self.step, own.take()) {
+        self.step = Step::Waits(state.queue.park(1, own));
+        return Poll::Pending;
+      }
+      drop(state);
+      own = Some(waker.clone());
     }
-    if let Step::Made(_) = self.step {
-      self.step = Step::Waits(state.queue.park(1, waker));
-    }
-    Poll::Pending
   }
 
   /// Waits from now on, without a poll. `true` if it is notified already.
@@ -158,7 +168,7 @@ impl<N: Deref<Target = Notify>> Future for NotifiedBy<N> {
 impl<N: Deref<Target = Notify>> Drop for NotifiedBy<N> {
   fn drop(&mut self) {
     if let Step::Waits(id) = self.step {
-      let unseen = self.notify.lock().queue.leave(id);
+      let (unseen, _waker) = self.notify.lock().queue.leave(id);
       if unseen.is_some() {
         self.notify.notify_one();
       }

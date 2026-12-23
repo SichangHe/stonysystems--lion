@@ -24,6 +24,10 @@ Real bugs only; missing features are in `TOKIO_GAPS.md`. Not reported anywhere y
   - shown with Miri at d728be2, with only the crate `lion`: "Data race detected", for
     `MutexGuard` and `OwnedMutexGuard`; the program is at the end
   - in both: `sync/mutex.rs`, same file
+- `Semaphore`, `Mutex`, `Notify`, `mpsc` and `oneshot` cloned and dropped wakers under their lock, and hung
+  if that ran code that takes the lock again, as when the waker owned a permit of the semaphore
+  - found by exxact_lion_arc_tasks.md's review; whether the older code has it was not checked
+  - `lion-utility/tests/waker_code.rs`: all 7 tests hung before
 - a second permit could be added to a `Mutex`, and then two threads had it locked at once, in safe
   code: `(&&mutex).semaphore().add_permits(1)` with the trait `sync::semaphore::HasSemaphore`
   - only from 440d907 to 180fa2c on this branch, hidden from the docs; not in the older code

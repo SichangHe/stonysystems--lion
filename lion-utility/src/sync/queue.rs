@@ -6,7 +6,7 @@ use crate::sync::channel_kernel::ChannelKernel;
 #[cfg(verus_keep_ghost)]
 use crate::sync::{channel_kernel::ch_wf, waiter::kernel::well_formed};
 use std::collections::VecDeque;
-use std::task::{Poll, Waker};
+use std::task::Waker;
 use vstd::prelude::*;
 
 verus! {
@@ -86,6 +86,14 @@ impl Gives<()> for ChannelKernel {
   }
 }
 
+pub(crate) enum Look<G> {
+  /// `None` if it was sent away.
+  Ready(Option<G>),
+  Pending,
+  /// It needs a clone of the waker, which must be made without the lock.
+  NeedsWaker,
+}
+
 enum Turn<G> {
   Waits(Waker),
   /// With what it got, until it looks.
@@ -111,17 +119,18 @@ pub(crate) struct Queue<G> {
   gives: Ghost<spec_fn(G) -> bool>,
 }
 
-/// Verus knows no code of `Waker`. Whether it panics matters, see `guarded::Lock::with`.
+/// Verus knows no code of `Waker`. Runs the user's code.
 #[verifier::external_body]
 #[inline(always)]
-fn clone_waker(waker: &Waker) -> Waker {
+pub(crate) fn clone_waker(waker: &Waker) -> Waker {
   waker.clone()
 }
 
+/// Runs no code of the user.
 #[verifier::external_body]
 #[inline(always)]
-fn update_waker(stored: &mut Waker, waker: &Waker) {
-  stored.clone_from(waker);
+fn will_wake(stored: &Waker, waker: &Waker) -> bool {
+  stored.will_wake(waker)
 }
 
 /// vstd has no spec for the search. That it finds the right one is not claimed.
@@ -163,11 +172,10 @@ impl<G> Queue<G> {
   }
 
   /// Gives the waiter's ID. There must be no stored permit.
-  pub(crate) fn park(&mut self, n: u64, waker: &Waker) -> u64
+  pub(crate) fn park(&mut self, n: u64, waker: Waker) -> u64
     requires old(self).wf(),
     ensures final(self).wf() && final(self).gives() == old(self).gives(),
   {
-    let waker = clone_waker(waker);
     let id = self.next_id;
     self.next_id = id.wrapping_add(1);
     let _ = self.kernel.wait_step(id);
@@ -175,40 +183,51 @@ impl<G> Queue<G> {
     id
   }
 
-  /// `None` if it was sent away. Once ready, the waiter is gone.
-  pub(crate) fn poll(&mut self, id: u64, waker: &Waker) -> (r: Poll<Option<G>>)
+  /// Once ready, the waiter is gone. `own` is a clone of `waker`, if there is one yet; what is in it
+  /// after must be dropped without the lock.
+  pub(crate) fn poll(&mut self, id: u64, waker: &Waker, own: &mut Option<Waker>) -> (r: Look<G>)
     requires old(self).wf(),
     ensures
       final(self).wf() && final(self).gives() == old(self).gives(),
-      r matches Poll::Ready(Some(given)) ==> old(self).gives()(given),
+      r matches Look::Ready(Some(given)) ==> old(self).gives()(given),
+      (*old(own)) is Some ==> !(r is NeedsWaker),
   {
     let Some(position) = position(&self.waiters, id) else {
-      return Poll::Ready(None);
+      return Look::Ready(None);
     };
     if let Turn::Waits(stored) = &mut self.waiters[position].turn {
-      update_waker(stored, waker);
-      return Poll::Pending;
+      if !will_wake(stored, waker) {
+        let Some(own) = own else {
+          return Look::NeedsWaker;
+        };
+        std::mem::swap(stored, own);
+      }
+      return Look::Pending;
     }
     match self.waiters.remove(position) {
-      Some(Waiter { turn: Turn::Served(given), .. }) => Poll::Ready(Some(given)),
-      _ => Poll::Ready(None),
+      Some(Waiter { turn: Turn::Served(given), .. }) => Look::Ready(Some(given)),
+      _ => Look::Ready(None),
     }
   }
 
-  /// For a waiter that no longer waits. Gives what it got but did not see.
-  pub(crate) fn leave(&mut self, id: u64) -> (r: Option<G>)
+  /// For a waiter that no longer waits. Gives what it got but did not see, or its waker, to be
+  /// dropped without the lock.
+  pub(crate) fn leave(&mut self, id: u64) -> (r: (Option<G>, Option<Waker>))
     requires old(self).wf(),
     ensures
       final(self).wf() && final(self).gives() == old(self).gives(),
-      r matches Some(given) ==> old(self).gives()(given),
+      r.0 matches Some(given) ==> old(self).gives()(given),
   {
-    match self.waiters.remove(position(&self.waiters, id)?) {
-      Some(Waiter { turn: Turn::Served(given), .. }) => Some(given),
-      Some(_) => {
+    let Some(position) = position(&self.waiters, id) else {
+      return (None, None);
+    };
+    match self.waiters.remove(position) {
+      Some(Waiter { turn: Turn::Served(given), .. }) => (Some(given), None),
+      Some(Waiter { turn: Turn::Waits(waker), .. }) => {
         self.kernel.remove_step(id);
-        None
+        (None, Some(waker))
       }
-      None => None,
+      None => (None, None),
     }
   }
 
@@ -354,16 +373,22 @@ impl Single {
     Single { kernel: WaiterKernel::new(), waker: None }
   }
 
+  /// `own` as in `Queue::poll`. `false` if it needs one.
   #[inline]
-  pub(crate) fn park(&mut self, waker: &Waker) {
-    match &mut self.waker {
-      Some(stored) => stored.clone_from(waker),
-      None => {
-        let action = self.kernel.wait_step(0);
-        debug_assert!(matches!(action, WaitAction::Park(_)));
-        self.waker = Some(waker.clone());
-      }
+  #[must_use]
+  pub(crate) fn park(&mut self, waker: &Waker, own: &mut Option<Waker>) -> bool {
+    if self.waker.as_ref().is_some_and(|stored| stored.will_wake(waker)) {
+      return true;
     }
+    if own.is_none() {
+      return false;
+    }
+    if self.waker.is_none() {
+      let action = self.kernel.wait_step(0);
+      debug_assert!(matches!(action, WaitAction::Park(_)));
+    }
+    std::mem::swap(&mut self.waker, own);
+    true
   }
 
   /// To be woken after the lock is released.

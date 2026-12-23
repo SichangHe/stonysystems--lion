@@ -5,7 +5,7 @@
 use crate::sync::block_on;
 use crate::sync::channel_kernel::ChannelKernel;
 use crate::sync::notify::Notify;
-use crate::sync::queue::{any_unit, Queue, Single, Wakers};
+use crate::sync::queue::{any_unit, Look, Queue, Single, Wakers};
 use crate::time::{timeout, Duration};
 use lion_executor::coop;
 use std::collections::VecDeque;
@@ -212,23 +212,32 @@ impl<T> Channel<T> {
 
   #[inline(always)]
   fn poll_recv(&self, cx: &mut Context<'_>) -> Poll<Option<T>> {
-    coop::limited(cx, coop::CHEAP, |cx| {
-      let mut state = self.lock();
-      if let Some(value) = state.pop() {
-        // `serve_senders` looks too, but its result is slow to pass on.
-        if !state.queue.is_empty() {
-          let wakers = state.serve_senders();
-          drop(state);
-          wakers.map(Wakers::wake);
-        }
-        return Poll::Ready(Some(value));
+    coop::limited(cx, coop::CHEAP, |cx| self.poll_once(cx, &mut None).unwrap_or_else(|| self.poll_again(cx)))
+  }
+
+  #[cold]
+  fn poll_again(&self, cx: &mut Context<'_>) -> Poll<Option<T>> {
+    let mut own = Some(cx.waker().clone());
+    self.poll_once(cx, &mut own).expect("it has a waker")
+  }
+
+  /// `own` as in `Queue::poll`. `None` if it needs one.
+  #[inline(always)]
+  fn poll_once(&self, cx: &mut Context<'_>, own: &mut Option<Waker>) -> Option<Poll<Option<T>>> {
+    let mut state = self.lock();
+    if let Some(value) = state.pop() {
+      // `serve_senders` looks too, but its result is slow to pass on.
+      if !state.queue.is_empty() {
+        let wakers = state.serve_senders();
+        drop(state);
+        wakers.map(Wakers::wake);
       }
-      if state.is_ended() {
-        return Poll::Ready(None);
-      }
-      state.receiver.park(cx.waker());
-      Poll::Pending
-    })
+      return Some(Poll::Ready(Some(value)));
+    }
+    if state.is_ended() {
+      return Some(Poll::Ready(None));
+    }
+    state.receiver.park(cx.waker(), own).then_some(Poll::Pending)
   }
 
   /// Up to `limit` values, but waits only for the first. 0 at the end.
@@ -295,17 +304,29 @@ impl<T> Future for Reserve<'_, T> {
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
     coop::limited(cx, coop::CHEAP, |cx| {
-      let mut state = this.channel.lock();
-      let has_places = match this.waits {
-        Some(id) => ready!(state.queue.poll(id, cx.waker())).is_some(),
-        None => match state.try_reserve(this.n) {
-          Ok(()) => true,
-          Err(TrySendError::Closed(())) => false,
-          Err(TrySendError::Full(())) => {
-            this.waits = Some(state.queue.park(this.n, cx.waker()));
-            return Poll::Pending;
-          }
-        },
+      // Declared before the lock is taken, so dropped after it is released.
+      let mut own = None;
+      let has_places = loop {
+        let mut state = this.channel.lock();
+        match this.waits {
+          Some(id) => match state.queue.poll(id, cx.waker(), &mut own) {
+            Look::Ready(places) => break places.is_some(),
+            Look::Pending => return Poll::Pending,
+            Look::NeedsWaker => {}
+          },
+          None => match state.try_reserve(this.n) {
+            Ok(()) => break true,
+            Err(TrySendError::Closed(())) => break false,
+            Err(TrySendError::Full(())) => {
+              if let Some(own) = own.take() {
+                this.waits = Some(state.queue.park(this.n, own));
+                return Poll::Pending;
+              }
+            }
+          },
+        }
+        drop(state);
+        own = Some(cx.waker().clone());
       };
       this.waits = None;
       Poll::Ready(if has_places { Ok(()) } else { Err(SendError(())) })
@@ -316,9 +337,9 @@ impl<T> Future for Reserve<'_, T> {
 impl<T> Drop for Reserve<'_, T> {
   fn drop(&mut self) {
     if let Some(id) = self.waits {
-      let n_unseen = self.channel.lock().queue.leave(id).map_or(0, |()| self.n);
+      let (unseen, _waker) = self.channel.lock().queue.leave(id);
       // Also if it got nothing: it may have been in the way of smaller ones.
-      self.channel.unreserve(n_unseen);
+      self.channel.unreserve(unseen.map_or(0, |()| self.n));
     }
   }
 }

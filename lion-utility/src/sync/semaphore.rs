@@ -7,7 +7,7 @@ use crate::sync::block_on;
 use crate::sync::guarded::{Invariant, Lock};
 use crate::sync::owner::HasSemaphore;
 use crate::sync::permit_kernel::{Grant, PermitKernel, PermitsId};
-use crate::sync::queue::{Gives, Queue, Wakers};
+use crate::sync::queue::{clone_waker, Gives, Look, Queue, Wakers};
 use lion_executor::coop;
 use std::future::Future;
 use std::pin::Pin;
@@ -94,6 +94,8 @@ enum Step {
   Waits(u64),
   Has(Grant),
   Closed,
+  /// As `Look::NeedsWaker`.
+  NeedsWaker,
 }
 
 impl State {
@@ -116,23 +118,28 @@ impl State {
     Err(TryAcquireError::NoPermits)
   }
 
-  #[inline(always)]
-  fn poll(&mut self, waits: Option<u64>, n: u32, waker: &Waker) -> (r: Step)
+  /// `own` as in `Queue::poll`.
+  fn poll(&mut self, waits: Option<u64>, n: u32, waker: &Waker, own: &mut Option<Waker>) -> (r: Step)
     requires old(self).inv(old(self).permits.id()),
     ensures
       final(self).inv(old(self).permits.id()),
       r matches Step::Has(grant) ==> grant.id() == old(self).permits.id(),
+      (*old(own)) is Some ==> !(r is NeedsWaker),
   {
     match waits {
-      Some(id) => match self.queue.poll(id, waker) {
-        Poll::Pending => Step::Waits(id),
-        Poll::Ready(Some(grant)) => Step::Has(grant),
-        Poll::Ready(None) => Step::Closed,
+      Some(id) => match self.queue.poll(id, waker, own) {
+        Look::Pending => Step::Waits(id),
+        Look::Ready(Some(grant)) => Step::Has(grant),
+        Look::Ready(None) => Step::Closed,
+        Look::NeedsWaker => Step::NeedsWaker,
       },
       None => match self.try_take(n) {
         Ok(grant) => Step::Has(grant),
         Err(TryAcquireError::Closed) => Step::Closed,
-        Err(TryAcquireError::NoPermits) => Step::Waits(self.queue.park(n as u64, waker)),
+        Err(TryAcquireError::NoPermits) => match own.take() {
+          Some(own) => Step::Waits(self.queue.park(n as u64, own)),
+          None => Step::NeedsWaker,
+        },
       },
     }
   }
@@ -145,15 +152,17 @@ impl State {
     self.queue.serve_all(&mut self.permits)
   }
 
-  fn leave(&mut self, id: u64) -> Option<Wakers>
+  /// Also gives the waker of the one that left.
+  fn leave(&mut self, id: u64) -> (Option<Wakers>, Option<Waker>)
     requires old(self).inv(old(self).permits.id()),
     ensures final(self).inv(old(self).permits.id()),
   {
-    if let Some(unseen) = self.queue.leave(id) {
+    let (unseen, waker) = self.queue.leave(id);
+    if let Some(unseen) = unseen {
       self.permits.give_back(unseen);
     }
     // Also if it got nothing: it may have been in the way of smaller ones.
-    self.queue.serve_all(&mut self.permits)
+    (self.queue.serve_all(&mut self.permits), waker)
   }
 
   /// `Err` if there would be more than `Semaphore::MAX_PERMITS`.
@@ -210,17 +219,38 @@ impl Semaphore {
     Self::with_limit(1, Ghost(Some(1nat)))
   }
 
-  #[inline(always)]
-  fn poll(&self, waits: Option<u64>, n: u32, waker: &Waker) -> (r: Step)
-    ensures r matches Step::Has(grant) ==> grant.id() == self.id(),
+  /// Also gives back `own`, or the waker that it replaced: both are dropped without the lock.
+  fn poll_with(&self, waits: Option<u64>, n: u32, waker: &Waker, own: Option<Waker>) -> (r: (Step, Option<Waker>))
+    ensures
+      r.0 matches Step::Has(grant) ==> grant.id() == self.id(),
+      own is Some ==> !(r.0 is NeedsWaker),
   {
     let ghost id = self.id();
-    self.state.with(|state: &mut State| -> (r: Step)
+    self.state.with(|state: &mut State| -> (r: (Step, Option<Waker>))
       requires old(state).inv(id),
       ensures
         final(state).inv(id),
-        r matches Step::Has(grant) ==> grant.id() == id,
-      { state.poll(waits, n, waker) })
+        r.0 matches Step::Has(grant) ==> grant.id() == id,
+        own is Some ==> !(r.0 is NeedsWaker),
+      {
+        let mut own = own;
+        let step = state.poll(waits, n, waker, &mut own);
+        (step, own)
+      })
+  }
+
+  #[inline(always)]
+  fn poll(&self, waits: Option<u64>, n: u32, waker: &Waker) -> (r: Step)
+    ensures
+      r matches Step::Has(grant) ==> grant.id() == self.id(),
+      !(r is NeedsWaker),
+  {
+    let (step, _) = self.poll_with(waits, n, waker, None);
+    if let Step::NeedsWaker = step {
+      self.poll_with(waits, n, waker, Some(clone_waker(waker))).0
+    } else {
+      step
+    }
   }
 
   fn try_take(&self, n: u32) -> (r: Result<Grant, TryAcquireError>)
@@ -247,10 +277,11 @@ impl Semaphore {
 
   fn leave(&self, waiter: u64) {
     let ghost id = self.id();
-    wake(self.state.with(|state: &mut State| -> (r: Option<Wakers>)
+    let (wakers, _waker) = self.state.with(|state: &mut State| -> (r: (Option<Wakers>, Option<Waker>))
       requires old(state).inv(id),
       ensures final(state).inv(id),
-      { state.leave(waiter) }))
+      { state.leave(waiter) });
+    wake(wakers)
   }
 
   fn forget(&self, grant: Grant)

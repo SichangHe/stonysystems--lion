@@ -126,12 +126,19 @@ impl<T> Sender<T> {
 
   pub fn poll_closed(&mut self, cx: &mut Context<'_>) -> Poll<()> {
     coop::limited(cx, coop::CHEAP, |cx| {
-      let mut state = self.channel.lock();
-      if state.is_closed() {
-        return Poll::Ready(());
+      // Declared before the lock is taken, so dropped after it is released.
+      let mut own = None;
+      loop {
+        let mut state = self.channel.lock();
+        if state.is_closed() {
+          return Poll::Ready(());
+        }
+        if state.sender.park(cx.waker(), &mut own) {
+          return Poll::Pending;
+        }
+        drop(state);
+        own = Some(cx.waker().clone());
       }
-      state.sender.park(cx.waker());
-      Poll::Pending
     })
   }
 }
@@ -173,14 +180,21 @@ impl<T> Future for Receiver<T> {
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
     coop::limited(cx, coop::CHEAP, |cx| {
-      let mut state = this.channel.lock();
-      let result = match state.kernel.recv_step() {
-        RecvDecision::Ready => state.value.take().ok_or(RecvError(())),
-        RecvDecision::Closed => Err(RecvError(())),
-        RecvDecision::Park => {
-          state.receiver.park(cx.waker());
-          return Poll::Pending;
+      // Declared before the lock is taken, so dropped after it is released.
+      let mut own = None;
+      let result = loop {
+        let mut state = this.channel.lock();
+        match state.kernel.recv_step() {
+          RecvDecision::Ready => break state.value.take().ok_or(RecvError(())),
+          RecvDecision::Closed => break Err(RecvError(())),
+          RecvDecision::Park => {
+            if state.receiver.park(cx.waker(), &mut own) {
+              return Poll::Pending;
+            }
+          }
         }
+        drop(state);
+        own = Some(cx.waker().clone());
       };
       this.is_terminated = true;
       Poll::Ready(result)

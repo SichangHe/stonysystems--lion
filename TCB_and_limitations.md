@@ -517,7 +517,7 @@ so its behavior is still invisible to verification.
 |---|---|---|---|
 | src/sync/guarded.rs:22 | `struct Lock` | view | `std::sync::Mutex` with an invariant; vstd has none |
 | src/sync/guarded.rs:29 | `Lock::new` | semantic | requires the invariant |
-| src/sync/guarded.rs:39 | `Lock::with` | semantic | runs a closure on the contents, which satisfy the invariant; Verus checks that the closure keeps it. Trusted: also if the closure panics. Only a waker's `clone` or `drop` can, and neither runs in the middle of a change |
+| src/sync/guarded.rs:39 | `Lock::with` | semantic | runs a closure on the contents, which satisfy the invariant; Verus checks that the closure keeps it. Trusted: the closure runs none of the user's code (a waker's `clone`, `drop` and `wake` are), which may take the lock again or panic. `tests/waker_code.rs` tests it |
 | src/sync/guarded.rs:61 | `struct Data` | view | a mutex's data. Not a `PCell`: then an `Arc<Mutex<[u8; 3]>>` would not turn into an `Arc<Mutex<[u8]>>` |
 | src/sync/guarded.rs:66 | `Data::new` | semantic | belongs to the semaphore that it is told |
 | src/sync/guarded.rs:82 | `Data::whole` | semantic | a pointer to the data, of the same semaphore |
@@ -525,11 +525,11 @@ so its behavior is still invisible to verification.
 | src/sync/guarded.rs:108 | `Part::get` | raw | no ensures; requires the only permit of the part's semaphore |
 | src/sync/guarded.rs:117 | `Part::get_mut` | semantic | the same, borrowed exclusively; leaves the permit as it is |
 | src/sync/guarded.rs:130 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
-| src/sync/queue.rs:115 | `clone_waker` | raw | no ensures |
-| src/sync/queue.rs:121 | `update_waker` | raw | no ensures; `clone_from` |
-| src/sync/queue.rs:128 | `position` | semantic | an index within bounds, found by the standard binary search; not that it is the right one |
-| src/sync/queue.rs:337 | `Wakers::wake` | raw | no ensures |
-| src/sync/semaphore.rs:315 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
+| src/sync/queue.rs:123 | `clone_waker` | raw | no ensures |
+| src/sync/queue.rs:130 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
+| src/sync/queue.rs:137 | `position` | semantic | an index within bounds, found by the standard binary search; not that it is the right one |
+| src/sync/queue.rs:356 | `Wakers::wake` | raw | no ensures |
+| src/sync/semaphore.rs:346 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
 
 Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
 trust-free: most of the crate is whole-module trusted glue. See the

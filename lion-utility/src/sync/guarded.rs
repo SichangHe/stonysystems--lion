@@ -34,8 +34,8 @@ impl<T: Invariant> Lock<T> {
     Lock(Mutex::new(value))
   }
 
-  /// `f` must leave the contents whole, also if it panics, which Verus does not check. Of what
-  /// runs here only a waker's `clone` or `drop` can panic, and neither runs in the middle of a change.
+  /// `f` must not run the user's code, which Verus does not check: it may take this lock again, or
+  /// panic in the middle of a change. A waker's `clone`, `drop` and `wake` are the user's code.
   #[verifier::external_body]
   #[inline(always)]
   pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> (r: R)
