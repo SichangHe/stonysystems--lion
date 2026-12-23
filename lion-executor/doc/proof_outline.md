@@ -42,7 +42,7 @@ Aggregated in `proof/invariants.rs`, in two groups (`executor_inv = structural_i
 | E6 | tick_has_pop_injection | safety | Within every tick there is a pop from the injection queue |
 | E7 | tick_has_drain_deferred | safety | Within every tick the deferred queue is drained |
 | E8 | tick_has_drain_task_wake | safety | Within every tick the task-wake queue is drained |
-| E9 | fifo_task_selection | safety | Each PollTask uses up >= 1 entries from the front of the queue: all but the last belong to finished tasks (skipped); the last is the polled task's own entry or a finished task's (run through a stale entry after exec ID reuse). Every poll moves each waiting entry forward |
+| E9 | fifo_task_selection | safety | Each PollTask takes the FIFO head of the queue (fair, no cutting in line) |
 
 > The paper does not distinguish safety/liveness, and **collectively calls these 9 properties local liveness properties**.
 
@@ -85,7 +85,7 @@ what the executor proves" must hold. The per-property review concludes:
 
 | Verdict | Property |
 |---|---|
-| Fully consistent | park_drain_reactor_wake, tick_polls_if_runnable, fifo_task_selection (`fifo_queue_at` / `poll_ok_at` / `has_live_entry`, shared from lion-executor-spec) |
+| Fully consistent | park_drain_reactor_wake, tick_polls_if_runnable, fifo_task_selection (`fifo_queue_at` / `remove_first_occurrence` / `is_fifo_head_at`, shared from lion-executor-spec) |
 | Equivalent (identical under the premise) | tick_has_park / pop_injection / drain_deferred / drain_task_wake |
 | Consistent (only a representation residual) | valid_task_polling |
 

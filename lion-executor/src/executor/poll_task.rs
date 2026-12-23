@@ -10,16 +10,16 @@ use vstd::prelude::*;
 verus! {
 
 impl Executor {
-  pub fn poll_task(&mut self, pair: IdPair, consumed: Ghost<nat>)
+  pub fn poll_task(&mut self, pair: IdPair)
     requires
-      old(self).inv_with(drop_n(old(self).queue(), consumed@)),
+      is_fifo_head_at(old(self).log@, old(self).log@.len() as int, pair.ghost_id@),
+      old(self).inv_with(old(self).queue().drop_first()),
       old(self).is_live(pair),
     ensures
       final(self).log@.len() == old(self).log@.len() + 1,
       old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
       is_poll_task_at(final(self).log@, old(self).log@.len() as int),
       get_poll_task_id(final(self).log@[old(self).log@.len() as int]) == pair.ghost_id@,
-      get_poll_consumed(final(self).log@[old(self).log@.len() as int]) == consumed@,
       !is_tick_begin(final(self).log@[old(self).log@.len() as int]),
       !is_tick_end(final(self).log@[old(self).log@.len() as int]),
       !is_park(final(self).log@[old(self).log@.len() as int]),
@@ -37,13 +37,13 @@ impl Executor {
     let ghost r = ticket@;
     let set = self.local_queue.lend_set(Ghost(self.task_slab), Ghost(r));
     let (result, panic) = self.task_slab.poll(ticket, set);
-    self.log_poll_task_action(ghost_id, consumed, &result);
+    self.log_poll_task_action(ghost_id, &result);
     if let PollResult::Ready(()) = result {
       self.live_map = Ghost(self.live_map@.remove(r));
     }
     proof {
       self.local_queue.lemma_live_changed(old(self).task_slab, self.task_slab);
-      inv_after_poll(*old(self), *self, pair, self.log@.last(), drop_n(old(self).queue(), consumed@));
+      inv_after_poll(*old(self), *self, pair, self.log@.last());
     }
     if let Some(payload) = panic {
       self.continue_panic(payload);

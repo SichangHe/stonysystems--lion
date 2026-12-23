@@ -6,6 +6,6 @@ crate: lion-executor
 return None at function entry).
 **Liveness violation**: ready tasks are never selected (and the discard variant
 makes a task vanish outright).
-**Predicted catch**: ensures `has_live_entry(..) ==> result.is_some()`;
+**Predicted catch**: ensures `fifo_queue_at(..).len() > 0 ==> result.is_some()`;
 the discard variant additionally breaks `queue_ok`.
 **Validity**: compiles.

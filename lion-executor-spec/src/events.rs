@@ -24,8 +24,6 @@ pub enum OutboundCall {
     task_id: TID,
     task: Option<TaskView>,
     result: PollResult<()>,
-    /// Queue entries this poll used up; see `fifo_queue_at`.
-    consumed: nat,
   },
   Drain {
     source: DrainSource,
@@ -82,13 +80,6 @@ pub open spec fn get_poll_task_id(e: ExecutorEvent) -> TID {
 pub open spec fn get_poll_result(e: ExecutorEvent) -> PollResult<()> {
   match e {
     ExecutorEvent::Outbound(OutboundCall::PollTask { result, .. }) => result,
-    _ => arbitrary(),
-  }
-}
-
-pub open spec fn get_poll_consumed(e: ExecutorEvent) -> nat {
-  match e {
-    ExecutorEvent::Outbound(OutboundCall::PollTask { consumed, .. }) => consumed,
     _ => arbitrary(),
   }
 }

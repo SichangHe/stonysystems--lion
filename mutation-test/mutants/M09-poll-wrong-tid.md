@@ -6,5 +6,5 @@ crate: lion-executor
 the `Turn` that only the queue gives, so an invented ID does not compile.).
 **Liveness violation**: the head task starves — FIFO fairness (which
 fifo_task_selection depends on) is broken.
-**Predicted catch**: `queue[0] == id` and the `poll_ok_at` ensures of `pop_current`.
+**Predicted catch**: `queue[0] == id` and the `is_fifo_head_at` ensures of `pop_current`.
 **Validity**: compiles.

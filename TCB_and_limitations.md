@@ -224,7 +224,8 @@ theorems:
   over runs that maintain the environment assumptions at every state, and does not
   itself assert such runs exist from every qualifying state. Non-vacuity is
   machine-checked by concrete witness executions on all four wake paths
-  (`b/bio/d/t_domain_inhabited`), conditional on mild lower bounds for the model's
+  (`b/bio/d/t_domain_inhabited`) and for a receive with a timeout
+  (`timeout_domain_inhabited`, timer gap `>= 4`), conditional on mild lower bounds for the model's
   uninterpreted environment constants: every witness requires
   `get_max_queue_length >= 1`, and the timer-path witness additionally
   `get_max_timer_deadline_gap >= 3`. Since the constants are uninterpreted
@@ -233,14 +234,23 @@ theorems:
   parameters clear them. The response-filter witnesses instantiate the poll
   budget at `cap ∈ {1, 2}`; the theorem itself is proven for all `cap >= 1`.
 - **Drain membership is modeled, not derived** (trusted data plumbing): drain *occurrence* per tick is proven
-  from executor invariants, but the constraint that a drain takes every queued task
-  (fair, complete draining) is a clause of the composed transition relation. The
-  TaskWake path's external-arrival assumption (`taskwake_arrival_within`)
-  is likewise membership-shaped rather than direct-to-FIFO: the cross-task wake's
-  arrival is fused with membership in the FIRST post-window `Drain{TaskWake}` (a
-  parked arrival has no observable event of its own, so this fusion is the
-  irreducible residue of the unmodeled utility kernel); the drain's *existence* is
-  proven (`single_progress_has_drain_task_wake`) and Drain→FIFO→poll is derived.
+  from executor invariants, but that a woken task gets into the run queue is a clause of the
+  liveness theorem's assumptions. There are three.
+  Yield (`deferred_drain_step`, on each tick): at the start of the tick the task is in the run
+  queue, or a drain of this tick, from any source, takes it. Any source, because the executor
+  keeps a woken task in one queue only, that of its first wake.
+  Timer or io (`fired_wake_queued_within`, on each state): once a timer or io that the task waits
+  for has fired, the task is in the run queue after at most `cap + 1` more parks, whatever else it
+  waits for. Task wake (`task_wake_queued_within`, on each state): a task that waits for nothing
+  but a task wake is in the run queue at most `cap + 1` ticks after its last poll. This includes
+  that somebody wakes it; the theorem does not model who does.
+  The timer/io clause does not depend on how fast other threads run. One may have woken the task
+  before its timer fires, and be stopped. It marks the task and pushes it under one lock, and the
+  executor takes that lock after each park. So it finds the task in that tick, or waits for the
+  thread. That is read from the code, not proved. The bound counts ticks, not time: while the
+  executor waits for the lock, no tick ends, and no task of the runtime runs.
+  A task that waits for a timer and a task wake (a receive with a timeout) is covered by the timer:
+  an early message brings no earlier bound.
 - **io resource-hold assumption is currency-guarded** (assumption on correct user-code behavior): the
   environment obliges an io registration to remain registered only while some task
   is CURRENTLY awaiting its rid (io-active + waker set in the current poll cycle +
@@ -739,8 +749,8 @@ share no statement):
    (the crate's real per-primitive content);
 3. the glue maps the id to the real `Waker` and calls `wake()` — trusted, now
    regression-tested including the cancellation paths;
-4. the wake arrives in the executor's TaskWake drain within a bound —
-   lion-liveness's `taskwake_arrival_within` ASSUMPTION (see §2 above);
+4. the woken task is in the run queue within a bound —
+   lion-liveness's `task_wake_queued_within` ASSUMPTION (see §2 above);
 5. Drain→FIFO→poll — derived in lion-liveness.
 
 **Why the seam carries regression tests:** the liveness hazards this layer must

@@ -98,7 +98,7 @@ pub open spec fn bexec1(tid: TID) -> el::Log {
       source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty(),
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Pending, consumed: 1
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Pending,
     }),
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
   ]
@@ -120,7 +120,7 @@ pub open spec fn bexec2(tid: TID) -> el::Log {
       source: ee::DrainSource::ReactorWake, task_ids: seq![tid],
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()),
     }),
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
   ]
@@ -213,7 +213,7 @@ pub proof fn bexec1_idx(tid: TID)
       task: Some(crate::executor::spec::types::TaskView { id: tid }) }),
     bexec1(tid)[4] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
     bexec1(tid)[6] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Pending, consumed: 1 }),
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Pending }),
     bexec1(tid)[7] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
 {
 }
@@ -229,7 +229,7 @@ pub proof fn bexec2_idx(tid: TID)
     bexec2(tid)[13] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
       source: ee::DrainSource::ReactorWake, task_ids: seq![tid] }),
     bexec2(tid)[14] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1 }),
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()) }),
     bexec2(tid)[15] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
 {
   bexec1_idx(tid);
@@ -863,7 +863,7 @@ proof fn bexec1_exec_inv(tid: TID)
   assert(crate::framework::action_safety::action_safety_satisfied(p_fifo, l)) by {
     assert forall |i: int| #[trigger] (p_fifo.acceptance)(l, i) implies (p_fifo.validity)(l, i) by {
       bexec1_flags(tid, i);
-      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 6, tid, 1)); }
+      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::is_fifo_head_at(l, 6, tid)); }
     }
   }
   let p_vtp = crate::executor::invariants::valid_task_polling::valid_task_polling();
@@ -1023,8 +1023,8 @@ pub proof fn bexec2_exec_inv(tid: TID)
   assert(crate::framework::action_safety::action_safety_satisfied(p_fifo, l)) by {
     assert forall |i: int| #[trigger] (p_fifo.acceptance)(l, i) implies (p_fifo.validity)(l, i) by {
       bexec2_flags(tid, i);
-      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 6, tid, 1)); }
-      else if i == 14 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 14, tid, 1)); }
+      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::is_fifo_head_at(l, 6, tid)); }
+      else if i == 14 { assert(crate::executor::invariants::fifo_task_selection::is_fifo_head_at(l, 14, tid)); }
     }
   }
   let p_vtp = crate::executor::invariants::valid_task_polling::valid_task_polling();
@@ -1702,15 +1702,6 @@ pub proof fn bs1_composed_progress(tid: TID)
   }
   monotonic_alignment_holds_single(s2, tid);
   bpops_deliver(tid);
-  // Phase B: reactor_wake_drain_step vacuous — arrival_witness's reactor log is
-  // empty, so nothing is in the reactor-wake queue at s.
-  crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  // Phase C: taskwake_drain_step vacuous — arrival_witness has empty task_logs.
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
 }
 
 pub proof fn bs2_composed_progress(tid: TID)
@@ -1739,24 +1730,6 @@ pub proof fn bs2_composed_progress(tid: TID)
   }
   monotonic_alignment_holds_single(s2, tid);
   bpops_deliver(tid);
-  // Phase B: reactor_wake_drain_step vacuous — bs1's reactor log (breac1) has no
-  // WakeTask (the timer WakeTask fires WITHIN this step, at breac2[8]), so nothing
-  // is in the reactor-wake queue at s=bs1; the same-tick drain is unconstrained.
-  assert forall |w: int| 0 <= w < s.reactor_log.len() implies
-    !rl::is_wake_task_at(s.reactor_log, w) by { breac1_flags(w); }
-  crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  // Phase C: taskwake_drain_step vacuous — bs1's task log (btask_pending) has no Woken.
-  assert forall |tid2: TID| #[trigger] s.task_logs.contains_key(tid2) implies
-    (forall |j: int| 0 <= j < s.task_logs[tid2].len() ==> !ue::is_woken(s.task_logs[tid2][j])) by {
-    assert(tid2 == tid && s.task_logs[tid2] == btask_pending());
-    assert forall |j: int| #![trigger btask_pending()[j]] 0 <= j < btask_pending().len() implies
-      !ue::is_woken(btask_pending()[j]) by { btask_idx(); }
-  }
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
 }
 
 // ============================================================================
@@ -2027,7 +2000,7 @@ pub proof fn bs0_env(tid: TID)
     assert(crate::reactor::contracts::bounded_io_wakeup::find_last_set_waker_for_rid(s.reactor_log, rid, 0) == -1);
   }
   assert(!s.task_logs.contains_key(tid));
-  crate::composed::proof::assumption_satisfiable::taskwake_arrival_within_vacuous(s, tid, 2nat);
+  crate::composed::proof::assumption_satisfiable::wakes_queued_within_vacuous(s, tid, 3nat);
 }
 
 #[verifier::rlimit(100)]
@@ -2053,7 +2026,8 @@ proof fn bs1_env(tid: TID)
     assert((tl.len() - 1) as int == 2);
     assert forall |j: int| #![trigger tl[j]] 0 <= j < tl.len() implies !ue::is_pass_waker(tl[j]) by {}
   }
-  crate::composed::proof::assumption_satisfiable::taskwake_arrival_within_vacuous(s, tid, 2nat);
+  assert forall |w: int| 0 <= w < s.reactor_log.len() implies !rl::is_wake_task_at(s.reactor_log, w) by { breac1_flags(w); }
+  crate::composed::proof::assumption_satisfiable::wakes_queued_within_nothing_fired(s, tid, 3nat);
 }
 
 #[verifier::rlimit(100)]
@@ -2079,7 +2053,7 @@ proof fn bs2_env(tid: TID)
     assert(el::is_poll_task_for_id_at(s.executor_log, 14, tid));
     assert(!el::is_poll_pending_for_id_at(s.executor_log, 14, tid));
   }
-  crate::composed::proof::assumption_satisfiable::taskwake_arrival_within_vacuous(s, tid, 2nat);
+  crate::composed::proof::assumption_satisfiable::wakes_queued_within_vacuous(s, tid, 3nat);
 }
 
 pub proof fn b_domain_inhabited(tid: TaskId)
