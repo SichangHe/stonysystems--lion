@@ -37,7 +37,7 @@ What still differs from Tokio:
   - a socket made there cannot be used afterwards
 - `Handle::enter` on another thread than the runtime's lets only `spawn` work
 - `block_in_place` does not move the thread's other tasks away; branch `work-stealing`
-- shutting down never waits for blocking closures
+- shutting down never waits for blocking closures, also not `shutdown_timeout`
 
 ## 3. Wrong behaviour under an existing name (done)
 

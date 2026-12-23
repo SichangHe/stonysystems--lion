@@ -304,10 +304,17 @@ pub mod runtime {
       self.main().spawn_blocking(f)
     }
 
-    /// As dropping it: that never waits for blocking closures.
-    pub fn shutdown_background(self) {}
+    /// As dropping it, but does not wait for the tasks that other threads poll now.
+    pub fn shutdown_background(self) {
+      self.shutdown_timeout(Duration::ZERO);
+    }
 
-    /// As dropping it: that never waits for blocking closures.
-    pub fn shutdown_timeout(self, _timeout: Duration) {}
+    /// As dropping it, but waits only so long for the tasks that other threads poll now. Nothing
+    /// here ever waits for blocking closures.
+    pub fn shutdown_timeout(self, timeout: Duration) {
+      if let Runtime::Multi(rt) = self {
+        rt.shutdown_timeout(timeout);
+      }
+    }
   }
 }

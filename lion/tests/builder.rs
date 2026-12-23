@@ -1,6 +1,6 @@
 //! What `runtime::Builder` sets, and `RuntimeMetrics`.
 
-use lion::runtime::Builder;
+use lion::runtime::{Builder, Runtime};
 use lion::task::spawn_blocking;
 use lion::time::{sleep, Duration};
 use std::collections::HashSet;
@@ -162,4 +162,33 @@ fn a_chain_of_blocked_closures_ends() {
       }
     });
   }
+}
+
+/// A task keeps each worker busy for 2 s.
+#[test]
+#[cfg_attr(miri, ignore)] // It measures time.
+fn shutdown_waits_no_longer_than_asked() {
+  let shutdowns: [(fn(Runtime), _); 3] = [
+    (|rt| rt.shutdown_background(), 0..500),
+    (|rt| rt.shutdown_timeout(Duration::from_millis(500)), 400..1500),
+    (|rt| rt.shutdown_timeout(Duration::from_secs(1000)), 1500..10_000),
+  ];
+  let threads = shutdowns.map(|(shut_down, bounds_ms)| std::thread::spawn(move || {
+    let rt = Builder::new_multi_thread().worker_threads(3).build().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    for _ in 0..3 {
+      let tx = tx.clone();
+      rt.spawn(async move {
+        tx.send(()).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+      });
+    }
+    rx.recv().unwrap();
+    rx.recv().unwrap();
+    let start = std::time::Instant::now();
+    shut_down(rt);
+    let time_ms = start.elapsed().as_millis();
+    assert!(bounds_ms.contains(&time_ms), "{time_ms} ms, not {bounds_ms:?}");
+  }));
+  threads.map(|thread| thread.join().unwrap());
 }

@@ -1,6 +1,7 @@
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::Duration;
 use lion_executor::blocking::{BlockingPool, ThreadConfig};
 use lion_executor::{ExecutorHandle, JoinHandle, Runtime, RuntimeBuilder};
 use std::future::Future;
@@ -32,6 +33,8 @@ pub struct MultiRuntime {
   workers: Vec<thread::JoinHandle<()>>,
   handle: MultiHandle,
   shutdown_txs: Vec<oneshot::Sender<()>>,
+  /// Each worker has a sender until its runtime is gone. Nothing is sent.
+  workers_gone: mpsc::Receiver<()>,
 }
 
 impl MultiRuntime {
@@ -63,16 +66,20 @@ impl MultiRuntime {
 
     let mut shutdown_txs = Vec::with_capacity(num_threads - 1);
     let mut workers = Vec::with_capacity(num_threads - 1);
+    let (running, workers_gone) = mpsc::channel();
 
     for _ in 1..num_threads {
       // Park-friendly shutdown: the oneshot receiver registers a waker and the
       // idle worker parks in the reactor; a self-waking flag poll here would
       // busy-spin the worker thread at 100% CPU.
       let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-      let (tx, rx) = std::sync::mpsc::channel::<ExecutorHandle>();
+      let (tx, rx) = mpsc::channel::<ExecutorHandle>();
 
       let new_runtime = new_runtime.clone();
+      let running = running.clone();
       let worker = threads.spawn(move || {
+        // Dropped after the runtime.
+        let _running = running;
         let rt = new_runtime().expect("failed to create worker runtime");
         tx.send(rt.handle().clone()).unwrap();
         let _ = rt.block_on(shutdown_rx);
@@ -84,6 +91,7 @@ impl MultiRuntime {
       workers.push(worker);
     }
 
+    drop(running);
     let handle = MultiHandle {
       inner: Arc::new(MultiHandleInner {
         handles,
@@ -96,6 +104,7 @@ impl MultiRuntime {
       workers,
       handle,
       shutdown_txs,
+      workers_gone,
     })
   }
 
@@ -113,11 +122,27 @@ impl MultiRuntime {
   }
 }
 
-impl Drop for MultiRuntime {
-  fn drop(&mut self) {
+impl MultiRuntime {
+  /// Each worker ends once its current poll does.
+  fn tell_workers(&mut self) {
     for tx in self.shutdown_txs.drain(..) {
       let _ = tx.send(());
     }
+  }
+
+  /// As dropping it, but waits for the workers' current polls only as long as `limit`. The hooks for
+  /// the end of a thread may run later.
+  pub fn shutdown_timeout(mut self, limit: Duration) {
+    self.tell_workers();
+    // They go on alone if they are late.
+    self.workers.clear();
+    let _ = self.workers_gone.recv_timeout(limit);
+  }
+}
+
+impl Drop for MultiRuntime {
+  fn drop(&mut self) {
+    self.tell_workers();
     for worker in self.workers.drain(..) {
       let _ = worker.join();
     }
