@@ -173,7 +173,8 @@ impl ExecutorHandle {
     R: Send + 'static,
   {
     let handle = self.clone();
-    let busy = self.inner.clock.busy();
+    let ctx = self.inner.ctx.clone();
+    let busy = self.inner.clock.busy(move || ctx.interrupt());
     self.inner.pool.spawn(busy, move || {
       let _guard = handle.enter();
       f()

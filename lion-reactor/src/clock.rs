@@ -85,18 +85,28 @@ impl Clock {
     Ok(())
   }
 
-  /// While the result lives, `advance_when_idle` does nothing.
-  pub fn busy(self: &Arc<Self>) -> Busy {
+  /// While the result lives, a paused clock is not set forward by itself. When the last one goes,
+  /// `wake` must end the runtime's park, so that it goes on.
+  pub fn busy<F: Fn()>(self: &Arc<Self>, wake: F) -> Busy<F> {
     self.state().n_busy += 1;
-    Busy(self.clone())
+    Busy { clock: self.clone(), wake }
   }
 }
 
-pub struct Busy(Arc<Clock>);
+pub struct Busy<F: Fn()> {
+  clock: Arc<Clock>,
+  wake: F,
+}
 
-impl Drop for Busy {
+impl<F: Fn()> Drop for Busy<F> {
   fn drop(&mut self) {
-    self.0.state().n_busy -= 1;
+    let mut state = self.clock.state();
+    state.n_busy -= 1;
+    let may_go_on = state.n_busy == 0 && state.running_since.is_none();
+    drop(state);
+    if may_go_on {
+      (self.wake)();
+    }
   }
 }
 

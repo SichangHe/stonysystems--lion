@@ -287,3 +287,18 @@ fn pause_without_a_runtime_panics() {
 fn start_paused_with_several_threads_panics() {
   let _ = Builder::new_multi_thread().start_paused(true).build();
 }
+
+/// Nobody waits for the closures, so only their end can tell the runtime to go on.
+#[test]
+#[cfg_attr(miri, ignore)] // It measures time.
+fn time_goes_on_when_a_blocking_closure_ends() {
+  let start = std::time::Instant::now();
+  let rt = lion::runtime::Builder::new_current_thread().start_paused(true).build().unwrap();
+  rt.block_on(async {
+    for _ in 0..20 {
+      drop(lion::task::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_millis(5))));
+      lion::time::sleep(std::time::Duration::from_secs(3600)).await;
+    }
+  });
+  assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
+}
