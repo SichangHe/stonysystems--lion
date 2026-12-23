@@ -1781,9 +1781,6 @@ pub proof fn bios1_composed_progress(tid: TID)
   crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
   reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
   assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
 }
 
 pub proof fn bios2_composed_progress(tid: TID)
@@ -1835,16 +1832,6 @@ pub proof fn bios2_composed_progress(tid: TID)
       }
     }
   }
-  // taskwake_drain_step vacuous: biotask_pending has no Woken.
-  assert forall |tid2: TID| #[trigger] s.task_logs.contains_key(tid2) implies
-    (forall |j: int| 0 <= j < s.task_logs[tid2].len() ==> !ue::is_woken(s.task_logs[tid2][j])) by {
-    assert(tid2 == tid && s.task_logs[tid2] == biotask_pending());
-    assert forall |j: int| #![trigger biotask_pending()[j]] 0 <= j < biotask_pending().len() implies
-      !ue::is_woken(biotask_pending()[j]) by { biotask_idx(); }
-  }
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
 }
 
 // The io analog of b_domain_inhabited: a real IO-wait → io-ready → wake → Ready

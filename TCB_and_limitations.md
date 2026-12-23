@@ -173,8 +173,11 @@ theorems:
   budget at `cap ∈ {1, 2}`; the theorem itself is proven for all `cap >= 1`.
 - **Drain membership is modeled, not derived** (trusted data plumbing): drain *occurrence* per tick is proven
   from executor invariants, but the constraint that a drain takes every queued task
-  (fair, complete draining) is a clause of the composed transition relation. The
-  TaskWake path's external-arrival assumption (`taskwake_arrival_within`)
+  (fair, complete draining) is a clause of the composed transition relation, for the
+  Deferred and ReactorWake drains only. For TaskWake there is no such clause: a tick may
+  log several of these drains, only one takes a given wake, and one may leave the wakes
+  from other threads. That some drain takes the wake is part of the
+  TaskWake path's external-arrival assumption (`taskwake_arrival_within`), which
   is likewise membership-shaped rather than direct-to-FIFO: the cross-task wake's
   arrival is fused with membership in the FIRST post-window `Drain{TaskWake}` (a
   parked arrival has no observable event of its own, so this fusion is the

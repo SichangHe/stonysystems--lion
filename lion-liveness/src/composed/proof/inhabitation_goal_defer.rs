@@ -1287,9 +1287,6 @@ pub proof fn ds1_composed_progress(tid: TID)
   crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
   reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
   assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
   reveal(crate::composed::spec::wake_queues::deferred_drain_step);
   assert(crate::composed::spec::wake_queues::deferred_drain_step(s, s2)) by {
     assert forall |t2: TaskId, d: int|
@@ -1330,13 +1327,10 @@ pub proof fn ds2_composed_progress(tid: TID)
   crate::composed::spec::alignment::monotonic_alignment_holds_no_two_ops(s2);
   ds_am_state(s2, tid);
   dexec2_pops(tid);
-  // reactor_wake vacuous (dreac1 no waketask), taskwake vacuous (dtask_pending no woken).
+  // reactor_wake vacuous (dreac1 no waketask).
   crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
   reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
   assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
   // deferred_drain_step NON-VACUOUS: tid is in the deferred queue at ds1 (pending +
   // Defer), and the step's Drain{Deferred}@10 carries [tid].
   assert(crate::composed::spec::wake_queues::in_deferred_queue(s, tid)) by {

@@ -1628,14 +1628,13 @@ proof fn bext_extension(tid: TID, k: nat)
   }
 }
 
-// All three modeled wake queues are empty at every bext state (tid's last poll
+// Both modeled wake queues are empty at every bext state (tid's last poll
 // is Ready and no other task has a log), so the drain-step clauses are vacuous.
 #[verifier::rlimit(50)]
 proof fn bext_drain_steps(tid: TID, k: nat)
   ensures
     crate::composed::spec::wake_queues::deferred_drain_step(bext(tid, k), bext(tid, (k + 1) as nat)),
     crate::composed::spec::wake_queues::reactor_wake_drain_step(bext(tid, k), bext(tid, (k + 1) as nat)),
-    crate::composed::spec::wake_queues::taskwake_drain_step(bext(tid, k), bext(tid, (k + 1) as nat)),
 {
   let s = bext(tid, k);
   let s2 = bext(tid, (k + 1) as nat);
@@ -1658,16 +1657,6 @@ proof fn bext_drain_steps(tid: TID, k: nat)
   }
   reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
   assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  reveal(crate::composed::spec::wake_queues::taskwake_pending);
-  assert forall |tid2: TaskId|
-    !#[trigger] crate::composed::spec::wake_queues::taskwake_pending(s, tid2) by {
-    if s.task_logs.contains_key(tid2) {
-      assert(tid2 == tid);
-      assert(!el::last_poll_is_pending(s.executor_log, tid));
-    }
-  }
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
 }
 
 #[verifier::rlimit(50)]

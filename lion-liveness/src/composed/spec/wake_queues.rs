@@ -176,36 +176,14 @@ pub open spec fn reactor_wake_drain_step(s: ComposedState, s_prime: ComposedStat
 }
 
 // ============================================================================
-// TaskWake queue DERIVED quantities (wake-routing, Phase C).
-//
-// The task-wake queue is the SET of tasks whose waker was invoked by another
-// task/utility — a `Woken` event in the task's OWN utility log (self-identifying,
-// no owner resolution). Unlike timer/io, the ARRIVAL is EXTERNAL (another entity),
-// so "will the Woken fire" is legitimately an ASSUMPTION (like injection's spawn);
-// the ROUTING (Woken → drain → FIFO → poll) is DERIVED here the same way as the
-// other queues. This models the routing; the real utility-wake arrival assumption
-// (replacing pass_waker.assumption_fn ≡ true) is a separate step.
+// TaskWake queue. Unlike timer/io, the ARRIVAL is EXTERNAL (another task, utility or
+// thread), so it is an ASSUMPTION: taskwake_arrival_within, which also covers that a
+// Drain{TaskWake} takes the wake. No clause says which drain of a tick does: a tick may
+// log several, only one of them takes a given wake, and one may leave wakes from other
+// threads.
 // ============================================================================
 
-// The task-wake ARRIVAL for tid: tid's waker was invoked (a Woken event) in its
-// current poll. Self-identifying (in tid's own task log). Pinned to the Woken event.
-#[verifier::opaque]
-pub open spec fn taskwake_arrival(s: ComposedState, tid: TaskId) -> bool {
-  s.task_logs.contains_key(tid) &&
-  crate::utilities::spec::log::has_woken_in_current_poll(
-    s.task_logs[tid], (s.task_logs[tid].len() - 1) as int)
-}
-
-// A Drain{TaskWake} event containing tid occurs strictly after `start`.
-pub open spec fn taskwake_drained_after(l: executor_log::Log, tid: TaskId, start: int) -> bool {
-  exists |d: int|
-    #![trigger l[d]]
-    start < d < l.len() &&
-    executor_log::is_drain_task_wake_at(l, d) &&
-    executor_log::task_id_in_drain_at(l, d, tid)
-}
-
-// d-bounded variant: a Drain{TaskWake} containing tid occurs strictly within
+// A Drain{TaskWake} containing tid occurs strictly within
 // (start, end). Used as the "not yet delivered" guard of the drain-membership
 // arrival clause taskwake_arrival_within: only drains BEFORE the considered one
 // exempt it (open interval excluding `end`), so the FIRST post-window drain is
@@ -216,34 +194,6 @@ pub open spec fn taskwake_drained_in(l: executor_log::Log, tid: TaskId, start: i
     start < d < end &&
     executor_log::is_drain_task_wake_at(l, d) &&
     executor_log::task_id_in_drain_at(l, d, tid)
-}
-
-// tid currently sits in the (derived) TaskWake queue: its most recent poll ended
-// Pending, its waker was invoked (taskwake_arrival), and no Drain{TaskWake} has taken
-// it since. Determined ENTIRELY by the logs (Woken op + executor drains).
-#[verifier::opaque]
-pub open spec fn taskwake_pending(s: ComposedState, tid: TaskId) -> bool {
-  s.task_logs.contains_key(tid) &&
-  executor_log::last_poll_is_pending(s.executor_log, tid) &&
-  taskwake_arrival(s, tid) &&
-  !taskwake_drained_after(
-    s.executor_log, tid, executor_log::last_poll_idx_for_id(s.executor_log, tid))
-}
-
-// STEP constraint (goes in composed_progress): the MODELED routing for the TaskWake
-// queue, replacing the free wake_delivers_here pass_waker disjunct. A task whose waker
-// was invoked (taskwake_pending) is TAKEN by any Drain{TaskWake} appended in the step.
-// Combined with single_progress_has_drain_task_wake + taskwake_pending persistence, this
-// DERIVES delivery. Vacuous for traces with no Woken task.
-#[verifier::opaque]
-pub open spec fn taskwake_drain_step(s: ComposedState, s_prime: ComposedState) -> bool {
-  forall |tid: TaskId, d: int|
-    #![trigger s_prime.executor_log[d], taskwake_pending(s, tid)]
-    taskwake_pending(s, tid) &&
-    s.executor_log.len() as int <= d < s_prime.executor_log.len() &&
-    executor_log::is_drain_task_wake_at(s_prime.executor_log, d)
-    ==>
-    executor_log::task_id_in_drain_at(s_prime.executor_log, d, tid)
 }
 
 }

@@ -1464,7 +1464,6 @@ proof fn q_wake_queue_steps(s: ComposedState, s2: ComposedState, tid: TID)
   ensures
     crate::composed::spec::wake_queues::deferred_drain_step(s, s2),
     crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2),
-    crate::composed::spec::wake_queues::taskwake_drain_step(s, s2),
 {
   // Deferred: nothing is deferred at s.
   q_no_deferred(s, tid);
@@ -1476,16 +1475,6 @@ proof fn q_wake_queue_steps(s: ComposedState, s2: ComposedState, tid: TID)
   no_reactor_wake_pending_no_waketask(s);
   reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
   assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  // TaskWake: no Woken in any of s's task logs.
-  qtask_op_facts();
-  assert forall |t2: TID| #[trigger] s.task_logs.contains_key(t2) implies
-    (forall |j: int| 0 <= j < s.task_logs[t2].len() ==> !ue::is_woken(s.task_logs[t2][j])) by {
-    assert(s == qs1(tid) && t2 == qother(tid));
-    assert(s.task_logs[t2] == qtask_ready());
-  }
-  no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
 }
 
 // ============================================================================

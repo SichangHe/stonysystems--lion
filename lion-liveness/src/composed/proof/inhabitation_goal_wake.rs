@@ -1707,10 +1707,6 @@ pub proof fn bs1_composed_progress(tid: TID)
   crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
   reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
   assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  // Phase C: taskwake_drain_step vacuous — arrival_witness has empty task_logs.
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
 }
 
 pub proof fn bs2_composed_progress(tid: TID)
@@ -1747,16 +1743,6 @@ pub proof fn bs2_composed_progress(tid: TID)
   crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
   reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
   assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  // Phase C: taskwake_drain_step vacuous — bs1's task log (btask_pending) has no Woken.
-  assert forall |tid2: TID| #[trigger] s.task_logs.contains_key(tid2) implies
-    (forall |j: int| 0 <= j < s.task_logs[tid2].len() ==> !ue::is_woken(s.task_logs[tid2][j])) by {
-    assert(tid2 == tid && s.task_logs[tid2] == btask_pending());
-    assert forall |j: int| #![trigger btask_pending()[j]] 0 <= j < btask_pending().len() implies
-      !ue::is_woken(btask_pending()[j]) by { btask_idx(); }
-  }
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
 }
 
 // ============================================================================

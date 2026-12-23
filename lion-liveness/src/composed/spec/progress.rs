@@ -151,12 +151,10 @@ pub open spec fn composed_progress(s: ComposedState, s_prime: ComposedState) -> 
   // Drain{ReactorWake} — the derived-delivery replacement for the free
   // wake_delivers_here timer/io disjuncts. Vacuous when no fired reactor wake is
   // pending at s.
-  crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s_prime) &&
-  // MODELED TaskWake routing (wake-routing Phase C): a task whose waker was
-  // invoked by another task/utility (taskwake_pending) is taken by this step's
-  // Drain{TaskWake} — the derived-delivery replacement for the free wake_delivers_here
-  // pass_waker disjunct. Vacuous when no Woken task is pending at s.
-  crate::composed::spec::wake_queues::taskwake_drain_step(s, s_prime)
+  crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s_prime)
+  // No such clause for Drain{TaskWake}: a tick may log several, only one of them takes a
+  // given wake, and one may leave the wakes from other threads. Which drain takes a wake is
+  // covered by taskwake_arrival_within alone.
 }
 
 pub open spec fn composed_well_formed(s: ComposedState) -> bool {

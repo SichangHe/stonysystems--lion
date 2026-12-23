@@ -375,31 +375,6 @@ pub proof fn no_reactor_wake_pending_no_waketask(s: ComposedState)
   }
 }
 
-// Phase C discharge helper (task-wake analog): if no task log in s has a Woken event,
-// then no task is in the (derived) task-wake queue at s. Used to prove taskwake_drain_step
-// vacuously in the inhabitation witnesses (whose task logs contain no Woken op).
-pub proof fn no_taskwake_pending_no_woken(s: ComposedState)
-  requires
-    forall |tid2: TaskId| #[trigger] s.task_logs.contains_key(tid2) ==>
-      (forall |j: int| 0 <= j < s.task_logs[tid2].len() ==>
-        !crate::utilities::spec::events::is_woken(s.task_logs[tid2][j])),
-  ensures
-    forall |tid2: TaskId| !crate::composed::spec::wake_queues::taskwake_pending(s, tid2),
-{
-  reveal(crate::composed::spec::wake_queues::taskwake_pending);
-  reveal(crate::composed::spec::wake_queues::taskwake_arrival);
-  assert forall |tid2: TaskId| !crate::composed::spec::wake_queues::taskwake_pending(s, tid2) by {
-    if s.task_logs.contains_key(tid2) {
-      let last2 = (s.task_logs[tid2].len() - 1) as int;
-      assert(!crate::utilities::spec::log::has_woken_in_current_poll(s.task_logs[tid2], last2)) by {
-        assert forall |j: int| #![trigger s.task_logs[tid2][j]]
-          0 <= j < s.task_logs[tid2].len() implies
-          !crate::utilities::spec::events::is_woken(s.task_logs[tid2][j]) by {
-        }
-      }
-    }
-  }
-}
 
 // RETIRED (Phase D): wake_fired_unconsumed / wake_delivers_here were the free per-state
 // delivery assumption for the four wake queues. All four are now MODELED / DERIVED —
@@ -416,7 +391,7 @@ pub proof fn no_taskwake_pending_no_woken(s: ComposedState)
 // the ARRIVAL is legitimately ASSUMED (same KIND as injection's "task is spawned"),
 // but BOUNDED and HONEST — and structured like the other queues: the cross-task wake
 // is assumed to LAND (arrival fused with drain MEMBERSHIP — a parked arrival has no
-// observable of its own, see wake_queues.rs taskwake_pending note); the drain's
+// observable of its own); the drain's
 // EXISTENCE is proven (single_progress_has_drain_task_wake) and Drain→FIFO→poll is
 // derived. Concretely: a task that (a) registered a PassWaker in its current poll,
 // (b) whose last poll is still Pending, is CONTAINED in any Drain{TaskWake} that
