@@ -71,10 +71,9 @@ What still differs from Tokio:
   - so one that is used only by `Handle::block_on` on another thread, or by another executor under
     `enter`, waits for ever once the main `block_on` is over, where Tokio's goes on
   - need low
-- a socket polled after its own runtime is gone waits for ever, also in another runtime; Tokio's gives an
-  error (only reasoned)
-  - so does one made in `Handle::block_on`, if a worker took it over and the runtime then ends before
-    that call does
+- a socket whose runtime is gone gives an error only where it would wait, e.g. for data; Tokio's gives one
+  for each read and write, also if there is data
+  - in the case above too, once the reactor that it belongs to is gone
 - a socket that a worker made or took over gets no events while a task there blocks the worker in other
   code than `Handle::block_on`, also in `block_in_place`, where Tokio's goes on
   - so `block_on`, or a task on another worker, that waits for the socket waits until that task is done:

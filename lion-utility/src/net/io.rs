@@ -138,6 +138,9 @@ impl<S: OsSource> Io<S> {
   /// The one place where a socket waits. `operation` runs only if the source is ready; if it
   /// would block, or the source is not ready, the waiter `key` is woken at the next event. It gets
   /// the look from before it ran, to clear.
+  ///
+  /// Where it would wait for a socket whose runtime has ended, it gives an error: nothing would wake it.
+  /// Tokio's gives one also if the source is ready.
   pub(crate) fn poll<'a, T>(
     &'a self,
     cx: &mut Context<'_>,
@@ -180,6 +183,8 @@ impl<S: OsSource> Io<S> {
           // After this added itself to the waiters: see `move_here`.
           if !std::ptr::eq(self.current().as_ref(), seen.resource()) {
             cx.waker().wake_by_ref();
+          } else if seen.resource().is_abandoned() {
+            return Poll::Ready(Err(std::io::Error::other("the runtime of this socket has ended")));
           }
           Poll::Pending
         }
