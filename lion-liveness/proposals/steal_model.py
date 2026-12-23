@@ -34,6 +34,7 @@ class Policy:
     busy_thief: str = "no"  # may a thief with a non-empty queue steal: no, append, merge
     lifo_cap: int = 0  # polls in a row from a LIFO slot; 99 = no limit
     interval: int = 0  # look at the shared queue every n-th poll; 0 = only when empty
+    early_look: bool = False  # may look sooner too, but never takes 2 shared tasks in a row
     overflow: str = "none"  # none, new, front_half, back_half
     use_shared: bool = False
     shared_batch: bool = False  # with an empty queue, take a batch of the shared one
@@ -96,7 +97,9 @@ def choose(p: Policy, s: St, w: int):
         if s.shared:
             yield start(p, s._replace(shared=s.shared[1:]), w, s.shared[0], looked=True)[0]
             return
-        s = s._replace(looks=put(s.looks, w, -1))
+        s = s._replace(looks=put(s.looks, w, 0 if p.early_look else -1))
+    elif p.early_look and q and s.shared and s.looks[w] >= 1:
+        yield start(p, s._replace(shared=s.shared[1:]), w, s.shared[0], looked=True)[0]
     if q:
         yield start(p, s._replace(qs=put(s.qs, w, q[1:])), w, q[0])[0]
         if p.busy_thief == "no":

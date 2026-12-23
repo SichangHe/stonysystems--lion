@@ -60,6 +60,9 @@ for p in (
     Policy("steal only, 3 workers", cap=4, n_workers=3),
     Policy("planned Lion, 2 workers, look every 3rd", cap=4, use_shared=True, interval=3, shared_batch=True),
     Policy("planned Lion, 2 workers, look every 5th", cap=4, use_shared=True, interval=5, shared_batch=True),
+    Policy("shared before every own, 2 workers", cap=4, use_shared=True, interval=2, shared_batch=True),
+    Policy("looks at any time, 2 workers", cap=4, use_shared=True, interval=5, shared_batch=True, early_look=True),
+    Policy("looks at any time, 3 workers", cap=3, n_workers=3, use_shared=True, interval=3, shared_batch=True, early_look=True),
     Policy("planned Lion, 3 workers, look every 3rd", cap=3, n_workers=3, use_shared=True, interval=3, shared_batch=True),
 ):
     print(p.name, longest(p), flush=True)

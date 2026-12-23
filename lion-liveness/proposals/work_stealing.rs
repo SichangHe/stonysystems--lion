@@ -128,6 +128,7 @@ pub open spec fn n_shared_looks(l: Log, w: Wid, i: int, j: int) -> nat
 }
 
 /// While the shared queue has a task, `interval` polls of a worker include a take from it.
+/// It may look sooner, e.g. after some time.
 pub open spec fn looks_at_shared(l: Log, interval: nat) -> bool {
   forall |w: Wid, i: int, j: int| #![trigger n_polls(l, w, i, j)]
     0 <= i <= j <= l.len() && n_polls(l, w, i, j) >= interval
