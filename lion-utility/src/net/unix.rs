@@ -9,6 +9,7 @@ use bytes::BufMut;
 use std::io::{ErrorKind, IoSlice, IoSliceMut, Read, Result, Write};
 use std::net::Shutdown;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -208,11 +209,9 @@ impl UnixSocket {
     if self.inner.local_addr()?.as_pathname().is_some() {
       return Err(std::io::Error::other("set_permissions cannot be called on a bound socket"));
     }
-    // SAFETY: only a number and a descriptor that is open.
-    match unsafe { libc::fchmod(self.as_raw_fd(), permissions.mode()) } {
-      -1 => Err(std::io::Error::last_os_error()),
-      _ => Ok(()),
-    }
+    // Files have a function for this, which works for any descriptor.
+    let copy = std::fs::File::from(self.as_fd().try_clone_to_owned()?);
+    copy.set_permissions(PermissionsExt::from_mode(permissions.mode()))
   }
 }
 
@@ -224,8 +223,7 @@ impl AsRawFd for UnixSocket {
 
 impl AsFd for UnixSocket {
   fn as_fd(&self) -> BorrowedFd<'_> {
-    // SAFETY: open as long as `self`.
-    unsafe { BorrowedFd::borrow_raw(self.as_raw_fd()) }
+    self.inner.as_fd()
   }
 }
 

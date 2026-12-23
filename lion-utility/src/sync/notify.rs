@@ -154,6 +154,7 @@ enum Step {
   Done,
 }
 
+/// May be moved between polls: nothing relies on its place.
 pub struct NotifiedBy<N: Deref<Target = Notify>> {
   notify: N,
   step: Step,
@@ -162,7 +163,7 @@ pub struct NotifiedBy<N: Deref<Target = Notify>> {
 pub type Notified<'a> = NotifiedBy<&'a Notify>;
 pub type OwnedNotified = NotifiedBy<Arc<Notify>>;
 
-impl<N: Deref<Target = Notify>> NotifiedBy<N> {
+impl<N: Deref<Target = Notify> + Unpin> NotifiedBy<N> {
   fn new(notify: N) -> Self {
     let n_broadcasts = notify.lock().n_broadcasts;
     NotifiedBy { notify, step: Step::Made(n_broadcasts) }
@@ -204,17 +205,15 @@ impl<N: Deref<Target = Notify>> NotifiedBy<N> {
 
   /// Waits from now on, without a poll. `true` if it is notified already.
   pub fn enable(self: Pin<&mut Self>) -> bool {
-    // SAFETY: nothing is moved, and nothing here relies on its place.
-    unsafe { self.get_unchecked_mut() }.poll_with(Waker::noop()).is_ready()
+    self.get_mut().poll_with(Waker::noop()).is_ready()
   }
 }
 
-impl<N: Deref<Target = Notify>> Future for NotifiedBy<N> {
+impl<N: Deref<Target = Notify> + Unpin> Future for NotifiedBy<N> {
   type Output = ();
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-    // SAFETY: as in `enable`.
-    let this = unsafe { self.get_unchecked_mut() };
+    let this = self.get_mut();
     coop::limited(cx, coop::CHEAP, |cx| this.poll_with(cx.waker()))
   }
 }

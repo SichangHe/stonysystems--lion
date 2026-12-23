@@ -6,7 +6,7 @@ use crate::net::tcp::method::IoMethod;
 use crate::net::waiters::{Waiter, Waiters};
 use bytes::BufMut;
 use lion_executor::{coop, reactor_waker};
-use lion_reactor::{IoResource, IoResult, Kept, OsSource, ReactorHandle, Seen, Source};
+use lion_reactor::{IoResource, IoResult, Kept, OsSource, ReactorHandle, Registration, Seen};
 use std::future::poll_fn;
 use std::io::{ErrorKind, Result};
 use std::mem::MaybeUninit;
@@ -31,10 +31,17 @@ pub(crate) struct Io<S: OsSource> {
   interest: lion_reactor::Interest,
   /// Whether it may be used before the first event.
   starts_ready: bool,
-  /// Records each poll. Locked so that tasks on different threads may share the socket.
-  kernel: Mutex<IoKernel>,
+  /// Locked so that tasks on different threads may share the socket.
+  state: Mutex<State>,
   readers: Arc<Waiters>,
   writers: Arc<Waiters>,
+}
+
+struct State {
+  /// Records each poll.
+  kernel: IoKernel,
+  /// Of the current resource. `None` only once the source is deregistered.
+  registration: Option<Registration>,
 }
 
 /// The reactor waits only for these two. Without this, others would wait for ever.
@@ -66,6 +73,12 @@ pub(crate) fn read_into<B: BufMut + ?Sized>(buf: &mut B, read: impl FnOnce(&mut 
   Ok(n)
 }
 
+impl State {
+  fn new(registration: Registration) -> Self {
+    State { kernel: IoKernel::new(registration.id().0), registration: Some(registration) }
+  }
+}
+
 impl<S: OsSource> Io<S> {
   /// Also gives back a source that the reactor did not take.
   pub(crate) fn try_new(source: S, interest: Interest) -> std::result::Result<Self, (S, std::io::Error)> {
@@ -73,11 +86,11 @@ impl<S: OsSource> Io<S> {
       return Err((source, e));
     }
     let interest = lion_reactor::Interest { readable: interest.is_readable(), writable: interest.is_writable() };
-    match ReactorHandle::new().register_io_resource(&mut Source::new(&source), interest) {
-      IoResult::Ok(resource) => Ok(Io {
+    match ReactorHandle::new().register_io_resource(&source, interest) {
+      IoResult::Ok(registration) => Ok(Io {
         source: Some(source),
-        kernel: Mutex::new(IoKernel::new(resource.id().0)),
-        resource,
+        resource: registration.clone(),
+        state: Mutex::new(State::new(registration)),
         moved: OnceLock::new(),
         interest,
         starts_ready: true,
@@ -116,13 +129,12 @@ impl<S: OsSource> Io<S> {
     (source, result)
   }
 
-  /// To be called once, with what was in `self.source`.
+  /// `source` is what was in `self.source`.
   fn deregister(&mut self, source: &S) -> Result<()> {
-    // SAFETY: `source` is registered with the current resource. `&mut self`, and `self.source` is empty:
-    // no poll and no move runs now or later, and nothing calls this again.
-    let result = unsafe { ReactorHandle::new().deregister_io_resource(self.current(), &mut Source::new(source)) };
-    self.kernel.get_mut().unwrap_or_else(PoisonError::into_inner).drop_step();
-    match result {
+    let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
+    let Some(registration) = state.registration.take() else { return Ok(()) };
+    state.kernel.drop_step();
+    match registration.deregister(source) {
       IoResult::Ok(()) => Ok(()),
       IoResult::Err(e) => Err(e.into()),
     }
@@ -146,26 +158,21 @@ impl<S: OsSource> Io<S> {
   /// is either in the list already, or adds itself after the list was emptied. Then it sees `moved`,
   /// which was set before: see `poll`.
   fn move_here(&self) {
-    let mut kernel = self.kernel.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
     if self.moved.get().is_some() {
       return;
     }
-    let mut source = Source::new(self.source());
-    let IoResult::Ok(resource) = ReactorHandle::new().register_io_resource(&mut source, self.interest) else {
+    let IoResult::Ok(registration) = ReactorHandle::new().register_io_resource(self.source(), self.interest) else {
       return;
     };
     if !self.starts_ready {
-      clear(IoMethod::Read, resource.look());
+      clear(IoMethod::Read, registration.look());
     }
-    kernel.drop_step();
-    *kernel = IoKernel::new(resource.id().0);
-    let _ = self.moved.set(resource);
-    // SAFETY: `try_new` registered this source with `self.resource`. This runs at most once: `moved`
-    // was empty and is set now, both under the lock. It is also the only call for this resource:
-    // `deregister` takes `&mut self`, so it cannot run beside this, and later it finds `moved`. Polls
-    // on other threads do not deregister, and `self` keeps the resource's memory for them.
-    let _ = unsafe { ReactorHandle::new().deregister_io_resource(&self.resource, &mut source) };
-    drop(kernel);
+    state.kernel.drop_step();
+    let _ = self.moved.set(registration.clone());
+    let old = std::mem::replace(&mut *state, State::new(registration));
+    let _ = old.registration.map(|first| first.deregister(self.source()));
+    drop(state);
     self.readers.wake_all();
     self.writers.wake_all();
   }
@@ -206,9 +213,9 @@ impl<S: OsSource> Io<S> {
       if would_block {
         clear(method, seen);
       }
-      let mut kernel = self.kernel.lock().unwrap_or_else(PoisonError::into_inner);
-      let action = kernel.poll_step(method, was_ready, would_block);
-      drop(kernel);
+      let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+      let action = state.kernel.poll_step(method, was_ready, would_block);
+      drop(state);
       match (action, result) {
         (IoAction::Complete, Some(result)) => Poll::Ready(result),
         _ => {
@@ -625,9 +632,7 @@ mod tests {
   #[cfg_attr(miri, ignore = "Miri's epoll knows no plain files")]
   fn a_failed_move_leaves_the_socket_as_it_is() {
     struct Fickle(UnixStream, std::fs::File, std::cell::Cell<bool>);
-    // SAFETY: for the test only. Nothing is registered under the second number, and the first is
-    // given again before the end.
-    unsafe impl OsSource for Fickle {
+    impl OsSource for Fickle {
       fn fd(&self) -> std::os::fd::RawFd {
         use std::os::fd::AsRawFd;
         if self.2.get() { self.1.as_raw_fd() } else { self.0.as_raw_fd() }

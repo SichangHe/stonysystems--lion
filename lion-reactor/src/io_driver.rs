@@ -1,5 +1,6 @@
-//! What the OS knows of the sockets. It has the address of an `IoResource` and returns it with
-//! each event, so the registration keeps a reference to the resource.
+//! What the OS knows of the sockets. It has a number for each `IoResource` and returns it with each
+//! event. No number is used twice, so an event of a resource that is gone is ignored. That happens if a
+//! program closes a descriptor too early: such a mistake loses events, but reaches no other resource.
 
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
@@ -28,9 +29,9 @@ pub struct IoDriver {
   returned_timers: OnceLock<Arc<ReturnedTimers>>,
 }
 
-/// The address of the resource that an event is for.
+/// The resource that an event is for.
 #[verifier::external_body]
-pub struct IoResourcePtr(*const IoResource);
+pub struct IoResourcePtr(Arc<IoResource>);
 
 impl IoResourcePtr {
   pub uninterp spec fn resource(&self) -> IoResource;
@@ -54,7 +55,7 @@ impl Registrations {
   /// was deregistered on another thread stays here.
   pub uninterp spec fn sources(&self) -> Map<nat, SourceView>;
 
-  /// The resource that this is the address of is not freed.
+  /// The resource of the event is not freed.
   pub open spec fn has(&self, ptr: IoResourcePtr) -> bool {
     let resource = ptr.resource();
     self.resources().contains_key(resource@) && self.resources()[resource@] == resource
@@ -62,13 +63,11 @@ impl Registrations {
 
   #[verifier::external_body]
   #[inline(always)]
-  pub(crate) fn get(&self, ptr: &IoResourcePtr) -> (r: &IoResource)
+  pub(crate) fn get<'a>(&self, ptr: &'a IoResourcePtr) -> (r: &'a IoResource)
     requires self.has(*ptr),
     ensures *r == ptr.resource(),
   {
-    // SAFETY: the address of an `Arc` in `Registered`, which stays there while `self` is borrowed:
-    // only `free_released` drops it.
-    unsafe { &*ptr.0 }
+    &ptr.0
   }
 
   /// Frees what was deregistered before now, also on other threads: the proofs cannot know what
@@ -106,7 +105,7 @@ impl Registrations {
 
 }
 
-/// Not the address of any resource.
+/// Not the key of any resource.
 const INTERRUPT: mio::Token = mio::Token(0);
 
 impl Registrations {
@@ -137,7 +136,7 @@ impl Registrations {
       self.interrupt.end_sleep();
     }
     match result {
-      Ok(()) => IoResult::Ok(collect_io_events(&self.events)),
+      Ok(()) => IoResult::Ok(collect_io_events(&self.events, &lock(&self.driver.registered).resources)),
       Err(e) => IoResult::Err(IoError { inner: e }),
     }
   }
@@ -192,20 +191,19 @@ fn interest_to_mio(interest: Interest) -> mio::Interest {
   }
 }
 
-fn collect_io_events(mio_events: &mio::event::Events) -> Vec<IoEvent> {
+/// Without those of resources that are deregistered.
+fn collect_io_events(mio_events: &mio::event::Events, resources: &HashMap<usize, Arc<IoResource>>) -> Vec<IoEvent> {
   let mut events = Vec::with_capacity(64);
   for e in mio_events.iter() {
-    if e.token() == INTERRUPT {
-      continue;
-    }
-    let resource = || IoResourcePtr(std::ptr::with_exposed_provenance(e.token().0));
+    // None also for `INTERRUPT`.
+    let Some(resource) = resources.get(&e.token().0) else { continue };
     let error = e.is_error();
     let read_closed = e.is_read_closed();
     let write_closed = e.is_write_closed();
     // The next read gives the error, e.g. that nobody listens where a datagram went.
     if e.is_readable() || read_closed || error {
       events.push(IoEvent {
-        resource: resource(),
+        resource: IoResourcePtr(resource.clone()),
         mode: IoMode::Readable,
         error,
         read_closed,
@@ -214,7 +212,7 @@ fn collect_io_events(mio_events: &mio::event::Events) -> Vec<IoEvent> {
     }
     if e.is_writable() || write_closed {
       events.push(IoEvent {
-        resource: resource(),
+        resource: IoResourcePtr(resource.clone()),
         mode: IoMode::Writable,
         error,
         read_closed,
@@ -255,8 +253,9 @@ struct Role {
 
 #[derive(Default)]
 struct Registered {
-  /// What the OS knows, by the address that it knows. So each stays where it is.
+  /// What the OS knows, by `IoResource::key`.
   resources: HashMap<usize, Arc<IoResource>>,
+  last_key: usize,
   /// Deregistered, but the events of the last poll may still name them.
   released: Vec<Arc<IoResource>>,
   /// Nothing will poll again.
@@ -288,32 +287,34 @@ impl IoDriver {
     source: &mut Source,
     interest: Interest,
   ) -> IoResult<()> {
-    let address = Arc::as_ptr(resource).expose_provenance();
-    lock(&self.registered).resources.insert(address, resource.clone());
-    match self.registry.register(&mut SourceFd(&source.fd), mio::Token(address), interest_to_mio(interest)) {
+    let mut registered = lock(&self.registered);
+    // From 1, as 0 is `INTERRUPT`.
+    registered.last_key += 1;
+    let key = registered.last_key;
+    resource.key.store(key, Ordering::Relaxed);
+    registered.resources.insert(key, resource.clone());
+    drop(registered);
+    match self.registry.register(&mut SourceFd(&source.fd), mio::Token(key), interest_to_mio(interest)) {
       Ok(()) => IoResult::Ok(()),
       Err(e) => {
-        lock(&self.registered).resources.remove(&address);
+        lock(&self.registered).resources.remove(&key);
         IoResult::Err(IoError { inner: e })
       }
     }
   }
 
-  /// # Safety
-  ///
-  /// `source` must be what `resource` was registered with, here, and this must be called at most once:
-  /// else the resource may be freed while the OS still knows its address.
-  pub(crate) unsafe fn deregister(
+  /// `source` must be what `resource` was registered with, here: else another source gets no more events.
+  pub(crate) fn deregister(
     &self,
     resource: &Arc<IoResource>,
     source: &mut Source,
   ) -> IoResult<()> {
     if let Err(e) = self.registry.deregister(&mut SourceFd(&source.fd)) {
-      // The OS may still know the address, so the resource stays as long as the reactor.
+      // The OS may still send events for it, so the resource stays as long as the reactor.
       return IoResult::Err(IoError { inner: e });
     }
     let mut registered = lock(&self.registered);
-    let resource = registered.resources.remove(&Arc::as_ptr(resource).addr());
+    let resource = registered.resources.remove(&resource.key.load(Ordering::Relaxed));
     if !registered.closed {
       registered.released.extend(resource);
     }

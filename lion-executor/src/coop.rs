@@ -3,6 +3,7 @@
 //! next ones say `Pending`, and the task goes on after the others. As Tokio's `task::coop`, but
 //! cheap operations use less: a turn's end takes about as long as 40 of them.
 
+use pin_project_lite::pin_project;
 use std::cell::Cell;
 use std::future::{poll_fn, Future};
 use std::marker::PhantomData;
@@ -121,18 +122,19 @@ pub fn cooperative<F: Future>(future: F) -> Coop<F> {
   Coop { future }
 }
 
-#[must_use = "futures do nothing unless polled"]
-pub struct Coop<F> {
-  future: F,
+pin_project! {
+  #[must_use = "futures do nothing unless polled"]
+  pub struct Coop<F> {
+    #[pin]
+    future: F,
+  }
 }
 
 impl<F: Future> Future for Coop<F> {
   type Output = F::Output;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-    // SAFETY: the field is never moved.
-    let future = unsafe { self.map_unchecked_mut(|s| &mut s.future) };
-    limited(cx, SYSTEM_CALL, |cx| future.poll(cx))
+    limited(cx, SYSTEM_CALL, |cx| self.project().future.poll(cx))
   }
 }
 
@@ -141,18 +143,19 @@ pub fn unconstrained<F>(future: F) -> Unconstrained<F> {
   Unconstrained { future }
 }
 
-#[must_use = "Unconstrained does nothing unless polled"]
-pub struct Unconstrained<F> {
-  future: F,
+pin_project! {
+  #[must_use = "Unconstrained does nothing unless polled"]
+  pub struct Unconstrained<F> {
+    #[pin]
+    future: F,
+  }
 }
 
 impl<F: Future> Future for Unconstrained<F> {
   type Output = F::Output;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-    // SAFETY: the field is never moved.
-    let future = unsafe { self.map_unchecked_mut(|s| &mut s.future) };
-    without_limit(|| future.poll(cx))
+    without_limit(|| self.project().future.poll(cx))
   }
 }
 

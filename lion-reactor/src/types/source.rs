@@ -26,18 +26,16 @@ impl View for Source<'_> {
 /// it over and any thread can deregister it: mio's own types refuse a second `Registry` in debug
 /// builds.
 ///
-/// # Safety
-///
-/// `fd` must return the same number each time.
-pub unsafe trait OsSource {
+/// `fd` must return the same number each time, and that descriptor must stay open while it is registered. Else
+/// events are lost or come for the wrong source.
+pub trait OsSource {
   fn fd(&self) -> RawFd;
 }
 
 macro_rules! mio_sources {
   ($($T:ty),* $(,)?) => {
     $(
-      // SAFETY: a mio type is one descriptor, which it keeps until it is dropped.
-      unsafe impl OsSource for $T {
+      impl OsSource for $T {
         fn fd(&self) -> RawFd {
           self.as_raw_fd()
         }
@@ -52,8 +50,8 @@ mio_sources! {
   mio::unix::pipe::Sender, mio::unix::pipe::Receiver,
 }
 
-// SAFETY: asked once. The number may mean another file by now, or none.
-unsafe impl<T> OsSource for FdSource<T> {
+/// The number may mean another file by now, or none.
+impl<T> OsSource for FdSource<T> {
   fn fd(&self) -> RawFd {
     self.fd
   }
