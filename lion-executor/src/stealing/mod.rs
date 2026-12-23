@@ -27,6 +27,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::pin::pin;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Relaxed, SeqCst}};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::task::{Poll, Wake, Waker};
@@ -341,8 +342,9 @@ struct Driver {
   group: Group,
 }
 
-/// SAFETY: moved only between threads that wait for each other, while no guard of `enter` is there: then
-/// nothing else has the `Rc` in `reactor`. The other parts are not bound to a thread.
+/// SAFETY: moved only between threads that wait for each other, while nothing else has the `Rc` in
+/// `reactor`: a worker's before its first `enter`, that of `block_on` once `is_unshared`. The other parts
+/// are not bound to a thread.
 unsafe impl Send for Driver {}
 
 impl Driver {
@@ -362,6 +364,11 @@ impl Driver {
   fn enter<'a>(&self, handle: &'a ExecutorHandle) -> EnterGuard<'a> {
     let ctx = Arc::new(WakeCtx::new(self.interrupt.clone()).0);
     handle.enter_with(Some(Host { ctx, group: Some(self.group), reactor: self.reactor.shared().clone() }))
+  }
+
+  /// Whether no guard that was made inside `enter` is left. Safe code can keep one.
+  fn is_unshared(&self) -> bool {
+    Rc::strong_count(self.reactor.shared()) == 1
   }
 
   /// Handles events, and sleeps until there is one if `may_sleep`.
@@ -562,7 +569,7 @@ pub struct StealingRuntime {
   workers: Vec<thread::JoinHandle<()>>,
   /// Each worker has a sender until it is done. Nothing is sent.
   workers_gone: mpsc::Receiver<()>,
-  /// `None` during `block_on`.
+  /// `None` during `block_on`, or for good if a guard of `enter` outlived it.
   guest: RefCell<Option<Guest>>,
   _pool: BlockingPool,
 }
@@ -628,12 +635,17 @@ impl StealingRuntime {
   /// any runtime, unless inside `block_in_place`.
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
     assert!(tls::may_block(), "{BLOCKS_A_WORKER}");
-    let guest = self.guest.take().expect("this runtime is in `block_on` already");
+    let guest = self.guest.take()
+      .expect("this runtime is in `block_on` already, or a guard of `enter` outlived one");
     let mut driver = guest.call_back();
     let guard = driver.enter(&self.handle);
     let result = catch_unwind(AssertUnwindSafe(|| Self::drive(&mut driver, future)));
     drop(guard);
-    self.guest.replace(Some(Guest::send_away(driver)));
+    // Otherwise the reactor has to stay on this thread, so the runtime gives it up. The guard's wrong order
+    // panics, but not while the thread panics already.
+    if driver.is_unshared() {
+      self.guest.replace(Some(Guest::send_away(driver)));
+    }
     result.unwrap_or_else(|panic| resume_unwind(panic))
   }
 

@@ -178,8 +178,9 @@ theorems:
     usual case.
   - On x86-64, one `unsafe` call reads the CPU's cycle counter (`ticks`, with `_rdtsc`). It only chooses when a
     busy worker looks at its reactor before 128 polls are over; no timer or deadline uses it.
-  - `Driver` claims to be `Send`: its reactor goes to another thread only while no guard for it lives.
-  - Miri and the tests in `lion/tests/stealing.rs` and `stealing_edges.rs` check it.
+  - `Driver` claims to be `Send`: its reactor goes to another thread only while nothing else has its `Rc`;
+    `block_on` checks that, since safe code can keep a guard.
+  - Miri and the tests in `lion/tests/stealing.rs` and `stealing_edges.rs`, `everything_review.rs` check it.
 - **Timers that come back from other threads** (`ReturnedTimers` in `lion-reactor/src/handle.rs`, plain Rust): a sleep
   that ends on another thread puts its timer on a list of its reactor, which deregisters it before its next park.
   Only reactors of a `StealingRuntime` have the list. That the timer is the reactor's own is checked there.

@@ -42,7 +42,8 @@ What still differs from Tokio:
 - `block_in_place` does not move the thread's other tasks away, except with `Builder::work_stealing`
   - so `block_in_place(|| Handle::current().block_on(..))` waits for ever for a task of the same thread, e.g.
     one of `lion::spawn`; Tokio's goes on
-  - with work stealing the other workers take them, but nobody does if there is only one worker
+  - with work stealing the other workers take them, but nobody does while all workers block at once, e.g. the only
+    one; Tokio starts another thread
 - shutting down never waits for blocking closures, also not `shutdown_timeout`
 
 ## 3. Wrong behaviour under an existing name (done)
@@ -227,6 +228,8 @@ What still differs from Tokio:
   - `LocalSet::block_on` on the runtime panics, and so does `spawn_local` outside a `block_on` of another
     runtime
   - after `enter`, outside `block_on`, only `spawn` works: timers and sockets panic
+  - a socket made in `Runtime::handle().block_on(..)` gets no events in the next such call, also on the
+    thread that made the runtime; `Runtime::block_on` keeps it working
   - `Handle::block_on` in a task panics as Tokio's, unless in `block_in_place`; the other runtimes allow it
 - with several threads and no work stealing, only `Runtime::spawn` spreads tasks over the workers
   - `Runtime::handle().spawn` gives all to one worker
