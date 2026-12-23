@@ -156,7 +156,7 @@ where
 
 /// The ID of the task that calls this, if one does.
 pub fn try_id() -> Option<Id> {
-  tls::with_current_task(|data| Id(data as usize))
+  tls::current_task_id().map(Id)
 }
 
 pub use types::JoinHandle;

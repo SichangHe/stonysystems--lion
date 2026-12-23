@@ -14,6 +14,8 @@ thread_local! {
   /// `block_on`'s own future was woken or deferred since its last poll. It is no task, so its
   /// wakes enter no queue; while this is set, the executor must not sleep.
   static BLOCK_ON_WOKEN: Cell<bool> = const { Cell::new(false) };
+  /// The ID of a task that is not named by its address, after that address.
+  static NAMED_TASK: Cell<(*const (), usize)> = const { Cell::new((std::ptr::null(), 0)) };
   static THREAD_ID: ThreadId = std::thread::current().id();
 }
 
@@ -42,6 +44,28 @@ pub(crate) fn with_current_task<R>(f: impl FnOnce(*const ()) -> R) -> Option<R> 
   let data = CURRENT_TASK.get();
   // `TaskContext` borrows the task for as long as the pointer is set.
   (!data.is_null()).then(|| f(data))
+}
+
+/// Restores the outer name when dropped.
+pub(crate) struct Name((*const (), usize));
+
+impl Drop for Name {
+  fn drop(&mut self) {
+    NAMED_TASK.set(self.0);
+  }
+}
+
+pub(crate) fn name_current_task(id: usize) -> Name {
+  Name(NAMED_TASK.replace((CURRENT_TASK.get(), id)))
+}
+
+/// The current task's ID, if there is a task.
+pub(crate) fn current_task_id() -> Option<usize> {
+  with_current_task(|data| {
+    // Another task's, if this one runs in a `block_on` inside that one.
+    let (named, id) = NAMED_TASK.get();
+    if named == data { id } else { data as usize }
+  })
 }
 
 /// Whether a runtime is polling something on this thread, which must then not block.

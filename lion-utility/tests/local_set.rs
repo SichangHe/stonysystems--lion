@@ -48,6 +48,29 @@ fn a_set_starts_what_was_spawned_before_the_runtime() {
   assert_eq!(*log.borrow(), ["outer", "inner"]);
 }
 
+/// Also if the task was spawned before there was a runtime, and while it runs another task.
+#[test]
+fn a_task_sees_the_id_of_its_handle() {
+  let set = LocalSet::new();
+  let id = || lion_executor::try_id().unwrap();
+  let task = set.spawn_local(async move {
+    let first = id();
+    yield_now().await;
+    let inner = Runtime::new().unwrap();
+    let nested = inner.spawn(async move { id() });
+    let nested_id = nested.id();
+    assert_eq!(inner.block_on(nested).unwrap(), nested_id);
+    assert!(first != nested_id && id() == first);
+    first
+  });
+  let failed = set.spawn_local(async { std::panic::resume_unwind(Box::new(())) });
+  let (expected, failed_id) = (task.id(), failed.id());
+  let rt = Runtime::new().unwrap();
+  assert_eq!(set.block_on(&rt, task).unwrap(), expected);
+  let error = set.block_on(&rt, failed).map(|()| ()).unwrap_err();
+  assert_eq!(error.id(), failed_id);
+}
+
 #[test]
 fn a_dropped_set_drops_its_futures() {
   let n_dropped = Rc::new(Cell::new(0));

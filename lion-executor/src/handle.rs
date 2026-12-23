@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::task::Waker;
 use std::thread::ThreadId;
 use crate::collections::MpscSender;
-use crate::types::join_handle::{Joined, LateWaker, OnOwnThread, Shared};
+use crate::types::join_handle::{Joined, LateWaker, Named, OnOwnThread, Shared};
 use crate::types::{waker_of, JoinHandle, NewTask, WakeCtx};
 use crate::blocking::BlockingPool;
 use crate::{tls, Runtime};
@@ -110,7 +110,7 @@ impl ExecutorHandle {
 
   pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
     let shared = Shared::new();
-    let task = self.start(self.count(Joined::new(future, shared.clone())));
+    let task = self.start(self.count(Joined::new(future, shared.clone())), |task| shared.name_after(task));
     shared.handle(Some(task))
   }
 
@@ -124,10 +124,11 @@ impl ExecutorHandle {
     Arc::strong_count(&self.inner.alive) - 1
   }
 
-  /// Returns the task's waker.
-  fn start(&self, future: impl Future<Output = ()> + Send + 'static) -> Waker {
+  /// Returns the task's waker. `note` gets it before the task can run.
+  fn start(&self, future: impl Future<Output = ()> + Send + 'static, note: impl FnOnce(&Waker)) -> Waker {
     let task = NewTask::new(future, self.inner.ctx.clone());
     let waker = waker_of(task.task());
+    note(&waker);
     self.inner.injection_queue.send(task);
     self.inner.ctx.interrupt();
     waker
@@ -138,14 +139,14 @@ impl ExecutorHandle {
   #[track_caller]
   pub fn spawn_local<F: Future<Output: 'static> + 'static>(&self, future: F) -> JoinHandle<F::Output> {
     let shared = Shared::new();
-    let task = self.start_local(self.count(Joined::new(future, shared.clone())));
+    let task = self.start_local(self.count(Joined::new(future, shared.clone())), |task| shared.name_after(task));
     shared.handle(Some(task))
   }
 
   #[track_caller]
-  fn start_local(&self, future: impl Future<Output = ()> + 'static) -> Waker {
+  fn start_local(&self, future: impl Future<Output = ()> + 'static, note: impl FnOnce(&Waker)) -> Waker {
     assert!(self.is_here(), "`spawn_local` on another thread than the runtime's");
-    self.start(OnOwnThread(future))
+    self.start(OnOwnThread(future), note)
   }
 
   /// Whether this is the thread of the runtime.
@@ -158,10 +159,13 @@ impl ExecutorHandle {
     future: F,
   ) -> (JoinHandle<F::Output>, impl FnOnce(&Self) + 'static) {
     let (shared, waker) = (Shared::new(), Arc::new(LateWaker::default()));
+    let id = shared.id();
     let joined = Joined::new(future, shared.clone());
     let handle = shared.handle(Some(waker.clone().into()));
     (handle, move |runtime: &Self| {
-      let _ = waker.0.set(runtime.start_local(runtime.count(joined)));
+      runtime.start_local(Named { id, task: runtime.count(joined) }, |task| {
+        let _ = waker.0.set(task.clone());
+      });
     })
   }
 

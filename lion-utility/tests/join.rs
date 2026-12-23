@@ -105,6 +105,30 @@ fn a_task_knows_its_id() {
   assert!(try_id().is_none());
 }
 
+/// Also if it ends before `spawn` returns, which is likely from another thread.
+#[test]
+fn an_error_has_the_id_of_the_handle() {
+  run(async {
+    let handle = lion_executor::ExecutorHandle::current();
+    let (done, all_done) = oneshot::channel();
+    std::thread::spawn(move || {
+      let n = if cfg!(miri) { 3 } else { 20_000 };
+      let is_wrong = |_: &i32| {
+        // Without the panic hook, which would print.
+        let task = handle.spawn(async { std::panic::resume_unwind(Box::new(())) });
+        let id = task.id();
+        while !task.is_finished() {
+          std::hint::spin_loop();
+        }
+        let result: Result<(), _> = Runtime::new().unwrap().block_on(task);
+        result.unwrap_err().id() != id
+      };
+      done.send((0..n).filter(is_wrong).count()).unwrap();
+    });
+    assert_eq!(all_done.await.unwrap(), 0);
+  });
+}
+
 #[test]
 fn is_finished_follows_the_task() {
   run(async {

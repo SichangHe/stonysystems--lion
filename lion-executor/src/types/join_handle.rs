@@ -11,6 +11,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::{Context, Poll, Wake, Waker};
+use crate::tls;
 
 /// Names a task as long as it runs or a handle to it exists. Later tasks may have the same one.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -134,17 +135,22 @@ impl<T> Shared<T> {
     shared
   }
 
-  /// The handle of a task that `task` wakes. The ID is then the address that the waker has, by
-  /// which a running task knows itself.
+  /// Names the task by the address that its waker has, by which it knows itself when it runs. To
+  /// be called before the task can run. Else its ID is the address of this, see `Named`.
+  pub(crate) fn name_after(&self, task: &Waker) {
+    self.id.store(task.data() as usize, Ordering::Relaxed);
+  }
+
+  pub(crate) fn id(&self) -> usize {
+    self.id.load(Ordering::Relaxed)
+  }
+
   pub(crate) fn handle(self: Arc<Self>, task: Option<Waker>) -> JoinHandle<T> {
-    if let Some(task) = &task {
-      self.id.store(task.data() as usize, Ordering::Relaxed);
-    }
     JoinHandle { shared: self, task }
   }
 
   fn cancelled(&self) -> JoinError {
-    JoinError { id: Id(self.id.load(Ordering::Relaxed)), panic: None }
+    JoinError { id: Id(self.id()), panic: None }
   }
 
   fn panicked(&self, payload: PanicPayload) -> JoinError {
@@ -253,6 +259,24 @@ impl<F: Future> Future for OnOwnThread<F> {
   }
 }
 
+/// A task whose handle was there before its memory, so that the ID is not the task's address.
+pub(crate) struct Named<F> {
+  pub(crate) id: usize,
+  pub(crate) task: F,
+}
+
+impl<F: Future> Future for Named<F> {
+  type Output = F::Output;
+
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+    // SAFETY: `task` is never moved. `self.id` would borrow all of `self`, also what `task` has
+    // borrowed of itself.
+    let this = unsafe { self.get_unchecked_mut() };
+    let _name = tls::name_current_task(this.id);
+    unsafe { Pin::new_unchecked(&mut this.task) }.poll(cx)
+  }
+}
+
 /// Wakes a task that may not have started yet. If it has not, its first poll comes anyway.
 #[derive(Default)]
 pub(crate) struct LateWaker(pub(crate) OnceLock<Waker>);
@@ -298,7 +322,7 @@ impl<T> JoinHandle<T> {
   }
 
   pub fn id(&self) -> Id {
-    Id(self.shared.id.load(Ordering::Relaxed))
+    Id(self.shared.id())
   }
 }
 
