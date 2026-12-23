@@ -131,3 +131,16 @@ fn children_can_be_killed_and_leave_no_zombies() {
     assert!(is_gone(pid).await);
   });
 }
+
+/// Each writes more than a pipe holds.
+#[test]
+fn status_does_not_wait_for_a_reader() {
+  run(async {
+    for output in ["", ">&2"] {
+      let mut command = Command::new("sh");
+      command.args(["-c", &format!("head -c 1000000 /dev/zero {output}")]).kill_on_drop(true);
+      command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+      assert!(!command.status().await.unwrap().success());
+    }
+  });
+}

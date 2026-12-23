@@ -115,10 +115,15 @@ impl Command {
     Ok(child)
   }
 
-  /// Starts it before the first poll, so the future does not need the `Command`.
+  /// Starts it before the first poll, so the future does not need the `Command`. Closes this side
+  /// of all pipes: nobody reads them, so a full one would stop the process for ever.
   pub fn status(&mut self) -> impl Future<Output = Result<ExitStatus>> {
     let child = self.spawn();
-    async { child?.wait().await }
+    async {
+      let mut child = child?;
+      drop((child.stdout.take(), child.stderr.take()));
+      child.wait().await
+    }
   }
 
   /// With `stdout` and `stderr` as pipes, also if they were set otherwise before.
