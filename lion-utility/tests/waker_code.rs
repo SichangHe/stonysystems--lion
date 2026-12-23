@@ -4,8 +4,9 @@
 use lion_utility::sync::{mpsc, oneshot, Mutex, Notify, Semaphore};
 use std::future::Future;
 use std::pin::{pin, Pin};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use std::task::{Context, Poll, RawWaker, RawWakerVTable, Wake, Waker};
 use std::time::Duration;
 
 type Code = Arc<dyn Fn() + Send + Sync>;
@@ -187,4 +188,40 @@ fn single_use_channel() {
     tx.send(1).unwrap();
     assert_eq!(rx.lock().unwrap().try_recv().unwrap(), 1);
   });
+}
+
+/// Counts how often it was woken.
+struct Count(AtomicUsize);
+
+impl Wake for Count {
+  fn wake(self: Arc<Self>) {
+    self.0.fetch_add(1, Ordering::Relaxed);
+  }
+}
+
+/// Polls with an old waker, then with a new one, then has `serve` wake it.
+fn wakes_only_the_newest<F: Future>(future: F, serve: impl FnOnce()) {
+  let [old, new] = [0; 2].map(|_| Arc::new(Count(AtomicUsize::new(0))));
+  let mut future = pin!(future);
+  for count in [&old, &new] {
+    assert!(poll(future.as_mut(), &count.clone().into()).is_pending());
+  }
+  serve();
+  assert_eq!([old, new].map(|count| count.0.load(Ordering::Relaxed)), [0, 1]);
+  assert!(poll(future, Waker::noop()).is_ready());
+}
+
+/// That `Queue::poll` replaces a waker is not proven.
+#[test]
+fn newest_waker() {
+  let semaphore = Semaphore::new(0);
+  wakes_only_the_newest(semaphore.acquire(), || semaphore.add_permits(1));
+  let mutex = Mutex::new(0);
+  let guard = mutex.try_lock().unwrap();
+  wakes_only_the_newest(mutex.lock(), || drop(guard));
+  let notify = Notify::new();
+  wakes_only_the_newest(notify.notified(), || notify.notify_one());
+  let (tx, mut rx) = mpsc::channel(1);
+  tx.try_send(1).unwrap();
+  wakes_only_the_newest(tx.send(2), || assert_eq!(rx.try_recv().unwrap(), 1));
 }
