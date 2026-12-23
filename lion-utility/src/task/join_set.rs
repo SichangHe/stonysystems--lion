@@ -2,6 +2,7 @@
 //! Many tasks to wait for, in the order in which they end. Behaves as Tokio's `JoinSet`.
 
 use lion_executor::{AbortHandle, ExecutorHandle, Id, JoinError, JoinHandle};
+use super::LocalSet;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::future::{poll_fn, Future};
@@ -94,6 +95,16 @@ impl<T: 'static> JoinSet<T> {
     T: Send,
   {
     self.insert(lion_executor::spawn_blocking(f))
+  }
+
+  /// See `spawn_local` of this module.
+  #[track_caller]
+  pub fn spawn_local(&mut self, future: impl Future<Output = T> + 'static) -> AbortHandle {
+    self.insert(super::spawn_local(future))
+  }
+
+  pub fn spawn_local_on(&mut self, future: impl Future<Output = T> + 'static, set: &LocalSet) -> AbortHandle {
+    self.insert(set.spawn_local(future))
   }
 
   fn insert(&mut self, mut task: JoinHandle<T>) -> AbortHandle {

@@ -8,9 +8,10 @@ use std::marker::PhantomData;
 use std::ptr::null;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::task::Waker;
 use std::thread::ThreadId;
 use crate::collections::MpscSender;
-use crate::types::join_handle::{Joined, Shared};
+use crate::types::join_handle::{Joined, LateWaker, OnOwnThread, Shared};
 use crate::types::{waker_of, JoinHandle, NewTask, WakeCtx};
 use crate::{blocking, tls, Runtime};
 
@@ -100,11 +101,49 @@ impl ExecutorHandle {
 
   pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
     let shared = Shared::new();
-    let task = NewTask::new(Joined::new(future, shared.clone()), self.inner.ctx.clone());
-    let handle = shared.handle(Some(waker_of(task.task())));
+    let task = self.start(Joined::new(future, shared.clone()));
+    shared.handle(Some(task))
+  }
+
+  /// Returns the task's waker.
+  fn start(&self, future: impl Future<Output = ()> + Send + 'static) -> Waker {
+    let task = NewTask::new(future, self.inner.ctx.clone());
+    let waker = waker_of(task.task());
     self.inner.injection_queue.send(task);
     self.inner.ctx.interrupt();
-    handle
+    waker
+  }
+
+  /// For futures that are not `Send`. Panics if called on another thread than the runtime's.
+  /// The idea is upstream's (c91784a, Shuai Mu).
+  #[track_caller]
+  pub fn spawn_local<F: Future<Output: 'static> + 'static>(&self, future: F) -> JoinHandle<F::Output> {
+    let shared = Shared::new();
+    let task = self.start_local(Joined::new(future, shared.clone()));
+    shared.handle(Some(task))
+  }
+
+  #[track_caller]
+  fn start_local(&self, future: impl Future<Output = ()> + 'static) -> Waker {
+    assert!(self.is_here(), "`spawn_local` on another thread than the runtime's");
+    self.start(OnOwnThread(future))
+  }
+
+  /// Whether this is the thread of the runtime.
+  pub fn is_here(&self) -> bool {
+    tls::thread_id() == self.inner.reactor.thread
+  }
+
+  /// As `spawn_local`, but the task starts when the closure is called.
+  pub fn spawn_local_later<F: Future<Output: 'static> + 'static>(
+    future: F,
+  ) -> (JoinHandle<F::Output>, impl FnOnce(&Self) + 'static) {
+    let (shared, waker) = (Shared::new(), Arc::new(LateWaker::default()));
+    let joined = Joined::new(future, shared.clone());
+    let handle = shared.handle(Some(waker.clone().into()));
+    (handle, move |runtime: &Self| {
+      let _ = waker.0.set(runtime.start_local(joined));
+    })
   }
 
   pub fn spawn_blocking<F, R>(&self, f: F) -> JoinHandle<R>

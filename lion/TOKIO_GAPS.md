@@ -70,13 +70,24 @@ What still differs from Tokio:
 
 ## 4. Futures that are not `Send`, and macros
 
-- `spawn_local` and `LocalSet` ask for `Send`
+- `spawn_local` and `LocalSet` ask for `Send` (done)
   - need mid, size M, core: no, as upstream c91784a
-- `select!`, `join!`, `try_join!`, `pin!`, `task_local!` are missing
+- `select!`, `join!`, `try_join!`, `pin!`, `task_local!` are missing (done)
   - need high, size S, core: no
-    - Tokio's work without its runtime, so `lion` can re-export them
+    - re-exported from Tokio, not written for Lion
+- sockets and `yield_now` hang inside `FuturesUnordered` and the like: they wake the task, not
+  the waker that polled them (done)
+  - need high, size S, core: a waker function
 - nothing makes a task that is always ready give way, as Tokio's budget (`task::coop`) does
   - need mid, size M, core: no
+
+What still differs from Tokio:
+
+- the tasks of a `LocalSet` run as tasks of the runtime, also while nobody polls the set
+  - they stay with the first runtime that drives the set
+  - a dropped set aborts them; their futures go when their turn comes, not at once
+- `spawn_local` works without a `LocalSet`
+- `spawn_local` panics in `Handle::block_on` on another thread than the runtime's
 
 ## 5. Sockets
 
@@ -130,6 +141,17 @@ What still differs from Tokio:
   - need low, size S for the number of workers and live tasks, core: a counter
 - `MultiRuntime` never moves a task to another thread
   - need high for uneven load, size L, core: yes; branch `work-stealing`
+
+## Benchmark programs
+
+Checked at 241aa3c: `micro`, `correctness-stress`, axum, `rumqttd` and the pingora `server` example
+build and run. The three unit tests of `pingora-runtime` fail. At cc33534 they did not compile.
+None of the three shows a gap in Lion:
+
+- `test_no_steal_runtime`, `test_no_steal_shutdown`: `current_handle` asks for Tokio's runtime
+  - the adapter notes its own handle only on the threads of its pool, not in its `block_on`
+- `test_steal_runtime`: uses a Lion timer in a Tokio runtime
+  - so does a Tokio timer panic without a Tokio runtime
 
 ## Not planned
 

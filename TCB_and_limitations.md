@@ -129,6 +129,13 @@ theorems:
   with their wakers, and flushes the last timer. The current reactor is a counted `RefCell`, so
   a waker that is not Lion's own cannot get a second `&mut Reactor` there. If it registers a
   timer or socket, or sets a waker, it panics; a timer that it drops stays until its time.
+- **Tokio's code, not verified**: `lion` re-exports `select!`, `join!`, `try_join!`, `pin!`,
+  `task_local!` and `task::LocalKey`. They use no part of Tokio's runtime; `lion/tests/macros.rs`
+  runs each one on Lion, also with wakes from another thread.
+- **Futures that are not `Send`**: `spawn_local` puts them into `OnOwnThread`, which claims to be
+  `Send` because a task's type must be. Trusted: only the runtime's thread polls and drops them.
+  `spawn_local` checks its thread, a `Runtime` cannot leave its thread, and it has the only
+  receiver of new tasks. `lion-utility/tests/spawn_local.rs` checks where they are dropped.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread

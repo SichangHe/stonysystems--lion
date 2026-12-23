@@ -12,65 +12,22 @@ pub use lion_executor::JoinError;
 pub use lion_macro::main;
 pub use lion_macro::test;
 
+// Tokio's code, not verified. It needs no runtime.
+pub use tokio::{join, pin, select, task_local, try_join};
+
 pub mod task {
   pub use lion_utility_verified::yield_now;
   pub use crate::spawn_blocking;
   pub use crate::{spawn, JoinError, JoinHandle};
   pub use lion_executor::{try_id, AbortHandle, Id};
-  pub use lion_utility_verified::task::JoinSet;
+  pub use lion_utility_verified::task::{spawn_local, JoinSet, LocalEnterGuard, LocalSet};
+  // Tokio's code, not verified.
+  pub use tokio::task::{futures, LocalKey};
 
   /// Panics outside a task.
   #[track_caller]
   pub fn id() -> Id {
     try_id().expect("Can't get a task id when not inside a task")
-  }
-
-  // Trusted compat glue: a LocalSet API mirroring tokio's surface so the SAME
-  // source can run on Lion. Lion is current-thread (thread-per-core), so a task
-  // spawned "locally" is just a task on this thread's executor; the shim maps
-  // spawn_local -> spawn and run_until -> awaiting the future (spawned tasks are
-  // driven by the executor regardless of whether the LocalSet is being polled).
-  #[derive(Default)]
-  pub struct LocalSet;
-
-  impl LocalSet {
-    pub fn new() -> Self {
-      LocalSet
-    }
-
-    pub fn spawn_local<F>(&self, future: F) -> JoinHandle<F::Output>
-    where
-      F: core::future::Future + Send + 'static,
-      F::Output: Send + 'static,
-    {
-      crate::spawn(future)
-    }
-
-    pub async fn run_until<F: core::future::Future>(&self, future: F) -> F::Output {
-      future.await
-    }
-
-    pub fn enter(&self) -> LocalEnterGuard {
-      LocalEnterGuard
-    }
-
-    pub fn block_on<F: core::future::Future>(
-      &self,
-      rt: &crate::runtime::Runtime,
-      future: F,
-    ) -> F::Output {
-      rt.block_on(future)
-    }
-  }
-
-  pub struct LocalEnterGuard;
-
-  pub fn spawn_local<F>(future: F) -> JoinHandle<F::Output>
-  where
-    F: core::future::Future + Send + 'static,
-    F::Output: Send + 'static,
-  {
-    crate::spawn(future)
   }
 
   /// Runs `f` here. Other tasks of this thread wait until it is done: unlike Tokio, Lion does
@@ -175,6 +132,15 @@ pub mod runtime {
   }
 
   pub type RuntimeInstance = Runtime;
+
+  impl std::ops::Deref for Runtime {
+    type Target = crate::Runtime;
+
+    /// The one that `block_on` drives, for `LocalSet::block_on`.
+    fn deref(&self) -> &crate::Runtime {
+      self.main()
+    }
+  }
 
   impl Runtime {
     /// Runs all on the thread that calls `block_on`, unlike Tokio's.

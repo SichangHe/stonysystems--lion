@@ -3,8 +3,10 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 mod join_set;
+mod local_set;
 
 pub use join_set::JoinSet;
+pub use local_set::{spawn_local, LocalEnterGuard, LocalSet};
 use lion_executor::tls;
 use std::future::Future;
 use std::pin::Pin;

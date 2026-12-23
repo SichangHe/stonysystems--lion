@@ -9,8 +9,8 @@ use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::task::{Context, Poll, Waker};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::task::{Context, Poll, Wake, Waker};
 
 /// Names a task as long as it runs or a handle to it exists. Later tasks may have the same one.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -229,6 +229,35 @@ impl<F: Future> Drop for Joined<F> {
   fn drop(&mut self) {
     if self.future.is_some() {
       self.end(Err(self.shared.cancelled()));
+    }
+  }
+}
+
+/// The future of a task that stays on its runtime's thread.
+pub(crate) struct OnOwnThread<F>(pub(crate) F);
+
+/// SAFETY: `ExecutorHandle::start_local` makes a task of it on the runtime's thread. That thread
+/// alone polls and drops the futures of the runtime's tasks, also of those that never started:
+/// a `Runtime` is not `Send`, and it has the only receiver of new tasks.
+unsafe impl<F> Send for OnOwnThread<F> {}
+
+impl<F: Future> Future for OnOwnThread<F> {
+  type Output = F::Output;
+
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+    // SAFETY: the field is never moved.
+    unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
+  }
+}
+
+/// Wakes a task that may not have started yet. If it has not, its first poll comes anyway.
+#[derive(Default)]
+pub(crate) struct LateWaker(pub(crate) OnceLock<Waker>);
+
+impl Wake for LateWaker {
+  fn wake(self: Arc<Self>) {
+    if let Some(task) = self.0.get() {
+      task.wake_by_ref();
     }
   }
 }
