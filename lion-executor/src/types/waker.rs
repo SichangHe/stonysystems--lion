@@ -104,8 +104,8 @@ impl WakeCtx {
     let tracked (live, _) = TaskSet::new(Set::empty());
     let tracked (members, _) = TaskSet::new(Set::empty());
     let ghost k = WokenKey { queue: arbitrary(), live: live.id(), members: members.id(), turn: turn.id(), thread: here@ };
-    let (local, Tracked(local_seen)) = WokenQueue::new(Ghost(k));
-    let (deferred, Tracked(deferred_seen)) = WokenQueue::new(Ghost(k));
+    let (local, Tracked(local_seen), Tracked(sleep)) = WokenQueue::new(Ghost(k));
+    let (deferred, Tracked(deferred_seen), _) = WokenQueue::new(Ghost(k));
     let ghost ids = CtxIds {
       thread: here@,
       live: live.id(),
@@ -116,7 +116,7 @@ impl WakeCtx {
     };
     let queues = [local, deferred];
     let ctx = Self::from_parts(cross_thread_tx, interrupt, queues, Ghost(ids), Tracked(&here));
-    (ctx, Tracked(ExecutorTokens { here, turn, live, members, local: local_seen, deferred: deferred_seen }))
+    (ctx, Tracked(ExecutorTokens { here, turn, live, members, local: local_seen, sleep, deferred: deferred_seen }))
   }
 
   #[verifier::external_body]

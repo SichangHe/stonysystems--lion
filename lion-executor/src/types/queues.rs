@@ -86,6 +86,22 @@ impl Joins {
   }
 }
 
+/// How far the executor is with a sleep in its park.
+pub ghost enum SleepStage {
+  /// It does not sleep, and it has looked at the queue since its last sleep.
+  Awake,
+  /// It may sleep, or did so and has done nothing about it yet.
+  Asleep,
+  /// It slept, and took the wakes that other threads sent.
+  TookWakes,
+}
+
+pub ghost struct Sleep {
+  pub stage: SleepStage,
+  /// How many sleeps are over: the executor has looked at the queue after each.
+  pub n_over: nat,
+}
+
 tokenized_state_machine! {
 QueueSm {
   fields {
@@ -93,6 +109,9 @@ QueueSm {
     #[sharding(variable)] pub now: Joins,
     /// The queue as the executor last saw it. Only with this token may a task be taken out.
     #[sharding(variable)] pub seen: Joins,
+    /// Held by the executor. Each `Executor::park_action` goes through `fall_asleep`. The next one,
+    /// and `Executor::inv`, need `take_wakes` and `look_after_sleep` first, in this order.
+    #[sharding(variable)] pub sleep: Sleep,
   }
 
   #[invariant]
@@ -106,6 +125,7 @@ QueueSm {
     initialize() {
       init now = Joins::empty();
       init seen = Joins::empty();
+      init sleep = Sleep { stage: SleepStage::Awake, n_over: 0 };
     }
   }
 
@@ -117,6 +137,29 @@ QueueSm {
 
   transition! {
     look() {
+      update seen = pre.now;
+    }
+  }
+
+  transition! {
+    fall_asleep() {
+      require(pre.sleep.stage is Awake);
+      update sleep = Sleep { stage: SleepStage::Asleep, ..pre.sleep };
+    }
+  }
+
+  transition! {
+    take_wakes() {
+      require(pre.sleep.stage is Asleep);
+      update sleep = Sleep { stage: SleepStage::TookWakes, ..pre.sleep };
+    }
+  }
+
+  /// The only way to end a sleep. The executor sees all that is in the queue then.
+  transition! {
+    look_after_sleep() {
+      require(pre.sleep.stage is TookWakes);
+      update sleep = Sleep { stage: SleepStage::Awake, n_over: pre.sleep.n_over + 1 };
       update seen = pre.now;
     }
   }
@@ -146,8 +189,60 @@ QueueSm {
   #[inductive(initialize)] fn initialize_inductive(post: Self) { }
   #[inductive(join)] fn join_inductive(pre: Self, post: Self, r: nat) { }
   #[inductive(look)] fn look_inductive(pre: Self, post: Self) { }
+  #[inductive(fall_asleep)] fn fall_asleep_inductive(pre: Self, post: Self) { }
+  #[inductive(take_wakes)] fn take_wakes_inductive(pre: Self, post: Self) { }
+  #[inductive(look_after_sleep)] fn look_after_sleep_inductive(pre: Self, post: Self) { }
   #[inductive(take_first)] fn take_first_inductive(pre: Self, post: Self) { }
 }
+}
+
+/// The executor's `QueueSm::sleep`, with what is needed to use it.
+pub tracked struct SleepToken {
+  tracked sm: QueueSm::Instance,
+  tracked state: QueueSm::sleep,
+}
+
+impl View for SleepToken {
+  type V = Sleep;
+
+  closed spec fn view(&self) -> Sleep {
+    self.state.value()
+  }
+}
+
+impl SleepToken {
+  #[verifier::type_invariant]
+  spec fn wf(self) -> bool {
+    self.state.instance_id() == self.sm.id()
+  }
+
+  pub closed spec fn id(self) -> InstanceId {
+    self.sm.id()
+  }
+
+  pub proof fn fall_asleep(tracked &mut self)
+    requires
+      old(self)@.stage is Awake,
+    ensures
+      final(self).id() == old(self).id(),
+      final(self)@ == (Sleep { stage: SleepStage::Asleep, ..old(self)@ }),
+  {
+    use_type_invariant(&*self);
+    self.sm.fall_asleep(&mut self.state);
+  }
+
+  /// `last` is what came last out of the channel from other threads: nothing.
+  pub proof fn take_wakes(tracked &mut self, last: Option<TaskRef>)
+    requires
+      last is None,
+      old(self)@.stage is Asleep,
+    ensures
+      final(self).id() == old(self).id(),
+      final(self)@ == (Sleep { stage: SleepStage::TookWakes, ..old(self)@ }),
+  {
+    use_type_invariant(&*self);
+    self.sm.take_wakes(&mut self.state);
+  }
 }
 
 pub ghost struct QueueIds {
@@ -175,6 +270,8 @@ pub tracked struct ExecutorTokens {
   pub tracked members: TaskSet,
   /// Without these, nobody takes a task out of a queue.
   pub tracked local: QueueSm::seen,
+  /// Of the local queue.
+  pub tracked sleep: SleepToken,
   pub tracked deferred: QueueSm::seen,
 }
 
@@ -185,6 +282,7 @@ impl ExecutorTokens {
     &&& self.live.id() == ids.live && self.live@ == Set::<nat>::empty()
     &&& self.members.id() == ids.members && self.members@ == Set::<nat>::empty()
     &&& self.local.instance_id() == ids.local.sm && self.local.value() == Joins::empty()
+    &&& self.sleep.id() == ids.local.sm && self.sleep@ == (Sleep { stage: SleepStage::Awake, n_over: 0 })
     &&& self.deferred.instance_id() == ids.deferred.sm && self.deferred.value() == Joins::empty()
   }
 }
@@ -346,18 +444,21 @@ impl WokenQueue {
   }
 
   /// `k` says whose queue it is.
-  pub fn new(k: Ghost<WokenKey>) -> (r: (Self, Tracked<QueueSm::seen>))
+  pub fn new(k: Ghost<WokenKey>) -> (r: (Self, Tracked<QueueSm::seen>, Tracked<SleepToken>))
     ensures
       r.0.key() == (WokenKey { queue: r.0.key().queue, ..k@ }),
       r.1@.instance_id() == r.0.key().queue.sm,
       r.1@.value() == Joins::empty(),
+      r.2@.id() == r.0.key().queue.sm,
+      r.2@@ == (Sleep { stage: SleepStage::Awake, n_over: 0 }),
   {
     let (cell, Tracked(perm)) = PCell::new(VecDeque::new());
     let tracked (set, _) = TaskSet::new(Set::empty());
-    let tracked (Tracked(sm), Tracked(now), Tracked(seen)) = QueueSm::Instance::initialize();
+    let tracked (Tracked(sm), Tracked(now), Tracked(seen), Tracked(sleep)) = QueueSm::Instance::initialize();
+    let tracked sleep = SleepToken { sm, state: sleep };
     let ghost k = WokenKey { queue: QueueIds { cell: cell.id(), set: set.id(), sm: sm.id() }, ..k@ };
     let tracked woken = Woken { perm, set, entries: Map::tracked_empty(), sm, now };
-    (WokenQueue { cell, inv: Tracked(OwnerThreadOnly::new(k.thread, k, woken, 2)) }, Tracked(seen))
+    (WokenQueue { cell, inv: Tracked(OwnerThreadOnly::new(k.thread, k, woken, 2)) }, Tracked(seen), Tracked(sleep))
   }
 
   #[inline(always)]
@@ -389,6 +490,39 @@ impl WokenQueue {
     let tracked inv = self.inv.borrow().borrow(live.here());
     open_local_invariant!(inv => woken => {
       proof { WokenInv::look(live, inv.constant(), &woken, seen); }
+    });
+  }
+
+  /// `look` at the end of a sleep: sees all that joined the queue until now.
+  #[inline(always)]
+  pub fn look_after_sleep(
+    &self,
+    live: &LiveTasks,
+    Tracked(seen): Tracked<&mut QueueSm::seen>,
+    Tracked(sleep): Tracked<&mut SleepToken>,
+  )
+    requires
+      live.wf(),
+      self.key().thread == live.ids().thread,
+      self.key().members == live.ids().members,
+      old(seen).instance_id() == self.key().queue.sm,
+      old(sleep).id() == self.key().queue.sm,
+      old(sleep)@.stage is TookWakes,
+    ensures
+      final(seen).instance_id() == old(seen).instance_id(),
+      final(seen).value().extends(old(seen).value()),
+      live.contains_all(final(seen).value().queue()),
+      final(sleep).id() == old(sleep).id(),
+      final(sleep)@ == (Sleep { stage: SleepStage::Awake, n_over: old(sleep)@.n_over + 1 }),
+  {
+    proof { use_type_invariant(self); }
+    let tracked inv = self.inv.borrow().borrow(live.here());
+    open_local_invariant!(inv => woken => {
+      proof {
+        WokenInv::look(live, inv.constant(), &woken, seen);
+        use_type_invariant(&*sleep);
+        woken.sm.look_after_sleep(&woken.now, seen, &mut sleep.state);
+      }
     });
   }
 

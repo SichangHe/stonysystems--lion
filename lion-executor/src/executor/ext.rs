@@ -1,5 +1,5 @@
 use crate::tls;
-use crate::types::{Duration, Joins, NewTask, PanicPayload, PollResult, TID, TaskView, WakeQueue};
+use crate::types::{Duration, Joins, NewTask, PanicPayload, PollResult, Reactor, Sleep, SleepStage, SleepToken, TID, TaskView, WakeQueue};
 use crate::spec::log::*;
 use crate::proof::invariants::*;
 use crate::spec::fifo_queue::*;
@@ -81,7 +81,7 @@ impl Executor {
   // Raw channel pop. Takes only the receiver — no executor access, no ghost
   // effects, no semantic claims about what comes out of the mpsc.
   #[verifier::external_body]
-  fn try_recv_raw(rx: &crate::collections::MpscReceiver<NewTask>) -> Option<NewTask>
+  fn try_recv_raw<T>(rx: &crate::collections::MpscReceiver<T>) -> Option<T>
   {
     rx.try_recv()
   }
@@ -178,21 +178,33 @@ impl Executor {
     payload.resume()
   }
 
-  /// The caller logs the park.
+  /// Raw sleep in the reactor, which wakes tasks meanwhile. Takes only the reactor, no claims.
+  /// Only for `park_action`.
   #[verifier::external_body]
+  fn park_raw(reactor: &mut Reactor, timeout: Option<Duration>, sleep: Tracked<&SleepToken>)
+    requires
+      sleep@@.stage is Asleep,
+  {
+    reactor.flush_pending_deregister();
+    reactor.park(timeout);
+  }
+
+  /// One sleep. The caller must log it, once it has seen who woke up.
   pub fn park_action(&mut self, require_timeout: bool)
+    requires
+      old(self).sleep@@.stage is Awake,
     ensures
-      final(self).log == old(self).log,
-      final(self).same_queues(*old(self)),
-      final(self).same_tasks(*old(self)),
+      *final(self) == (Executor { sleep: final(self).sleep, reactor: final(self).reactor, ..*old(self) }),
+      final(self).sleep@.id() == old(self).sleep@.id(),
+      final(self).sleep@@ == (Sleep { stage: SleepStage::Asleep, ..old(self).sleep@@ }),
   {
     let timeout = if require_timeout {
       Some(Duration::from_millis(100))
     } else {
       Some(Duration::zero())
     };
-    self.reactor.flush_pending_deregister();
-    self.reactor.park(timeout);
+    proof { self.sleep.borrow_mut().fall_asleep(); }
+    Self::park_raw(&mut self.reactor, timeout, Tracked(self.sleep.borrow()));
   }
 
   #[verifier::external_body]
@@ -202,11 +214,29 @@ impl Executor {
   }
 
   /// Puts the tasks that other threads woke into the local queue.
-  #[verifier::external_body]
-  pub fn take_cross_thread_wakes(&self)
+  /// TERMINATION is unproven: it relies on finitely many wakes. Threads that send them faster than
+  /// this takes them would keep it here.
+  #[verifier::exec_allows_no_decreases_clause]
+  pub fn take_cross_thread_wakes(&mut self)
+    ensures
+      *final(self) == (Executor { sleep: final(self).sleep, ..*old(self) }),
+      final(self).sleep@.id() == old(self).sleep@.id(),
+      final(self).sleep@@ == (match old(self).sleep@@.stage {
+        SleepStage::Asleep => Sleep { stage: SleepStage::TookWakes, ..old(self).sleep@@ },
+        _ => old(self).sleep@@,
+      }),
   {
-    while let Some(task) = self.cross_thread_wakes.try_recv() {
+    let mut next = Self::try_recv_raw(&self.cross_thread_wakes);
+    while next.is_some()
+      invariant *self == *old(self),
+      ensures next is None,
+    {
+      let Some(task) = next else { break; };
       task.wake();
+      next = Self::try_recv_raw(&self.cross_thread_wakes);
+    }
+    proof {
+      if self.sleep@@.stage is Asleep { self.sleep.borrow_mut().take_wakes(next); }
     }
   }
 
@@ -233,6 +263,7 @@ impl Executor {
         self.log == old(self).log,
         self.same_tasks(*old(self)),
         self.local == old(self).local,
+        self.sleep == old(self).sleep,
         self.deferred@.instance_id() == old(self).deferred@.instance_id(),
         self.turn@.id() == old(self).turn@.id(),
         self.turn@@ == Set::<nat>::empty(),

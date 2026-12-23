@@ -21,12 +21,13 @@ impl Executor {
     ensures result.inv(),
   {
   let (wake_ctx, Tracked(tokens)) = WakeCtx::new(cross_thread_tx, interrupt);
-  let tracked ExecutorTokens { here, turn, live, members, local, deferred } = tokens;
+  let tracked ExecutorTokens { here, turn, live, members, local, sleep, deferred } = tokens;
   let task_slab = LiveTasks::new(Tracked(here), Tracked(live), Tracked(members), Ghost(wake_ctx.ids()));
   let result = Executor {
     turn: Tracked(turn),
     local: Tracked(local),
     deferred: Tracked(deferred),
+    sleep: Tracked(sleep),
     task_slab,
     injection_queue,
     cross_thread_wakes,
