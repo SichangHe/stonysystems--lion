@@ -212,6 +212,7 @@ fn an_async_fd_guard_outlives_the_move() {
   let mut guard = home.block_on(fd.readable()).unwrap();
   assert_eq!(guard.get_inner().read(&mut [0]).unwrap_err().kind(), ErrorKind::WouldBlock);
   let (moved, wait_moved) = mpsc::channel();
+  let (was_read, wait_read) = mpsc::channel();
   let (all_done, wait_all_done) = lion_utility::sync::oneshot::channel::<()>();
   let reading = on_worker({
     let fd = fd.clone();
@@ -229,6 +230,7 @@ fn an_async_fd_guard_outlives_the_move() {
       })
       .await;
       assert_eq!(n.unwrap(), 1);
+      was_read.send(()).unwrap();
       // The socket's events come to this thread now.
       wait_all_done.await.unwrap();
     }
@@ -237,6 +239,7 @@ fn an_async_fd_guard_outlives_the_move() {
   peer.write_all(b"x").unwrap();
   guard.clear_ready();
   drop(guard);
+  wait_read.recv().unwrap();
   // Another one, from the new registration.
   on_worker(move || async move {
     let mut guard = fd.writable().await.unwrap();
