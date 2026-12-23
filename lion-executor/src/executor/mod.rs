@@ -1,5 +1,4 @@
 mod new;
-mod enter;
 mod tick;
 mod next_task;
 mod poll_task;

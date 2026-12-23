@@ -8,6 +8,7 @@ mod register;
 mod timer;
 mod waker;
 
+pub use enter::ReactorGuard;
 use crate::resource_slab::ResourceSlab;
 use crate::spec::log::Log;
 use crate::io_driver::Registrations;
@@ -70,10 +71,6 @@ impl Reactor {
     &&& self.registrations.resources()[resource@] == resource
     &&& self.registrations.sources().contains_key(resource@)
   }
-}
-
-pub struct ReactorGuard {
-  pub _private: (),
 }
 
 }

@@ -23,6 +23,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::pin::pin;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Relaxed, SeqCst}};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Wake, Waker};
@@ -294,21 +295,21 @@ impl Shared {
 
 /// A reactor for the current thread.
 struct Driver {
-  reactor: Box<Reactor>,
+  reactor: Rc<RefCell<Reactor>>,
   interrupt: InterruptHandle,
   returned_timers: Arc<ReturnedTimers>,
   guard: Option<ReactorGuard>,
 }
 
-/// SAFETY: moved only between threads that wait for each other, while no `guard` is there. Its
-/// parts are not bound to a thread.
+/// SAFETY: moved only between threads that wait for each other, while no `guard` is there: then
+/// nothing else has the `Rc`. The other parts are not bound to a thread.
 unsafe impl Send for Driver {}
 
 impl Driver {
   fn new() -> std::io::Result<Self> {
     match Reactor::new() {
       IoResult::Ok((reactor, interrupt)) => Ok(Driver {
-        reactor: Box::new(reactor),
+        reactor: Rc::new(RefCell::new(reactor)),
         interrupt,
         returned_timers: Arc::default(),
         guard: None,
@@ -320,8 +321,7 @@ impl Driver {
   /// Makes this the current thread's reactor.
   fn enter(&mut self) {
     set_returned_timers(Some(self.returned_timers.clone()));
-    // A new pointer each time: `park` used the reactor itself.
-    std::mem::forget(self.guard.replace(self.reactor.enter()));
+    self.guard = Some(ReactorGuard::new(Some(self.reactor.clone())));
   }
 
   fn leave(&mut self) {
@@ -331,15 +331,12 @@ impl Driver {
 
   /// Handles events, and sleeps until there is one if `may_sleep`.
   fn park(&mut self, may_sleep: bool) {
-    self.reactor.deregister_returned(&self.returned_timers);
-    self.reactor.flush_pending_deregister();
+    self.reactor.borrow_mut().deregister_returned(&self.returned_timers);
+    self.reactor.borrow_mut().flush_pending_deregister();
     let timeout = if may_sleep { None } else { Some(lion_reactor::Duration::from_millis(0)) };
     // Our wakers do not panic, but a future may give a timer one of its own that does. The
     // panic belongs to no task, and its message was printed.
-    let _ = catch_unwind(AssertUnwindSafe(|| self.reactor.park(timeout)));
-    if self.guard.is_some() {
-      self.enter();
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| self.reactor.borrow_mut().park(timeout)));
   }
 }
 
@@ -489,7 +486,7 @@ impl Guest {
   fn send_away(mut driver: Driver) -> Self {
     // Frees sockets that are gone.
     driver.park(false);
-    if !driver.reactor.is_in_use() {
+    if !driver.reactor.borrow().is_in_use() {
       return Guest::Here(driver);
     }
     let stop = Arc::new(AtomicBool::new(false));

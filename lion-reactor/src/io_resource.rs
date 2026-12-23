@@ -255,6 +255,9 @@ impl IoResource {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::ReactorGuard;
+  use std::cell::RefCell;
+  use std::rc::Rc;
   use crate::types::{Duration, IoResult, Source};
   use crate::{Reactor, ReactorHandle};
   use mio::net::UnixStream;
@@ -270,9 +273,9 @@ mod tests {
     }
   }
 
-  fn reactor() -> Reactor {
+  fn reactor() -> Rc<RefCell<Reactor>> {
     match Reactor::new() {
-      IoResult::Ok((reactor, _)) => reactor,
+      IoResult::Ok((reactor, _)) => Rc::new(RefCell::new(reactor)),
       IoResult::Err(e) => panic!("{e:?}"),
     }
   }
@@ -293,8 +296,8 @@ mod tests {
 
   #[test]
   fn an_event_wakes_and_marks_ready() {
-    let mut reactor = reactor();
-    let _guard = reactor.enter();
+    let reactor = reactor();
+    let _guard = ReactorGuard::new(Some(reactor.clone()));
     let (mut a, mut b) = UnixStream::pair().unwrap();
     let resource = register(&mut a);
     resource.clear_readable(resource.readiness());
@@ -302,10 +305,9 @@ mod tests {
     let waker = Waker::from_std(wakes.clone().into());
     ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker);
     b.write_all(b"x").unwrap();
-    reactor.park(Some(Duration::from_millis(1000)));
+    reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     assert_eq!(wakes.0.load(SeqCst), 1);
     assert!(resource.readiness().is_readable());
-    let _guard = reactor.enter();
     deregister(&resource, &mut a);
     assert_eq!(Arc::strong_count(&wakes), 1);
   }
@@ -313,21 +315,21 @@ mod tests {
   /// The event comes after the other thread found nothing to read, and before its waker is there.
   #[test]
   fn a_waker_set_on_another_thread_after_the_event_is_woken() {
-    let mut reactor = reactor();
-    let guard = reactor.enter();
+    let reactor = reactor();
+    let guard = ReactorGuard::new(Some(reactor.clone()));
     let (mut a, mut b) = UnixStream::pair().unwrap();
     let resource = register(&mut a);
     resource.clear_readable(resource.readiness());
     drop(guard);
     b.write_all(b"x").unwrap();
-    reactor.park(Some(Duration::from_millis(1000)));
+    reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
     std::thread::scope(|s| {
       s.spawn(|| ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker));
     });
     assert_eq!(wakes.0.load(SeqCst), 1);
-    let _guard = reactor.enter();
+    let _guard = ReactorGuard::new(Some(reactor.clone()));
     deregister(&resource, &mut a);
   }
 
@@ -347,8 +349,8 @@ mod tests {
       }
     }
 
-    let mut reactor = reactor();
-    let guard = reactor.enter();
+    let reactor = reactor();
+    let guard = ReactorGuard::new(Some(reactor.clone()));
     let all = Arc::new(DeregisterAll(Mutex::default()));
     let mut resources = Vec::new();
     for _ in 0..2 {
@@ -360,17 +362,17 @@ mod tests {
       all.0.lock().unwrap().push((resource, a));
     }
     drop(guard);
-    reactor.park(Some(Duration::from_millis(1000)));
+    reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     assert!(all.0.lock().unwrap().is_empty());
     assert!(resources.iter().all(|(r, _)| r.strong_count() == 1), "freed before the next poll");
-    reactor.park(Some(Duration::from_millis(0)));
+    reactor.borrow_mut().park(Some(Duration::from_millis(0)));
     assert!(resources.iter().all(|(r, _)| r.strong_count() == 0), "not freed by the next poll");
   }
 
   #[test]
   fn deregistering_after_the_reactor_is_gone_frees() {
-    let mut reactor = reactor();
-    let guard = reactor.enter();
+    let reactor = reactor();
+    let guard = ReactorGuard::new(Some(reactor.clone()));
     let (mut a, _b) = UnixStream::pair().unwrap();
     let resource = register(&mut a);
     let weak = Arc::downgrade(&resource);
@@ -383,8 +385,8 @@ mod tests {
 
   #[test]
   fn deregistering_on_another_thread_frees_at_the_next_poll() {
-    let mut reactor = reactor();
-    let guard = reactor.enter();
+    let reactor = reactor();
+    let guard = ReactorGuard::new(Some(reactor.clone()));
     let (mut a, mut b) = UnixStream::pair().unwrap();
     let resource = register(&mut a);
     b.write_all(b"x").unwrap();
@@ -396,15 +398,15 @@ mod tests {
     std::thread::spawn(move || deregister(&resource, &mut a)).join().unwrap();
     assert_eq!(weak.strong_count(), 1);
     assert_eq!(Arc::strong_count(&wakes), 2);
-    reactor.park(Some(Duration::from_millis(0)));
+    reactor.borrow_mut().park(Some(Duration::from_millis(0)));
     assert_eq!(weak.strong_count(), 0);
     assert_eq!(Arc::strong_count(&wakes), 1);
   }
 
   #[test]
   fn a_failed_registration_frees() {
-    let mut reactor = reactor();
-    let _guard = reactor.enter();
+    let reactor = reactor();
+    let _guard = ReactorGuard::new(Some(reactor.clone()));
     let (mut a, _b) = UnixStream::pair().unwrap();
     let resource = register(&mut a);
     let again = ReactorHandle::new()

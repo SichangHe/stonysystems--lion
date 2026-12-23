@@ -78,6 +78,8 @@ pub fn store_cached_now(now_ms: u64) {
   CACHED_NOW.with(|c| c.set(Some(now_ms)));
 }
 
+const NO_REACTOR: &str = "no Lion runtime is running here, or a waker used its reactor during a park";
+
 #[derive(Copy, Clone)]
 pub struct ReactorHandle;
 
@@ -101,7 +103,7 @@ impl ReactorHandle {
     interest: Interest,
   ) -> IoResult<Arc<IoResource>> {
     with_current_reactor(|reactor| reactor.register_io_resource(source, interest))
-      .expect("ReactorHandle used outside reactor context")
+      .expect(NO_REACTOR)
   }
 
   /// Also works where the resource's reactor is not the current one, or is gone.
@@ -178,7 +180,7 @@ impl ReactorHandle {
       };
       (result, old_waker)
     })
-      .expect("ReactorHandle used outside reactor context");
+      .expect(NO_REACTOR);
     result
   }
 
@@ -218,8 +220,12 @@ impl ReactorHandle {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::ReactorGuard;
+  use std::cell::RefCell;
+  use std::rc::Rc;
   use crate::types::Duration;
   use std::panic::{catch_unwind, AssertUnwindSafe};
+  use std::sync::Mutex;
   use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
   struct Count { wakes: AtomicUsize, panics: bool }
@@ -235,9 +241,9 @@ mod tests {
     Arc::new(Count { wakes: AtomicUsize::new(0), panics })
   }
 
-  fn reactor() -> Reactor {
+  fn reactor() -> Rc<RefCell<Reactor>> {
     match Reactor::new() {
-      IoResult::Ok((reactor, _)) => reactor,
+      IoResult::Ok((reactor, _)) => Rc::new(RefCell::new(reactor)),
       IoResult::Err(e) => panic!("{e:?}"),
     }
   }
@@ -251,15 +257,15 @@ mod tests {
 
   #[test]
   fn a_deadline_in_the_past_is_due_soon() {
-    let mut reactor = reactor();
-    reactor.park(Some(Duration::from_millis(5)));
-    let now = reactor.wheel.elapsed;
+    let reactor = reactor();
+    reactor.borrow_mut().park(Some(Duration::from_millis(5)));
+    let now = reactor.borrow().wheel.elapsed;
     let waker = count(false);
-    let guard = reactor.enter();
+    let guard = ReactorGuard::new(Some(reactor.clone()));
     register(Instant { inner: 0 }, &waker);
     drop(guard);
-    while reactor.wheel.elapsed <= now {
-      reactor.park(Some(Duration::from_millis(5)));
+    while reactor.borrow().wheel.elapsed <= now {
+      reactor.borrow_mut().park(Some(Duration::from_millis(5)));
     }
     assert_eq!(waker.wakes.load(SeqCst), 1);
   }
@@ -267,29 +273,93 @@ mod tests {
   /// The timers that were due with the panicking one stay in the wheel's list of due timers.
   #[test]
   fn timers_work_after_a_waker_panicked() {
-    let mut reactor = reactor();
-    reactor.park(Some(Duration::from_millis(5)));
-    let deadline = Instant { inner: reactor.wheel.elapsed + 2 };
+    let reactor = reactor();
+    reactor.borrow_mut().park(Some(Duration::from_millis(5)));
+    let deadline = Instant { inner: reactor.borrow().wheel.elapsed + 2 };
     let (panics, waker) = (count(true), count(false));
-    let guard = reactor.enter();
+    let guard = ReactorGuard::new(Some(reactor.clone()));
     let mut due = vec![register(deadline, &waker), register(deadline, &waker)];
     due.push(register(deadline, &panics));
     drop(guard);
     let parked = catch_unwind(AssertUnwindSafe(|| loop {
-      reactor.park(Some(Duration::from_millis(5)));
+      reactor.borrow_mut().park(Some(Duration::from_millis(5)));
     }));
     assert!(parked.is_err());
     let woken = waker.wakes.load(SeqCst);
-    let guard = reactor.enter();
+    let guard = ReactorGuard::new(Some(reactor.clone()));
     for (id, timer) in due {
       ReactorHandle::new().deregister_timer(id, timer, None);
       register(deadline, &waker);
     }
     drop(guard);
-    let now = reactor.wheel.elapsed;
-    while reactor.wheel.elapsed <= now + 1 {
-      reactor.park(Some(Duration::from_millis(5)));
+    let now = reactor.borrow().wheel.elapsed;
+    while reactor.borrow().wheel.elapsed <= now + 1 {
+      reactor.borrow_mut().park(Some(Duration::from_millis(5)));
     }
     assert_eq!(waker.wakes.load(SeqCst), woken + 3);
+  }
+
+  #[test]
+  fn a_guard_keeps_its_reactor() {
+    let waker = count(false);
+    let guard = {
+      let reactor = reactor();
+      ReactorGuard::new(Some(reactor.clone()))
+    };
+    register(Instant { inner: 5 }, &waker);
+    assert_eq!(Arc::strong_count(&waker), 2);
+    drop(guard);
+    assert_eq!(Arc::strong_count(&waker), 1);
+  }
+
+  #[test]
+  fn guards_nest() {
+    let (first, second) = (reactor(), reactor());
+    let waker = count(false);
+    let guard = ReactorGuard::new(Some(first.clone()));
+    let timer = |r: &Rc<RefCell<Reactor>>, (_, timer): &(ResourceId, Arc<Timer>)| r.borrow().wheel.owns(timer);
+    let inner = ReactorGuard::new(Some(second.clone()));
+    assert!(timer(&second, &register(Instant { inner: 5 }, &waker)));
+    drop(inner);
+    assert!(timer(&first, &register(Instant { inner: 5 }, &waker)));
+    drop(guard);
+    assert!(with_current_reactor(|_| ()).is_none());
+  }
+
+  #[test]
+  fn guards_in_the_wrong_order_panic_and_leave_no_dangling_reactor() {
+    let guard = ReactorGuard::new(Some(reactor()));
+    let inner = ReactorGuard::new(Some(reactor()));
+    assert!(catch_unwind(AssertUnwindSafe(|| drop(guard))).is_err());
+    drop(inner);
+    let waker = count(false);
+    register(Instant { inner: 5 }, &waker);
+    assert_eq!(Arc::strong_count(&waker), 2);
+  }
+
+  /// A timer that such a waker drops stays in the wheel until its time.
+  #[test]
+  fn a_waker_cannot_use_the_reactor_during_a_park() {
+    struct Uses(Mutex<Option<(ResourceId, Arc<Timer>)>>, Mutex<Vec<bool>>);
+    impl std::task::Wake for Uses {
+      fn wake(self: Arc<Self>) {
+        let register = || register(Instant { inner: 5 }, &count(false));
+        self.1.lock().unwrap().push(catch_unwind(AssertUnwindSafe(register)).is_err());
+        let (id, timer) = self.0.lock().unwrap().take().unwrap();
+        ReactorHandle::new().deregister_timer(id, timer, None);
+      }
+    }
+    let reactor = reactor();
+    let _guard = ReactorGuard::new(Some(reactor.clone()));
+    let waker = count(false);
+    let other = register(Instant { inner: u64::MAX / 2 }, &waker);
+    let uses = Arc::new(Uses(Mutex::new(Some(other)), Mutex::default()));
+    let IoResult::Ok(_timer) = ReactorHandle::new()
+      .register_timer(Instant { inner: 0 }, Waker::from_std(uses.clone().into())) else { panic!() };
+    while uses.1.lock().unwrap().is_empty() {
+      reactor.borrow_mut().park(Some(Duration::from_millis(5)));
+    }
+    assert_eq!(*uses.1.lock().unwrap(), [true]);
+    assert_eq!(Arc::strong_count(&waker), 2);
   }
 }
