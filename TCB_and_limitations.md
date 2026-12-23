@@ -313,12 +313,12 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/io_driver.rs:68 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it |
 | src/io_driver.rs:79 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
 | src/io_driver.rs:93 | `Registrations::driver` | raw | no ensures |
-| src/lock.rs:45 | `struct Lock` | view | `std::sync::Mutex` with an invariant. vstd has no mutex; its `RwLock` spins and never drops what is in it, which would leak wakers. A `PCell` does not do: a socket may be used or dropped on another thread |
-| src/lock.rs:50 | `struct Locked` | view | opaque guard |
-| src/lock.rs:57 | `Lock::new` | semantic | requires the invariant |
-| src/lock.rs:66 | `Lock::lock` | semantic | the guard is for this lock. A panic with the lock held leaves the contents whole |
-| src/lock.rs:77 | `Locked::get` | semantic | a shared reference to the contents, which satisfy the invariant |
-| src/lock.rs:86 | `Locked::open` | semantic | the cell with the contents, and its permission inside a vstd `LocalInvariant` that says the lock's invariant holds. So the contents can only change in place, and must be whole again at the end of the block |
+| src/lock.rs:71 | `struct Lock` | view | `std::sync::Mutex` with an invariant. vstd has no mutex; its `RwLock` spins and never drops what is in it, which would leak wakers. A `PCell` does not do: a socket may be used or dropped on another thread |
+| src/lock.rs:76 | `struct Locked` | view | opaque guard |
+| src/lock.rs:83 | `Lock::new` | semantic | requires the invariant |
+| src/lock.rs:92 | `Lock::lock` | semantic | the guard is for this lock. A panic with the lock held leaves the contents whole |
+| src/lock.rs:104 | `Locked::contents` | semantic | what the mutex holds is what `Lock::new` put there: the cell and the permission for it, inside a vstd `LocalInvariant`. That the contents change only in place and are whole again afterwards is verified on top of this (`open`) |
+| src/lock.rs:114 | `Locked::get` | semantic | a shared reference to the contents, which satisfy the invariant. A vstd invariant lends nothing beyond the block that opens it, and no panic may happen in the block, as it may when a waker is cloned |
 | src/types/waker.rs:23 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
 | src/reactor/timer.rs:564 | `Reactor::next_deadline` | raw | no ensures (opaque effect) — reads wheel's next deadline |
 | src/reactor/timer.rs:573 | `Reactor::flush_pending_deregister` | raw | no ensures (state havoced) — deregisters the timer that was deferred, if it is still in the wheel. A call site of `deregister_timer`, see below |
@@ -506,7 +506,8 @@ monotonicity the timer proofs use is established by a verified clamp, not
 trusted), `std::task::Waker` cloning/waking, plus the macro-generated ghost-log
 action family (each trusted to append exactly one history event and touch
 nothing else). `Reactor::new` is verified: only the mio handles are opaque. Where a socket is
-shared with other threads, a mutex with an invariant is trusted; what it protects, and the
+shared with other threads, a mutex with an invariant is trusted (also its `Drop`, plain Rust
+that takes the contents out once); what it protects, and the
 use of the freed-or-not memory of sockets, is verified (`src/io_resource.rs`).
 
 **lion-executor (61).** Scheduling plumbing: claim-free raw access to the
