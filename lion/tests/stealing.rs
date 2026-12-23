@@ -387,6 +387,35 @@ fn timers_wake_tasks_that_move() {
   stop.store(true, SeqCst);
 }
 
+/// The worker always has tasks, whose polls take 1 ms. 128 of them between two looks at the
+/// reactor would be too many.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_busy_worker_ends_sleeps_in_time() {
+  let rt = runtime(1);
+  let stop = Arc::new(AtomicBool::new(false));
+  for _ in 0..2 {
+    let stop = stop.clone();
+    drop(rt.handle().spawn(async move {
+      while !stop.load(SeqCst) {
+        spin(std::time::Duration::from_millis(1));
+        yield_now().await;
+      }
+    }));
+  }
+  let task = rt.handle().spawn(async {
+    let start = Instant::now();
+    for _ in 0..20 {
+      sleep(Duration::from_millis(5)).await;
+    }
+    start.elapsed()
+  });
+  let elapsed = rt.block_on(task).unwrap();
+  stop.store(true, SeqCst);
+  // About 160 ms on a free CPU, and 2.5 s without a look at the time.
+  assert!(elapsed.as_millis() < 1000, "{elapsed:?}");
+}
+
 /// Otherwise each such timeout would keep its task's memory until its time.
 #[test]
 fn a_sleep_dropped_on_a_worker_leaves_its_old_reactor() {

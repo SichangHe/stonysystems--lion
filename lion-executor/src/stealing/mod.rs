@@ -16,7 +16,7 @@ pub(crate) use task::yield_current;
 
 use crate::{ExecutorHandle, CURRENT_HANDLE};
 use lion_reactor::{
-  set_returned_timers, Duration, InterruptHandle, IoResult, Reactor, ReactorGuard, ReturnedTimers,
+  set_returned_timers, InterruptHandle, IoResult, Reactor, ReactorGuard, ReturnedTimers,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -27,10 +27,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Wake, Waker};
 use std::thread;
+use std::time::{Duration, Instant};
 use task::{with_context, AfterPoll, TaskRef};
 
-/// A worker with tasks looks at its reactor and at the shared queue once in so many polls.
-const EVENT_INTERVAL: usize = 128;
+/// A worker with tasks looks at its reactor and at the shared queue once in so many polls, or
+/// after `MAX_WAIT`.
+const EVENT_INTERVAL: u32 = 128;
+const MAX_WAIT: Duration = Duration::from_millis(1);
+
+/// Polls between two reads of the clock, unless they take longer than `LONG_POLL` on average.
+const CLOCK_INTERVAL: u32 = 16;
+const LONG_POLL: Duration = Duration::from_micros(2);
 
 /// No code that may panic halfway through a change runs under these locks.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -288,13 +295,51 @@ impl Driver {
   fn park(&mut self, may_sleep: bool) {
     self.reactor.deregister_returned(&self.returned_timers);
     self.reactor.flush_pending_deregister();
-    let timeout = if may_sleep { None } else { Some(Duration::from_millis(0)) };
+    let timeout = if may_sleep { None } else { Some(lion_reactor::Duration::from_millis(0)) };
     // Our wakers do not panic, but a future may give a timer one of its own that does. The
     // panic belongs to no task, and its message was printed.
     let _ = catch_unwind(AssertUnwindSafe(|| self.reactor.park(timeout)));
     if self.guard.is_some() {
       self.enter();
     }
+  }
+}
+
+/// Tells when a worker with tasks is to look at its reactor. The clock costs as much as a short
+/// poll, so it is read at each poll only if the polls since the last look were long. When they
+/// become long, the next look may come only after `CLOCK_INTERVAL` of them.
+struct EventTimer {
+  n_polls: u32,
+  last_look: Instant,
+  polls_are_long: bool,
+}
+
+impl EventTimer {
+  fn new() -> Self {
+    EventTimer { n_polls: 0, last_look: Instant::now(), polls_are_long: false }
+  }
+
+  /// To be called before each poll.
+  fn is_due(&mut self) -> bool {
+    self.n_polls += 1;
+    if !self.polls_are_long && self.n_polls % CLOCK_INTERVAL != 0 {
+      return false;
+    }
+    let now = Instant::now();
+    let elapsed = now - self.last_look;
+    if self.n_polls < EVENT_INTERVAL && elapsed < MAX_WAIT {
+      return false;
+    }
+    self.polls_are_long = elapsed > LONG_POLL * self.n_polls;
+    self.n_polls = 0;
+    self.last_look = now;
+    true
+  }
+
+  /// The worker slept, and has looked at its reactor.
+  fn restart(&mut self) {
+    self.n_polls = 0;
+    self.last_look = Instant::now();
   }
 }
 
@@ -309,19 +354,19 @@ impl Worker {
     WORKER.set(Some((Arc::as_ptr(&self.shared), self.idx)));
     CURRENT_HANDLE.set(Some(ExecutorHandle::stealing(self.shared.clone())));
     self.driver.enter();
-    let mut n_polls = 0usize;
+    let mut event_timer = EventTimer::new();
     // Whether `Idle::n_searching` counts this worker.
     let mut is_searching = false;
     while !self.shared.shuts_down.load(SeqCst) {
-      n_polls = n_polls.wrapping_add(1);
       let mut next = None;
-      if n_polls % EVENT_INTERVAL == 0 {
+      if event_timer.is_due() {
         self.driver.park(false);
         // One task then goes ahead of those in the own queue, so that none waits forever.
         next = self.shared.injected().pop();
       }
       let Some(task) = next.or_else(|| self.next_task()) else {
         is_searching = self.sleep(is_searching);
+        event_timer.restart();
         continue;
       };
       if is_searching {
