@@ -5,7 +5,7 @@
 use crate::sync::block_on;
 use crate::sync::channel_kernel::ChannelKernel;
 use crate::sync::notify::Notify;
-use crate::sync::queue::{Queue, Single, Wakers};
+use crate::sync::queue::{any_unit, Queue, Single, Wakers};
 use crate::time::{timeout, Duration};
 use lion_executor::coop;
 use std::collections::VecDeque;
@@ -108,7 +108,7 @@ struct State<T> {
   values: VecDeque<T>,
   receiver: Single,
   /// The senders that wait for a place.
-  queue: Queue,
+  queue: Queue<()>,
   n_senders: usize,
   n_weak: usize,
   /// By the receiver. Places reserved before may still be filled.
@@ -139,7 +139,7 @@ impl<T> State<T> {
   /// To be called once places are free.
   fn serve_senders(&mut self) -> Option<Wakers> {
     let State { kernel, queue, .. } = self;
-    queue.serve_all(|n| kernel.reserve(n))
+    queue.serve_all(kernel)
   }
 
   /// Whether no further value can come.
@@ -154,7 +154,7 @@ impl<T> Channel<T> {
       kernel: ChannelKernel::new(capacity),
       values: VecDeque::new(),
       receiver: Single::new(),
-      queue: Queue::new(),
+      queue: Queue::new(any_unit()),
       n_senders: 1,
       n_weak: 0,
       is_closed: false,
@@ -297,7 +297,7 @@ impl<T> Future for Reserve<'_, T> {
     coop::limited(cx, coop::CHEAP, |cx| {
       let mut state = this.channel.lock();
       let has_places = match this.waits {
-        Some(id) => ready!(state.queue.poll(id, cx.waker())),
+        Some(id) => ready!(state.queue.poll(id, cx.waker())).is_some(),
         None => match state.try_reserve(this.n) {
           Ok(()) => true,
           Err(TrySendError::Closed(())) => false,
@@ -316,7 +316,7 @@ impl<T> Future for Reserve<'_, T> {
 impl<T> Drop for Reserve<'_, T> {
   fn drop(&mut self) {
     if let Some(id) = self.waits {
-      let n_unseen = self.channel.lock().queue.leave(id);
+      let n_unseen = self.channel.lock().queue.leave(id).map_or(0, |()| self.n);
       // Also if it got nothing: it may have been in the way of smaller ones.
       self.channel.unreserve(n_unseen);
     }

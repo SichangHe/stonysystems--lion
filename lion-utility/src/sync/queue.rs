@@ -1,131 +1,327 @@
 //! Who waits, for all of `sync`. The verified `WaiterKernel` decides whose turn it is; this
 //! keeps the wakers.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::sync::waiter::kernel::{SignalAction, WaitAction, WaiterKernel};
+use crate::sync::channel_kernel::ChannelKernel;
+#[cfg(verus_keep_ghost)]
+use crate::sync::{channel_kernel::ch_wf, waiter::kernel::well_formed};
 use std::collections::VecDeque;
 use std::task::{Poll, Waker};
+use vstd::prelude::*;
 
-struct Waiter {
+verus! {
+
+/// Where what waiters wait for comes from.
+pub(crate) trait Gives<G>: Sized {
+  /// Does not change.
+  type Id;
+
+  spec fn source(self) -> Self::Id;
+
+  spec fn is_whole(self) -> bool;
+
+  /// What it can give.
+  spec fn gives(self) -> spec_fn(G) -> bool;
+
+  /// `n` permits, or none if there are fewer.
+  fn give(&mut self, n: u64) -> (r: Option<G>)
+    requires old(self).is_whole(),
+    ensures
+      final(self).is_whole(),
+      final(self).source() == old(self).source() && final(self).gives() == old(self).gives(),
+      r matches Some(given) ==> old(self).gives()(given),
+  ;
+}
+
+/// For a queue without data.
+pub(crate) const fn any_unit() -> (r: Ghost<spec_fn(()) -> bool>)
+  ensures forall |unit: ()| #[trigger] r@(unit),
+{
+  Ghost(|unit: ()| true)
+}
+
+/// Gives a signal to anyone.
+pub(crate) struct Always;
+
+impl Gives<()> for Always {
+  type Id = ();
+
+  open spec fn source(self) {
+    ()
+  }
+
+  open spec fn is_whole(self) -> bool {
+    true
+  }
+
+  open spec fn gives(self) -> spec_fn(()) -> bool {
+    |unit: ()| true
+  }
+
+  #[inline(always)]
+  fn give(&mut self, _n: u64) -> Option<()> {
+    Some(())
+  }
+}
+
+/// Reserves places in a channel.
+impl Gives<()> for ChannelKernel {
+  type Id = ();
+
+  open spec fn source(self) {
+    ()
+  }
+
+  open spec fn is_whole(self) -> bool {
+    ch_wf(self)
+  }
+
+  open spec fn gives(self) -> spec_fn(()) -> bool {
+    |unit: ()| true
+  }
+
+  #[inline(always)]
+  fn give(&mut self, n: u64) -> Option<()> {
+    if self.reserve(n) { Some(()) } else { None }
+  }
+}
+
+enum Turn<G> {
+  Waits(Waker),
+  /// With what it got, until it looks.
+  Served(G),
+}
+
+struct Waiter<G> {
   id: u64,
   /// How many permits it waits for.
   n: u64,
-  /// `None` once it has them.
-  waker: Option<Waker>,
+  turn: Turn<G>,
 }
 
-/// First come, first served.
-pub(crate) struct Queue {
+/// First come, first served. Proven: a waiter gets only what was given to this queue, so that a
+/// `Grant` stays with its semaphore; not proven: that it gets its own.
+#[verifier::reject_recursive_types(G)]
+pub(crate) struct Queue<G> {
   /// The waiters that have nothing yet.
   kernel: WaiterKernel,
   /// By `id`. Also the ones that have not seen yet that they were served.
-  waiters: VecDeque<Waiter>,
+  waiters: VecDeque<Waiter<G>>,
   next_id: u64,
+  gives: Ghost<spec_fn(G) -> bool>,
 }
 
-impl Queue {
-  pub(crate) const fn new() -> Self {
-    Queue { kernel: WaiterKernel::new(), waiters: VecDeque::new(), next_id: 0 }
+/// Verus knows no code of `Waker`. Whether it panics matters, see `guarded::Lock::with`.
+#[verifier::external_body]
+#[inline(always)]
+fn clone_waker(waker: &Waker) -> Waker {
+  waker.clone()
+}
+
+#[verifier::external_body]
+#[inline(always)]
+fn update_waker(stored: &mut Waker, waker: &Waker) {
+  stored.clone_from(waker);
+}
+
+/// vstd has no spec for the search. That it finds the right one is not claimed.
+#[verifier::external_body]
+#[inline]
+fn position<G>(waiters: &VecDeque<Waiter<G>>, id: u64) -> (r: Option<usize>)
+  ensures r matches Some(position) ==> position < waiters@.len(),
+{
+  waiters.binary_search_by_key(&id, |waiter| waiter.id).ok()
+}
+
+impl<G> Queue<G> {
+  pub(crate) closed spec fn wf(self) -> bool {
+    &&& well_formed(self.kernel)
+    &&& self.kernel.permit <= 1
+    &&& forall |i: int| 0 <= i < self.waiters@.len() ==>
+          (#[trigger] self.waiters@[i].turn matches Turn::Served(given) ==> self.gives@(given))
+  }
+
+  pub(crate) closed spec fn gives(self) -> spec_fn(G) -> bool {
+    self.gives@
+  }
+
+  pub(crate) closed spec fn n_waiting(self) -> nat {
+    self.kernel.queue@.len()
+  }
+
+  pub(crate) const fn new(gives: Ghost<spec_fn(G) -> bool>) -> (r: Self)
+    ensures r.wf() && r.gives() == gives@,
+  {
+    Queue { kernel: WaiterKernel::new(), waiters: VecDeque::new(), next_id: 0, gives }
   }
 
   #[inline]
-  pub(crate) fn is_empty(&self) -> bool {
-    self.kernel.queue.is_empty()
-  }
-
-  fn position(&self, id: u64) -> Option<usize> {
-    self.waiters.binary_search_by_key(&id, |waiter| waiter.id).ok()
+  pub(crate) fn is_empty(&self) -> (r: bool)
+    ensures r == (self.n_waiting() == 0),
+  {
+    self.kernel.queue.len() == 0
   }
 
   /// Gives the waiter's ID. There must be no stored permit.
-  pub(crate) fn park(&mut self, n: u64, waker: &Waker) -> u64 {
+  pub(crate) fn park(&mut self, n: u64, waker: &Waker) -> u64
+    requires old(self).wf(),
+    ensures final(self).wf() && final(self).gives() == old(self).gives(),
+  {
+    let waker = clone_waker(waker);
     let id = self.next_id;
-    self.next_id += 1;
-    let action = self.kernel.wait_step(id);
-    debug_assert!(matches!(action, WaitAction::Park(_)));
-    self.waiters.push_back(Waiter { id, n, waker: Some(waker.clone()) });
+    self.next_id = id.wrapping_add(1);
+    let _ = self.kernel.wait_step(id);
+    self.waiters.push_back(Waiter { id, n, turn: Turn::Waits(waker) });
     id
   }
 
-  /// `false` if it was sent away. Once ready, the waiter is gone.
-  pub(crate) fn poll(&mut self, id: u64, waker: &Waker) -> Poll<bool> {
-    let Some(position) = self.position(id) else {
-      return Poll::Ready(false);
+  /// `None` if it was sent away. Once ready, the waiter is gone.
+  pub(crate) fn poll(&mut self, id: u64, waker: &Waker) -> (r: Poll<Option<G>>)
+    requires old(self).wf(),
+    ensures
+      final(self).wf() && final(self).gives() == old(self).gives(),
+      r matches Poll::Ready(Some(given)) ==> old(self).gives()(given),
+  {
+    let Some(position) = position(&self.waiters, id) else {
+      return Poll::Ready(None);
     };
-    if let Some(stored) = &mut self.waiters[position].waker {
-      stored.clone_from(waker);
+    if let Turn::Waits(stored) = &mut self.waiters[position].turn {
+      update_waker(stored, waker);
       return Poll::Pending;
     }
-    self.waiters.remove(position);
-    Poll::Ready(true)
+    match self.waiters.remove(position) {
+      Some(Waiter { turn: Turn::Served(given), .. }) => Poll::Ready(Some(given)),
+      _ => Poll::Ready(None),
+    }
   }
 
-  /// For a waiter that no longer waits. Gives the permits that it got but did not see.
-  pub(crate) fn leave(&mut self, id: u64) -> u64 {
-    match self.position(id).and_then(|position| self.waiters.remove(position)) {
-      Some(Waiter { n, waker: None, .. }) => n,
+  /// For a waiter that no longer waits. Gives what it got but did not see.
+  pub(crate) fn leave(&mut self, id: u64) -> (r: Option<G>)
+    requires old(self).wf(),
+    ensures
+      final(self).wf() && final(self).gives() == old(self).gives(),
+      r matches Some(given) ==> old(self).gives()(given),
+  {
+    match self.waiters.remove(position(&self.waiters, id)?) {
+      Some(Waiter { turn: Turn::Served(given), .. }) => Some(given),
       Some(_) => {
         self.kernel.remove_step(id);
-        0
+        None
       }
-      None => 0,
+      None => None,
     }
   }
 
-  fn served(&mut self, id: u64) -> Option<Waker> {
-    let position = self.position(id)?;
-    self.waiters[position].waker.take()
+  fn served(&mut self, id: u64, given: G) -> Option<Waker>
+    requires old(self).wf() && old(self).gives()(given),
+    ensures
+      final(self).wf() && final(self).gives() == old(self).gives(),
+      final(self).n_waiting() == old(self).n_waiting(),
+  {
+    let position = position(&self.waiters, id)?;
+    let mut turn = Turn::Served(given);
+    std::mem::swap(&mut self.waiters[position].turn, &mut turn);
+    match turn {
+      Turn::Waits(waker) => Some(waker),
+      Turn::Served(_) => None,
+    }
   }
 
-  /// Serves the first one if `take` gives what it waits for.
-  pub(crate) fn serve(&mut self, take: impl FnOnce(u64) -> bool) -> Option<Waker> {
-    let position = self.position(*self.kernel.queue.first()?)?;
-    if !take(self.waiters[position].n) {
+  /// Serves the first one if `source` has what it waits for.
+  pub(crate) fn serve<S: Gives<G>>(&mut self, source: &mut S) -> (r: Option<Waker>)
+    requires old(self).wf() && old(source).is_whole() && old(source).gives() == old(self).gives(),
+    ensures
+      final(self).wf() && final(self).gives() == old(self).gives(),
+      final(source).is_whole() && final(source).gives() == old(source).gives(),
+      final(source).source() == old(source).source(),
+      r is Some ==> final(self).n_waiting() < old(self).n_waiting(),
+  {
+    if self.is_empty() {
       return None;
     }
+    let position = position(&self.waiters, self.kernel.queue[0])?;
+    let given = source.give(self.waiters[position].n)?;
     match self.kernel.signal_step(0) {
-      SignalAction::Woke(id) => self.served(id),
+      SignalAction::Woke(id) => self.served(id, given),
       SignalAction::Stored => None,
     }
   }
 
-  /// Serves waiters until `take` refuses one.
+  /// Serves waiters until `source` has too little for one.
   #[inline]
-  pub(crate) fn serve_all(&mut self, mut take: impl FnMut(u64) -> bool) -> Option<Wakers> {
+  pub(crate) fn serve_all<S: Gives<G>>(&mut self, source: &mut S) -> Option<Wakers>
+    requires old(self).wf() && old(source).is_whole() && old(source).gives() == old(self).gives(),
+    ensures
+      final(self).wf() && final(self).gives() == old(self).gives(),
+      final(source).is_whole() && final(source).gives() == old(source).gives(),
+      final(source).source() == old(source).source(),
+  {
     if self.is_empty() {
       return None;
     }
-    let first = self.serve(&mut take)?;
-    Some(Wakers { first: Some(first), rest: std::iter::from_fn(|| self.serve(&mut take)).collect() })
+    let first = self.serve(source)?;
+    let mut rest = Vec::new();
+    while let Some(waker) = self.serve(source)
+      invariant
+        self.wf() && self.gives() == old(self).gives(),
+        source.is_whole() && source.gives() == old(source).gives(),
+        source.gives() == self.gives() && source.source() == old(source).source(),
+      decreases self.n_waiting(),
+    {
+      rest.push(waker);
+    }
+    Some(Wakers { first: Some(first), rest })
   }
 
   /// Serves the one that came last.
-  pub(crate) fn serve_last(&mut self) -> Option<Waker> {
-    let id = *self.kernel.queue.last()?;
+  pub(crate) fn serve_last(&mut self, given: G) -> Option<Waker>
+    requires old(self).wf() && old(self).gives()(given),
+    ensures final(self).wf() && final(self).gives() == old(self).gives(),
+  {
+    let n = self.kernel.queue.len();
+    if n == 0 {
+      return None;
+    }
+    let id = self.kernel.queue[n - 1];
     self.kernel.remove_step(id);
-    self.served(id)
+    self.served(id, given)
   }
 
   /// All that wait now get nothing.
-  pub(crate) fn send_away(&mut self) -> Wakers {
+  pub(crate) fn send_away(&mut self) -> Wakers
+    requires old(self).wf(),
+    ensures final(self).wf() && final(self).gives() == old(self).gives(),
+  {
     let mut rest = Vec::new();
-    while !self.is_empty() {
+    while !self.is_empty()
+      invariant self.wf() && self.gives() == old(self).gives(),
+      decreases self.n_waiting(),
+    {
       if let SignalAction::Woke(id) = self.kernel.signal_step(0) {
-        let waiter = self.position(id).and_then(|position| self.waiters.remove(position));
-        rest.extend(waiter.and_then(|waiter| waiter.waker));
+        if let Some(position) = position(&self.waiters, id) {
+          if let Some(Waiter { turn: Turn::Waits(waker), .. }) = self.waiters.remove(position) {
+            rest.push(waker);
+          }
+        }
       }
     }
     Wakers { first: None, rest }
   }
 
   /// For the next that comes, if nobody waits. At most one is kept.
-  pub(crate) fn store_permit(&mut self) {
+  pub(crate) fn store_permit(&mut self)
+    requires old(self).wf(),
+    ensures final(self).wf() && final(self).gives() == old(self).gives(),
+  {
     if self.is_empty() && self.kernel.permit == 0 {
       let _ = self.kernel.signal_step(0);
     }
   }
 
-  pub(crate) fn take_permit(&mut self) -> bool {
+  pub(crate) fn take_permit(&mut self) -> bool
+    requires old(self).wf(),
+    ensures final(self).wf() && final(self).gives() == old(self).gives(),
+  {
     self.kernel.try_acquire_step()
   }
 }
@@ -138,9 +334,12 @@ pub(crate) struct Wakers {
 }
 
 impl Wakers {
+  #[verifier::external_body]
   pub(crate) fn wake(self) {
     self.first.into_iter().chain(self.rest).for_each(Waker::wake);
   }
+}
+
 }
 
 /// For the only receiver or sender of a channel.

@@ -1,7 +1,7 @@
 //! `Notify`: a waiter goes on when another task says so. No data goes with it.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use crate::sync::queue::Queue;
+use crate::sync::queue::{any_unit, Always, Queue};
 use lion_executor::coop;
 use std::future::{poll_fn, Future};
 use std::ops::Deref;
@@ -11,7 +11,7 @@ use std::task::{Context, Poll, Waker};
 
 struct State {
   /// Keeps the permit of a `notify_one` that found nobody.
-  queue: Queue,
+  queue: Queue<()>,
   /// How many times `notify_waiters` ran: it also reaches a `Notified` that waits only later.
   n_broadcasts: u64,
 }
@@ -34,7 +34,7 @@ impl std::fmt::Debug for Notify {
 
 impl Notify {
   pub const fn new() -> Self {
-    Notify { state: Mutex::new(State { queue: Queue::new(), n_broadcasts: 0 }) }
+    Notify { state: Mutex::new(State { queue: Queue::new(any_unit()), n_broadcasts: 0 }) }
   }
 
   pub const fn const_new() -> Self {
@@ -46,7 +46,7 @@ impl Notify {
   }
 
   /// Wakes who `serve` finds, or keeps one permit.
-  fn notify(&self, serve: impl FnOnce(&mut Queue) -> Option<Waker>) {
+  fn notify(&self, serve: impl FnOnce(&mut Queue<()>) -> Option<Waker>) {
     let mut state = self.lock();
     if state.queue.is_empty() {
       return state.queue.store_permit();
@@ -58,12 +58,12 @@ impl Notify {
 
   /// If nobody waits, the next one to come does not wait.
   pub fn notify_one(&self) {
-    self.notify(|queue| queue.serve(|_| true));
+    self.notify(|queue| queue.serve(&mut Always));
   }
 
   /// As `notify_one`, but wakes the one that came last.
   pub fn notify_last(&self) {
-    self.notify(Queue::serve_last);
+    self.notify(|queue| queue.serve_last(()));
   }
 
   /// Wakes all that called `notified` before.
@@ -158,8 +158,8 @@ impl<N: Deref<Target = Notify>> Future for NotifiedBy<N> {
 impl<N: Deref<Target = Notify>> Drop for NotifiedBy<N> {
   fn drop(&mut self) {
     if let Step::Waits(id) = self.step {
-      let n_unseen = self.notify.lock().queue.leave(id);
-      if n_unseen > 0 {
+      let unseen = self.notify.lock().queue.leave(id);
+      if unseen.is_some() {
         self.notify.notify_one();
       }
     }

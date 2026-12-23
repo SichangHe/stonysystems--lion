@@ -1,17 +1,32 @@
 //! `Semaphore`. The verified `PermitKernel` counts, and the queue is first come, first served.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
+//!
+//! Verified: each `Permit` has a `Grant` from its own semaphore's kernel, also if it had to wait.
+//! What is outside `verus!` is not; it only passes on, or could at worst lose a permit.
 
 use crate::sync::block_on;
-use crate::sync::permit_kernel::PermitKernel;
-use crate::sync::queue::{Queue, Wakers};
+use crate::sync::guarded::{Invariant, Lock};
+use crate::sync::owner::HasSemaphore;
+use crate::sync::permit_kernel::{Grant, PermitKernel, PermitsId};
+use crate::sync::queue::{Gives, Queue, Wakers};
 use lion_executor::coop;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{ready, Context, Poll};
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
+use vstd::prelude::*;
+
+verus! {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct AcquireError(());
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum TryAcquireError {
+  Closed,
+  NoPermits,
+}
+
+}
 
 impl std::fmt::Display for AcquireError {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -20,12 +35,6 @@ impl std::fmt::Display for AcquireError {
 }
 
 impl std::error::Error for AcquireError {}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum TryAcquireError {
-  Closed,
-  NoPermits,
-}
 
 impl std::fmt::Display for TryAcquireError {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -38,14 +47,279 @@ impl std::fmt::Display for TryAcquireError {
 
 impl std::error::Error for TryAcquireError {}
 
+verus! {
+
 struct State {
   permits: PermitKernel,
-  queue: Queue,
+  queue: Queue<Grant>,
   is_closed: bool,
 }
 
+spec fn grants_of(id: PermitsId) -> spec_fn(Grant) -> bool {
+  |grant: Grant| grant.id() == id
+}
+
+impl Invariant for State {
+  type Id = PermitsId;
+
+  closed spec fn inv(self, id: PermitsId) -> bool {
+    &&& self.permits.wf() && self.permits.id() == id
+    &&& self.queue.wf() && self.queue.gives() == grants_of(id)
+  }
+}
+
+impl Gives<Grant> for PermitKernel {
+  type Id = PermitsId;
+
+  open spec fn source(self) -> PermitsId {
+    self.id()
+  }
+
+  open spec fn is_whole(self) -> bool {
+    self.wf()
+  }
+
+  closed spec fn gives(self) -> spec_fn(Grant) -> bool {
+    grants_of(self.id())
+  }
+
+  #[inline(always)]
+  fn give(&mut self, n: u64) -> Option<Grant> {
+    if n > u32::MAX as u64 { None } else { self.take(n as u32) }
+  }
+}
+
+enum Step {
+  /// With the ID in the queue.
+  Waits(u64),
+  Has(Grant),
+  Closed,
+}
+
+impl State {
+  /// Not before those who wait.
+  #[inline(always)]
+  fn try_take(&mut self, n: u32) -> (r: Result<Grant, TryAcquireError>)
+    requires old(self).inv(old(self).permits.id()),
+    ensures
+      final(self).permits.id() == old(self).permits.id() && final(self).inv(old(self).permits.id()),
+      r matches Ok(grant) ==> grant.id() == old(self).permits.id() && grant.n() == n,
+  {
+    if self.is_closed {
+      return Err(TryAcquireError::Closed);
+    }
+    if n == 0 || self.queue.is_empty() {
+      if let Some(grant) = self.permits.take(n) {
+        return Ok(grant);
+      }
+    }
+    Err(TryAcquireError::NoPermits)
+  }
+
+  #[inline(always)]
+  fn poll(&mut self, waits: Option<u64>, n: u32, waker: &Waker) -> (r: Step)
+    requires old(self).inv(old(self).permits.id()),
+    ensures
+      final(self).inv(old(self).permits.id()),
+      r matches Step::Has(grant) ==> grant.id() == old(self).permits.id(),
+  {
+    match waits {
+      Some(id) => match self.queue.poll(id, waker) {
+        Poll::Pending => Step::Waits(id),
+        Poll::Ready(Some(grant)) => Step::Has(grant),
+        Poll::Ready(None) => Step::Closed,
+      },
+      None => match self.try_take(n) {
+        Ok(grant) => Step::Has(grant),
+        Err(TryAcquireError::Closed) => Step::Closed,
+        Err(TryAcquireError::NoPermits) => Step::Waits(self.queue.park(n as u64, waker)),
+      },
+    }
+  }
+
+  fn give_back(&mut self, grant: Grant) -> Option<Wakers>
+    requires old(self).inv(grant.id()),
+    ensures final(self).inv(grant.id()),
+  {
+    self.permits.give_back(grant);
+    self.queue.serve_all(&mut self.permits)
+  }
+
+  fn leave(&mut self, id: u64) -> Option<Wakers>
+    requires old(self).inv(old(self).permits.id()),
+    ensures final(self).inv(old(self).permits.id()),
+  {
+    if let Some(unseen) = self.queue.leave(id) {
+      self.permits.give_back(unseen);
+    }
+    // Also if it got nothing: it may have been in the way of smaller ones.
+    self.queue.serve_all(&mut self.permits)
+  }
+
+  /// `Err` if there would be more than `Semaphore::MAX_PERMITS`.
+  fn add(&mut self, n: usize) -> (r: Result<Option<Wakers>, ()>)
+    requires old(self).inv(old(self).permits.id()) && old(self).permits.id().limit is None,
+    ensures final(self).inv(old(self).permits.id()),
+  {
+    if self.permits.free() > MAX_PERMITS as u64 || n as u64 > MAX_PERMITS as u64 - self.permits.free() {
+      return Err(());
+    }
+    self.permits.add(n as u64);
+    Ok(self.queue.serve_all(&mut self.permits))
+  }
+}
+
+const MAX_PERMITS: usize = usize::MAX >> 3;
+
 pub struct Semaphore {
-  state: Mutex<State>,
+  state: Lock<State>,
+}
+
+fn wake(wakers: Option<Wakers>) {
+  if let Some(wakers) = wakers {
+    wakers.wake();
+  }
+}
+
+impl Semaphore {
+  /// Which semaphore, and how many permits it can have.
+  pub closed spec fn id(&self) -> PermitsId {
+    self.state.id()
+  }
+
+  const fn with_limit(n_permits: usize, Ghost(limit): Ghost<Option<nat>>) -> (r: Self)
+    requires limit matches Some(limit) ==> n_permits <= limit,
+    ensures r.id().limit == limit,
+  {
+    let permits = PermitKernel::new(n_permits as u64, Ghost(limit));
+    let ghost id = permits.id();
+    let state = State { permits, queue: Queue::new(Ghost(grants_of(id))), is_closed: false };
+    Semaphore { state: Lock::new(state, Ghost(id)) }
+  }
+
+  const fn without_limit(n_permits: usize) -> (r: Self)
+    ensures r.id().limit is None,
+  {
+    Self::with_limit(n_permits, Ghost(None))
+  }
+
+  /// With one permit for ever.
+  pub(crate) const fn single() -> (r: Self)
+    ensures r.id().limit == Some(1nat),
+  {
+    Self::with_limit(1, Ghost(Some(1nat)))
+  }
+
+  #[inline(always)]
+  fn poll(&self, waits: Option<u64>, n: u32, waker: &Waker) -> (r: Step)
+    ensures r matches Step::Has(grant) ==> grant.id() == self.id(),
+  {
+    let ghost id = self.id();
+    self.state.with(|state: &mut State| -> (r: Step)
+      requires old(state).inv(id),
+      ensures
+        final(state).inv(id),
+        r matches Step::Has(grant) ==> grant.id() == id,
+      { state.poll(waits, n, waker) })
+  }
+
+  fn try_take(&self, n: u32) -> (r: Result<Grant, TryAcquireError>)
+    ensures r matches Ok(grant) ==> grant.id() == self.id() && grant.n() == n,
+  {
+    let ghost id = self.id();
+    self.state.with(|state: &mut State| -> (r: Result<Grant, TryAcquireError>)
+      requires old(state).inv(id),
+      ensures
+        final(state).inv(id),
+        r matches Ok(grant) ==> grant.id() == id && grant.n() == n,
+      { state.try_take(n) })
+  }
+
+  fn give_back(&self, grant: Grant)
+    requires grant.id() == self.id(),
+  {
+    let ghost id = self.id();
+    wake(self.state.with(|state: &mut State| -> (r: Option<Wakers>)
+      requires old(state).inv(id),
+      ensures final(state).inv(id),
+      { state.give_back(grant) }))
+  }
+
+  fn leave(&self, waiter: u64) {
+    let ghost id = self.id();
+    wake(self.state.with(|state: &mut State| -> (r: Option<Wakers>)
+      requires old(state).inv(id),
+      ensures final(state).inv(id),
+      { state.leave(waiter) }))
+  }
+
+  fn forget(&self, grant: Grant)
+    requires grant.id() == self.id(),
+  {
+    let ghost id = self.id();
+    self.state.with(|state: &mut State| -> (r: ())
+      requires old(state).inv(id),
+      ensures final(state).inv(id),
+      { state.permits.forget_held(grant) })
+  }
+
+  /// Not for a mutex's semaphore, which nobody else can reach.
+  fn try_add(&self, n: usize) -> (r: Result<(), ()>)
+    requires self.id().limit is None,
+  {
+    let ghost id = self.id();
+    let wakers = self.state.with(|state: &mut State| -> (r: Result<Option<Wakers>, ()>)
+      requires old(state).inv(id),
+      ensures final(state).inv(id),
+      { state.add(n) })?;
+    wake(wakers);
+    Ok(())
+  }
+
+  /// Takes away up to `n` free permits. Says how many.
+  pub fn forget_permits(&self, n: usize) -> usize {
+    let ghost id = self.id();
+    self.state.with(|state: &mut State| -> (r: usize)
+      requires old(state).inv(id),
+      ensures final(state).inv(id),
+      { state.permits.forget_free(n as u64) as usize })
+  }
+
+  pub fn available_permits(&self) -> usize {
+    let ghost id = self.id();
+    self.state.with(|state: &mut State| -> (r: usize)
+      requires old(state).inv(id),
+      ensures final(state).inv(id),
+      { state.permits.free() as usize })
+  }
+
+  pub fn close(&self) {
+    let ghost id = self.id();
+    self.state.with(|state: &mut State| -> (r: Wakers)
+      requires old(state).inv(id),
+      ensures final(state).inv(id),
+      {
+        state.is_closed = true;
+        state.queue.send_away()
+      }).wake()
+  }
+
+  pub fn is_closed(&self) -> bool {
+    let ghost id = self.id();
+    self.state.with(|state: &mut State| -> (r: bool)
+      requires old(state).inv(id),
+      ensures final(state).inv(id),
+      { state.is_closed })
+  }
+
+  #[verifier::external_body]
+  fn is_same(&self, other: &Self) -> (r: bool)
+    ensures r ==> self == other,
+  {
+    std::ptr::eq(self, other)
+  }
+}
+
 }
 
 impl std::fmt::Debug for Semaphore {
@@ -56,58 +330,19 @@ impl std::fmt::Debug for Semaphore {
 
 impl Semaphore {
   /// As Tokio's.
-  pub const MAX_PERMITS: usize = usize::MAX >> 3;
+  pub const MAX_PERMITS: usize = MAX_PERMITS;
 
   pub const fn new(n_permits: usize) -> Self {
     assert!(n_permits <= Self::MAX_PERMITS, "too many permits");
-    let permits = PermitKernel::new(n_permits as u64);
-    Semaphore { state: Mutex::new(State { permits, queue: Queue::new(), is_closed: false }) }
+    Self::without_limit(n_permits)
   }
 
   pub const fn const_new(n_permits: usize) -> Self {
     Self::new(n_permits)
   }
 
-  fn lock(&self) -> MutexGuard<'_, State> {
-    self.state.lock().unwrap_or_else(PoisonError::into_inner)
-  }
-
-  pub fn available_permits(&self) -> usize {
-    self.lock().permits.free as usize
-  }
-
-  /// `put` makes permits free. They go to those who wait.
-  fn free(&self, put: impl FnOnce(&mut PermitKernel)) {
-    let mut state = self.lock();
-    let State { permits, queue, .. } = &mut *state;
-    put(permits);
-    let wakers = queue.serve_all(|n| permits.take(n));
-    drop(state);
-    wakers.map(Wakers::wake);
-  }
-
   pub fn add_permits(&self, n: usize) {
-    self.free(|permits| {
-      assert!(n <= Self::MAX_PERMITS - permits.free as usize, "too many permits");
-      permits.add(n as u64);
-    });
-  }
-
-  /// Takes away up to `n` free permits. Says how many.
-  pub fn forget_permits(&self, n: usize) -> usize {
-    self.lock().permits.forget_free(n as u64) as usize
-  }
-
-  pub fn close(&self) {
-    let mut state = self.lock();
-    state.is_closed = true;
-    let wakers = state.queue.send_away();
-    drop(state);
-    wakers.wake();
-  }
-
-  pub fn is_closed(&self) -> bool {
-    self.lock().is_closed
+    self.try_add(n).expect("too many permits");
   }
 
   pub fn acquire(&self) -> Acquire<&Self> {
@@ -159,34 +394,35 @@ impl Semaphore {
   }
 }
 
-impl State {
-  /// Not before those who wait.
-  fn try_take(&mut self, n: u32) -> Result<(), TryAcquireError> {
-    if self.is_closed {
-      Err(TryAcquireError::Closed)
-    } else if (n == 0 || self.queue.is_empty()) && self.permits.take(n.into()) {
-      Ok(())
-    } else {
-      Err(TryAcquireError::NoPermits)
-    }
-  }
-}
-
-/// What a permit can keep: a semaphore or a mutex, borrowed or shared.
-#[doc(hidden)]
-pub trait HasSemaphore {
-  fn semaphore(&self) -> &Semaphore;
-}
+verus! {
 
 impl HasSemaphore for &Semaphore {
+  open spec fn permits_id(&self) -> PermitsId {
+    self.id()
+  }
+
+  #[inline(always)]
   fn semaphore(&self) -> &Semaphore {
     self
+  }
+
+  fn share(&self) -> Self {
+    *self
   }
 }
 
 impl HasSemaphore for Arc<Semaphore> {
+  open spec fn permits_id(&self) -> PermitsId {
+    (**self).id()
+  }
+
+  #[inline(always)]
   fn semaphore(&self) -> &Semaphore {
-    self
+    &**self
+  }
+
+  fn share(&self) -> Self {
+    self.clone()
   }
 }
 
@@ -204,6 +440,125 @@ impl<S: HasSemaphore> Acquire<S> {
   pub(crate) fn new(owner: S, n: u32) -> Self {
     Acquire { owner: Some(owner), n, waits: None }
   }
+
+  /// Must not be done.
+  #[inline(always)]
+  fn step(&mut self, waker: &Waker) -> Poll<Result<Permit<S>, AcquireError>> {
+    let step = match &self.owner {
+      Some(owner) => owner.semaphore().poll(self.waits, self.n, waker),
+      None => return Poll::Ready(Err(AcquireError(()))),
+    };
+    if let Step::Waits(id) = step {
+      self.waits = Some(id);
+      return Poll::Pending;
+    }
+    self.waits = None;
+    match (self.owner.take(), step) {
+      (Some(owner), Step::Has(grant)) => Poll::Ready(Ok(Permit { owner, grant })),
+      _ => Poll::Ready(Err(AcquireError(()))),
+    }
+  }
+}
+
+/// Gives its permits back when dropped.
+#[must_use]
+pub struct Permit<S: HasSemaphore> {
+  pub(super) owner: S,
+  pub(super) grant: Grant,
+}
+
+impl<S: HasSemaphore> Permit<S> {
+  #[verifier::type_invariant]
+  pub(super) open spec fn wf(self) -> bool {
+    self.grant.id() == self.owner.permits_id()
+  }
+
+  pub(crate) fn try_new(owner: S, n: u32) -> Result<Self, TryAcquireError> {
+    let grant = owner.semaphore().try_take(n)?;
+    Ok(Permit { owner, grant })
+  }
+
+  /// Leaves none.
+  #[inline(always)]
+  pub(super) fn take_all(&mut self) -> (r: Grant)
+    ensures
+      r.id() == final(self).owner.permits_id() && r.n() == old(self).grant.n(),
+      final(self).owner == old(self).owner,
+    opens_invariants none
+    no_unwind
+  {
+    proof { use_type_invariant(&*self); }
+    self.grant.take_all()
+  }
+
+  fn give_back(&mut self) {
+    let grant = self.take_all();
+    if grant.n() > 0 {
+      self.owner.semaphore().give_back(grant);
+    }
+  }
+
+  /// The semaphore has fewer permits from now on.
+  pub fn forget(mut self) {
+    let grant = self.take_all();
+    self.owner.semaphore().forget(grant);
+  }
+
+  fn join(&mut self, grant: Grant) -> (r: Result<(), Grant>)
+    requires grant.id() == old(self).owner.permits_id(),
+    ensures
+      final(self).owner == old(self).owner,
+      r matches Err(back) ==> back == grant,
+    opens_invariants none
+    no_unwind
+  {
+    proof { use_type_invariant(&*self); }
+    self.grant.merge(grant)
+  }
+
+  fn try_merge(&mut self, mut other: Self) -> Result<(), &'static str> {
+    if !self.owner.semaphore().is_same(other.owner.semaphore()) {
+      return Err("merging permits from different semaphore instances");
+    }
+    let grant = other.take_all();
+    match self.join(grant) {
+      Ok(()) => Ok(()),
+      Err(grant) => {
+        self.owner.semaphore().give_back(grant);
+        Err("too many permits")
+      }
+    }
+  }
+
+  fn split_grant(&mut self, n: u32) -> (r: Option<Grant>)
+    ensures
+      final(self).owner == old(self).owner,
+      r matches Some(grant) ==> grant.id() == old(self).owner.permits_id(),
+    opens_invariants none
+    no_unwind
+  {
+    proof { use_type_invariant(&*self); }
+    self.grant.split(n)
+  }
+
+  /// `None` if it has fewer than `n`.
+  pub fn split(&mut self, n: usize) -> Option<Self>
+  where
+    S: Clone,
+  {
+    if n > u32::MAX as usize {
+      return None;
+    }
+    let owner = self.owner.share();
+    let grant = self.split_grant(n as u32)?;
+    Some(Permit { owner, grant })
+  }
+
+  pub fn num_permits(&self) -> usize {
+    self.grant.n() as usize
+  }
+}
+
 }
 
 impl<S: HasSemaphore> Unpin for Acquire<S> {}
@@ -214,24 +569,8 @@ impl<S: HasSemaphore> Future for Acquire<S> {
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
     coop::limited(cx, coop::CHEAP, |cx| {
-      let mut state = this.owner.as_ref().expect("polled after it was done").semaphore().lock();
-      let has_permits = match this.waits {
-        Some(id) => ready!(state.queue.poll(id, cx.waker())),
-        None => match state.try_take(this.n) {
-          Ok(()) => true,
-          Err(TryAcquireError::Closed) => false,
-          Err(TryAcquireError::NoPermits) => {
-            this.waits = Some(state.queue.park(this.n.into(), cx.waker()));
-            return Poll::Pending;
-          }
-        },
-      };
-      drop(state);
-      this.waits = None;
-      match this.owner.take() {
-        Some(owner) if has_permits => Poll::Ready(Ok(Permit { owner, n: this.n })),
-        _ => Poll::Ready(Err(AcquireError(()))),
-      }
+      assert!(this.owner.is_some(), "polled after it was done");
+      this.step(cx.waker())
     })
   }
 }
@@ -239,65 +578,17 @@ impl<S: HasSemaphore> Future for Acquire<S> {
 impl<S: HasSemaphore> Drop for Acquire<S> {
   fn drop(&mut self) {
     if let (Some(owner), Some(id)) = (&self.owner, self.waits) {
-      let semaphore = owner.semaphore();
-      let n_unseen = semaphore.lock().queue.leave(id);
-      // Also if it got nothing: it may have been in the way of smaller ones.
-      semaphore.free(|permits| permits.give_back(n_unseen));
+      owner.semaphore().leave(id);
     }
   }
-}
-
-/// Gives its permits back when dropped.
-#[must_use]
-pub struct Permit<S: HasSemaphore> {
-  owner: S,
-  n: u32,
 }
 
 pub type SemaphorePermit<'a> = Permit<&'a Semaphore>;
 pub type OwnedSemaphorePermit = Permit<Arc<Semaphore>>;
 
 impl<S: HasSemaphore> Permit<S> {
-  pub(crate) fn try_new(owner: S, n: u32) -> Result<Self, TryAcquireError> {
-    owner.semaphore().lock().try_take(n)?;
-    Ok(Permit { owner, n })
-  }
-
-  /// For another owner of the same semaphore.
-  pub(crate) fn map_owner<R: HasSemaphore>(self, f: impl FnOnce(S) -> R) -> Permit<R>
-  where
-    S: Copy,
-  {
-    let this = std::mem::ManuallyDrop::new(self);
-    Permit { owner: f(this.owner), n: this.n }
-  }
-
-  pub fn num_permits(&self) -> usize {
-    self.n as usize
-  }
-
-  /// The semaphore has fewer permits from now on.
-  pub fn forget(mut self) {
-    self.owner.semaphore().lock().permits.forget_held(self.n.into());
-    self.n = 0;
-  }
-
-  pub fn merge(&mut self, mut other: Self) {
-    assert!(
-      std::ptr::eq(self.owner.semaphore(), other.owner.semaphore()),
-      "merging permits from different semaphore instances"
-    );
-    self.n += std::mem::take(&mut other.n);
-  }
-
-  /// `None` if it has fewer than `n`.
-  pub fn split(&mut self, n: usize) -> Option<Self>
-  where
-    S: Clone,
-  {
-    let n = u32::try_from(n).ok().filter(|n| *n <= self.n)?;
-    self.n -= n;
-    Some(Permit { owner: self.owner.clone(), n })
+  pub fn merge(&mut self, other: Self) {
+    self.try_merge(other).unwrap_or_else(|e| panic!("{e}"));
   }
 
   pub fn semaphore(&self) -> &S {
@@ -307,14 +598,14 @@ impl<S: HasSemaphore> Permit<S> {
 
 impl<S: HasSemaphore> std::fmt::Debug for Permit<S> {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.debug_struct("SemaphorePermit").field("permits", &self.n).finish_non_exhaustive()
+    f.debug_struct("SemaphorePermit").field("permits", &self.grant.n()).finish_non_exhaustive()
   }
 }
 
+// Verus lets no `drop` panic, as a waker may.
 impl<S: HasSemaphore> Drop for Permit<S> {
+  #[inline]
   fn drop(&mut self) {
-    if self.n > 0 {
-      self.owner.semaphore().free(|permits| permits.give_back(self.n.into()));
-    }
+    self.give_back();
   }
 }

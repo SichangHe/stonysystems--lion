@@ -4,11 +4,13 @@
 pub mod broadcast;
 pub mod broadcast_kernel;
 pub mod channel_kernel;
+mod guarded;
 pub mod mpsc;
 pub mod mutex;
 pub mod notify;
 pub mod oneshot;
 pub mod oneshot_kernel;
+mod owner;
 pub mod permit_kernel;
 mod queue;
 pub mod semaphore;
