@@ -160,7 +160,7 @@ pub fn try_id() -> Option<Id> {
 }
 
 pub use types::JoinHandle;
-pub use types::join_handle::{AbortHandle, Id, JoinError};
+pub use types::join_handle::{contain, AbortHandle, Id, JoinError};
 pub use types::waker::reactor_waker;
 pub use handle::{EnterGuard, ExecutorHandle, TryCurrentError};
 

@@ -2,7 +2,7 @@
 //! Tasks whose futures are not `Send`. They are tasks of the runtime that drives this thread, so
 //! unlike Tokio's they also run while nobody polls their `LocalSet`.
 
-use lion_executor::{AbortHandle, ExecutorHandle, JoinHandle, Runtime};
+use lion_executor::{contain, AbortHandle, ExecutorHandle, JoinHandle, Runtime};
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::future::{poll_fn, Future};
@@ -81,7 +81,7 @@ impl Drop for Unfinished {
   fn drop(&mut self) {
     self.0.n_unfinished.update(|n| n - 1);
     if self.0.n_unfinished.get() == 0 {
-      self.0.waiting.take().into_iter().for_each(Waker::wake);
+      self.0.waiting.take().into_iter().for_each(|waker| contain(|| waker.wake()));
     }
   }
 }

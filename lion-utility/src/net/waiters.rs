@@ -1,6 +1,7 @@
 //! Lets many futures wait for one direction of a socket, for which the reactor holds one waker.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use lion_executor::contain;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Wake, Waker};
 
@@ -21,11 +22,12 @@ impl Waiters {
     self.0.lock().unwrap_or_else(PoisonError::into_inner).push((key, waker));
   }
 
-  /// Who finds nothing waits again.
+  /// Who finds nothing waits again. A waker that panics does not keep the others from theirs, nor
+  /// end the thread that calls this.
   pub(crate) fn wake_all(&self) {
     let waiters = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
     for (_, waker) in waiters {
-      waker.wake();
+      contain(|| waker.wake());
     }
   }
 

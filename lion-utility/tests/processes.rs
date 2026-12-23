@@ -45,6 +45,34 @@ fn all_listeners_hear_a_signal() {
   });
 }
 
+/// Neither the wakes after it nor later signals are lost.
+#[test]
+fn a_waker_that_panics_does_not_end_the_signals() {
+  struct Panics;
+  impl std::task::Wake for Panics {
+    fn wake(self: std::sync::Arc<Self>) {
+      std::panic::resume_unwind(Box::new(()));
+    }
+  }
+  run(async {
+    let kind = SignalKind::user_defined2();
+    let mut listeners: Vec<_> = (0..3).map(|_| signal(kind).unwrap()).collect();
+    let panics = std::sync::Arc::new(Panics).into();
+    let mut cx = std::task::Context::from_waker(&panics);
+    for _ in 0..2 {
+      assert!(listeners[0].poll_recv(&mut cx).is_pending());
+      let late = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        raise(kind);
+      });
+      let [first, second, third] = &mut listeners[..] else { unreachable!() };
+      tokio::join!(second.recv(), third.recv());
+      late.join().unwrap();
+      assert!(first.poll_recv(&mut cx).is_ready());
+    }
+  });
+}
+
 #[test]
 fn ctrl_c_is_a_signal() {
   run(async {
