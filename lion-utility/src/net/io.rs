@@ -26,6 +26,8 @@ pub(crate) struct Io<S: OsSource> {
   /// `resource` may be polled only during `block_on`, a worker's always is.
   moved: OnceLock<Arc<IoResource>>,
   interest: lion_reactor::Interest,
+  /// Whether it may be used before the first event.
+  starts_ready: bool,
   /// Records each poll. Locked so that tasks on different threads may share the socket.
   kernel: Mutex<IoKernel>,
   readers: Arc<Waiters>,
@@ -75,6 +77,7 @@ impl<S: OsSource> Io<S> {
         resource,
         moved: OnceLock::new(),
         interest,
+        starts_ready: true,
         readers: Arc::default(),
         writers: Arc::default(),
       }),
@@ -84,6 +87,14 @@ impl<S: OsSource> Io<S> {
 
   pub(crate) fn new(source: S, interest: Interest) -> Result<Self> {
     Self::try_new(source, interest).map_err(|(_, e)| e)
+  }
+
+  /// As `new`, but the first read waits for an event.
+  pub(crate) fn new_unready(source: S, interest: Interest) -> Result<Self> {
+    let mut io = Self::new(source, interest)?;
+    io.starts_ready = false;
+    clear(IoMethod::Read, io.resource.look());
+    Ok(io)
   }
 
   pub(crate) fn source(&self) -> &S {
@@ -113,7 +124,7 @@ impl<S: OsSource> Io<S> {
   }
 
   /// Registers the source with the current reactor instead of its first. If that fails, all stays as
-  /// it is. The new resource starts as ready, and the OS reports to the new reactor what is there
+  /// it is. The new resource starts as the first did, and the OS reports to the new reactor what is there
   /// already, so nothing from before or during the move is lost.
   ///
   /// The waiters are woken to look at the new resource. One that is just about to wait for the old one
@@ -128,6 +139,9 @@ impl<S: OsSource> Io<S> {
     let IoResult::Ok(resource) = ReactorHandle::new().register_io_resource(&mut source, self.interest) else {
       return;
     };
+    if !self.starts_ready {
+      clear(IoMethod::Read, resource.look());
+    }
     kernel.drop_step();
     *kernel = IoKernel::new(resource.id().0);
     let _ = self.moved.set(resource);

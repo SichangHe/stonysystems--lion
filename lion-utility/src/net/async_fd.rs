@@ -115,7 +115,7 @@ impl<T: AsRawFd> AsRawFd for AsyncFd<T> {
 
 impl<T: AsRawFd> AsFd for AsyncFd<T> {
   fn as_fd(&self) -> BorrowedFd<'_> {
-    // SAFETY: the descriptor stays open as long as this exists.
+    // SAFETY: `T` must keep its descriptor open and the same, as `AsyncFd` asks.
     unsafe { BorrowedFd::borrow_raw(self.as_raw_fd()) }
   }
 }

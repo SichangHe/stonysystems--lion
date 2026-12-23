@@ -63,8 +63,15 @@ fn streams_read_into_the_free_space_of_a_buffer() {
     assert_eq!(b.try_read_buf(&mut buf).unwrap(), 2);
     assert_eq!(buf, b"abcdef");
     drop(a);
-    b.readable().await.unwrap();
-    assert_eq!(b.try_read_buf(&mut buf).unwrap(), 0);
+    // A process that another test starts at this moment has a copy of `a` for a while.
+    let end = loop {
+      b.readable().await.unwrap();
+      match b.try_read_buf(&mut buf) {
+        Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+        end => break end,
+      }
+    };
+    assert_eq!(end.unwrap(), 0);
   });
 }
 
@@ -129,6 +136,9 @@ fn a_pipe_with_a_name() {
     let options = pipe::OpenOptions::new();
     assert_eq!(options.open_sender(&path).unwrap_err().raw_os_error(), Some(6), "ENXIO: no receiver");
     let mut receiver = options.open_receiver(&path).unwrap();
+    // Before the first sender it is not at the end.
+    assert_eq!(receiver.try_read(&mut [0]).unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert!(timeout(Duration::from_millis(20), receiver.read(&mut [0])).await.is_err());
     for data in [b"ab", b"cd"] {
       let mut sender = options.open_sender(&path).unwrap();
       sender.write_all(data).await.unwrap();
@@ -145,6 +155,21 @@ fn a_pipe_with_a_name() {
     std::fs::write(dir.0.join("file"), "").unwrap();
     assert_eq!(options.open_receiver(dir.0.join("file")).unwrap_err().kind(), ErrorKind::InvalidInput);
   });
+}
+
+/// A worker's reactor takes the receiver over.
+#[test]
+fn a_worker_waits_for_the_first_sender() {
+  let dir = Dir::new("fifo-worker");
+  let path = dir.0.join("fifo");
+  assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+  let runtime = Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+  let options = pipe::OpenOptions::new();
+  let mut receiver = runtime.block_on(async { options.open_receiver(&path) }).unwrap();
+  let reader = runtime.spawn(async move { timeout(Duration::from_secs(20), receiver.read_u8()).await });
+  std::thread::sleep(4 * SHORT);
+  runtime.block_on(async { options.open_sender(&path).unwrap().write_all(b"x").await }).unwrap();
+  assert_eq!(runtime.block_on(reader).unwrap().expect("it hangs").unwrap(), b'x');
 }
 
 #[test]
@@ -277,7 +302,7 @@ fn directories_and_times_of_files() {
   });
 }
 
-/// An endless loop of `turn` lets another task run.
+/// A long loop of `turn` lets another task run.
 fn gives_way<F: Future<Output = ()> + Send>(turn: impl Fn() -> F + Send + 'static) {
   run(async move {
     let done = Arc::new(AtomicBool::new(false));
@@ -285,9 +310,11 @@ fn gives_way<F: Future<Output = ()> + Send>(turn: impl Fn() -> F + Send + 'stati
       let done = done.clone();
       async move { done.store(true, SeqCst) }
     });
-    while !done.load(SeqCst) {
+    for _ in 0..100_000 {
       turn().await;
+      if done.load(SeqCst) { break }
     }
+    assert!(done.load(SeqCst));
     other.await.unwrap();
   });
 }

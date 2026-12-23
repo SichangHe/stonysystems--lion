@@ -226,7 +226,8 @@ pub struct Receiver {
 
 impl Receiver {
   pub(crate) fn from_system(pipe: system::Receiver) -> Result<Self> {
-    Ok(Receiver { io: Io::new(pipe, Interest::READABLE)? })
+    // A read before the first sender opens the pipe would find the end, but no event comes until then.
+    Ok(Receiver { io: Io::new_unready(pipe, Interest::READABLE)? })
   }
 
   fn into_system(self) -> Result<system::Receiver> {
