@@ -102,7 +102,7 @@ What still differs from Tokio:
 - `spawn_local` works without a `LocalSet`
 - the budget lets a task do 1024 cheap operations in a turn, where Tokio stops after 128; reads and
   writes on sockets are limited to 128 as there
-- the budget does not count `JoinHandle` and files, and there is no `poll_proceed` or `cooperative`
+- the budget does not count `JoinHandle` and files
 - `spawn_local` panics in `Handle::block_on` on another thread than the runtime's
 
 ## 5. Sockets (done)
@@ -125,13 +125,11 @@ What still differs from Tokio:
 
 What still differs from Tokio:
 
-- missing: the `*_buf` methods, which take a `bytes::BufMut`; `peer_cred`; `peek_sender`
-- missing: `AsyncFd`'s `*_mut` and `poll_*` methods, `try_new`
+- missing: `peek_sender`; `AsyncFd`'s `*_mut` methods
 - `Interest::PRIORITY` and `ERROR`, alone or with others, give an error of kind `Unsupported`: the
   reactor waits only for reading and writing
-- missing options: `quickack`, `set_zero_linger`, `tos`, `tclass_v6`, `bind_device`
+- missing options: `quickack`, `tos`, `tclass_v6`, `bind_device`
 - `net::unix::SocketAddr` is std's
-- `net::unix::pipe` is missing
 - `is_write_vectored` says `false` for streams, though vectored writes work: `false` alone made
   axum on 4 cores send 13% more files of 4 KiB, and 3% fewer of 64 KiB
 
@@ -152,7 +150,7 @@ What still differs from Tokio:
 
 What still differs from Tokio:
 
-- missing: `File::set_times`, `set_max_buf_size`; `fs::DirBuilder`; `Command::spawn_with`
+- missing: `File::set_max_buf_size`; `Command::spawn_with`
 - `fs::read_dir` was `std`'s blocking iterator; programs that looped over it must now `.await`
 - the blocking pool starts one thread per core at once, and more only when none became free for
   0.2 ms, as a spare thread sees; Tokio starts one whenever none is idle
@@ -231,6 +229,22 @@ What still differs from Tokio:
 - `Handle` has no `metrics`; `RuntimeMetrics` has only `num_workers` and `num_alive_tasks`
 - missing: `global_queue_interval`, `on_thread_park`, `on_thread_unpark`, and all that Tokio
   calls unstable
+
+## What popular crates use
+
+Counted on 2026-12-23 in the sources of the 400 most downloaded crates on crates.io that depend on Tokio:
+
+- they import 216 names that Tokio has; Lion had 203 of them, and now has all but `LocalRuntime` and
+  `LocalOptions`, which 1 crate each uses
+- added since then, with the number of crates: `time::error::Elapsed` 4, `RuntimeFlavor` 4,
+  `coop::poll_proceed` 3, `runtime::Id` 2, `fs::DirBuilder` 2, `AsyncFd::poll_read_ready` and
+  `poll_write_ready` 4, `try_read_buf` 2, `set_zero_linger` 2, `File::set_times` 2, `net::unix::pipe` 1,
+  `peer_cred` 1
+- still missing, rarely used: `Handle::metrics` 1, `bind_device` 1, `AsyncFd`'s `poll_*_ready_mut` 1;
+  none uses `quickack`, `tos`, `peek_sender`, `set_max_buf_size`, or `AsyncFd`'s other `*_mut` methods
+- a search in the text, not a build: macros and re-exports can hide uses
+- with Tokio replaced by Lion, the tests of `inotify` and `netlink-sys` pass, and `futures-buffered` and
+  `tokio-vsock` compile
 
 ## Benchmark programs
 
