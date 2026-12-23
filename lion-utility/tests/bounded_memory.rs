@@ -10,9 +10,8 @@
 // concurrently in this process.
 
 use lion_executor::{spawn, Runtime};
-use lion_reactor::Duration;
 use lion_utility::net::{TcpListener, TcpStream, UdpSocket};
-use lion_utility::time::sleep;
+use lion_utility::time::{sleep, Duration};
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};

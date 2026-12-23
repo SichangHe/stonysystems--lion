@@ -142,8 +142,6 @@ theorems:
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
     than its reactor's can miss an event between the failed read and `set_waker`, and then
     sleeps forever.
-  - *Shown*: a sleep can end up to 1 ms early, because the clock is rounded down to 1 ms. One of
-    more than about 584 million years ends at once, because the milliseconds overflow.
   - *Only reasoned*: `UdpSocket` and `TcpListener` are `Sync`, and the owned halves of a
     `TcpStream` are `Send`, but nothing stops two threads from using the socket inside at once.
   - *Only reasoned*: a socket holds one waker per direction, so of two tasks in `recv_from` or
@@ -167,8 +165,6 @@ theorems:
   is polled or dropped inside the `block_on` of B, acts on the timers and sockets of B, under a number
   that may belong to another there. So tasks of B may wait forever. This fault is older than this branch. A
   fix is being made.
-- **A sleep of less than 1 ms does not wait**: `lion::time::sleep` returns at once, so a task that loops over it
-  never gives up its turn. The fix is on branch `everything`.
 - **The top theorem is not on this branch.** The joined liveness theorem over executor, reactor and tasks
   fits the executor from before this queue, and its files are removed here. A version for exactly one
   worker is on branch `one-worker-theorem`. What this file says below about the theorem, its
@@ -357,9 +353,9 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/io_result.rs:48 | `IoError::resource_id_overflow` | raw | no ensures (opaque effect) |
 | src/types/time.rs:67 | `Duration::from_std` | raw | no ensures (opaque effect) |
 | src/types/time.rs:74 | `Instant::now` | raw | no ensures (opaque effect) — millis since process-start baseline |
-| src/types/time.rs:82 | `Instant::elapsed` | raw | no ensures (opaque effect) — saturating sub against now() |
-| src/types/time.rs:92 | `Instant::add` | raw | no ensures (opaque effect) — saturating add |
-| src/types/time.rs:101 | `Instant::sub` | raw | no ensures (opaque effect) — saturating sub |
+| src/types/time.rs:79 | `Instant::elapsed` | raw | no ensures (opaque effect) — saturating sub against now() |
+| src/types/time.rs:89 | `Instant::add` | raw | no ensures (opaque effect) — saturating add |
+| src/types/time.rs:98 | `Instant::sub` | raw | no ensures (opaque effect) — saturating sub |
 
 Plain Rust, not seen by Verus: `handle.rs`, `reactor/enter.rs`, and in `io_driver.rs` the bodies
 behind the leaves above (`IoDriver::{register, deregister}`, `Registrations::{setup, poll, close}`).
