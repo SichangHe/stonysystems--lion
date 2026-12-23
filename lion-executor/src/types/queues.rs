@@ -333,17 +333,78 @@ pub struct WokenInv;
 
 impl InvariantPredicate<WokenKey, Woken> for WokenInv {
   open spec fn inv(k: WokenKey, v: Woken) -> bool {
-    let queue = v.perm.value()@;
     &&& v.perm.id() == k.cell
     &&& v.set.id() == k.set
+    &&& Self::queue_wf(k, v)
+    &&& forall |r: nat| #[trigger] v.set@.contains(r) ==> Self::has(v, r)
+  }
+}
+
+impl WokenInv {
+  /// Each entry is the only one for its task, and has what it stands for.
+  pub open spec fn queue_wf(k: WokenKey, v: Woken) -> bool {
+    let queue = v.perm.value()@;
     &&& forall |i: int, j: int| 0 <= i < j < queue.len() ==>
           (#[trigger] queue[i])@.addr != (#[trigger] queue[j])@.addr
     &&& forall |i: int| 0 <= i < queue.len() ==> {
       let r = (#[trigger] queue[i])@.addr as nat;
       v.entries.contains_key(r) && v.entries[r].wf(k, queue[i])
     }
-    &&& forall |r: nat| #[trigger] v.set@.contains(r) ==>
-          exists |i: int| 0 <= i < queue.len() && (#[trigger] queue[i])@.addr == r
+  }
+
+  pub open spec fn has(v: Woken, r: nat) -> bool {
+    exists |i: int| 0 <= i < v.perm.value()@.len() && (#[trigger] v.perm.value()@[i])@.addr == r
+  }
+}
+
+impl Woken {
+  /// `WokenInv`, but the set also lists the task at `ptr`, which is still to be queued.
+  pub open spec fn is_listed(self, k: WokenKey, ptr: *mut TaskHeader) -> bool {
+    let r = ptr@.addr as nat;
+    &&& self.perm.id() == k.cell
+    &&& self.set.id() == k.set
+    &&& WokenInv::queue_wf(k, self)
+    &&& forall |i: int| 0 <= i < self.perm.value()@.len() ==>
+          (#[trigger] self.perm.value()@[i])@.addr != ptr@.addr
+    &&& forall |x: nat| #[trigger] self.set@.contains(x) ==> x == r || WokenInv::has(self, x)
+  }
+
+  /// Lists the unlisted ticket of the task at `ptr`. The task's own invariant is open.
+  pub(super) proof fn list(
+    tracked &mut self,
+    k: WokenKey,
+    ptr: *mut TaskHeader,
+    tracked task: &RefToken,
+    tracked ticket: TaskSm::ticket,
+    tracked local: &mut Local,
+  ) -> (tracked r: TaskSm::ticket)
+    requires
+      WokenInv::inv(k, *old(self)),
+      task.wf(ptr),
+      ticket.instance_id() == task.token.instance_id(),
+      ticket.value() is None,
+      old(local).agrees(TaskShared::local_key(task.token.element(), task.token.instance_id())),
+    ensures
+      final(self).is_listed(k, ptr),
+      final(local).agrees(TaskShared::local_key(task.token.element(), task.token.instance_id())),
+      final(local).state == old(local).state,
+      final(local).ghost_state == old(local).ghost_state,
+      final(local).live == old(local).live,
+      final(local).holder.value() == Some(r.value()),
+      r.instance_id() == ticket.instance_id(),
+      r.value() == Some(k.set),
+  {
+    let r = ptr@.addr as nat;
+    let queue = self.perm.value()@;
+    let tracked mut ticket = ticket;
+    if exists |i: int| 0 <= i < queue.len() && (#[trigger] queue[i])@.addr == ptr@.addr {
+      let tracked other = self.entries.tracked_borrow(r);
+      same_address_same_task(task.header_perm(), other.task.header_perm());
+      ticket.unique(&other.ticket);
+    }
+    assert(!self.set@.contains(r));
+    let k = TaskShared::local_key(task.token.element(), task.token.instance_id());
+    local.enter(k, &task.shared.sm, ticket, &mut self.set)
   }
 }
 
@@ -412,74 +473,60 @@ impl WokenQueue {
     n
   }
 
-  /// Queues a task that was just woken, as part of a step that has the task's own invariant
-  /// open: no ticket is ever without a queue.
-  #[inline(always)]
-  pub(super) fn push(
+  /// What the queue `to` of a task's executor holds. A wake opens it before the task's own
+  /// invariant, and closes it after: no ticket is ever without a queue.
+  pub(super) fn contents_of(
     ptr: *mut TaskHeader,
-    Tracked(task): Tracked<RefToken>,
-    Tracked(ticket): Tracked<TaskSm::ticket>,
-    Tracked(local): Tracked<&mut Local>,
+    Tracked(task): Tracked<&RefToken>,
     to: WakeQueue,
-    Tracked(here): Tracked<&IsThread>,
-  )
+  ) -> (r: Tracked<OwnerThreadOnly<WokenKey, Woken, WokenInv>>)
     requires
       task.wf(ptr),
-      here@ == task.header().ctx.thread(),
-      ticket.instance_id() == task.token.instance_id(),
-      ticket.value() is None,
-      old(local).agrees(TaskShared::local_key(task.token.element(), task.token.instance_id())),
     ensures
-      final(local).agrees(TaskShared::local_key(task.token.element(), task.token.instance_id())),
-      final(local).state == old(local).state,
-      final(local).ghost_state == old(local).ghost_state,
-      final(local).live == old(local).live,
-      final(local).holder.value() == Some(Some(task.header().ctx.ids().woken(to).set)),
-    opens_invariants [2int]
+      r@.constant() == task.header().ctx.ids().woken(to),
+      r@.thread() == task.header().ctx.thread(),
+      r@.namespace() == 2,
+  {
+    let queue = ptr_ref(ptr, Tracked(task.header_perm())).ctx.queue(to);
+    proof { use_type_invariant(queue); }
+    Tracked(queue.inv.borrow().dup())
+  }
+
+  /// Queues a task whose ticket the set lists already.
+  #[inline(always)]
+  pub(super) fn push_listed(
+    ptr: *mut TaskHeader,
+    Tracked(entry): Tracked<WokenEntry>,
+    to: WakeQueue,
+    Tracked(woken): Tracked<&mut Woken>,
+  )
+    requires
+      old(woken).is_listed(entry.task.header().ctx.ids().woken(to), ptr),
+      entry.wf(entry.task.header().ctx.ids().woken(to), ptr),
+    ensures
+      WokenInv::inv(entry.task.header().ctx.ids().woken(to), *final(woken)),
+    opens_invariants none
     no_unwind
   {
     let ghost r = ptr@.addr as nat;
-    let ghost k = TaskShared::local_key(task.token.element(), task.token.instance_id());
-    let tracked owner_only;
-    {
-      let queue = ptr_ref(ptr, Tracked(task.header_perm())).ctx.queue(to);
-      proof {
-        use_type_invariant(queue);
-        owner_only = queue.inv.borrow().dup();
+    let ghost old_queue = woken.perm.value()@;
+    proof { woken.entries.tracked_insert(r, entry); }
+    let header = ptr_ref(ptr, Tracked(woken.entries.tracked_borrow(r).task.header_perm()));
+    let queue = header.ctx.queue(to);
+    proof { use_type_invariant(queue); }
+    queue.cell.borrow_mut(Tracked(&mut woken.perm)).push_back(TaskPtr { ptr });
+    proof {
+      let new_queue = woken.perm.value()@;
+      assert(new_queue == old_queue.push(ptr));
+      assert(new_queue[old_queue.len() as int] == ptr);
+      assert forall |x: nat| #[trigger] woken.set@.contains(x) implies
+        exists |i: int| 0 <= i < new_queue.len() && (#[trigger] new_queue[i])@.addr == x by {
+        if x != r {
+          let i = choose |i: int| 0 <= i < old_queue.len() && (#[trigger] old_queue[i])@.addr == x;
+          assert(new_queue[i]@.addr == x);
+        }
       }
     }
-    let tracked inv = owner_only.borrow(here);
-    let tracked mut ticket = ticket;
-    open_local_invariant!(inv => woken => {
-      let ghost old_queue = woken.perm.value()@;
-      proof {
-        if exists |i: int| 0 <= i < old_queue.len() && (#[trigger] old_queue[i])@.addr == ptr@.addr {
-          let tracked other = woken.entries.tracked_borrow(r);
-          same_address_same_task(task.header_perm(), other.task.header_perm());
-          ticket.unique(&other.ticket);
-        }
-        assert(!woken.set@.contains(r));
-        let tracked sm = task.shared.sm.clone();
-        let tracked ticket = local.enter(k, &sm, ticket, &mut woken.set);
-        woken.entries.tracked_insert(r, WokenEntry { task, ticket });
-      }
-      let header = ptr_ref(ptr, Tracked(woken.entries.tracked_borrow(r).task.header_perm()));
-      let queue = header.ctx.queue(to);
-      proof { use_type_invariant(queue); }
-      queue.cell.borrow_mut(Tracked(&mut woken.perm)).push_back(TaskPtr { ptr });
-      proof {
-        let new_queue = woken.perm.value()@;
-        assert(new_queue == old_queue.push(ptr));
-        assert(new_queue[old_queue.len() as int] == ptr);
-        assert forall |x: nat| #[trigger] woken.set@.contains(x) implies
-          exists |i: int| 0 <= i < new_queue.len() && (#[trigger] new_queue[i])@.addr == x by {
-          if x != r {
-            let i = choose |i: int| 0 <= i < old_queue.len() && (#[trigger] old_queue[i])@.addr == x;
-            assert(new_queue[i]@.addr == x);
-          }
-        }
-      }
-    });
   }
 
   /// Empties the queue of an executor that goes away. Its tasks count as finished and leave

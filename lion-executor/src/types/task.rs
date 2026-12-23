@@ -20,7 +20,7 @@ use vstd::tokens::{InstanceId, UniqueValueToken, ValueToken, ElementToken};
 use vstd::{open_atomic_invariant, open_local_invariant};
 use super::task_raw::*;
 use super::task_state::*;
-use super::queues::{LocalQueue, WokenQueue};
+use super::queues::{LocalQueue, WokenEntry, WokenQueue};
 use super::waker::{CtxIds, WakeQueue};
 use super::{PollResult, WakeCtx};
 use crate::tls;
@@ -165,24 +165,32 @@ impl TaskRef {
     let tracked shared = token.shared.dup();
     assert(shared.wf(token.token.element()));
     let tracked inv = shared.local.borrow(here);
+    let Tracked(contents) = WokenQueue::contents_of(ptr, Tracked(&token), to);
+    let ghost k = contents.constant();
     let tracked mut token = Some(token);
     let tracked mut noted = None;
     let is_idle;
-    open_local_invariant!(inv => local => {
-      let header = ptr_ref(ptr, Tracked(token.tracked_borrow().header_perm()));
-      let (idle, Tracked(n)) = Self::note_wake(header, Tracked(&shared.sm), Tracked(&mut local), Ghost(inv.constant()));
-      is_idle = idle;
-      if is_idle {
-        header.state.write(Tracked(&mut local.state), TaskState::Queued);
-        let tracked ticket;
-        proof {
-          shared.sm.no_holder_without_ticket(&local.ghost_state, &local.holder);
-          ticket = shared.sm.wake(&mut local.ghost_state, &mut local.holder);
-          noted = Some(local.noted(inv.constant()));
+    open_local_invariant!(contents.borrow(here) => woken => {
+      let tracked mut listed = None;
+      open_local_invariant!(inv => local => {
+        let header = ptr_ref(ptr, Tracked(token.tracked_borrow().header_perm()));
+        let (idle, Tracked(n)) = Self::note_wake(header, Tracked(&shared.sm), Tracked(&mut local), Ghost(inv.constant()));
+        is_idle = idle;
+        if is_idle {
+          header.state.write(Tracked(&mut local.state), TaskState::Queued);
+          proof {
+            shared.sm.no_holder_without_ticket(&local.ghost_state, &local.holder);
+            let tracked ticket = shared.sm.wake(&mut local.ghost_state, &mut local.holder);
+            listed = Some(woken.list(k, ptr, token.tracked_borrow(), ticket, &mut local));
+            noted = Some(local.noted(inv.constant()));
+          }
+        } else {
+          proof { noted = n; }
         }
-        WokenQueue::push(ptr, Tracked(token.tracked_take()), Tracked(ticket), Tracked(&mut local), to, Tracked(here));
-      } else {
-        proof { noted = n; }
+      });
+      if is_idle {
+        let tracked entry = WokenEntry { task: token.tracked_take(), ticket: listed.tracked_unwrap() };
+        WokenQueue::push_listed(ptr, Tracked(entry), to, Tracked(&mut woken));
       }
     });
     if !is_idle {
@@ -1086,30 +1094,44 @@ impl Turn {
     let tracked shared = token.shared.dup();
     assert(shared.wf(token.token.element()));
     let tracked inv = shared.local.borrow(here);
-    let tracked mut token = Some(token);
-    let is_idle;
+    let tracked mut ticket0 = Some(ticket0);
+    let state;
     open_local_invariant!(inv => local => {
-      let header = ptr_ref(ptr, Tracked(token.tracked_borrow().header_perm()));
-      let state = header.state.read(Tracked(&local.state));
-      is_idle = matches!(state, TaskState::Running);
-      let tracked ticket;
-      proof {
-        shared.sm.ticket_means_woken(self.holder(), &local.ghost_state, &ticket0, &local.holder);
-        ticket = local.leave(inv.constant(), &shared.sm, ticket0, set);
-      }
-      if is_idle {
+      let header = ptr_ref(ptr, Tracked(token.header_perm()));
+      state = header.state.read(Tracked(&local.state));
+      if let TaskState::Running = state {
+        let tracked ticket = ticket0.tracked_take();
+        proof { shared.sm.ticket_means_woken(ticket.value(), &local.ghost_state, &ticket, &local.holder); }
+        let tracked ticket = local.leave(inv.constant(), &shared.sm, ticket, set);
         header.state.write(Tracked(&mut local.state), TaskState::Idle);
-        proof { shared.sm.use_up_ticket(TaskState::Idle, &mut local.ghost_state, ticket, &mut local.holder); }
-      } else {
-        header.state.write(Tracked(&mut local.state), TaskState::Queued);
-        proof { shared.sm.keep_ticket(TaskState::Queued, &mut local.ghost_state); }
-        let to = if let TaskState::RunningDeferred = state { WakeQueue::Deferred } else { WakeQueue::Task };
-        WokenQueue::push(ptr, Tracked(token.tracked_take()), Tracked(ticket), Tracked(&mut local), to, Tracked(here));
+        proof {
+          shared.sm.use_up_ticket(TaskState::Idle, &mut local.ghost_state, ticket, &mut local.holder);
+        }
       }
     });
-    if is_idle {
-      drop_ref(ptr, Tracked(token.tracked_unwrap()));
+    if let TaskState::Running = state {
+      drop_ref(ptr, Tracked(token));
+      return;
     }
+    let to = if let TaskState::RunningDeferred = state { WakeQueue::Deferred } else { WakeQueue::Task };
+    let Tracked(contents) = WokenQueue::contents_of(ptr, Tracked(&token), to);
+    let ghost k = contents.constant();
+    open_local_invariant!(contents.borrow(here) => woken => {
+      let tracked mut listed = None;
+      open_local_invariant!(inv => local => {
+        let header = ptr_ref(ptr, Tracked(token.header_perm()));
+        let tracked ticket = ticket0.tracked_take();
+        proof { shared.sm.ticket_means_woken(ticket.value(), &local.ghost_state, &ticket, &local.holder); }
+        let tracked ticket = local.leave(inv.constant(), &shared.sm, ticket, set);
+        header.state.write(Tracked(&mut local.state), TaskState::Queued);
+        proof {
+          shared.sm.keep_ticket(TaskState::Queued, &mut local.ghost_state);
+          listed = Some(woken.list(k, ptr, &token, ticket, &mut local));
+        }
+      });
+      let tracked entry = WokenEntry { task: token, ticket: listed.tracked_unwrap() };
+      WokenQueue::push_listed(ptr, Tracked(entry), to, Tracked(&mut woken));
+    });
   }
 }
 
