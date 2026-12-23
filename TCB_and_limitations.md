@@ -8,10 +8,10 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
-**Count**: 129 trusted `external_body` items — lion-reactor 56, lion-executor 63,
-lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 36 `semantic`,
-25 `ghost-log`, 38 `raw`, 30 `view` (definitions in §3). The ghost-log families
-are macro-generated, so a raw grep undercounts (112 attribute lines for 129
+**Count**: 124 trusted `external_body` items — lion-reactor 51, lion-executor 63,
+lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 37 `semantic`,
+25 `ghost-log`, 37 `raw`, 25 `view` (definitions in §3). The ghost-log families
+are macro-generated, so a raw grep undercounts (107 attribute lines for 124
 items); the §3 tables plus the two macro-invocation lists are the authoritative
 inventory. Beyond these: one axiom and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
@@ -50,7 +50,7 @@ theorems:
    around its real effect); mechanized refinement is out of scope.
 2. **mio / OS boundary** — `poll_events_action` (poll effects; tokens returned
    faithfully, and none of a resource that was deregistered before the poll; flags reflect
-   real readiness), `free_released` and the memory of a registration (`IoRef`),
+   real readiness), the memory of a registration (`Registrations`),
    `register/deregister_io_source_action`,
    `Instant::now`, `Reactor::mio_setup` (handle creation, no semantic ensures).
 3. **The task allocation and the waker vtable** — `poll_future` runs user code. It gets no
@@ -103,6 +103,16 @@ theorems:
   not hear of it, and its wakers live until that reactor polls again. One that is polled there
   stores its waker, but the log entry goes to the wrong reactor, and the wake can be lost. Also
   not covered: `reactor/enter.rs`, the raw pointer to the current reactor.
+- **What nothing proves about a `park`**: that it handles every event it polled, waits no longer
+  than asked, or frees what was released. A `park` that skips its events verifies. The proofs
+  say what a handled event does.
+- **After a waker panics inside `park`**, the other timers that were due stay in the wheel's
+  `pending` list, and if the caller catches the panic and goes on, `register_timer` and
+  `deregister_timer` run although they require that list to be empty. Their code handles it, but
+  only a test covers that (`handle.rs::timers_work_after_a_waker_panicked`).
+- **Code that runs while the reactor is borrowed**: `park` wakes tasks, frees released sockets
+  with their wakers, and flushes the last timer. If a waker that is not Lion's own uses the
+  reactor in its `wake`, `clone` or `drop`, there are two `&mut Reactor` at once.
 - **What was reviewed**: agents other than the author reviewed lion-executor's code at
   9d834d9: its trusted functions and axiom, `Send` and `Sync`, shutdown and panics, reference
   cycles, and what the ticket proof rules out. The commits after it up to 9c0c605 are the
@@ -205,11 +215,11 @@ executes its decisions (see the lion-utility section in §4).
 For handwritten items, file:line is the
 `#[verifier::external_body]` attribute line; for items marked "(macro-generated)",
 file:line is the `reactor_log_action!` / `executor_log_action!` invocation site —
-the single external_body attribute lives in the macro body (reactor ext.rs:72,
+the single external_body attribute lives in the macro body (reactor ext.rs:26,
 executor ext.rs:32), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
-of this, `grep -rn "verifier::external_body"` is auxiliary only (112 attribute
-lines stand for the 129 items); the AUTHORITATIVE inventory is these tables plus
+of this, `grep -rn "verifier::external_body"` is auxiliary only (107 attribute
+lines stand for the 124 items); the AUTHORITATIVE inventory is these tables plus
 the two macro-invocation lists. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -226,7 +236,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 129 items = 36 semantic + 25 ghost-log + 38 raw + 30 view.
+Tally: 124 items = 37 semantic + 25 ghost-log + 37 raw + 25 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -234,34 +244,35 @@ the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
 the real body would wrap or panic. Reaching that state needs ~2^64 live
 registrations, so it is physically unreachable; noted here for completeness.
 
-### lion-reactor (56 items)
+### lion-reactor (51 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
-| src/reactor/ext.rs:87 | `Reactor::park_begin_action` | ghost-log | ghost log gains exactly one `Park{result:None}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:94 | `Reactor::park_end_action` | ghost-log | ghost log gains `Park{result:Some}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:101 | `Reactor::register_io_begin_action` | ghost-log | ghost log gains `RegisterIoResource{result:None}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:108 | `Reactor::register_io_end_action` | ghost-log | ghost log gains `RegisterIoResource{result:Some}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:115 | `Reactor::deregister_io_begin_action` | ghost-log | ghost log gains `DeregisterIoResource{result:None}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:122 | `Reactor::deregister_io_end_action` | ghost-log | ghost log gains `DeregisterIoResource{result:Some}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:129 | `Reactor::set_waker_begin_action` | ghost-log | ghost log gains `SetWaker{result:None}` recording rid/interest/waker; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:136 | `Reactor::set_waker_end_action` | ghost-log | ghost log gains `SetWaker{result:Ok(())}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:144 | `Reactor::register_timer_begin_action` | ghost-log | ghost log gains `RegisterTimer{result:None}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:152 | `Reactor::register_timer_end_action` | ghost-log | ghost log gains `RegisterTimer{result:Some}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:160 | `Reactor::deregister_timer_begin_action` | ghost-log | ghost log gains `DeregisterTimer{result:true}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:171 | `Reactor::log_get_current_time_action` | ghost-log | ghost log gains `GetCurrentTime{t@}`; exec fields unchanged (macro-generated; clock monotonicity is PROVEN in the verified wrapper `get_current_time_action`, which clamps the raw reading to `wheel.elapsed`) |
-| src/reactor/ext.rs:181 | `Reactor::register_io_source_action` | ghost-log | log gains matching `Outbound::RegisterIoResource{result}`; source/fields unchanged. On success also returns an `IoRef` and an `IoKey` for this resource: linear proofs that the registration keeps a reference, and that it can be given up once (real effect: `IoDriver::register`, i.e. `Arc::into_raw` and mio `registry.register` with that address as the token) |
-| src/reactor/ext.rs:209 | `Reactor::deregister_io_source_action` | ghost-log | log gains matching `Outbound::DeregisterIoResource{result}`; source/fields unchanged; uses up the `IoKey` (real effect: mio `registry.deregister`; the reference goes to the list for `free_released`) |
-| src/reactor/ext.rs:242 | `Reactor::free_released` | semantic | `registrations.refs` keeps its entries or loses some, and nothing else is said of which; all other fields unchanged (real effect: frees every resource deregistered so far). The one trusted function that changes a ghost map. The list is also filled by sockets dropped on other threads, which have no access to the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: after the call no resource can be reached unless a later poll reports it |
-| src/reactor/ext.rs:256 | `Reactor::poll_events_action` | ghost-log | log gains `Outbound::PollEvents` whose logged count equals the returned event vec length; fields unchanged; each event is for a resource whose registration still has its reference (`has_ref`). Residual trust: mio returns the tokens it was given, not after a successful deregister, and its flags match real readiness. It also counts on verified code to keep every `IoRef` in `registrations`, which `register_io_resource` ensures by `is_registered` |
-| src/reactor/ext.rs:290 | `Reactor::io_event_ready_action` | ghost-log | ghost log gains `IoEventReady{event@}`; exec fields unchanged |
-| src/reactor/ext.rs:308 | `Reactor::publish_cached_now` | raw | no ensures — writes the park-cycle clock observation into the trusted handle layer's thread-local cache (`handle.rs CACHED_NOW`), entirely outside verified state; a stale value can only delay a completion decision |
-| src/reactor/ext.rs:343 | `Reactor::wake_task_action` | ghost-log | log gains `WakeTask{waker@, source_rid@}`; fields unchanged (real effect: `wake`) |
-| src/io_driver.rs:15 | `struct IoDriver` | view | opaque: the mio registry and the list of released resources |
-| src/io_driver.rs:22 | `struct IoRef` | view | ghost only: while it exists, so does the resource |
-| src/io_driver.rs:30 | `struct IoKey` | view | ghost only: the right to deregister once |
-| src/io_driver.rs:38 | `struct IoResourcePtr` | view | opaque address of an `IoResource`, from an event |
-| src/io_driver.rs:44 | `IoResourcePtr::get` | semantic | given the `IoRef` of the same resource, a reference to it. vstd has no `Arc::into_raw`, so its raw pointers cannot be used here |
+| src/reactor/ext.rs:42 | `Reactor::park_begin_action` | ghost-log | ghost log gains exactly one `Park{result:None}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:49 | `Reactor::park_end_action` | ghost-log | ghost log gains `Park{result:Some}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:56 | `Reactor::register_io_begin_action` | ghost-log | ghost log gains `RegisterIoResource{result:None}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:63 | `Reactor::register_io_end_action` | ghost-log | ghost log gains `RegisterIoResource{result:Some}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:70 | `Reactor::deregister_io_begin_action` | ghost-log | ghost log gains `DeregisterIoResource{result:None}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:77 | `Reactor::deregister_io_end_action` | ghost-log | ghost log gains `DeregisterIoResource{result:Some}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:84 | `Reactor::set_waker_begin_action` | ghost-log | ghost log gains `SetWaker{result:None}` recording rid/interest/waker; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:91 | `Reactor::set_waker_end_action` | ghost-log | ghost log gains `SetWaker{result:Ok(())}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:99 | `Reactor::register_timer_begin_action` | ghost-log | ghost log gains `RegisterTimer{result:None}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:107 | `Reactor::register_timer_end_action` | ghost-log | ghost log gains `RegisterTimer{result:Some}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:115 | `Reactor::deregister_timer_begin_action` | ghost-log | ghost log gains `DeregisterTimer{result:true}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:126 | `Reactor::log_get_current_time_action` | ghost-log | ghost log gains `GetCurrentTime{t@}`; exec fields unchanged (macro-generated; clock monotonicity is PROVEN in the verified wrapper `get_current_time_action`, which clamps the raw reading to `wheel.elapsed`) |
+| src/reactor/ext.rs:136 | `Reactor::register_io_source_action` | ghost-log | log gains matching `Outbound::RegisterIoResource{result}`; source/fields unchanged. On success `registrations` gains the resource and its source under its ID (real effect: `IoDriver::register`, i.e. `Arc::into_raw` and mio `registry.register` with that address as the token) |
+| src/reactor/ext.rs:170 | `Reactor::deregister_io_source_action` | ghost-log | requires that this resource is registered with this source. Log gains matching `Outbound::DeregisterIoResource{result}`; source/fields unchanged; `registrations.sources` loses it (real effect: mio `registry.deregister`; the reference goes to the list for `free_released`) |
+| src/reactor/ext.rs:196 | `Reactor::poll_events_action` | ghost-log | log gains `Outbound::PollEvents` whose logged count equals the returned event vec length; fields unchanged; each event is for a resource that is not freed. Residual trust: the OS returns the tokens it was given, not after a successful deregister, and its flags match real readiness. Which sources keep the token is an `unsafe trait` (`types/source.rs::OsSource`), implemented for four mio sockets |
+| src/reactor/ext.rs:225 | `Reactor::io_event_ready_action` | ghost-log | ghost log gains `IoEventReady{event@}`; exec fields unchanged |
+| src/reactor/ext.rs:244 | `Reactor::publish_cached_now` | raw | no ensures — writes the park-cycle clock observation into the trusted handle layer's thread-local cache (`handle.rs CACHED_NOW`), entirely outside verified state; a stale value can only delay a completion decision |
+| src/reactor/ext.rs:280 | `Reactor::wake_task_action` | ghost-log | log gains `WakeTask{waker@, source_rid@}`; fields unchanged (real effect: `wake`) |
+| src/io_driver.rs:18 | `struct IoDriver` | view | opaque: the mio registry and the list of released resources |
+| src/io_driver.rs:25 | `struct IoResourcePtr` | view | opaque address of an `IoResource`, from an event |
+| src/io_driver.rs:34 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), are uninterpreted, so only the leaves here say anything of them. vstd has no `Arc::into_raw`, so its raw pointers cannot be used |
+| src/io_driver.rs:54 | `Registrations::get` | semantic | a reference to the resource of an event that is not freed. It borrows `Registrations`, and `free_released` needs that mutably, so Rust rejects freeing a resource that is being looked at |
+| src/io_driver.rs:67 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it |
+| src/io_driver.rs:78 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
+| src/io_driver.rs:92 | `Registrations::driver` | raw | no ensures |
 | src/lock.rs:19 | `struct Lock` | view | `std::sync::Mutex` with an invariant. vstd has no mutex; its `RwLock` spins and never drops what is in it, which would leak wakers. A `PCell` does not do: a socket may be used or dropped on another thread |
 | src/lock.rs:23 | `struct Locked` | view | opaque guard |
 | src/lock.rs:27 | `struct Taken` | view | opaque guard, while the contents are out |
@@ -271,12 +282,8 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/lock.rs:69 | `Locked::take` | semantic | moves the contents out. If they are never put back, later uses panic |
 | src/lock.rs:83 | `Taken::put` | semantic | requires the invariant; unlocks |
 | src/types/waker.rs:23 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
-| src/reactor/new.rs:20 | `Reactor::mio_setup` | raw | no ensures — creates the OS handles (mio Poll / Events / cross-thread Waker); all empty-state invariants are PROVEN downstream in verified `Reactor::new` |
-| src/reactor/timer.rs:552 | `Reactor::next_deadline` | raw | no ensures (opaque effect) — reads wheel's next deadline |
-| src/reactor/timer.rs:561 | `Reactor::flush_pending_deregister` | raw | no ensures (state havoced) — deregisters the timer that was deferred, if it is still in the wheel. A call site of `deregister_timer`, see below |
-| src/types/io_event_queue.rs:6 | `struct IoEventQueue` | view | opaque wrapper of `mio::Events` |
-| src/types/io_event_queue.rs:14 | `IoEventQueue::view` | view | uninterpreted spec view (`int`) |
-| src/types/io_event_queue.rs:21 | `IoEventQueue::with_capacity` | raw | no ensures (opaque effect) |
+| src/reactor/timer.rs:564 | `Reactor::next_deadline` | raw | no ensures (opaque effect) — reads wheel's next deadline |
+| src/reactor/timer.rs:573 | `Reactor::flush_pending_deregister` | raw | no ensures (state havoced) — deregisters the timer that was deferred, if it is still in the wheel. A call site of `deregister_timer`, see below |
 | src/types/source.rs:6 | `struct Source` | view | opaque wrapper of `&mut dyn mio::event::Source` |
 | src/types/source.rs:14 | `Source::view` | view | uninterpreted spec view onto `SourceView` |
 | src/types/interrupt_handle.rs:36 | `struct InterruptHandle` | view | opaque wrapper (Arc + AtomicBool + mio::Waker) |
@@ -292,11 +299,9 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/time.rs:82 | `Instant::elapsed` | raw | no ensures (opaque effect) — saturating sub against now() |
 | src/types/time.rs:92 | `Instant::add` | raw | no ensures (opaque effect) — saturating add |
 | src/types/time.rs:101 | `Instant::sub` | raw | no ensures (opaque effect) — saturating sub |
-| src/types/poll.rs:5 | `struct Poll` | view | opaque wrapper of `mio::Poll` |
-| src/types/poll.rs:13 | `Poll::view` | view | uninterpreted spec view (`int`) |
 
 Plain Rust, not seen by Verus: `handle.rs`, `reactor/enter.rs`, and in `io_driver.rs` the bodies
-behind the leaves above (`IoDriver::{register, deregister, free_released, close}`).
+behind the leaves above (`IoDriver::{register, deregister}`, `Registrations::{setup, poll, drop}`).
 
 **Requirements that `handle.rs` must meet itself.** Verus does not check its calls. Besides the
 invariants, which every function of `Reactor` keeps:
@@ -308,9 +313,9 @@ invariants, which every function of `Reactor` keeps:
 | `register_timer` → `register_timer` | the timer is this wheel's and not in it | it is new; or it is the pending one (`debug_assert` on `owns`), and has fired or was deregistered in the line before |
 | `deregister_timer` → `deregister_timer` | the timer is in the wheel under this ID | the pending one, as above; `contains` was just checked |
 | `flush_pending_deregister` → `deregister_timer` | the same | the same |
-| `register_timer` → `renew_timer`, `register_timer` | the deadline is after `wheel.elapsed` | not new: `Sleep` compares it with `cached_now` first |
+| `register_timer` → `renew_timer`, `register_timer` | the deadline is after `wheel.elapsed` | `register_timer` raises an earlier deadline to 1 ms after `wheel.elapsed` |
 | `set_waker` → `set_waker` | this reactor registered the resource and has not deregistered it (`is_registered`) | the socket owns the resource and deregisters it only when dropped. **Does not hold** for a socket that is polled inside another runtime than its own (§2) |
-| `deregister_io_resource` → `deregister_io_resource` | `is_registered` | the resource's driver was just compared with the reactor's; once, by the caller's `unsafe` promise: only in the sockets' `Drop` |
+| `deregister_io_resource` → `deregister_io_resource` | `is_registered`, and with this source | the resource's driver was just compared with the reactor's; once, by the caller's `unsafe` promise: only in the sockets' `Drop` |
 | `deregister_io_resource` → `IoDriver::deregister` | the resource was registered with this driver, and is deregistered once | the driver comes from the resource; the same promise |
 
 ### lion-executor (63 items)
@@ -443,7 +448,7 @@ dedicated "lion-utility (glue layer)" section under §4 below.
 
 ## 4. Per-crate trust summaries
 
-**lion-reactor (56).** The OS boundary itself: mio epoll registration/polling
+**lion-reactor (51).** The OS boundary itself: mio epoll registration/polling
 and handle creation (`mio_setup`), the raw clock read (`Instant::now` — the
 monotonicity the timer proofs use is established by a verified clamp, not
 trusted), `std::task::Waker` cloning/waking, plus the macro-generated ghost-log
