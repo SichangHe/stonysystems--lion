@@ -13,7 +13,7 @@ use std::task::Context;
 use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod, lemma_mod_multiples_basic};
 #[cfg(verus_keep_ghost)]
 use vstd::arithmetic::power2::is_pow2;
-use vstd::atomic::{PAtomicU8, PAtomicUsize};
+use vstd::atomic::{PAtomicPtr, PAtomicU8, PAtomicUsize};
 use vstd::cell::pcell::PCell;
 use vstd::layout::layout_for_type_is_valid;
 #[cfg(verus_keep_ghost)]
@@ -33,7 +33,7 @@ verus! {
 
 /// What the executor does with a future whose type it does not know. `base` is the address of
 /// the header.
-pub trait FutureOps {
+pub trait FutureOps: Sync {
   spec fn future_type(&self) -> FutureType;
 
   spec fn header_size(&self) -> nat;
@@ -70,7 +70,8 @@ pub trait FutureOps {
   ;
 }
 
-struct Ops<F>(PhantomData<F>);
+/// Holds no `F`, so it is `Sync` even if `F` is not, like a pointer.
+struct Ops<F>(PhantomData<PAtomicPtr<F>>);
 
 /// Where the future starts, counted from the header.
 pub open spec fn future_offset<F>() -> nat {
