@@ -4,7 +4,7 @@
 
 use crate::net::io::Io;
 use crate::net::tcp::method::IoMethod;
-use lion_reactor::FdSource;
+use lion_reactor::{FdSource, Readiness};
 use std::fmt;
 use std::io::{ErrorKind, Result};
 use std::os::fd::{AsRawFd, RawFd};
@@ -38,8 +38,8 @@ impl<T: AsRawFd> AsyncFd<T> {
 
   /// Waits for one direction of `interest`. Stays ready until the guard clears it.
   pub async fn ready(&self, interest: Interest) -> Result<AsyncFdReadyGuard<'_, T>> {
-    let ready = self.io.ready(interest).await?;
-    Ok(AsyncFdReadyGuard { fd: self, ready })
+    let (ready, seen) = self.io.ready(interest).await?;
+    Ok(AsyncFdReadyGuard { fd: self, ready, seen })
   }
 
   pub async fn readable(&self) -> Result<AsyncFdReadyGuard<'_, T>> {
@@ -76,16 +76,19 @@ impl<T: AsRawFd + fmt::Debug> fmt::Debug for AsyncFd<T> {
 pub struct AsyncFdReadyGuard<'a, T: AsRawFd> {
   fd: &'a AsyncFd<T>,
   ready: Ready,
+  /// From when `ready` was found.
+  seen: Readiness,
 }
 
 impl<'a, T: AsRawFd> AsyncFdReadyGuard<'a, T> {
-  /// To be called only after an operation said `WouldBlock`: only then another event comes.
+  /// To be called only after an operation said `WouldBlock`: only then another event comes. Does
+  /// nothing if one came since this guard was made.
   pub fn clear_ready(&mut self) {
     if self.ready.is_readable() {
-      self.fd.io.clear(IoMethod::Read);
+      self.fd.io.clear(IoMethod::Read, self.seen);
     }
     if self.ready.is_writable() {
-      self.fd.io.clear(IoMethod::Write);
+      self.fd.io.clear(IoMethod::Write, self.seen);
     }
     self.ready = Ready::EMPTY;
   }

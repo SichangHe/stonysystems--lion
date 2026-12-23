@@ -35,7 +35,7 @@ impl TcpStream {
   }
 
   pub fn poll_peek(&self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<usize>> {
-    self.io.poll(cx, POLLER, IoMethod::Read, |socket| {
+    self.io.poll(cx, POLLER, IoMethod::Read, |socket, _| {
       let n = socket.peek(buf.initialize_unfilled())?;
       buf.advance(n);
       Ok(n)

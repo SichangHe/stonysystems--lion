@@ -60,7 +60,7 @@ impl UdpSocket {
   }
 
   pub fn poll_send_to(&self, cx: &mut Context<'_>, buf: &[u8], target: SocketAddr) -> Poll<Result<usize>> {
-    self.io.poll(cx, POLLER, IoMethod::Write, |socket| socket.send_to(buf, target))
+    self.io.poll(cx, POLLER, IoMethod::Write, |socket, _| socket.send_to(buf, target))
   }
 
   pub fn try_send_to(&self, buf: &[u8], target: SocketAddr) -> Result<usize> {

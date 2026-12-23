@@ -61,9 +61,9 @@ What still differs from Tokio:
 
 What still differs from Tokio:
 
-- a socket used on another thread than its reactor's can lose a wake
-  - need mid, as `MultiRuntime` lets a socket move, size M, core: reactor
-    - in branch `work-stealing`
+- a socket gets its events only while the thread that made it polls: one made in `block_on` and given
+  to a worker waits for ever once `block_on` is over, where Tokio's workers go on
+  - need high: `block_on(accept)`, then `spawn`; size M, core: reactor
 - without arguments `#[lion::main]` runs all on one thread; Tokio's has one per CPU
 - `spawn` on a runtime of many threads stays on its thread; only `Handle`s of `MultiRuntime` spread
 

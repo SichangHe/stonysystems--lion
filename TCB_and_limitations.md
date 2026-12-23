@@ -13,7 +13,8 @@ lion-timer-wheel 6, lion-slab 4, lion-utility 15. By trust kind: 43 `semantic`,
 25 `ghost-log`, 41 `raw`, 26 `view` (definitions in §3). The ghost-log families
 are macro-generated, so a raw grep undercounts (118 attribute lines for 135
 items); the §3 tables plus the two macro-invocation lists are the authoritative
-inventory. Beyond these: three axioms and the plain-Rust glue of
+inventory. Beyond these: one made-up permission, in lion-reactor's plain Rust
+(`IoResource::set_waker_elsewhere`, listed under lion-reactor in §3), three axioms and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
 Slab::get_mut` — safe bounds-checked code, external only because Verus cannot
 express `&mut` returns), and the pinned Verus toolchain (`setup.sh`,
@@ -121,7 +122,10 @@ theorems:
   after the reactor may have freed it. Not covered: a socket used or dropped outside its own
   runtime. One that is dropped there is deregistered from the OS, but its reactor's proofs do
   not hear of it, and its wakers live until that reactor polls again. One that is polled there
-  stores its waker, but the log entry goes to the wrong reactor, and the wake can be lost. Also
+  stores its waker with a made-up permission (`IoResource::set_waker_elsewhere`), so the log has no
+  entry for it, and that an event wakes that waker is argued there and tested
+  (`lion-utility/tests/socket_threads.rs`), not proven. Nor is it proven that a socket clears its
+  readiness only if no event came since it looked (`IoResource::clear`, plain Rust). Also
   not covered: `reactor/enter.rs`, which holds the current reactor.
 - **What nothing proves about a `park`**: that it handles every event it polled, waits no longer
   than asked, or frees what was released. A `park` that skips its events verifies. The proofs
@@ -133,7 +137,7 @@ theorems:
 - **Code that runs while the reactor is borrowed**: `park` wakes tasks, frees released sockets
   with their wakers, and flushes the last timer. The current reactor is a counted `RefCell`, so
   a waker that is not Lion's own cannot get a second `&mut Reactor` there. If it registers a
-  timer or socket, or sets a waker, it panics; a timer that it drops stays until its time.
+  timer or socket, it panics; a timer that it drops stays until its time.
 - **Tokio's code, not verified**: `lion` re-exports `select!`, `join!`, `try_join!`, `pin!`,
   `task_local!`, `task::LocalKey`, and of `sync` `RwLock`, `OnceCell`, `SetOnce` and `Barrier`.
   They use no part of Tokio's runtime; `lion/tests/{macros,tokio_sync}.rs` run each one on Lion,
@@ -167,9 +171,11 @@ theorems:
   program removes that handler.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
-  - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
-    than its reactor's can miss an event between the failed read and `set_waker`, and then
-    sleeps forever.
+  - *Shown*: a socket gets its events only while the thread that made it polls. One that was made
+    in the `block_on` of a runtime of several threads, and then given to a worker, waits for ever
+    once that `block_on` is over, until the next one.
+  - *Only reasoned*: `park` fires timers before it handles the events that it polled. If a timer's
+    waker panics, those events are lost, and their sockets wait for ever if the caller goes on.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped, and then
     their memory is never freed.
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
@@ -360,6 +366,11 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/time.rs:89 | `Instant::add` | raw | no ensures (opaque effect) — saturating add |
 | src/types/time.rs:98 | `Instant::sub` | raw | no ensures (opaque effect) — saturating sub |
 
+Not an `external_body`, so not in the count: `IoResource::set_waker_elsewhere`
+(src/io_resource.rs:262, plain Rust) calls `set_waker` with `Tracked::assume_new()`, a made-up
+half of the ghost variable that ties the stored wakers to the reactor's log. It is for a socket that is
+polled where its reactor is not at hand.
+
 Plain Rust, not seen by Verus: `handle.rs`, `clock.rs`, `reactor/enter.rs`, `Instant::not_before` (rounds a
 deadline up to the clock's next millisecond, so that no sleep ends early), and in `io_driver.rs` the bodies
 behind the leaves above (`IoDriver::{register, deregister}`, `Registrations::{setup, poll, close}`).
@@ -375,7 +386,7 @@ invariants, which every function of `Reactor` keeps:
 | `deregister_timer` → `deregister_timer` | the timer is in the wheel under this ID | the pending one, as above; `contains` was just checked |
 | `flush_pending_deregister` → `deregister_timer` | the same | the same |
 | `register_timer` → `renew_timer`, `register_timer` | the deadline is after `wheel.elapsed` | `register_timer` raises an earlier deadline to 1 ms after `wheel.elapsed` |
-| `set_waker` → `set_waker` | this reactor registered the resource and has not deregistered it (`is_registered`) | the socket owns the resource and deregisters it only when dropped. **Does not hold** for a socket that is polled inside another runtime than its own (§2) |
+| `set_waker` → `set_waker` | this reactor registered the resource and has not deregistered it (`is_registered`) | the resource's driver was just compared with the reactor's; the socket owns the resource and deregisters it only when dropped |
 | `deregister_io_resource` → `deregister_io_resource` | `is_registered`, and with this source | the resource's driver was just compared with the reactor's; once, by the caller's `unsafe` promise: only in the sockets' `Drop` |
 | `deregister_io_resource` → `IoDriver::deregister` | the resource was registered with this driver, and is deregistered once | the driver comes from the resource; the same promise |
 

@@ -21,7 +21,7 @@ pub mod proof;
 pub mod alloc_verified;
 
 pub use handle::ReactorHandle;
-pub use io_resource::IoResource;
+pub use io_resource::{IoResource, Readiness};
 pub use lion_timer_wheel::Timer;
 pub use reactor::{Reactor, ReactorGuard};
 pub use types::{
