@@ -1,6 +1,7 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::io::blocking::{Blocking, Operation};
+use crate::sync::Mutex;
 use lion_executor::spawn_blocking;
 use std::fs::{FileTimes, Metadata, Permissions};
 use std::future::poll_fn;
@@ -17,7 +18,9 @@ use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
 /// and gives its error.
 #[derive(Debug)]
 pub struct File {
-  io: Blocking<std::fs::File>,
+  inner: Arc<std::fs::File>,
+  /// Locked so that methods with `&self` can wait for what runs.
+  io: Mutex<Blocking<std::fs::File>>,
 }
 
 impl File {
@@ -39,99 +42,89 @@ impl File {
   }
 
   pub fn from_std(file: std::fs::File) -> File {
-    File { io: Blocking::new(file) }
+    let inner = Arc::new(file);
+    File { io: Mutex::new(Blocking::new(inner.clone())), inner }
   }
 
   /// Runs `f` once all that ran is done.
   async fn run<R: Send + 'static>(
-    &mut self,
-    f: impl FnOnce(&std::fs::File) -> Result<R> + Send + 'static,
-  ) -> Result<R> {
-    self.io.finish().await;
-    self.run_now(f).await
-  }
-
-  async fn run_now<R: Send + 'static>(
     &self,
     f: impl FnOnce(&std::fs::File) -> Result<R> + Send + 'static,
   ) -> Result<R> {
-    let file = self.io.inner.clone();
+    self.io.lock().await.finish().await;
+    let file = self.inner.clone();
     spawn_blocking(move || f(&file)).await?
   }
 
-  pub async fn sync_all(&mut self) -> Result<()> {
+  pub async fn sync_all(&self) -> Result<()> {
     self.run(|file| file.sync_all()).await
   }
 
-  pub async fn sync_data(&mut self) -> Result<()> {
+  pub async fn sync_data(&self) -> Result<()> {
     self.run(|file| file.sync_data()).await
   }
 
   /// Forgets what a cancelled read has read, and goes back to where that began.
-  pub async fn set_len(&mut self, size: u64) -> Result<()> {
-    self.io.finish().await;
-    let (n_unread, position) = (self.io.n_unread() as i64, self.io.position);
-    self.io.start(Operation::Seek, move |mut file, buffer| {
+  pub async fn set_len(&self, size: u64) -> Result<()> {
+    let mut io = self.io.lock().await;
+    io.finish().await;
+    let (n_unread, position) = (io.n_unread() as i64, io.position);
+    io.start(Operation::Seek, move |mut file, buffer| {
       buffer.clear();
       if n_unread > 0 {
         file.seek(SeekFrom::Current(-n_unread))?;
       }
       file.set_len(size).map(|()| position)
     });
-    match poll_fn(|cx| self.io.poll_done(cx)).await {
+    match poll_fn(|cx| io.poll_done(cx)).await {
       Some((_, result)) => result.map(|_| ()),
       None => Ok(()),
     }
   }
 
   pub async fn metadata(&self) -> Result<Metadata> {
-    self.run_now(|file| file.metadata()).await
+    self.run(|file| file.metadata()).await
   }
 
   pub async fn set_permissions(&self, permissions: Permissions) -> Result<()> {
-    self.run_now(move |file| file.set_permissions(permissions)).await
+    self.run(move |file| file.set_permissions(permissions)).await
   }
 
-  /// After what was written before.
-  pub async fn set_times(&mut self, times: FileTimes) -> Result<()> {
+  pub async fn set_times(&self, times: FileTimes) -> Result<()> {
     self.run(move |file| file.set_times(times)).await
   }
 
   /// Both share one position in the file.
   pub async fn try_clone(&self) -> Result<File> {
-    self.run_now(|file| file.try_clone()).await.map(File::from_std)
+    self.run(|file| file.try_clone()).await.map(File::from_std)
   }
 
   pub async fn into_std(mut self) -> std::fs::File {
-    self.io.finish().await;
+    self.io.get_mut().finish().await;
     self.try_into_std().expect("nothing uses the file")
   }
 
   /// Fails while something runs.
-  pub fn try_into_std(self) -> std::result::Result<std::fs::File, File> {
-    if self.io.is_running() {
+  pub fn try_into_std(mut self) -> std::result::Result<std::fs::File, File> {
+    // `io` has one. A method that was cancelled may still use another.
+    if self.io.get_mut().is_running() || Arc::strong_count(&self.inner) > 2 {
       return Err(self);
     }
-    let File { mut io } = self;
-    match Arc::try_unwrap(io.inner) {
-      Ok(file) => Ok(file),
-      Err(inner) => {
-        io.inner = inner;
-        Err(File { io })
-      }
-    }
+    let File { inner, io } = self;
+    drop(io);
+    Ok(Arc::try_unwrap(inner).expect("nothing else has it"))
   }
 }
 
 impl AsyncRead for File {
   fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
-    self.get_mut().io.poll_read(cx, buf)
+    self.get_mut().io.get_mut().poll_read(cx, buf)
   }
 }
 
 impl AsyncWrite for File {
   fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<Result<usize>> {
-    let io = &mut self.get_mut().io;
+    let io = self.get_mut().io.get_mut();
     while ready!(io.poll_done(cx)).is_some() {}
     let n_unread = io.n_unread() as i64;
     io.poll_write(cx, data, move |mut file, data| {
@@ -143,7 +136,7 @@ impl AsyncWrite for File {
   }
 
   fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
-    self.get_mut().io.poll_flush(cx)
+    self.get_mut().io.get_mut().poll_flush(cx)
   }
 
   fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
@@ -153,7 +146,7 @@ impl AsyncWrite for File {
 
 impl AsyncSeek for File {
   fn start_seek(self: Pin<&mut Self>, mut position: SeekFrom) -> Result<()> {
-    let io = &mut self.get_mut().io;
+    let io = self.get_mut().io.get_mut();
     if io.is_running() {
       return Err(Error::new(ErrorKind::Other, "other file operation is pending, call poll_complete before start_seek"));
     }
@@ -168,13 +161,13 @@ impl AsyncSeek for File {
   }
 
   fn poll_complete(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<u64>> {
-    let this = self.get_mut();
-    while let Some((operation, result)) = ready!(this.io.poll_done(cx)) {
+    let io = self.get_mut().io.get_mut();
+    while let Some((operation, result)) = ready!(io.poll_done(cx)) {
       if operation == Operation::Seek {
         result?;
       }
     }
-    Poll::Ready(Ok(this.io.position))
+    Poll::Ready(Ok(io.position))
   }
 }
 
@@ -186,13 +179,13 @@ impl From<std::fs::File> for File {
 
 impl AsRawFd for File {
   fn as_raw_fd(&self) -> RawFd {
-    self.io.inner.as_raw_fd()
+    self.inner.as_raw_fd()
   }
 }
 
 impl AsFd for File {
   fn as_fd(&self) -> BorrowedFd<'_> {
-    self.io.inner.as_fd()
+    self.inner.as_fd()
   }
 }
 

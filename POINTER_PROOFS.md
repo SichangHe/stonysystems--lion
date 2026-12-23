@@ -74,7 +74,8 @@ mutex's semaphore, and no two have it at once.
 - `PermitKernel::take` gives a `Grant`, a token for `n` permits that cannot be copied, and
   `give_back` takes it. `Grant::lemma_only_one`: with a limit of one permit, two cannot exist.
 - A waiter that was served has its `Grant` in the queue until it looks. The verified `Queue` gives
-  out only what was put into it.
+  out only what was put into it. It finds a waiter by its ID, IDs are distinct, and nobody waits
+  for permits that are there.
 - The type invariants of `Permit` and `Guard` say that the grant is of this semaphore.
 - `guarded.rs` has the trusted leaves; `TCB_and_limitations.md` lists them.
 

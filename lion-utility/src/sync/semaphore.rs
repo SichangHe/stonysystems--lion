@@ -7,7 +7,9 @@ use crate::sync::block_on;
 use crate::sync::guarded::{Invariant, Lock};
 use crate::sync::owner::HasSemaphore;
 use crate::sync::permit_kernel::{Grant, PermitKernel, PermitsId};
-use crate::sync::queue::{clone_waker, Gives, Look, Queue, Wakers};
+#[cfg(verus_keep_ghost)]
+use crate::sync::queue::none_missed;
+use crate::sync::queue::{clone_waker, Gives, Look, Queue, Wakers, USED_UP};
 use lion_executor::coop;
 use std::future::Future;
 use std::pin::Pin;
@@ -65,6 +67,7 @@ impl Invariant for State {
   closed spec fn inv(self, id: PermitsId) -> bool {
     &&& self.permits.wf() && self.permits.id() == id
     &&& self.queue.wf() && self.queue.gives() == grants_of(id) && !self.queue.has_permit()
+    &&& none_missed(self.queue.next(), self.permits)
   }
 }
 
@@ -102,6 +105,8 @@ enum Step {
   Closed,
   /// As `Look::NeedsWaker`.
   NeedsWaker,
+  /// See `queue::USED_UP`.
+  UsedUp,
 }
 
 impl State {
@@ -113,9 +118,10 @@ impl State {
       final(self).permits.id() == old(self).permits.id() && final(self).inv(old(self).permits.id()),
       r matches Ok(grant) ==> grant.id() == old(self).permits.id() && grant.n() == n,
       final(self).permits.free() == old(self).permits.free() - if r is Ok { n as int } else { 0 },
+      final(self).queue == old(self).queue,
       (r matches Err(TryAcquireError::Closed)) == old(self).is_closed,
       r matches Err(TryAcquireError::NoPermits) ==>
-        n > old(self).permits.free() || n > 0 && old(self).queue.n_waiting() > 0,
+        n > old(self).permits.free() || n > 0 && old(self).queue.next() is Some,
   {
     if self.is_closed {
       return Err(TryAcquireError::Closed);
@@ -147,7 +153,13 @@ impl State {
         Ok(grant) => Step::Has(grant),
         Err(TryAcquireError::Closed) => Step::Closed,
         Err(TryAcquireError::NoPermits) => match own.take() {
-          Some(own) => Step::Waits(self.queue.park(n as u64, own)),
+          Some(waker) => match self.queue.park(n as u64, waker) {
+            Ok(id) => Step::Waits(id),
+            Err(waker) => {
+              *own = Some(waker);
+              Step::UsedUp
+            }
+          },
           None => Step::NeedsWaker,
         },
       },
@@ -281,7 +293,8 @@ impl Semaphore {
       step
     };
     match step {
-      // Cannot be, as no two waiters have the same ID, but that is not proven.
+      // Cannot be: the queue finds the waiter by its ID, and its number is this `n`. But that this
+      // `Acquire` has the ID it got for `n` is not proven.
       Step::Has(grant) if grant.n() != n => {
         self.give_back(grant);
         Step::Closed
@@ -512,23 +525,27 @@ impl<S: HasSemaphore> Acquire<S> {
     Acquire { owner: Some(owner), n, waits: None }
   }
 
-  /// Must not be done.
+  /// Must not be done. `None` as `Step::UsedUp`.
   #[inline(always)]
-  fn step(&mut self, waker: &Waker) -> (r: Poll<Result<Permit<S>, AcquireError>>)
-    ensures r matches Poll::Ready(Ok(permit)) ==> permit.n() == old(self).n,
+  fn step(&mut self, waker: &Waker) -> (r: Option<Poll<Result<Permit<S>, AcquireError>>>)
+    ensures r matches Some(Poll::Ready(Ok(permit))) ==> permit.n() == old(self).n,
   {
     let step = match &self.owner {
       Some(owner) => owner.semaphore().poll(self.waits, self.n, waker),
-      None => return Poll::Ready(Err(AcquireError(()))),
+      None => return Some(Poll::Ready(Err(AcquireError(())))),
     };
-    if let Step::Waits(id) = step {
-      self.waits = Some(id);
-      return Poll::Pending;
+    match step {
+      Step::Waits(id) => {
+        self.waits = Some(id);
+        return Some(Poll::Pending);
+      }
+      Step::UsedUp => return None,
+      _ => {}
     }
     self.waits = None;
     match (self.owner.take(), step) {
-      (Some(owner), Step::Has(grant)) => Poll::Ready(Ok(Permit { owner, grant })),
-      _ => Poll::Ready(Err(AcquireError(()))),
+      (Some(owner), Step::Has(grant)) => Some(Poll::Ready(Ok(Permit { owner, grant }))),
+      _ => Some(Poll::Ready(Err(AcquireError(())))),
     }
   }
 }
@@ -650,7 +667,7 @@ impl<S: HasSemaphore> Future for Acquire<S> {
     let this = self.get_mut();
     coop::limited(cx, coop::CHEAP, |cx| {
       assert!(this.owner.is_some(), "polled after it was done");
-      this.step(cx.waker())
+      this.step(cx.waker()).expect(USED_UP)
     })
   }
 }
