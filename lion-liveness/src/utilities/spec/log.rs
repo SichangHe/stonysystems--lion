@@ -101,16 +101,6 @@ pub open spec fn has_pass_waker_in_current_poll(l: Log, i: int) -> bool {
     is_pass_waker(l[j])
 }
 
-// A Woken event (the task's waker was invoked by an external task/utility) occurs in
-// the task's current poll cycle. The TaskWake-queue arrival growth event
-// (wake-routing Phase C) — self-identifying (in tid's OWN task log).
-pub open spec fn has_woken_in_current_poll(l: Log, i: int) -> bool {
-  exists |j: int|
-    #![trigger l[j]]
-    in_current_poll_cycle(l, j, i) &&
-    is_woken(l[j])
-}
-
 // NOTE (boundary): dereg AT the endpoint counts here (k <= end), unlike is_timer_active's strict < i; at call sites the endpoint is a PollEnd so no dereg can occupy it.
 pub open spec fn timer_deregistered_after_in_poll(l: Log, rid: RID, reg_idx: int, end: int) -> bool {
   exists |k: int|

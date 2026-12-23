@@ -10,7 +10,6 @@
 use crate::net::addr::ToSocketAddrs;
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
-use lion_executor::create_reactor_waker_for_current;
 use lion_reactor::readiness;
 use lion_reactor::{Interest, IoResult, ReactorHandle, ResourceId, Source, Waker};
 use std::cell::UnsafeCell;
@@ -82,7 +81,7 @@ struct RecvFrom<'a> {
 impl<'a> Future for RecvFrom<'a> {
   type Output = Result<(usize, SocketAddr)>;
 
-  fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
     let handle = ReactorHandle::new();
     let rid = this.socket.resource_id;
@@ -104,7 +103,7 @@ impl<'a> Future for RecvFrom<'a> {
     let kernel = unsafe { &mut *this.socket.kernel.get() };
     match kernel.poll_step(IoMethod::Read, was_ready, would_block) {
       IoAction::Arm => {
-        let waker = Waker::from_std(create_reactor_waker_for_current());
+        let waker = Waker::from_std(cx.waker().clone());
         handle.set_waker(rid, Interest::READABLE, waker);
         Poll::Pending
       }
@@ -122,7 +121,7 @@ struct SendTo<'a> {
 impl<'a> Future for SendTo<'a> {
   type Output = Result<usize>;
 
-  fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
     let handle = ReactorHandle::new();
     let rid = this.socket.resource_id;
@@ -144,7 +143,7 @@ impl<'a> Future for SendTo<'a> {
     let kernel = unsafe { &mut *this.socket.kernel.get() };
     match kernel.poll_step(IoMethod::Write, was_ready, would_block) {
       IoAction::Arm => {
-        let waker = Waker::from_std(create_reactor_waker_for_current());
+        let waker = Waker::from_std(cx.waker().clone());
         handle.set_waker(rid, Interest::WRITABLE, waker);
         Poll::Pending
       }

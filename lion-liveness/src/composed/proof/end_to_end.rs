@@ -706,7 +706,7 @@ proof fn extension_transitive(a: ComposedState, b: ComposedState, c: ComposedSta
 //   2. If poll returns Ready: done (n = 1 suffices)
 //   3. If poll returns Pending:
 //      - wakeup_guarantee → active wakeup source exists
-//      - timer/io/defer/taskwake → path fires within max_wakeup_bound steps
+//      - timer/io/defer/task wake → path fires within max_wakeup_bound steps
 //      - contract_chaining → WakeTask leads to queue arrival
 //      - bounded_drain_poll → next poll within bounded steps
 //   4. By IH on (n-1), remaining (n-1) * max_wakeup_bound steps give (n-1) more polls
@@ -814,39 +814,26 @@ pub proof fn pending_has_wakeup_source(
   assert((wg.validity)(task_log, last_task_idx));
 }
 
-// Helper: Drain event adds its tasks to the queue
-pub proof fn drain_adds_tid_to_queue(
+// Helper: a task that joins at an event is in the queue after it
+pub proof fn joining_adds_tid_to_queue(
   l: crate::executor::spec::log::Log,
   tid: TaskId,
-  drain_idx: int,
+  idx: int,
 )
   requires
-    0 <= drain_idx < l.len(),
-    crate::executor::spec::log::is_drain_at(l, drain_idx),
-    crate::executor::spec::log::task_id_in_drain_at(l, drain_idx, tid),
+    crate::executor::spec::log::task_joins_at(l, idx, tid),
   ensures
-    tid_in_fifo_queue_at(l, drain_idx + 1, tid),
+    tid_in_fifo_queue_at(l, idx + 1, tid),
 {
   use crate::executor::invariants::fifo_task_selection::fifo_queue_at;
   use crate::executor::spec::log::*;
   use crate::executor::spec::events::*;
 
-  let queue_before = fifo_queue_at(l, drain_idx);
-  let queue_after = fifo_queue_at(l, drain_idx + 1);
-  let e = l[drain_idx];
-
-  // fifo_queue_at definition: if is_drain(e), queue_after = queue_before + drain_tids
-  assert(is_drain(e));
-  let drain_tids = get_drain_task_ids(e);
-  assert(queue_after =~= queue_before + drain_tids);
-
-  // task_id_in_drain_at means tid is in drain_tids
-  let k: int = choose |k: int| 0 <= k < drain_tids.len() && drain_tids[k] == tid;
-
-  // tid is at position queue_before.len() + k in queue_after
-  let new_pos = (queue_before.len() + k) as int;
-  assert(queue_after[new_pos] == drain_tids[k]);
-  assert(queue_after[new_pos] == tid);
+  let queue_after = fifo_queue_at(l, idx + 1);
+  let e = l[idx];
+  let added = if is_drain(e) { get_drain_task_ids(e) } else { get_joined(e) };
+  let k: int = choose |k: int| 0 <= k < added.len() && added[k] == tid;
+  assert(queue_after[queue_after.len() - added.len() + k] == tid);
 }
 
 // Helper: unfinished tid in queue at start → either polled in [start, end) or
@@ -941,8 +928,8 @@ pub proof fn tid_preserved_in_queue_step(
     }
     assert(queue_next[k - c] == tid);
   } else {
-    // Other events don't affect queue
-    assert(queue_next =~= queue_i);
+    // Park and Wakes add at the back; other events don't affect the queue
+    assert(queue_next =~= queue_i + get_joined(e));
     assert(queue_next[k] == tid);
   }
 }
@@ -1163,7 +1150,7 @@ pub proof fn task_log_growth_implies_poll(
 // Tick-end counting lemma (wake-routing Phase C):
 // an n-step valid composed trace has AT LEAST n tick-ends in its new executor content
 // (exactly n, since each step is one complete tick cycle — but >= n is all we need).
-// This is the honest "n scheduler ticks elapsed" clock for the TaskWake arrival clause.
+// This is the honest "n scheduler ticks elapsed" clock for the task-wake arrival clause.
 pub proof fn progress_n_has_n_tick_ends(
   trace: Seq<ComposedState>,
   n: nat,

@@ -23,7 +23,7 @@ verus! {
 // its bounded_liveness_without_arrival form, which was semantically false —
 // with assumption_fn ≡ true nothing forces a Woken event — and was removed;
 // cross-task wake delivery is assumed per-state in the composed
-// `wake_delivers_here` instead.) Before re-asserting this contract as a
+// `task_wake_queued_within` instead.) Before re-asserting this contract as a
 // theorem or assumption, `assumption_fn` MUST first be given a genuine,
 // satisfiable wake-forcing precondition (e.g. "a matching send / permit
 // release occurs"), and the response must be proven from the kernel.

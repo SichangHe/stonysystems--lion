@@ -47,7 +47,7 @@
 //    - A registered IO resource becomes ready within a bounded number of
 //      polling cycles.
 //    - A waker passed to another task (via a synchronization utility) is
-//      invoked within a bounded number of drain cycles.
+//      invoked within a bounded number of ticks.
 //    - Each task returns Ready (completes) within a bounded number of polls.
 //    In practice these are not always guaranteed — a task may await an IO
 //    resource that never arrives, or loop indefinitely. But to prove bounded
@@ -73,8 +73,8 @@
 //       extension at step). 2 conjuncts at state, 4 at step.
 //    C. Wakeup Routing: park sync between executor and reactor
 //       (wakeup_routing_step). Queue delivery itself is not an alignment
-//       clause: drain OCCURRENCE is derived from executor invariants and
-//       drain MEMBERSHIP is modeled by the *_drain_step clauses of
+//       clause: that wakes and yields reach the queue is modeled by
+//       fired_wake_queued_step and deferred_drain_step of
 //       composed_progress below.
 //
 // 3. Environment behavior (assumptions.rs + env_N in assumption_satisfiable.rs)
@@ -84,7 +84,7 @@
 //    - injection schedule (pop_follows_schedule, arrival_bridges_hold)
 //    - contract_io_assumption_here / io_ready_forward_here (env_N)
 //    - bounded_poll_count_here_with_bound (env_N)
-//    - taskwake_arrival_within (env_N)
+//    - task_wake_queued_within (env_N)
 //
 // ============================================================================
 
@@ -142,21 +142,12 @@ pub open spec fn composed_progress(s: ComposedState, s_prime: ComposedState) -> 
   crate::composed::spec::alignment::monotonic_task_reactor_alignment(s_prime) &&
   crate::executor::spec::injection_schedule::pops_deliver_schedule(
     s_prime.executor_log, s_prime.injection_schedule) &&
-  // MODELED Deferred-wake routing (wake-routing Phase A): a deferred task
-  // is taken by this step's Drain{Deferred} — replaces the free wake_delivers_here
-  // defer disjunct. Vacuous when no task is in the deferred queue at s.
+  // MODELED Deferred-wake routing: a deferred task is taken by this step's
+  // Drain{Deferred}. Vacuous when no task is in the deferred queue at s.
   crate::composed::spec::wake_queues::deferred_drain_step(s, s_prime) &&
-  // MODELED ReactorWake routing (wake-routing Phase B): a task whose owned
-  // timer/io WakeTask has fired (reactor_wake_pending) is taken by this step's
-  // Drain{ReactorWake} — the derived-delivery replacement for the free
-  // wake_delivers_here timer/io disjuncts. Vacuous when no fired reactor wake is
-  // pending at s.
-  crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s_prime) &&
-  // MODELED TaskWake routing (wake-routing Phase C): a task whose waker was
-  // invoked by another task/utility (taskwake_pending) is taken by this step's
-  // Drain{TaskWake} — the derived-delivery replacement for the free wake_delivers_here
-  // pass_waker disjunct. Vacuous when no Woken task is pending at s.
-  crate::composed::spec::wake_queues::taskwake_drain_step(s, s_prime)
+  // ASSUMED routing of timer and io wakes: a task whose timer or io fired is in the
+  // runnable FIFO, or joins it during the step. Vacuous when nothing has fired at s.
+  crate::composed::spec::wake_queues::fired_wake_queued_step(s, s_prime)
 }
 
 pub open spec fn composed_well_formed(s: ComposedState) -> bool {

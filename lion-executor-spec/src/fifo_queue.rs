@@ -8,7 +8,8 @@ use crate::events::*;
 verus! {
 
 // FIFO queue model: the sequence of task IDs that have entered (via
-// PopInjection-with-Some or Drain) and not yet used up by a poll.
+// PopInjection-with-Some, Drain, or the `joined` of PollTask, Park and Wakes)
+// and not yet used up by a poll.
 
 /// s without its first n elements.
 pub open spec fn drop_n(s: Seq<TID>, n: nat) -> Seq<TID> {
@@ -28,12 +29,14 @@ pub open spec fn fifo_queue_at(l: Log, i: int) -> Seq<TID>
       // Task enters from Injection Queue
       prev_queue.push(get_pop_injection_task(e).unwrap().id)
     } else if is_drain(e) {
-      // Tasks enter from Drain (ReactorWake/TaskWake/Deferred)
+      // Tasks enter from Drain (Deferred)
       let tids = get_drain_task_ids(e);
       prev_queue + tids
     } else if is_poll_task(e) {
-      // The poll used up its first `consumed` entries.
-      drop_n(prev_queue, get_poll_consumed(e))
+      // The poll used up the first `consumed` entries; others joined at the back meanwhile.
+      drop_n(prev_queue, get_poll_consumed(e)) + get_joined(e)
+    } else if is_park(e) || is_wakes(e) {
+      prev_queue + get_joined(e)
     } else {
       prev_queue
     }

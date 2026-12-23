@@ -28,15 +28,7 @@ pub open spec fn wexec() -> el::Log {
       source: ee::DrainSource::Deferred,
       task_ids: Seq::<TID>::empty(),
     }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::TaskWake,
-      task_ids: Seq::<TID>::empty(),
-    }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake,
-      task_ids: Seq::<TID>::empty(),
-    }),
+    ee::ExecutorEvent::Outbound(ee::OutboundCall::Park { joined: Seq::<TID>::empty() }),
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
   ]
 }
@@ -71,17 +63,13 @@ pub open spec fn wstate() -> ComposedState {
 
 proof fn wexec_idx()
   ensures
-    wexec().len() == 7,
+    wexec().len() == 5,
     wexec()[0] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: None }),
     wexec()[1] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PopInjection { task: None }),
     wexec()[2] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
       source: ee::DrainSource::Deferred, task_ids: Seq::<TID>::empty() }),
-    wexec()[3] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::TaskWake, task_ids: Seq::<TID>::empty() }),
-    wexec()[4] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
-    wexec()[5] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty() }),
-    wexec()[6] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
+    wexec()[3] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park { joined: Seq::<TID>::empty() }),
+    wexec()[4] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
 {
 }
 
@@ -101,8 +89,8 @@ pub proof fn wreac_idx()
 proof fn wexec_flags(k: int)
   ensures
     k != 0 ==> !el::is_tick_begin_at(wexec(), k),
-    k != 6 ==> !el::is_tick_end_at(wexec(), k),
-    k != 4 ==> !el::is_park_at(wexec(), k),
+    k != 4 ==> !el::is_tick_end_at(wexec(), k),
+    k != 3 ==> !el::is_park_at(wexec(), k),
     !el::is_poll_task_at(wexec(), k),
 {
   wexec_idx();
@@ -110,9 +98,9 @@ proof fn wexec_flags(k: int)
   } else if k == 1 {
   } else if k == 2 {
   } else if k == 3 {
+  } else if k == 3 {
   } else if k == 4 {
-  } else if k == 5 {
-  } else if k == 6 {
+  } else if k == 4 {
   } else {
   }
 }
@@ -178,9 +166,9 @@ proof fn exec_action_safety_holds()
   assert(crate::framework::action_safety::action_safety_satisfied(p_park, l)) by {
     assert forall |i: int| #[trigger] (p_park.acceptance)(l, i) implies (p_park.validity)(l, i) by {
       wexec_flags(i);
-      if i == 6 {
-        assert(el::is_park_at(l, 4));
-        assert forall |k: int| 4 < k < 6 implies !#[trigger] el::is_tick_begin_at(l, k) by {
+      if i == 4 {
+        assert(el::is_park_at(l, 3));
+        assert forall |k: int| 3 < k < 4 implies !#[trigger] el::is_tick_begin_at(l, k) by {
           wexec_flags(k);
         }
       }
@@ -192,9 +180,9 @@ proof fn exec_action_safety_holds()
   assert(crate::framework::action_safety::action_safety_satisfied(p_pop, l)) by {
     assert forall |i: int| #[trigger] (p_pop.acceptance)(l, i) implies (p_pop.validity)(l, i) by {
       wexec_flags(i);
-      if i == 6 {
+      if i == 4 {
         assert(el::is_pop_injection_at(l, 1));
-        assert forall |k: int| 1 < k < 6 implies !#[trigger] el::is_tick_begin_at(l, k) by {
+        assert forall |k: int| 1 < k < 4 implies !#[trigger] el::is_tick_begin_at(l, k) by {
           wexec_flags(k);
         }
       }
@@ -206,28 +194,15 @@ proof fn exec_action_safety_holds()
   assert(crate::framework::action_safety::action_safety_satisfied(p_dd, l)) by {
     assert forall |i: int| #[trigger] (p_dd.acceptance)(l, i) implies (p_dd.validity)(l, i) by {
       wexec_flags(i);
-      if i == 6 {
+      if i == 4 {
         assert(el::is_drain_deferred_at(l, 2));
-        assert forall |k: int| 2 < k < 6 implies !#[trigger] el::is_tick_begin_at(l, k) by {
+        assert forall |k: int| 2 < k < 4 implies !#[trigger] el::is_tick_begin_at(l, k) by {
           wexec_flags(k);
         }
       }
     }
   }
 
-  // tick_has_drain_task_wake: witness Drain(TaskWake) at 3.
-  let p_dt = crate::executor::invariants::tick_has_drain_task_wake::tick_has_drain_task_wake();
-  assert(crate::framework::action_safety::action_safety_satisfied(p_dt, l)) by {
-    assert forall |i: int| #[trigger] (p_dt.acceptance)(l, i) implies (p_dt.validity)(l, i) by {
-      wexec_flags(i);
-      if i == 6 {
-        assert(el::is_drain_task_wake_at(l, 3));
-        assert forall |k: int| 3 < k < 6 implies !#[trigger] el::is_tick_begin_at(l, k) by {
-          wexec_flags(k);
-        }
-      }
-    }
-  }
 }
 
 #[verifier::rlimit(50)]
@@ -238,21 +213,6 @@ proof fn exec_local_liveness_holds()
   let l = wexec();
   wexec_idx();
 
-  // park_drain_reactor_wake: acceptance is_park_at fires at i=4, witness j=5.
-  let p_pdrw = crate::executor::invariants::park_drain_reactor_wake::park_drain_reactor_wake();
-  assert(crate::framework::local_liveness::local_liveness_satisfied(p_pdrw, l)) by {
-    assert forall |i: int| #[trigger] (p_pdrw.acceptance)(l, i) implies
-      exists |j: int| #![trigger (p_pdrw.fulfillment)(l, i, j)]
-        j > i && (p_pdrw.fulfillment)(l, i, j) && (p_pdrw.timely)(l, i, j) by {
-      wexec_flags(i);
-      if i == 4 {
-        assert(el::is_drain_reactor_wake_at(l, 5));
-        assert((p_pdrw.fulfillment)(l, 4, 5));
-        assert((p_pdrw.timely)(l, 4, 5));
-        assert(5 > 4 && (p_pdrw.fulfillment)(l, 4, 5) && (p_pdrw.timely)(l, 4, 5));
-      }
-    }
-  }
 
   // tick_polls_if_runnable: acceptance requires tick_begin AND non-empty queue.
   // The only tick_begin is at 0 where the queue is empty, so acceptance never fires.
@@ -283,10 +243,10 @@ proof fn exec_progress_holds()
   assert(Seq::<ee::ExecutorEvent>::empty() =~= l.subrange(0, 0));
 
   // is_complete_tick_cycle(l, 0, 7)
-  assert(crate::executor::is_complete_tick_cycle(l, 0, 7)) by {
+  assert(crate::executor::is_complete_tick_cycle(l, 0, 5)) by {
     assert(el::is_tick_begin_at(l, 0));
-    assert(el::is_tick_end_at(l, 6));
-    assert forall |k: int| 0 < k < 6 implies
+    assert(el::is_tick_end_at(l, 4));
+    assert forall |k: int| 0 < k < 4 implies
       !#[trigger] el::is_tick_begin_at(l, k) && !el::is_tick_end_at(l, k) by {
       wexec_flags(k);
     }
@@ -576,14 +536,12 @@ proof fn wr_step_holds()
   wexec_idx();
   wreac_idx();
 
-  assert(count_park_events_in(wexec(), 7, 7) == 0);
-  assert(count_park_events_in(wexec(), 6, 7) == 0) by { wexec_flags(6); }
-  assert(count_park_events_in(wexec(), 5, 7) == 0) by { wexec_flags(5); }
-  assert(count_park_events_in(wexec(), 4, 7) == 1) by { wexec_flags(4); }
-  assert(count_park_events_in(wexec(), 3, 7) == 1) by { wexec_flags(3); }
-  assert(count_park_events_in(wexec(), 2, 7) == 1) by { wexec_flags(2); }
-  assert(count_park_events_in(wexec(), 1, 7) == 1) by { wexec_flags(1); }
-  assert(count_park_events_in(wexec(), 0, 7) == 1) by { wexec_flags(0); }
+  assert(count_park_events_in(wexec(), 5, 5) == 0);
+  assert(count_park_events_in(wexec(), 4, 5) == 0) by { wexec_flags(4); }
+  assert(count_park_events_in(wexec(), 3, 5) == 1) by { wexec_flags(3); }
+  assert(count_park_events_in(wexec(), 2, 5) == 1) by { wexec_flags(2); }
+  assert(count_park_events_in(wexec(), 1, 5) == 1) by { wexec_flags(1); }
+  assert(count_park_events_in(wexec(), 0, 5) == 1) by { wexec_flags(0); }
 
   assert(count_park_cycles_in(wreac(), 4, 4) == 0);
   assert(count_park_cycles_in(wreac(), 3, 4) == 1) by { wreac_flags(3); }
@@ -677,14 +635,8 @@ pub proof fn composed_progress_witness()
   reac_progress_holds();
   cross_holds();
   monotonic_alignment_holds_empty(s2);
-  // Phase B: reactor_wake_drain_step vacuous — empty_composed_state's reactor log is empty.
-  crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  // Phase C: taskwake_drain_step vacuous — empty_composed_state has empty task_logs.
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
+  // fired_wake_queued_step vacuous: no WakeTask in the reactor log at s.
+  crate::composed::proof::assumption_satisfiable::no_waketask_no_fired_wake(s, s2);
 }
 
 }

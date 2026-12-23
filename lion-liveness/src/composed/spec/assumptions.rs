@@ -164,7 +164,7 @@ pub open spec fn io_rid_current_poll_awaited(
 // conjunct it therefore entailed ¬task_logs.contains_key(tid) at every trace
 // state, i.e. env-good traces never polled the task at all. Removed: cross-task
 // wake delivery is assumed once, per-state and satisfiably, in
-// `wake_delivers_here` (env_N), matching the paper's compositional design where
+// `task_wake_queued_within` (env_N), matching the paper's compositional design where
 // the unmodeled utility kernel's delivery is an environment assumption.)
 
 // (audit: injection_arrival_sched / arrival_bridges_hold removed from

@@ -1,4 +1,4 @@
-use crate::types::{IdPair, PollResult, TID, TaskView};
+use crate::types::{IdPair, PollResult, TID, TaskView, WakeQueue};
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;
@@ -6,6 +6,7 @@ use crate::proof::helpers::*;
 use super::Executor;
 use super::inv::*;
 use vstd::prelude::*;
+use vstd::tokens::{UniqueValueToken, ValueToken};
 
 verus! {
 
@@ -23,7 +24,6 @@ impl Executor {
       !is_tick_begin(final(self).log@[old(self).log@.len() as int]),
       !is_tick_end(final(self).log@[old(self).log@.len() as int]),
       !is_park(final(self).log@[old(self).log@.len() as int]),
-      final(self).local_queue@ =~= old(self).local_queue@,
       final(self).inv(),
       final(self).ids == old(self).ids,
       ({
@@ -35,14 +35,15 @@ impl Executor {
   {
     let IdPair { exec_id: ticket, ghost_id } = pair;
     let ghost r = ticket@;
-    let set = self.local_queue.lend_set(Ghost(self.task_slab), Ghost(r));
-    let (result, panic) = self.task_slab.poll(ticket, set);
-    self.log_poll_task_action(ghost_id, consumed, &result);
+    let (result, panic) = self.task_slab.poll(ticket, Tracked(self.turn.borrow_mut()));
+    self.wake_ctx.queue(WakeQueue::Local).look(&self.task_slab, Tracked(self.local.borrow_mut()));
+    let ghost joined = old(self).names(self.local@.value().since(old(self).local@.value()));
+    self.log_poll_task_action(ghost_id, consumed, Ghost(joined), &result);
     if let PollResult::Ready(()) = result {
       self.live_map = Ghost(self.live_map@.remove(r));
     }
     proof {
-      self.local_queue.lemma_live_changed(old(self).task_slab, self.task_slab);
+      assert(self.turn@@ =~= Set::<nat>::empty());
       inv_after_poll(*old(self), *self, pair, self.log@.last(), drop_n(old(self).queue(), consumed@));
     }
     if let Some(payload) = panic {

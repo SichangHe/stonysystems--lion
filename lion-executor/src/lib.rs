@@ -136,7 +136,6 @@ pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static
 pub use types::JoinHandle;
 pub use types::JoinSender;
 pub use types::join_handle::JoinError;
-pub use types::waker::create_reactor_waker_for_current;
 pub use blocking::spawn_blocking;
 
 pub struct RuntimeBuilder {

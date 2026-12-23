@@ -10,7 +10,9 @@
 //!   has a ticket, one of its executor's queues lists the task there (`LocalInv`), and the
 //!   membership is locked inside the task's own invariant. It comes out only when the ticket
 //!   is used up or moves on. A dropped ticket leaves a set that names a task its queue does
-//!   not have, which `LocalQueue::no_turn` and `WokenInv` rule out.
+//!   not have, which `Executor::inv` and `WokenInv` rule out.
+//! - With the ticket goes a `member`, which shows that the task is live. So every task in a
+//!   queue is live, and the log may name it.
 
 use verus_state_machines_macros::tokenized_state_machine;
 use vstd::cell::{pcell, CellId};
@@ -335,6 +337,9 @@ pub tracked struct Local {
   pub tracked listed: Option<GhostSingleton<nat>>,
   /// The task's place in the `TaskSet` of its executor's `LiveTasks`.
   pub tracked live: Option<GhostSingleton<nat>>,
+  /// The task's place in the second such set, while no ticket is out. It goes with the ticket,
+  /// so that whoever holds that can show that the task is live.
+  pub tracked member: Option<GhostSingleton<nat>>,
 }
 
 /// Shows that a wake of a task took effect: the task was seen queued, or due to be queued
@@ -363,7 +368,7 @@ pub ghost struct LocalInvKey {
 impl InvariantPredicate<LocalInvKey, Local> for LocalInv {
   open spec fn inv(k: LocalInvKey, v: Local) -> bool {
     &&& v.agrees(k)
-    &&& v.state.value() is Idle ==> v.live is Some
+    &&& v.state.value() is Idle ==> v.live is Some && v.member is Some
     &&& v.state.value() is Finished || v.state.value() is BlockOn ==> v.live is None
     &&& v.listed is Some ==> v.live is Some
     &&& v.live is Some && v.state.value().has_ticket() ==>
@@ -387,6 +392,7 @@ impl Local {
       None => !(v.holder.value() matches Some(Some(_))),
     }
     &&& v.live matches Some(m) ==> m@ == k.addr && m.id() == k.ids.live
+    &&& v.member matches Some(m) ==> m@ == k.addr && m.id() == k.ids.members
   }
 
   pub proof fn noted(tracked &self, k: LocalInvKey) -> (tracked r: WakeNoted)
@@ -418,6 +424,7 @@ impl Local {
       final(self).state == old(self).state,
       final(self).ghost_state == old(self).ghost_state,
       final(self).live == old(self).live,
+      final(self).member == old(self).member,
       final(self).holder.value() == Some(r.value()),
       r.instance_id() == k.sm_id,
       r.value() == Some(final(set).id()),
@@ -446,6 +453,7 @@ impl Local {
       final(self).state == old(self).state,
       final(self).ghost_state == old(self).ghost_state,
       final(self).live == old(self).live,
+      final(self).member == old(self).member,
       final(self).holder.value() == Some(r.value()),
       r.instance_id() == k.sm_id,
       r.value() is None,

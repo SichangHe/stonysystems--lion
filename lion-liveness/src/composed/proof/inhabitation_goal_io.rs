@@ -46,7 +46,7 @@ verus! {
 //                        keeps io_ready_forward_here's consequent concretely
 //                        true at bios1, so env_N discharges for ANY value of
 //                        the uninterpreted get_io_ready_bound.
-//   tick 2 (bios1 → bios2): executor DrainReactorWake[tid] delivers tid;
+//   tick 2 (bios1 → bios2): tid joins the queue in the park;
 //                           poll(Ready); reactor does one empty park cycle.
 //
 // All outbound reactor events (RegisterIo epoll_ctl, GetCurrentTime, PollEvents,
@@ -1227,7 +1227,7 @@ proof fn bio1_obs_consistency(tid: TID)
         s.executor_log.len() as int <= i < s2.executor_log.len() &&
         el::is_poll_pending_for_id_at(s2.executor_log, i, t2) && s2.task_logs.contains_key(t2)
         implies task_log_ends_with_pending(s2.task_logs[t2]) by {
-        assert(t2 == tid && i == 6);
+        assert(t2 == tid && i == 4);
         assert(s2.task_logs[tid] == biotask_pending());
         assert(ue::is_poll_end_pending(biotask_pending()[3]));
       }
@@ -1236,7 +1236,7 @@ proof fn bio1_obs_consistency(tid: TID)
       assert forall |t2: TaskId, i: int| #![trigger s2.executor_log[i], s2.task_logs[t2]]
         s.executor_log.len() as int <= i < s2.executor_log.len() &&
         el::is_poll_task_for_id_at(s2.executor_log, i, t2)
-        implies s2.task_logs.contains_key(t2) by { assert(i == 6 && t2 == tid); }
+        implies s2.task_logs.contains_key(t2) by { assert(i == 4 && t2 == tid); }
     }
     assert(new_poll_changes_task_log(s, s2)) by {
       assert forall |t2: TaskId, i: int| #![trigger s2.executor_log[i], s2.task_logs[t2]]
@@ -1271,8 +1271,8 @@ proof fn bio2_obs_consistency(tid: TID)
         implies task_log_ends_with_pending(s2.task_logs[t2]) by {
         assert(t2 == tid);
         crate::composed::proof::end_to_end::last_poll_idx_properties(s2.executor_log, tid);
-        assert(el::is_poll_task_for_id_at(s2.executor_log, 14, tid));
-        assert(!el::is_poll_pending_for_id_at(s2.executor_log, 14, tid));
+        assert(el::is_poll_task_for_id_at(s2.executor_log, 10, tid));
+        assert(!el::is_poll_pending_for_id_at(s2.executor_log, 10, tid));
       }
     }
   }
@@ -1283,7 +1283,7 @@ proof fn bio2_obs_consistency(tid: TID)
         s.task_logs[t2].len() < s2.task_logs[t2].len()
         implies el::has_poll_task_for_id_after(s2.executor_log, t2, s.executor_log.len() as int) by {
         assert(t2 == tid);
-        assert(el::is_poll_task_for_id_at(s2.executor_log, 14, tid) && 8 <= 14);
+        assert(el::is_poll_task_for_id_at(s2.executor_log, 10, tid) && 6 <= 10);
       }
     }
     assert(pending_poll_alignment(s, s2)) by {
@@ -1298,14 +1298,14 @@ proof fn bio2_obs_consistency(tid: TID)
       assert forall |t2: TaskId, i: int| #![trigger s2.executor_log[i], s2.task_logs[t2]]
         s.executor_log.len() as int <= i < s2.executor_log.len() &&
         el::is_poll_task_for_id_at(s2.executor_log, i, t2)
-        implies s2.task_logs.contains_key(t2) by { assert(i == 14 && t2 == tid); }
+        implies s2.task_logs.contains_key(t2) by { assert(i == 10 && t2 == tid); }
     }
     assert(new_poll_changes_task_log(s, s2)) by {
       assert forall |t2: TaskId, i: int| #![trigger s2.executor_log[i], s2.task_logs[t2]]
         s.executor_log.len() as int <= i < s2.executor_log.len() &&
         el::is_poll_task_for_id_at(s2.executor_log, i, t2) && s.task_logs.contains_key(t2)
         implies s.task_logs[t2].len() < s2.task_logs[t2].len() by {
-        assert(i == 14 && t2 == tid);
+        assert(i == 10 && t2 == tid);
         assert(s.task_logs[tid] == biotask_pending() && s2.task_logs[tid] == biotask_ready());
       }
     }
@@ -1320,15 +1320,13 @@ proof fn bio1_park_alignment(tid: TID)
   bexec1_idx(tid); bioreac1_idx();
   use crate::composed::spec::alignment::*;
   let e = bexec1(tid);
-  assert(count_park_events_in(e, 8, 8) == 0);
-  assert(count_park_events_in(e, 7, 8) == 0) by { bexec1_flags(tid, 7); }
-  assert(count_park_events_in(e, 6, 8) == 0) by { bexec1_flags(tid, 6); }
-  assert(count_park_events_in(e, 5, 8) == 0) by { bexec1_flags(tid, 5); }
-  assert(count_park_events_in(e, 4, 8) == 1) by { bexec1_flags(tid, 4); }
-  assert(count_park_events_in(e, 3, 8) == 1) by { bexec1_flags(tid, 3); }
-  assert(count_park_events_in(e, 2, 8) == 1) by { bexec1_flags(tid, 2); }
-  assert(count_park_events_in(e, 1, 8) == 1) by { bexec1_flags(tid, 1); }
-  assert(count_park_events_in(e, 0, 8) == 1) by { bexec1_flags(tid, 0); }
+  assert(count_park_events_in(e, 6, 6) == 0);
+  assert(count_park_events_in(e, 5, 6) == 0) by { bexec1_flags(tid, 5); }
+  assert(count_park_events_in(e, 4, 6) == 0) by { bexec1_flags(tid, 4); }
+  assert(count_park_events_in(e, 3, 6) == 1) by { bexec1_flags(tid, 3); }
+  assert(count_park_events_in(e, 2, 6) == 1) by { bexec1_flags(tid, 2); }
+  assert(count_park_events_in(e, 1, 6) == 1) by { bexec1_flags(tid, 1); }
+  assert(count_park_events_in(e, 0, 6) == 1) by { bexec1_flags(tid, 0); }
   let r = bioreac1();
   assert(count_park_cycles_in(r, 10, 10) == 0);
   assert(count_park_cycles_in(r, 9, 10) == 1) by { bioreac1_flags(9); }
@@ -1350,15 +1348,13 @@ proof fn bio2_park_alignment(tid: TID)
   bexec2_idx(tid); bioreac2_idx();
   use crate::composed::spec::alignment::*;
   let e = bexec2(tid);
-  assert(count_park_events_in(e, 16, 16) == 0);
-  assert(count_park_events_in(e, 15, 16) == 0) by { bexec2_flags(tid, 15); }
-  assert(count_park_events_in(e, 14, 16) == 0) by { bexec2_flags(tid, 14); }
-  assert(count_park_events_in(e, 13, 16) == 0) by { bexec2_flags(tid, 13); }
-  assert(count_park_events_in(e, 12, 16) == 1) by { bexec2_flags(tid, 12); }
-  assert(count_park_events_in(e, 11, 16) == 1) by { bexec2_flags(tid, 11); }
-  assert(count_park_events_in(e, 10, 16) == 1) by { bexec2_flags(tid, 10); }
-  assert(count_park_events_in(e, 9, 16) == 1) by { bexec2_flags(tid, 9); }
-  assert(count_park_events_in(e, 8, 16) == 1) by { bexec2_flags(tid, 8); }
+  assert(count_park_events_in(e, 12, 12) == 0);
+  assert(count_park_events_in(e, 11, 12) == 0) by { bexec2_flags(tid, 11); }
+  assert(count_park_events_in(e, 10, 12) == 0) by { bexec2_flags(tid, 10); }
+  assert(count_park_events_in(e, 9, 12) == 1) by { bexec2_flags(tid, 9); }
+  assert(count_park_events_in(e, 8, 12) == 1) by { bexec2_flags(tid, 8); }
+  assert(count_park_events_in(e, 7, 12) == 1) by { bexec2_flags(tid, 7); }
+  assert(count_park_events_in(e, 6, 12) == 1) by { bexec2_flags(tid, 6); }
   let r = bioreac2();
   assert(count_park_cycles_in(r, 14, 14) == 0);
   assert(count_park_cycles_in(r, 13, 14) == 1) by { bioreac2_flags(13); }
@@ -1555,7 +1551,7 @@ proof fn bios1_env(tid: TID)
     assert(tl == biotask_pending());
     assert forall |j: int| #![trigger tl[j]] 0 <= j < tl.len() implies !ue::is_pass_waker(tl[j]) by {}
   }
-  crate::composed::proof::assumption_satisfiable::taskwake_arrival_within_vacuous(s, tid, 2nat);
+  crate::composed::proof::assumption_satisfiable::task_wake_queued_within_vacuous(s, tid, 3nat);
 }
 
 #[verifier::rlimit(100)]
@@ -1570,17 +1566,17 @@ proof fn bios2_env(tid: TID)
   bio_reac_env_facts(s, tid);
   bio_common_env_facts(s, tid);
   assert(bounded_poll_count_here_with_bound(s, tid, 2nat)) by {
-    assert(el::is_poll_ready_for_id_at(s.executor_log, 14, tid));
+    assert(el::is_poll_ready_for_id_at(s.executor_log, 10, tid));
     assert(crate::composed::spec::assumptions::task_polled_to_ready(s.executor_log, tid));
   }
   assert(env_holds_at_state_core(s, tid));
   assert(end_to_end_env(s, tid));
   assert(!el::last_poll_is_pending(s.executor_log, tid)) by {
     crate::composed::proof::end_to_end::last_poll_idx_properties(s.executor_log, tid);
-    assert(el::is_poll_task_for_id_at(s.executor_log, 14, tid));
-    assert(!el::is_poll_pending_for_id_at(s.executor_log, 14, tid));
+    assert(el::is_poll_task_for_id_at(s.executor_log, 10, tid));
+    assert(!el::is_poll_pending_for_id_at(s.executor_log, 10, tid));
   }
-  crate::composed::proof::assumption_satisfiable::taskwake_arrival_within_vacuous(s, tid, 2nat);
+  crate::composed::proof::assumption_satisfiable::task_wake_queued_within_vacuous(s, tid, 3nat);
 }
 
 // ============================================================================
@@ -1778,12 +1774,8 @@ pub proof fn bios1_composed_progress(tid: TID)
   }
   bio_monotonic(s2, tid);
   bpops_deliver(tid);
-  crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
+  // fired_wake_queued_step vacuous: no WakeTask in the reactor log at s.
+  crate::composed::proof::assumption_satisfiable::no_waketask_no_fired_wake(s, s2);
 }
 
 pub proof fn bios2_composed_progress(tid: TID)
@@ -1794,7 +1786,7 @@ pub proof fn bios2_composed_progress(tid: TID)
   let s = bios1(tid);
   let s2 = bios2(tid);
   bexec2_idx(tid); bioreac2_idx(); biotask_idx();
-  assert(el::is_prefix_of(s.executor_log, s2.executor_log)) by { assert(s.executor_log =~= s2.executor_log.subrange(0, 8)); }
+  assert(el::is_prefix_of(s.executor_log, s2.executor_log)) by { assert(s.executor_log =~= s2.executor_log.subrange(0, 6)); }
   assert(rl::is_prefix_of(s.reactor_log, s2.reactor_log)) by { assert(s.reactor_log =~= s2.reactor_log.subrange(0, 10)); }
   assert(is_extension_of(s, s2)) by {
     assert(s.task_logs[tid] == biotask_pending() && s2.task_logs[tid] == biotask_ready());
@@ -1812,39 +1804,17 @@ pub proof fn bios2_composed_progress(tid: TID)
   }
   bio_monotonic(s2, tid);
   bpops_deliver(tid);
-  // reactor_wake_drain_step NON-VACUOUS: the io wake fired in tick 1 (WakeTask@8 in
-  // bioreac1), so tid may be reactor-wake-pending at bios1; the step's only
-  // Drain{ReactorWake} (@13) carries [tid].
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2)) by {
-    assert forall |t2: TaskId, d: int|
-      crate::composed::spec::wake_queues::reactor_wake_pending(s, t2) &&
-      s.executor_log.len() as int <= d < s2.executor_log.len() &&
-      el::is_drain_reactor_wake_at(s2.executor_log, d)
-      implies el::task_id_in_drain_at(s2.executor_log, d, t2) by {
-      reveal(crate::composed::spec::wake_queues::reactor_wake_pending);
-      assert(t2 == tid);  // only tid has a task log ⟹ only tid can be pending
-      assert(d == 13) by {
-        if d == 8 {} else if d == 9 {} else if d == 10 {} else if d == 11 {}
-        else if d == 12 {} else if d == 13 {} else if d == 14 {} else if d == 15 {}
-      }
-      assert(el::task_id_in_drain_at(s2.executor_log, 13, tid)) by {
-        let ids = ee::get_drain_task_ids(s2.executor_log[13]);
-        assert(ids =~= seq![tid]);
-        assert(ids[0] == tid);
-      }
-    }
+  // fired_wake_queued_step NON-VACUOUS: the io wake fired in tick 1 (WakeTask@8 in
+  // bioreac1), and tid joins the queue in this step, in the park@9.
+  reveal(crate::composed::spec::wake_queues::fired_wake_queued_step);
+  reveal(crate::composed::spec::wake_queues::reactor_wake_arrival);
+  assert forall |t2: TaskId| #![trigger crate::composed::spec::wake_queues::reactor_wake_arrival(s, t2)]
+    crate::composed::spec::wake_queues::reactor_wake_arrival(s, t2) implies
+    crate::composed::spec::wake_queues::queued_or_joins_in_step(s.executor_log, s2.executor_log, t2) by {
+    assert(t2 == tid);  // only tid has a task log
+    assert(ee::get_joined(s2.executor_log[9])[0] == tid);
+    assert(el::task_joins_at(s2.executor_log, 9, tid));
   }
-  // taskwake_drain_step vacuous: biotask_pending has no Woken.
-  assert forall |tid2: TID| #[trigger] s.task_logs.contains_key(tid2) implies
-    (forall |j: int| 0 <= j < s.task_logs[tid2].len() ==> !ue::is_woken(s.task_logs[tid2][j])) by {
-    assert(tid2 == tid && s.task_logs[tid2] == biotask_pending());
-    assert forall |j: int| #![trigger biotask_pending()[j]] 0 <= j < biotask_pending().len() implies
-      !ue::is_woken(biotask_pending()[j]) by { biotask_idx(); }
-  }
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
 }
 
 // The io analog of b_domain_inhabited: a real IO-wait → io-ready → wake → Ready
@@ -1889,7 +1859,7 @@ pub proof fn bio_domain_inhabited(tid: TaskId)
       crate::framework::module_spec::env_holds_along(progress, trace, env, tid));
   }
   assert(crate::composed::spec::contract::end_to_end_response(s2, tid)) by {
-    assert(el::is_poll_ready_for_id_at(s2.executor_log, 14, tid));
+    assert(el::is_poll_ready_for_id_at(s2.executor_log, 10, tid));
   }
   assert(!crate::composed::spec::contract::end_to_end_trigger(s0, tid)) by {
     assert forall |i: int| #![trigger s0.executor_log[i]] 0 <= i < s0.executor_log.len() implies false by {}

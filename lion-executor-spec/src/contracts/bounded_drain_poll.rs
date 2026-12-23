@@ -8,17 +8,15 @@ verus! {
 
 // Generic Bounded Drain Poll Contract
 //
-// This is a parameterized contract that covers all three Drain-based contracts:
-// - Bounded ReactorWake Poll (source = ReactorWake)
-// - Bounded TaskWake Poll (source = TaskWake)
-// - Bounded Deferred Poll (source = Deferred)
+// Parameterized by the source. Deferred is the only one left: woken tasks join the
+// local queue at once.
 //
 // Semantics:
 // - acceptance: Task T appears in a Drain{source, ...} result
 // - fulfillment: Task T is polled by the executor
 // - assumption: Task IDs are unique
 //
-// All three Drain queues are drained entirely each tick.
+// The Deferred queue is drained entirely each tick.
 
 // Option B: trigger/response anchored at `l_start` (new segment only).
 pub open spec fn trigger_fn(l_start: Log, source: DrainSource, l: Log, tid: TID) -> bool {

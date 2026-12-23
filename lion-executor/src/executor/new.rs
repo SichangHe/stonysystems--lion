@@ -2,7 +2,7 @@ use lion_reactor::{InterruptHandle, Reactor as LionReactor};
 use crate::collections::{MpscReceiver, MpscSender};
 use crate::config::RuntimeConfig;
 use crate::proof::invariants::*;
-use crate::types::{GhostIdAllocator, LiveTasks, LocalQueue, NewTask, Reactor, TaskRef, WakeCtx};
+use crate::types::{ExecutorTokens, GhostIdAllocator, LiveTasks, NewTask, Reactor, TaskRef, WakeCtx};
 use std::sync::Arc;
 use super::Executor;
 use vstd::prelude::*;
@@ -20,10 +20,13 @@ impl Executor {
   ) -> (result: Self)
     ensures result.inv(),
   {
-  let (wake_ctx, here, local, live) = WakeCtx::new(cross_thread_tx, interrupt);
-  let task_slab = LiveTasks::new(here, live, Ghost(wake_ctx.ids()));
+  let (wake_ctx, Tracked(tokens)) = WakeCtx::new(cross_thread_tx, interrupt);
+  let tracked ExecutorTokens { here, turn, live, members, local, deferred } = tokens;
+  let task_slab = LiveTasks::new(Tracked(here), Tracked(live), Tracked(members), Ghost(wake_ctx.ids()));
   let result = Executor {
-    local_queue: LocalQueue::new(Ghost(task_slab), local),
+    turn: Tracked(turn),
+    local: Tracked(local),
+    deferred: Tracked(deferred),
     task_slab,
     injection_queue,
     cross_thread_wakes,

@@ -3,12 +3,10 @@ use crate::types::{TID, TaskView, PollResult};
 
 verus! {
 
-// Drain source: where wakeup tasks come from
+// Drain source: where the tasks come from. Woken tasks join the local queue at once: see `joined`.
 #[derive(PartialEq, Eq)]
 pub enum DrainSource {
-  ReactorWake,  // from reactor (timer/io ready)
-  TaskWake,     // from other tasks (sync utilities)
-  Deferred,     // from yield_now / defer
+  Deferred,  // from yield_now / defer
 }
 
 // Inbound: external calls into Executor (has Begin/End phases)
@@ -26,12 +24,25 @@ pub enum OutboundCall {
     result: PollResult<()>,
     /// Queue entries this poll used up; see `fifo_queue_at`.
     consumed: nat,
+    /// The tasks that joined the local queue during the turn, in order: woken by the poll, or
+    /// queued again after it.
+    joined: Seq<TID>,
   },
+  /// `task_ids` joined the local queue while the executor emptied `source`.
   Drain {
     source: DrainSource,
     task_ids: Seq<TID>,
   },
-  Park,
+  Park {
+    /// The tasks that joined the local queue during the park: woken by the reactor, or by
+    /// other threads.
+    joined: Seq<TID>,
+  },
+  /// `joined` joined the local queue since the last event, outside of a turn and of a park:
+  /// woken by other threads, or by code that runs between two ticks.
+  Wakes {
+    joined: Seq<TID>,
+  },
   PopInjection {
     task: Option<TaskView>,
   },
@@ -63,14 +74,27 @@ pub open spec fn is_drain(e: ExecutorEvent) -> bool {
 }
 
 pub open spec fn is_park(e: ExecutorEvent) -> bool {
-  matches!(e, ExecutorEvent::Outbound(OutboundCall::Park))
+  matches!(e, ExecutorEvent::Outbound(OutboundCall::Park { .. }))
 }
 
 pub open spec fn is_pop_injection(e: ExecutorEvent) -> bool {
   matches!(e, ExecutorEvent::Outbound(OutboundCall::PopInjection { .. }))
 }
 
+pub open spec fn is_wakes(e: ExecutorEvent) -> bool {
+  matches!(e, ExecutorEvent::Outbound(OutboundCall::Wakes { .. }))
+}
+
 // === Accessors ===
+
+pub open spec fn get_joined(e: ExecutorEvent) -> Seq<TID> {
+  match e {
+    ExecutorEvent::Outbound(OutboundCall::PollTask { joined, .. }) => joined,
+    ExecutorEvent::Outbound(OutboundCall::Park { joined }) => joined,
+    ExecutorEvent::Outbound(OutboundCall::Wakes { joined }) => joined,
+    _ => Seq::empty(),
+  }
+}
 
 pub open spec fn get_poll_task_id(e: ExecutorEvent) -> TID {
   match e {

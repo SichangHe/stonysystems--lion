@@ -10,7 +10,7 @@ mod inv;
 
 use crate::collections::MpscReceiver;
 use crate::spec::log::Log;
-use crate::types::{GhostIdAllocator, LiveTasks, LocalQueue, NewTask, Reactor, TaskRef, WakeCtx, TID};
+use crate::types::{GhostIdAllocator, LiveTasks, NewTask, QueueSm, Reactor, TaskRef, TaskSet, WakeCtx, TID};
 use std::sync::Arc;
 use vstd::prelude::*;
 
@@ -18,7 +18,12 @@ verus! {
 
 pub struct Executor {
   pub task_slab: LiveTasks,
-  pub local_queue: LocalQueue,
+  /// Lists the ticket of the task being polled.
+  pub turn: Tracked<TaskSet>,
+  /// The queues of `wake_ctx` as the executor last saw them. Without these, nobody takes a
+  /// task out.
+  pub local: Tracked<QueueSm::seen>,
+  pub deferred: Tracked<QueueSm::seen>,
   pub injection_queue: MpscReceiver<NewTask>,
   pub cross_thread_wakes: MpscReceiver<TaskRef>,
   pub wake_ctx: Arc<WakeCtx>,

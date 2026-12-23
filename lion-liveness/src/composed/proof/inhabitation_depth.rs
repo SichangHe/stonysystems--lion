@@ -54,16 +54,10 @@ pub open spec fn qexec1(tid: TID) -> el::Log {
     ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
       source: ee::DrainSource::Deferred, task_ids: Seq::<TID>::empty(),
     }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::TaskWake, task_ids: Seq::<TID>::empty(),
-    }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty(),
-    }),
+    ee::ExecutorEvent::Outbound(ee::OutboundCall::Park { joined: Seq::<TID>::empty() }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
       task_id: qother(tid), task: None,
-      result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1
+      result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1, joined: Seq::<TID>::empty()
     }),
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
   ]
@@ -79,16 +73,10 @@ pub open spec fn qexec2(tid: TID) -> el::Log {
     ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
       source: ee::DrainSource::Deferred, task_ids: Seq::<TID>::empty(),
     }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::TaskWake, task_ids: Seq::<TID>::empty(),
-    }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty(),
-    }),
+    ee::ExecutorEvent::Outbound(ee::OutboundCall::Park { joined: Seq::<TID>::empty() }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
       task_id: tid, task: None,
-      result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1
+      result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1, joined: Seq::<TID>::empty()
     }),
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
   ]
@@ -165,42 +153,34 @@ pub open spec fn qs2(tid: TID) -> ComposedState {
 
 pub proof fn qexec1_idx(tid: TID)
   ensures
-    qexec1(tid).len() == 8,
+    qexec1(tid).len() == 6,
     qexec1(tid)[0] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: None }),
     qexec1(tid)[1] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PopInjection {
       task: Some(crate::executor::spec::types::TaskView { id: qother(tid) }) }),
     qexec1(tid)[2] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
       source: ee::DrainSource::Deferred, task_ids: Seq::<TID>::empty() }),
-    qexec1(tid)[3] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::TaskWake, task_ids: Seq::<TID>::empty() }),
-    qexec1(tid)[4] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
-    qexec1(tid)[5] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty() }),
-    qexec1(tid)[6] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
+    qexec1(tid)[3] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park { joined: Seq::<TID>::empty() }),
+    qexec1(tid)[4] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
       task_id: qother(tid), task: None,
-      result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1 }),
-    qexec1(tid)[7] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
+      result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1, joined: Seq::<TID>::empty() }),
+    qexec1(tid)[5] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
 {
 }
 
 pub proof fn qexec2_idx(tid: TID)
   ensures
-    qexec2(tid).len() == 16,
-    forall |j: int| 0 <= j < 8 ==> qexec2(tid)[j] == qexec1(tid)[j],
-    qexec2(tid)[8] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: None }),
-    qexec2(tid)[9] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PopInjection {
+    qexec2(tid).len() == 12,
+    forall |j: int| 0 <= j < 6 ==> qexec2(tid)[j] == qexec1(tid)[j],
+    qexec2(tid)[6] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: None }),
+    qexec2(tid)[7] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PopInjection {
       task: Some(crate::executor::spec::types::TaskView { id: tid }) }),
-    qexec2(tid)[10] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
+    qexec2(tid)[8] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
       source: ee::DrainSource::Deferred, task_ids: Seq::<TID>::empty() }),
-    qexec2(tid)[11] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::TaskWake, task_ids: Seq::<TID>::empty() }),
-    qexec2(tid)[12] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
-    qexec2(tid)[13] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty() }),
-    qexec2(tid)[14] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
+    qexec2(tid)[9] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park { joined: Seq::<TID>::empty() }),
+    qexec2(tid)[10] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
       task_id: tid, task: None,
-      result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1 }),
-    qexec2(tid)[15] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
+      result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1, joined: Seq::<TID>::empty() }),
+    qexec2(tid)[11] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
 {
   qexec1_idx(tid);
 }
@@ -305,39 +285,39 @@ pub proof fn qreac2_flags(j: int)
 pub proof fn qexec1_flags(tid: TID, k: int)
   ensures
     k != 0 ==> !el::is_tick_begin_at(qexec1(tid), k),
-    k != 7 ==> !el::is_tick_end_at(qexec1(tid), k),
-    k != 4 ==> !el::is_park_at(qexec1(tid), k),
+    k != 5 ==> !el::is_tick_end_at(qexec1(tid), k),
+    k != 3 ==> !el::is_park_at(qexec1(tid), k),
     k != 1 ==> !el::is_pop_injection_at(qexec1(tid), k),
-    k != 6 ==> !el::is_poll_task_at(qexec1(tid), k),
+    k != 4 ==> !el::is_poll_task_at(qexec1(tid), k),
 {
   qexec1_idx(tid);
 }
 
 pub proof fn qexec2_flags(tid: TID, k: int)
   ensures
-    (k != 0 && k != 8) ==> !el::is_tick_begin_at(qexec2(tid), k),
-    (k != 7 && k != 15) ==> !el::is_tick_end_at(qexec2(tid), k),
-    (k != 4 && k != 12) ==> !el::is_park_at(qexec2(tid), k),
-    (k != 1 && k != 9) ==> !el::is_pop_injection_at(qexec2(tid), k),
-    (k != 6 && k != 14) ==> !el::is_poll_task_at(qexec2(tid), k),
+    (k != 0 && k != 6) ==> !el::is_tick_begin_at(qexec2(tid), k),
+    (k != 5 && k != 11) ==> !el::is_tick_end_at(qexec2(tid), k),
+    (k != 3 && k != 9) ==> !el::is_park_at(qexec2(tid), k),
+    (k != 1 && k != 7) ==> !el::is_pop_injection_at(qexec2(tid), k),
+    (k != 4 && k != 10) ==> !el::is_poll_task_at(qexec2(tid), k),
 {
   qexec2_idx(tid);
-  if 0 <= k < 8 { qexec1_idx(tid); }
+  if 0 <= k < 6 { qexec1_idx(tid); }
 }
 
 // ============================================================================
 // FIFO queue evolution
 // ============================================================================
 
-// pop Some(qother)@1 pushes; poll@6 removes (→ empty); pop Some(tid)@9 pushes;
-// poll@14 removes.
+// pop Some(qother)@1 pushes; poll@4 removes (→ empty); pop Some(tid)@7 pushes;
+// poll@10 removes.
 pub proof fn qexec1_queue(tid: TID)
   ensures
     crate::executor::invariants::fifo_task_selection::fifo_queue_at(qexec1(tid), 0) =~= Seq::<TID>::empty(),
-    crate::executor::invariants::fifo_task_selection::fifo_queue_at(qexec1(tid), 6) =~= seq![qother(tid)],
-    forall |i: int| 2 <= i <= 6 ==>
+    crate::executor::invariants::fifo_task_selection::fifo_queue_at(qexec1(tid), 4) =~= seq![qother(tid)],
+    forall |i: int| 2 <= i <= 4 ==>
       #[trigger] crate::executor::invariants::fifo_task_selection::fifo_queue_at(qexec1(tid), i) =~= seq![qother(tid)],
-    forall |i: int| (i == 0 || i == 1 || i == 7 || i == 8) ==>
+    forall |i: int| (i == 0 || i == 1 || i == 5 || i == 6) ==>
       #[trigger] crate::executor::invariants::fifo_task_selection::fifo_queue_at(qexec1(tid), i) =~= Seq::<TID>::empty(),
 {
   let l = qexec1(tid);
@@ -348,30 +328,28 @@ pub proof fn qexec1_queue(tid: TID)
   assert(fifo_queue_at(l, 2) =~= seq![qother(tid)]);
   assert(fifo_queue_at(l, 3) =~= seq![qother(tid)]);
   assert(fifo_queue_at(l, 4) =~= seq![qother(tid)]);
-  assert(fifo_queue_at(l, 5) =~= seq![qother(tid)]);
-  assert(fifo_queue_at(l, 6) =~= seq![qother(tid)]);
-  assert(fifo_queue_at(l, 7) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 8) =~= Seq::<TID>::empty());
-  assert forall |i: int| 2 <= i <= 6 implies #[trigger] fifo_queue_at(l, i) =~= seq![qother(tid)] by {
-    if i == 2 {} else if i == 3 {} else if i == 4 {} else if i == 5 {} else if i == 6 {}
+  assert(fifo_queue_at(l, 5) =~= Seq::<TID>::empty());
+  assert(fifo_queue_at(l, 6) =~= Seq::<TID>::empty());
+  assert forall |i: int| 2 <= i <= 4 implies #[trigger] fifo_queue_at(l, i) =~= seq![qother(tid)] by {
+    if i == 2 {} else if i == 3 {} else if i == 4 {}
   }
-  assert forall |i: int| (i == 0 || i == 1 || i == 7 || i == 8) implies
+  assert forall |i: int| (i == 0 || i == 1 || i == 5 || i == 6) implies
     #[trigger] fifo_queue_at(l, i) =~= Seq::<TID>::empty() by {
-    if i == 0 {} else if i == 1 {} else if i == 7 {} else if i == 8 {}
+    if i == 0 {} else if i == 1 {} else if i == 5 {} else if i == 6 {}
   }
 }
 
 pub proof fn qexec2_queue(tid: TID)
   ensures
     crate::executor::invariants::fifo_task_selection::fifo_queue_at(qexec2(tid), 0) =~= Seq::<TID>::empty(),
-    forall |i: int| 2 <= i <= 6 ==>
+    forall |i: int| 2 <= i <= 4 ==>
       #[trigger] crate::executor::invariants::fifo_task_selection::fifo_queue_at(qexec2(tid), i) =~= seq![qother(tid)],
-    forall |i: int| (i == 0 || i == 1 || i == 7 || i == 8 || i == 9) ==>
+    forall |i: int| (i == 0 || i == 1 || i == 5 || i == 6 || i == 7) ==>
       #[trigger] crate::executor::invariants::fifo_task_selection::fifo_queue_at(qexec2(tid), i) =~= Seq::<TID>::empty(),
-    forall |i: int| 10 <= i <= 14 ==>
+    forall |i: int| 8 <= i <= 10 ==>
       #[trigger] crate::executor::invariants::fifo_task_selection::fifo_queue_at(qexec2(tid), i) =~= seq![tid],
-    crate::executor::invariants::fifo_task_selection::fifo_queue_at(qexec2(tid), 15) =~= Seq::<TID>::empty(),
-    crate::executor::invariants::fifo_task_selection::fifo_queue_at(qexec2(tid), 16) =~= Seq::<TID>::empty(),
+    crate::executor::invariants::fifo_task_selection::fifo_queue_at(qexec2(tid), 11) =~= Seq::<TID>::empty(),
+    crate::executor::invariants::fifo_task_selection::fifo_queue_at(qexec2(tid), 12) =~= Seq::<TID>::empty(),
 {
   let l = qexec2(tid);
   qexec2_idx(tid);
@@ -382,27 +360,23 @@ pub proof fn qexec2_queue(tid: TID)
   assert(fifo_queue_at(l, 2) =~= seq![qother(tid)]);
   assert(fifo_queue_at(l, 3) =~= seq![qother(tid)]);
   assert(fifo_queue_at(l, 4) =~= seq![qother(tid)]);
-  assert(fifo_queue_at(l, 5) =~= seq![qother(tid)]);
-  assert(fifo_queue_at(l, 6) =~= seq![qother(tid)]);
+  assert(fifo_queue_at(l, 5) =~= Seq::<TID>::empty());
+  assert(fifo_queue_at(l, 6) =~= Seq::<TID>::empty());
   assert(fifo_queue_at(l, 7) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 8) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 9) =~= Seq::<TID>::empty());
+  assert(fifo_queue_at(l, 8) =~= seq![tid]);
+  assert(fifo_queue_at(l, 9) =~= seq![tid]);
   assert(fifo_queue_at(l, 10) =~= seq![tid]);
-  assert(fifo_queue_at(l, 11) =~= seq![tid]);
-  assert(fifo_queue_at(l, 12) =~= seq![tid]);
-  assert(fifo_queue_at(l, 13) =~= seq![tid]);
-  assert(fifo_queue_at(l, 14) =~= seq![tid]);
-  assert(fifo_queue_at(l, 15) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 16) =~= Seq::<TID>::empty());
-  assert forall |i: int| 2 <= i <= 6 implies #[trigger] fifo_queue_at(l, i) =~= seq![qother(tid)] by {
-    if i == 2 {} else if i == 3 {} else if i == 4 {} else if i == 5 {} else if i == 6 {}
+  assert(fifo_queue_at(l, 11) =~= Seq::<TID>::empty());
+  assert(fifo_queue_at(l, 12) =~= Seq::<TID>::empty());
+  assert forall |i: int| 2 <= i <= 4 implies #[trigger] fifo_queue_at(l, i) =~= seq![qother(tid)] by {
+    if i == 2 {} else if i == 3 {} else if i == 4 {}
   }
-  assert forall |i: int| (i == 0 || i == 1 || i == 7 || i == 8 || i == 9) implies
+  assert forall |i: int| (i == 0 || i == 1 || i == 5 || i == 6 || i == 7) implies
     #[trigger] fifo_queue_at(l, i) =~= Seq::<TID>::empty() by {
-    if i == 0 {} else if i == 1 {} else if i == 7 {} else if i == 8 {} else if i == 9 {}
+    if i == 0 {} else if i == 1 {} else if i == 5 {} else if i == 6 {} else if i == 7 {}
   }
-  assert forall |i: int| 10 <= i <= 14 implies #[trigger] fifo_queue_at(l, i) =~= seq![tid] by {
-    if i == 10 {} else if i == 11 {} else if i == 12 {} else if i == 13 {} else if i == 14 {}
+  assert forall |i: int| 8 <= i <= 10 implies #[trigger] fifo_queue_at(l, i) =~= seq![tid] by {
+    if i == 8 {} else if i == 9 {} else if i == 10 {}
   }
 }
 
@@ -418,8 +392,6 @@ proof fn qexec1_tick_structure(tid: TID)
       crate::executor::invariants::tick_has_pop_injection::tick_has_pop_injection(), qexec1(tid)),
     crate::framework::action_safety::action_safety_satisfied(
       crate::executor::invariants::tick_has_drain_deferred::tick_has_drain_deferred(), qexec1(tid)),
-    crate::framework::action_safety::action_safety_satisfied(
-      crate::executor::invariants::tick_has_drain_task_wake::tick_has_drain_task_wake(), qexec1(tid)),
 {
   let l = qexec1(tid);
   qexec1_idx(tid);
@@ -427,25 +399,19 @@ proof fn qexec1_tick_structure(tid: TID)
   assert(crate::framework::action_safety::action_safety_satisfied(pk, l)) by {
     assert forall |i: int| #[trigger] (pk.acceptance)(l, i) implies (pk.validity)(l, i) by {
       qexec1_flags(tid, i);
-      if i == 7 { assert(el::is_park_at(l, 4)); assert forall |k: int| 4 < k < 7 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec1_flags(tid, k); } }
+      if i == 5 { assert(el::is_park_at(l, 3)); assert forall |k: int| 3 < k < 5 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec1_flags(tid, k); } }
     } }
   let pp = crate::executor::invariants::tick_has_pop_injection::tick_has_pop_injection();
   assert(crate::framework::action_safety::action_safety_satisfied(pp, l)) by {
     assert forall |i: int| #[trigger] (pp.acceptance)(l, i) implies (pp.validity)(l, i) by {
       qexec1_flags(tid, i);
-      if i == 7 { assert(el::is_pop_injection_at(l, 1)); assert forall |k: int| 1 < k < 7 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec1_flags(tid, k); } }
+      if i == 5 { assert(el::is_pop_injection_at(l, 1)); assert forall |k: int| 1 < k < 5 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec1_flags(tid, k); } }
     } }
   let dd = crate::executor::invariants::tick_has_drain_deferred::tick_has_drain_deferred();
   assert(crate::framework::action_safety::action_safety_satisfied(dd, l)) by {
     assert forall |i: int| #[trigger] (dd.acceptance)(l, i) implies (dd.validity)(l, i) by {
       qexec1_flags(tid, i);
-      if i == 7 { assert(el::is_drain_deferred_at(l, 2)); assert forall |k: int| 2 < k < 7 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec1_flags(tid, k); } }
-    } }
-  let dt = crate::executor::invariants::tick_has_drain_task_wake::tick_has_drain_task_wake();
-  assert(crate::framework::action_safety::action_safety_satisfied(dt, l)) by {
-    assert forall |i: int| #[trigger] (dt.acceptance)(l, i) implies (dt.validity)(l, i) by {
-      qexec1_flags(tid, i);
-      if i == 7 { assert(el::is_drain_task_wake_at(l, 3)); assert forall |k: int| 3 < k < 7 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec1_flags(tid, k); } }
+      if i == 5 { assert(el::is_drain_deferred_at(l, 2)); assert forall |k: int| 2 < k < 5 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec1_flags(tid, k); } }
     } }
 }
 
@@ -461,39 +427,26 @@ proof fn qexec1_exec_inv(tid: TID)
   assert(crate::framework::action_safety::action_safety_satisfied(p_fifo, l)) by {
     assert forall |i: int| #[trigger] (p_fifo.acceptance)(l, i) implies (p_fifo.validity)(l, i) by {
       qexec1_flags(tid, i);
-      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 6, qother(tid), 1)); }
+      if i == 4 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 4, qother(tid), 1)); }
     }
   }
   let p_vtp = crate::executor::invariants::valid_task_polling::valid_task_polling();
   assert(crate::framework::action_safety::action_safety_satisfied(p_vtp, l)) by {
     assert forall |i: int| #[trigger] (p_vtp.acceptance)(l, i) implies (p_vtp.validity)(l, i) by {
       qexec1_flags(tid, i);
-      if i == 6 {
+      if i == 4 {
         assert(el::is_pop_injection_at(l, 1) && ee::get_pop_injection_task(l[1]).unwrap().id == qother(tid));
-        assert(crate::executor::invariants::valid_task_polling::tid_was_injected_before(l, 6, qother(tid)));
-        assert(!crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, 6, qother(tid))) by {
-          assert forall |j: int| 0 <= j < 6 implies
+        assert(crate::executor::invariants::valid_task_polling::tid_was_injected_before(l, 4, qother(tid)));
+        assert(!crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, 4, qother(tid))) by {
+          assert forall |j: int| 0 <= j < 4 implies
             !(el::is_poll_task_at(l, j) && ee::get_poll_task_id(l[j]) == qother(tid)
               && ee::get_poll_result(l[j]) == crate::executor::spec::types::PollResult::Ready(())) by { qexec1_flags(tid, j); }
         }
-        assert(!crate::executor::invariants::valid_task_polling::tid_is_invalid(l, 6, qother(tid)));
+        assert(!crate::executor::invariants::valid_task_polling::tid_is_invalid(l, 4, qother(tid)));
       }
     }
   }
   qexec1_tick_structure(tid);
-  let p_pdrw = crate::executor::invariants::park_drain_reactor_wake::park_drain_reactor_wake();
-  assert(crate::framework::local_liveness::local_liveness_satisfied(p_pdrw, l)) by {
-    assert forall |i: int| #[trigger] (p_pdrw.acceptance)(l, i) implies
-      exists |j: int| #![trigger (p_pdrw.fulfillment)(l, i, j)]
-        j > i && (p_pdrw.fulfillment)(l, i, j) && (p_pdrw.timely)(l, i, j) by {
-      qexec1_flags(tid, i);
-      if i == 4 {
-        assert(el::is_drain_reactor_wake_at(l, 5));
-        assert forall |k: int| 4 < k < 5 implies !#[trigger] el::is_tick_end_at(l, k) by { qexec1_flags(tid, k); }
-        assert(5 > 4 && (p_pdrw.fulfillment)(l, 4, 5) && (p_pdrw.timely)(l, 4, 5));
-      }
-    }
-  }
   let p_tpr = crate::executor::invariants::tick_polls_if_runnable::tick_polls_if_runnable();
   assert(crate::framework::local_liveness::local_liveness_satisfied(p_tpr, l)) by {
     assert forall |i: int| #[trigger] (p_tpr.acceptance)(l, i) implies
@@ -515,10 +468,10 @@ pub proof fn qexec1_exec_progress(tid: TID)
   qexec1_idx(tid);
   qexec1_exec_inv(tid);
   assert(Seq::<ee::ExecutorEvent>::empty() =~= l.subrange(0, 0));
-  assert(crate::executor::is_complete_tick_cycle(l, 0, 8)) by {
+  assert(crate::executor::is_complete_tick_cycle(l, 0, 6)) by {
     assert(el::is_tick_begin_at(l, 0));
-    assert(el::is_tick_end_at(l, 7));
-    assert forall |k: int| 0 < k < 7 implies
+    assert(el::is_tick_end_at(l, 5));
+    assert forall |k: int| 0 < k < 5 implies
       !#[trigger] el::is_tick_begin_at(l, k) && !el::is_tick_end_at(l, k) by { qexec1_flags(tid, k); }
   }
 }
@@ -531,8 +484,6 @@ proof fn qexec2_tick_structure(tid: TID)
       crate::executor::invariants::tick_has_pop_injection::tick_has_pop_injection(), qexec2(tid)),
     crate::framework::action_safety::action_safety_satisfied(
       crate::executor::invariants::tick_has_drain_deferred::tick_has_drain_deferred(), qexec2(tid)),
-    crate::framework::action_safety::action_safety_satisfied(
-      crate::executor::invariants::tick_has_drain_task_wake::tick_has_drain_task_wake(), qexec2(tid)),
 {
   let l = qexec2(tid);
   qexec2_idx(tid);
@@ -540,29 +491,22 @@ proof fn qexec2_tick_structure(tid: TID)
   assert(crate::framework::action_safety::action_safety_satisfied(pk, l)) by {
     assert forall |i: int| #[trigger] (pk.acceptance)(l, i) implies (pk.validity)(l, i) by {
       qexec2_flags(tid, i);
-      if i == 7 { assert(el::is_park_at(l, 4)); assert forall |k: int| 4 < k < 7 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec2_flags(tid, k); } }
-      else if i == 15 { assert(el::is_park_at(l, 12)); assert forall |k: int| 12 < k < 15 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec2_flags(tid, k); } }
+      if i == 5 { assert(el::is_park_at(l, 3)); assert forall |k: int| 3 < k < 5 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec2_flags(tid, k); } }
+      else if i == 11 { assert(el::is_park_at(l, 9)); assert forall |k: int| 9 < k < 11 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec2_flags(tid, k); } }
     } }
   let pp = crate::executor::invariants::tick_has_pop_injection::tick_has_pop_injection();
   assert(crate::framework::action_safety::action_safety_satisfied(pp, l)) by {
     assert forall |i: int| #[trigger] (pp.acceptance)(l, i) implies (pp.validity)(l, i) by {
       qexec2_flags(tid, i);
-      if i == 7 { assert(el::is_pop_injection_at(l, 1)); assert forall |k: int| 1 < k < 7 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec2_flags(tid, k); } }
-      else if i == 15 { assert(el::is_pop_injection_at(l, 9)); assert forall |k: int| 9 < k < 15 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec2_flags(tid, k); } }
+      if i == 5 { assert(el::is_pop_injection_at(l, 1)); assert forall |k: int| 1 < k < 5 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec2_flags(tid, k); } }
+      else if i == 11 { assert(el::is_pop_injection_at(l, 7)); assert forall |k: int| 7 < k < 11 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec2_flags(tid, k); } }
     } }
   let dd = crate::executor::invariants::tick_has_drain_deferred::tick_has_drain_deferred();
   assert(crate::framework::action_safety::action_safety_satisfied(dd, l)) by {
     assert forall |i: int| #[trigger] (dd.acceptance)(l, i) implies (dd.validity)(l, i) by {
       qexec2_flags(tid, i);
-      if i == 7 { assert(el::is_drain_deferred_at(l, 2)); assert forall |k: int| 2 < k < 7 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec2_flags(tid, k); } }
-      else if i == 15 { assert(el::is_drain_deferred_at(l, 10)); assert forall |k: int| 10 < k < 15 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec2_flags(tid, k); } }
-    } }
-  let dt = crate::executor::invariants::tick_has_drain_task_wake::tick_has_drain_task_wake();
-  assert(crate::framework::action_safety::action_safety_satisfied(dt, l)) by {
-    assert forall |i: int| #[trigger] (dt.acceptance)(l, i) implies (dt.validity)(l, i) by {
-      qexec2_flags(tid, i);
-      if i == 7 { assert(el::is_drain_task_wake_at(l, 3)); assert forall |k: int| 3 < k < 7 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec2_flags(tid, k); } }
-      else if i == 15 { assert(el::is_drain_task_wake_at(l, 11)); assert forall |k: int| 11 < k < 15 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec2_flags(tid, k); } }
+      if i == 5 { assert(el::is_drain_deferred_at(l, 2)); assert forall |k: int| 2 < k < 5 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec2_flags(tid, k); } }
+      else if i == 11 { assert(el::is_drain_deferred_at(l, 8)); assert forall |k: int| 8 < k < 11 implies !#[trigger] el::is_tick_begin_at(l, k) by { qexec2_flags(tid, k); } }
     } }
 }
 
@@ -578,56 +522,39 @@ pub proof fn qexec2_exec_inv(tid: TID)
   assert(crate::framework::action_safety::action_safety_satisfied(p_fifo, l)) by {
     assert forall |i: int| #[trigger] (p_fifo.acceptance)(l, i) implies (p_fifo.validity)(l, i) by {
       qexec2_flags(tid, i);
-      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 6, qother(tid), 1)); }
-      else if i == 14 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 14, tid, 1)); }
+      if i == 4 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 4, qother(tid), 1)); }
+      else if i == 10 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 10, tid, 1)); }
     }
   }
   let p_vtp = crate::executor::invariants::valid_task_polling::valid_task_polling();
   assert(crate::framework::action_safety::action_safety_satisfied(p_vtp, l)) by {
     assert forall |i: int| #[trigger] (p_vtp.acceptance)(l, i) implies (p_vtp.validity)(l, i) by {
       qexec2_flags(tid, i);
-      if i == 6 {
+      if i == 4 {
         assert(el::is_pop_injection_at(l, 1) && ee::get_pop_injection_task(l[1]).unwrap().id == qother(tid));
-        assert(crate::executor::invariants::valid_task_polling::tid_was_injected_before(l, 6, qother(tid)));
-        assert(!crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, 6, qother(tid))) by {
-          assert forall |j: int| 0 <= j < 6 implies
+        assert(crate::executor::invariants::valid_task_polling::tid_was_injected_before(l, 4, qother(tid)));
+        assert(!crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, 4, qother(tid))) by {
+          assert forall |j: int| 0 <= j < 4 implies
             !(el::is_poll_task_at(l, j) && ee::get_poll_task_id(l[j]) == qother(tid)
               && ee::get_poll_result(l[j]) == crate::executor::spec::types::PollResult::Ready(())) by { qexec2_flags(tid, j); }
         }
-        assert(!crate::executor::invariants::valid_task_polling::tid_is_invalid(l, 6, qother(tid)));
-      } else if i == 14 {
-        assert(el::is_pop_injection_at(l, 9) && ee::get_pop_injection_task(l[9]).unwrap().id == tid);
-        assert(crate::executor::invariants::valid_task_polling::tid_was_injected_before(l, 14, tid));
-        assert(!crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, 14, tid)) by {
-          assert forall |j: int| 0 <= j < 14 implies
+        assert(!crate::executor::invariants::valid_task_polling::tid_is_invalid(l, 4, qother(tid)));
+      } else if i == 10 {
+        assert(el::is_pop_injection_at(l, 7) && ee::get_pop_injection_task(l[7]).unwrap().id == tid);
+        assert(crate::executor::invariants::valid_task_polling::tid_was_injected_before(l, 10, tid));
+        assert(!crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, 10, tid)) by {
+          assert forall |j: int| 0 <= j < 10 implies
             !(el::is_poll_task_at(l, j) && ee::get_poll_task_id(l[j]) == tid
               && ee::get_poll_result(l[j]) == crate::executor::spec::types::PollResult::Ready(())) by {
             qexec2_flags(tid, j);
-            if j == 6 { assert(ee::get_poll_task_id(l[6]) == qother(tid) && qother(tid) != tid); }
+            if j == 4 { assert(ee::get_poll_task_id(l[4]) == qother(tid) && qother(tid) != tid); }
           }
         }
-        assert(!crate::executor::invariants::valid_task_polling::tid_is_invalid(l, 14, tid));
+        assert(!crate::executor::invariants::valid_task_polling::tid_is_invalid(l, 10, tid));
       }
     }
   }
   qexec2_tick_structure(tid);
-  let p_pdrw = crate::executor::invariants::park_drain_reactor_wake::park_drain_reactor_wake();
-  assert(crate::framework::local_liveness::local_liveness_satisfied(p_pdrw, l)) by {
-    assert forall |i: int| #[trigger] (p_pdrw.acceptance)(l, i) implies
-      exists |j: int| #![trigger (p_pdrw.fulfillment)(l, i, j)]
-        j > i && (p_pdrw.fulfillment)(l, i, j) && (p_pdrw.timely)(l, i, j) by {
-      qexec2_flags(tid, i);
-      if i == 4 {
-        assert(el::is_drain_reactor_wake_at(l, 5));
-        assert forall |k: int| 4 < k < 5 implies !#[trigger] el::is_tick_end_at(l, k) by { qexec2_flags(tid, k); }
-        assert(5 > 4 && (p_pdrw.fulfillment)(l, 4, 5) && (p_pdrw.timely)(l, 4, 5));
-      } else if i == 12 {
-        assert(el::is_drain_reactor_wake_at(l, 13));
-        assert forall |k: int| 12 < k < 13 implies !#[trigger] el::is_tick_end_at(l, k) by { qexec2_flags(tid, k); }
-        assert(13 > 12 && (p_pdrw.fulfillment)(l, 12, 13) && (p_pdrw.timely)(l, 12, 13));
-      }
-    }
-  }
   let p_tpr = crate::executor::invariants::tick_polls_if_runnable::tick_polls_if_runnable();
   assert(crate::framework::local_liveness::local_liveness_satisfied(p_tpr, l)) by {
     assert forall |i: int| #[trigger] (p_tpr.acceptance)(l, i) implies
@@ -636,8 +563,8 @@ pub proof fn qexec2_exec_inv(tid: TID)
       qexec2_flags(tid, i);
       if i == 0 {
         assert(crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, 0) =~= Seq::<TID>::empty());
-      } else if i == 8 {
-        assert(crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, 8) =~= Seq::<TID>::empty());
+      } else if i == 6 {
+        assert(crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, 6) =~= Seq::<TID>::empty());
       }
     }
   }
@@ -651,11 +578,11 @@ pub proof fn qexec2_exec_progress(tid: TID)
   let l2 = qexec2(tid);
   qexec2_idx(tid);
   qexec2_exec_inv(tid);
-  assert(l1 =~= l2.subrange(0, 8));
-  assert(crate::executor::is_complete_tick_cycle(l2, 8, 16)) by {
-    assert(el::is_tick_begin_at(l2, 8));
-    assert(el::is_tick_end_at(l2, 15));
-    assert forall |k: int| 8 < k < 15 implies
+  assert(l1 =~= l2.subrange(0, 6));
+  assert(crate::executor::is_complete_tick_cycle(l2, 6, 12)) by {
+    assert(el::is_tick_begin_at(l2, 6));
+    assert(el::is_tick_end_at(l2, 11));
+    assert forall |k: int| 6 < k < 11 implies
       !#[trigger] el::is_tick_begin_at(l2, k) && !el::is_tick_end_at(l2, k) by { qexec2_flags(tid, k); }
   }
 }
@@ -1099,7 +1026,7 @@ proof fn q_am_step(s: ComposedState, s2: ComposedState)
   }
 }
 
-// The last poll of qother in qexec1/qexec2 is the Ready poll @6 — not Pending.
+// The last poll of qother in qexec1/qexec2 is the Ready poll @4 — not Pending.
 proof fn qother_last_poll_not_pending(tid: TID, l: el::Log)
   requires l == qexec1(tid) || l == qexec2(tid),
   ensures !el::last_poll_is_pending(l, qother(tid)),
@@ -1111,14 +1038,14 @@ proof fn qother_last_poll_not_pending(tid: TID, l: el::Log)
     assert(el::is_poll_task_for_id_at(l, idx, qother(tid)));
     if l == qexec1(tid) { qexec1_flags(tid, idx); } else {
       qexec2_flags(tid, idx);
-      if idx == 14 { assert(ee::get_poll_task_id(l[14]) == tid && qother(tid) != tid); }
+      if idx == 10 { assert(ee::get_poll_task_id(l[10]) == tid && qother(tid) != tid); }
     }
-    assert(idx == 6);
-    assert(!el::is_poll_pending_for_id_at(l, 6, qother(tid)));
+    assert(idx == 4);
+    assert(!el::is_poll_pending_for_id_at(l, 4, qother(tid)));
   }
 }
 
-// The last poll of tid in qexec2 is the Ready poll @14 — not Pending.
+// The last poll of tid in qexec2 is the Ready poll @10 — not Pending.
 proof fn qtid_last_poll_not_pending(tid: TID)
   ensures !el::last_poll_is_pending(qexec2(tid), tid),
 {
@@ -1129,9 +1056,9 @@ proof fn qtid_last_poll_not_pending(tid: TID)
     let idx = el::last_poll_idx_for_id(l, tid);
     assert(el::is_poll_task_for_id_at(l, idx, tid));
     qexec2_flags(tid, idx);
-    if idx == 6 { assert(ee::get_poll_task_id(l[6]) == qother(tid) && qother(tid) != tid); }
-    assert(idx == 14);
-    assert(!el::is_poll_pending_for_id_at(l, 14, tid));
+    if idx == 4 { assert(ee::get_poll_task_id(l[4]) == qother(tid) && qother(tid) != tid); }
+    assert(idx == 10);
+    assert(!el::is_poll_pending_for_id_at(l, 10, tid));
   }
 }
 
@@ -1151,7 +1078,7 @@ proof fn qs1_obs_consistency(tid: TID)
           assert forall |i: int| #![trigger s2.executor_log[i]] 0 <= i < s2.executor_log.len()
             implies !el::is_poll_task_for_id_at(s2.executor_log, i, t2) by {
             qexec1_flags(tid, i);
-            if i == 6 { assert(ee::get_poll_task_id(s2.executor_log[6]) == qother(tid)); }
+            if i == 4 { assert(ee::get_poll_task_id(s2.executor_log[4]) == qother(tid)); }
           }
         }
       }
@@ -1180,8 +1107,8 @@ proof fn qs1_obs_consistency(tid: TID)
         el::is_poll_pending_for_id_at(s2.executor_log, i, t2) && s2.task_logs.contains_key(t2)
         implies task_log_ends_with_pending(s2.task_logs[t2]) by {
         qexec1_flags(tid, i);
-        if i == 6 {
-          assert(ee::get_poll_result(s2.executor_log[6]) == crate::executor::spec::types::PollResult::Ready(()));
+        if i == 4 {
+          assert(ee::get_poll_result(s2.executor_log[4]) == crate::executor::spec::types::PollResult::Ready(()));
         }
       }
     }
@@ -1191,7 +1118,7 @@ proof fn qs1_obs_consistency(tid: TID)
         el::is_poll_task_for_id_at(s2.executor_log, i, t2)
         implies s2.task_logs.contains_key(t2) by {
         qexec1_flags(tid, i);
-        if i == 6 { assert(t2 == qother(tid)); }
+        if i == 4 { assert(t2 == qother(tid)); }
       }
     }
     assert(new_poll_changes_task_log(s, s2)) by {
@@ -1221,8 +1148,8 @@ proof fn qs2_obs_consistency(tid: TID)
           assert forall |i: int| #![trigger s2.executor_log[i]] 0 <= i < s2.executor_log.len()
             implies !el::is_poll_task_for_id_at(s2.executor_log, i, t2) by {
             qexec2_flags(tid, i);
-            if i == 6 { assert(ee::get_poll_task_id(s2.executor_log[6]) == qother(tid)); }
-            else if i == 14 { assert(ee::get_poll_task_id(s2.executor_log[14]) == tid); }
+            if i == 4 { assert(ee::get_poll_task_id(s2.executor_log[4]) == qother(tid)); }
+            else if i == 10 { assert(ee::get_poll_task_id(s2.executor_log[10]) == tid); }
           }
         }
       }
@@ -1254,8 +1181,8 @@ proof fn qs2_obs_consistency(tid: TID)
         el::is_poll_pending_for_id_at(s2.executor_log, i, t2) && s2.task_logs.contains_key(t2)
         implies task_log_ends_with_pending(s2.task_logs[t2]) by {
         qexec2_flags(tid, i);
-        if i == 14 {
-          assert(ee::get_poll_result(s2.executor_log[14]) == crate::executor::spec::types::PollResult::Ready(()));
+        if i == 10 {
+          assert(ee::get_poll_result(s2.executor_log[10]) == crate::executor::spec::types::PollResult::Ready(()));
         }
       }
     }
@@ -1265,7 +1192,7 @@ proof fn qs2_obs_consistency(tid: TID)
         el::is_poll_task_for_id_at(s2.executor_log, i, t2)
         implies s2.task_logs.contains_key(t2) by {
         qexec2_flags(tid, i);
-        if i == 14 { assert(t2 == tid); }
+        if i == 10 { assert(t2 == tid); }
       }
     }
     assert(new_poll_changes_task_log(s, s2)) by {
@@ -1274,7 +1201,7 @@ proof fn qs2_obs_consistency(tid: TID)
         el::is_poll_task_for_id_at(s2.executor_log, i, t2) && s.task_logs.contains_key(t2)
         implies s.task_logs[t2].len() < s2.task_logs[t2].len() by {
         qexec2_flags(tid, i);
-        if i == 14 { assert(t2 == tid); assert(!s.task_logs.contains_key(tid)); }
+        if i == 10 { assert(t2 == tid); assert(!s.task_logs.contains_key(tid)); }
       }
     }
   }
@@ -1287,15 +1214,13 @@ proof fn qs1_park_alignment(tid: TID)
   qexec1_idx(tid); qreac1_idx();
   use crate::composed::spec::alignment::*;
   let e = qexec1(tid);
-  assert(count_park_events_in(e, 8, 8) == 0);
-  assert(count_park_events_in(e, 7, 8) == 0) by { qexec1_flags(tid, 7); }
-  assert(count_park_events_in(e, 6, 8) == 0) by { qexec1_flags(tid, 6); }
-  assert(count_park_events_in(e, 5, 8) == 0) by { qexec1_flags(tid, 5); }
-  assert(count_park_events_in(e, 4, 8) == 1) by { qexec1_flags(tid, 4); }
-  assert(count_park_events_in(e, 3, 8) == 1) by { qexec1_flags(tid, 3); }
-  assert(count_park_events_in(e, 2, 8) == 1) by { qexec1_flags(tid, 2); }
-  assert(count_park_events_in(e, 1, 8) == 1) by { qexec1_flags(tid, 1); }
-  assert(count_park_events_in(e, 0, 8) == 1) by { qexec1_flags(tid, 0); }
+  assert(count_park_events_in(e, 6, 6) == 0);
+  assert(count_park_events_in(e, 5, 6) == 0) by { qexec1_flags(tid, 5); }
+  assert(count_park_events_in(e, 4, 6) == 0) by { qexec1_flags(tid, 4); }
+  assert(count_park_events_in(e, 3, 6) == 1) by { qexec1_flags(tid, 3); }
+  assert(count_park_events_in(e, 2, 6) == 1) by { qexec1_flags(tid, 2); }
+  assert(count_park_events_in(e, 1, 6) == 1) by { qexec1_flags(tid, 1); }
+  assert(count_park_events_in(e, 0, 6) == 1) by { qexec1_flags(tid, 0); }
   let r = qreac1();
   assert(count_park_cycles_in(r, 4, 4) == 0);
   assert(count_park_cycles_in(r, 3, 4) == 1) by { qreac1_flags(3); }
@@ -1311,15 +1236,13 @@ proof fn qs2_park_alignment(tid: TID)
   qexec2_idx(tid); qreac2_idx();
   use crate::composed::spec::alignment::*;
   let e = qexec2(tid);
-  assert(count_park_events_in(e, 16, 16) == 0);
-  assert(count_park_events_in(e, 15, 16) == 0) by { qexec2_flags(tid, 15); }
-  assert(count_park_events_in(e, 14, 16) == 0) by { qexec2_flags(tid, 14); }
-  assert(count_park_events_in(e, 13, 16) == 0) by { qexec2_flags(tid, 13); }
-  assert(count_park_events_in(e, 12, 16) == 1) by { qexec2_flags(tid, 12); }
-  assert(count_park_events_in(e, 11, 16) == 1) by { qexec2_flags(tid, 11); }
-  assert(count_park_events_in(e, 10, 16) == 1) by { qexec2_flags(tid, 10); }
-  assert(count_park_events_in(e, 9, 16) == 1) by { qexec2_flags(tid, 9); }
-  assert(count_park_events_in(e, 8, 16) == 1) by { qexec2_flags(tid, 8); }
+  assert(count_park_events_in(e, 12, 12) == 0);
+  assert(count_park_events_in(e, 11, 12) == 0) by { qexec2_flags(tid, 11); }
+  assert(count_park_events_in(e, 10, 12) == 0) by { qexec2_flags(tid, 10); }
+  assert(count_park_events_in(e, 9, 12) == 1) by { qexec2_flags(tid, 9); }
+  assert(count_park_events_in(e, 8, 12) == 1) by { qexec2_flags(tid, 8); }
+  assert(count_park_events_in(e, 7, 12) == 1) by { qexec2_flags(tid, 7); }
+  assert(count_park_events_in(e, 6, 12) == 1) by { qexec2_flags(tid, 6); }
   let r = qreac2();
   assert(count_park_cycles_in(r, 8, 8) == 0);
   assert(count_park_cycles_in(r, 7, 8) == 1) by { qreac2_flags(7); }
@@ -1385,31 +1308,23 @@ pub proof fn qexec_injected(tid: TID)
   assert(l1.subrange(0,5).subrange(0,4) =~= l1.subrange(0,4));
   assert(injected_tasks(l1.subrange(0, 5)) =~= q1);
   assert(l1.subrange(0,6).subrange(0,5) =~= l1.subrange(0,5));
-  assert(injected_tasks(l1.subrange(0, 6)) =~= q1);
-  assert(l1.subrange(0,7).subrange(0,6) =~= l1.subrange(0,6));
-  assert(injected_tasks(l1.subrange(0, 7)) =~= q1);
-  assert(l1.subrange(0,8).subrange(0,7) =~= l1.subrange(0,7));
-  assert(l1.subrange(0,8) =~= l1);
+  assert(l1.subrange(0,6) =~= l1);
   assert(injected_tasks(l1) =~= q1);
   let l2 = qexec2(tid);
-  assert(l2.subrange(0, 8) =~= l1);
-  assert(injected_tasks(l2.subrange(0, 8)) =~= q1);
+  assert(l2.subrange(0, 6) =~= l1);
+  assert(injected_tasks(l2.subrange(0, 6)) =~= q1);
+  assert(l2.subrange(0,7).subrange(0,6) =~= l2.subrange(0,6));
+  assert(injected_tasks(l2.subrange(0, 7)) =~= q1);
+  assert(l2.subrange(0,8).subrange(0,7) =~= l2.subrange(0,7));
+  assert(injected_tasks(l2.subrange(0, 8)) =~= qsched(tid));
   assert(l2.subrange(0,9).subrange(0,8) =~= l2.subrange(0,8));
-  assert(injected_tasks(l2.subrange(0, 9)) =~= q1);
+  assert(injected_tasks(l2.subrange(0, 9)) =~= qsched(tid));
   assert(l2.subrange(0,10).subrange(0,9) =~= l2.subrange(0,9));
   assert(injected_tasks(l2.subrange(0, 10)) =~= qsched(tid));
   assert(l2.subrange(0,11).subrange(0,10) =~= l2.subrange(0,10));
   assert(injected_tasks(l2.subrange(0, 11)) =~= qsched(tid));
   assert(l2.subrange(0,12).subrange(0,11) =~= l2.subrange(0,11));
-  assert(injected_tasks(l2.subrange(0, 12)) =~= qsched(tid));
-  assert(l2.subrange(0,13).subrange(0,12) =~= l2.subrange(0,12));
-  assert(injected_tasks(l2.subrange(0, 13)) =~= qsched(tid));
-  assert(l2.subrange(0,14).subrange(0,13) =~= l2.subrange(0,13));
-  assert(injected_tasks(l2.subrange(0, 14)) =~= qsched(tid));
-  assert(l2.subrange(0,15).subrange(0,14) =~= l2.subrange(0,14));
-  assert(injected_tasks(l2.subrange(0, 15)) =~= qsched(tid));
-  assert(l2.subrange(0,16).subrange(0,15) =~= l2.subrange(0,15));
-  assert(l2.subrange(0,16) =~= l2);
+  assert(l2.subrange(0,12) =~= l2);
   assert(injected_tasks(l2) =~= qsched(tid));
 }
 
@@ -1429,19 +1344,19 @@ pub proof fn qpops_deliver(tid: TID)
   assert(injected_tasks(qexec2(tid)).len() >= q.len());
   // qexec1's threshold clause: only 1 pop so far (< |q| = 2) — antecedent false.
   let l1 = qexec1(tid);
-  assert(el::count_pop_injection_between(l1, 8, 8) == 0);
-  assert(el::count_pop_injection_between(l1, 7, 8) == 0) by { qexec1_flags(tid, 7); }
-  assert(el::count_pop_injection_between(l1, 6, 8) == 0) by { qexec1_flags(tid, 6); }
-  assert(el::count_pop_injection_between(l1, 5, 8) == 0) by { qexec1_flags(tid, 5); }
-  assert(el::count_pop_injection_between(l1, 4, 8) == 0) by { qexec1_flags(tid, 4); }
-  assert(el::count_pop_injection_between(l1, 3, 8) == 0) by { qexec1_flags(tid, 3); }
-  assert(el::count_pop_injection_between(l1, 2, 8) == 0) by { qexec1_flags(tid, 2); }
-  assert(el::count_pop_injection_between(l1, 1, 8) == 1);
-  assert(el::count_pop_injection_between(l1, 0, 8) == 1) by { qexec1_flags(tid, 0); }
+  assert(el::count_pop_injection_between(l1, 6, 6) == 0);
+  assert(el::count_pop_injection_between(l1, 5, 6) == 0) by { qexec1_flags(tid, 5); }
+  assert(el::count_pop_injection_between(l1, 4, 6) == 0) by { qexec1_flags(tid, 4); }
+  assert(el::count_pop_injection_between(l1, 4, 6) == 0) by { qexec1_flags(tid, 4); }
+  assert(el::count_pop_injection_between(l1, 3, 6) == 0) by { qexec1_flags(tid, 3); }
+  assert(el::count_pop_injection_between(l1, 3, 6) == 0) by { qexec1_flags(tid, 3); }
+  assert(el::count_pop_injection_between(l1, 2, 6) == 0) by { qexec1_flags(tid, 2); }
+  assert(el::count_pop_injection_between(l1, 1, 6) == 1);
+  assert(el::count_pop_injection_between(l1, 0, 6) == 1) by { qexec1_flags(tid, 0); }
 }
 
 // ============================================================================
-// Wake-queue drain steps are vacuous (no Defer/Woken/WakeTask anywhere)
+// The step clauses on wakes are vacuous (no Defer/WakeTask anywhere)
 // ============================================================================
 
 proof fn q_no_deferred(s: ComposedState, tid: TID)
@@ -1463,29 +1378,16 @@ proof fn q_wake_queue_steps(s: ComposedState, s2: ComposedState, tid: TID)
     s == qs0(tid) || s == qs1(tid),
   ensures
     crate::composed::spec::wake_queues::deferred_drain_step(s, s2),
-    crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2),
-    crate::composed::spec::wake_queues::taskwake_drain_step(s, s2),
+    crate::composed::spec::wake_queues::fired_wake_queued_step(s, s2),
 {
   // Deferred: nothing is deferred at s.
   q_no_deferred(s, tid);
-  // ReactorWake: no WakeTask in s's reactor log.
+  // No WakeTask in s's reactor log.
   assert forall |w: int| 0 <= w < s.reactor_log.len() implies
     !rl::is_wake_task_at(s.reactor_log, w) by {
     if s == qs1(tid) { qreac1_flags(w); }
   }
-  no_reactor_wake_pending_no_waketask(s);
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  // TaskWake: no Woken in any of s's task logs.
-  qtask_op_facts();
-  assert forall |t2: TID| #[trigger] s.task_logs.contains_key(t2) implies
-    (forall |j: int| 0 <= j < s.task_logs[t2].len() ==> !ue::is_woken(s.task_logs[t2][j])) by {
-    assert(s == qs1(tid) && t2 == qother(tid));
-    assert(s.task_logs[t2] == qtask_ready());
-  }
-  no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
+  no_waketask_no_fired_wake(s, s2);
 }
 
 // ============================================================================
@@ -1538,7 +1440,7 @@ pub proof fn qs2_composed_progress(tid: TID)
   let s = qs1(tid);
   let s2 = qs2(tid);
   qexec2_idx(tid); qreac2_idx(); qtask_idx();
-  assert(el::is_prefix_of(s.executor_log, s2.executor_log)) by { assert(s.executor_log =~= s2.executor_log.subrange(0, 8)); }
+  assert(el::is_prefix_of(s.executor_log, s2.executor_log)) by { assert(s.executor_log =~= s2.executor_log.subrange(0, 6)); }
   assert(rl::is_prefix_of(s.reactor_log, s2.reactor_log)) by { assert(s.reactor_log =~= s2.reactor_log.subrange(0, 4)); }
   assert(is_extension_of(s, s2)) by {
     assert forall |t2: TaskId| s.task_logs.contains_key(t2) implies
@@ -1683,7 +1585,7 @@ proof fn q_tid_unique(tid: TID, l: el::Log)
     } else {
       qexec2_flags(tid, a); qexec2_flags(tid, b);
       assert(ee::get_pop_injection_task(l[1]).unwrap().id == qother(tid) && qother(tid) != tid);
-      assert(a == 9 && b == 9);
+      assert(a == 7 && b == 7);
     }
   }
 }
@@ -1700,19 +1602,19 @@ proof fn q_queue_len(tid: TID, l: el::Log)
     qexec1_queue(tid);
     assert forall |i: int| 0 <= i <= l.len() implies #[trigger] fifo_queue_at(l, i).len() <= 1 by {
       qexec1_queue(tid);
-      if 2 <= i <= 6 { } else { assert(fifo_queue_at(l, i) =~= Seq::<TID>::empty()); }
+      if 2 <= i <= 4 { } else { assert(fifo_queue_at(l, i) =~= Seq::<TID>::empty()); }
     }
   } else {
     qexec2_queue(tid);
     assert forall |i: int| 0 <= i <= l.len() implies #[trigger] fifo_queue_at(l, i).len() <= 1 by {
       qexec2_queue(tid);
-      if 2 <= i <= 6 { } else if 10 <= i <= 14 { }
+      if 2 <= i <= 4 { } else if 8 <= i <= 10 { }
       else { assert(fifo_queue_at(l, i) =~= Seq::<TID>::empty()); }
     }
   }
 }
 
-// count_polls_for_tid(qexec1, tid) == 0: the only poll (@6) is qother's.
+// count_polls_for_tid(qexec1, tid) == 0: the only poll (@4) is qother's.
 proof fn qpoll_count_qexec1(tid: TID)
   ensures
     crate::composed::spec::assumptions::count_polls_for_tid(qexec1(tid), tid) == 0,
@@ -1723,7 +1625,7 @@ proof fn qpoll_count_qexec1(tid: TID)
   assert forall |i: int| #![trigger l[i]] 0 <= i < l.len() implies
     !el::is_poll_task_for_id_at(l, i, tid) by {
     qexec1_flags(tid, i);
-    if i == 6 { assert(ee::get_poll_task_id(l[6]) == qother(tid) && qother(tid) != tid); }
+    if i == 4 { assert(ee::get_poll_task_id(l[4]) == qother(tid) && qother(tid) != tid); }
   }
   assert(count_polls_for_tid(l.subrange(0, 0), tid) == 0);
   assert(l.subrange(0,1).subrange(0,0) =~= l.subrange(0,0));
@@ -1736,12 +1638,8 @@ proof fn qpoll_count_qexec1(tid: TID)
   assert(count_polls_for_tid(l.subrange(0, 4), tid) == 0);
   assert(l.subrange(0,5).subrange(0,4) =~= l.subrange(0,4));
   assert(count_polls_for_tid(l.subrange(0, 5), tid) == 0);
+  assert(l.subrange(0, 6) =~= l);
   assert(l.subrange(0,6).subrange(0,5) =~= l.subrange(0,5));
-  assert(count_polls_for_tid(l.subrange(0, 6), tid) == 0);
-  assert(l.subrange(0,7).subrange(0,6) =~= l.subrange(0,6));
-  assert(count_polls_for_tid(l.subrange(0, 7), tid) == 0);
-  assert(l.subrange(0, 8) =~= l);
-  assert(l.subrange(0,8).subrange(0,7) =~= l.subrange(0,7));
   assert(count_polls_for_tid(l, tid) == 0);
 }
 
@@ -1785,7 +1683,7 @@ pub proof fn qs0_env(tid: TID)
     assert(crate::reactor::contracts::bounded_io_wakeup::find_last_set_waker_for_rid(s.reactor_log, rid, 0) == -1);
   }
   assert(!s.task_logs.contains_key(tid));
-  taskwake_arrival_within_vacuous(s, tid, 1nat);
+  task_wake_queued_within_vacuous(s, tid, 2nat);
 }
 
 #[verifier::rlimit(100)]
@@ -1803,7 +1701,7 @@ proof fn qs1_env(tid: TID)
   assert(env_holds_at_state_core(s, tid));
   assert(end_to_end_env(s, tid));
   assert(!s.task_logs.contains_key(tid)) by { assert(qother(tid) != tid); }
-  taskwake_arrival_within_vacuous(s, tid, 1nat);
+  task_wake_queued_within_vacuous(s, tid, 2nat);
 }
 
 #[verifier::rlimit(100)]
@@ -1818,13 +1716,13 @@ proof fn qs2_env(tid: TID)
   qreac_env_facts(s, tid);
   q_common_env_facts(s, tid);
   assert(bounded_poll_count_here_with_bound(s, tid, 1nat)) by {
-    assert(el::is_poll_ready_for_id_at(s.executor_log, 14, tid));
+    assert(el::is_poll_ready_for_id_at(s.executor_log, 10, tid));
     assert(crate::composed::spec::assumptions::task_polled_to_ready(s.executor_log, tid));
   }
   assert(env_holds_at_state_core(s, tid));
   assert(end_to_end_env(s, tid));
   qtid_last_poll_not_pending(tid);
-  taskwake_arrival_within_vacuous(s, tid, 1nat);
+  task_wake_queued_within_vacuous(s, tid, 2nat);
 }
 
 // ============================================================================
@@ -1911,7 +1809,7 @@ pub proof fn depth_domain_inhabited(tid: TaskId)
       crate::framework::module_spec::env_holds_along(progress, trace, env, tid));
   }
   assert(crate::composed::spec::contract::end_to_end_response(s2, tid)) by {
-    assert(el::is_poll_ready_for_id_at(s2.executor_log, 14, tid));
+    assert(el::is_poll_ready_for_id_at(s2.executor_log, 10, tid));
   }
   assert(!crate::composed::spec::contract::end_to_end_trigger(s0, tid)) by {
     assert forall |i: int| #![trigger s0.executor_log[i]] 0 <= i < s0.executor_log.len() implies false by {}
