@@ -202,7 +202,7 @@ fn a_panicking_destructor_does_not_keep_other_futures_alive() {
   assert_eq!(count.load(Ordering::SeqCst), 2);
 }
 
-/// Two runtimes on one thread share its wake queues; neither may poll the other's tasks.
+/// Two runtimes are on one thread; neither may poll the other's tasks.
 #[test]
 fn runtimes_on_one_thread_do_not_poll_each_others_tasks() {
   let (a, b) = (Runtime::new().unwrap(), Runtime::new().unwrap());

@@ -270,7 +270,7 @@ runnable queue. So a step also requires:
     park counts), so no wake is lost across a block.
   \end{itemize}
 A wake adds its task to the runnable queue at once, also while another task runs. The executor's
-log cannot show the moment, so its next event names the tasks that joined: a poll and a park each
+log cannot show the moment, so a later event names the tasks that joined: a poll and a park each
 carry a list \texttt{joined}, and a \texttt{Wakes} event carries those that joined at other times.
 The executor's code is proven to log exactly the queue it has. What is assumed here is the link
 between the two logs, that a wake in the reactor's log reaches the queue in the executor's, since

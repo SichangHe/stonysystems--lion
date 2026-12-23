@@ -143,6 +143,9 @@ pub open spec fn queued_or_joins_in_step(
 // runnable FIFO, or joins it during the step.
 // True of real runs: the waker queues the task at once, unless it is queued already. If it is
 // queued because it yielded, the next Drain{Deferred} moves it to the FIFO.
+// Not true if two tasks wait for one io resource, one to read and one to write:
+// io_wake_in_current_window compares the resource, not the waker, so the wake of one also counts
+// for the other. Such runs are outside of the theorem.
 #[verifier::opaque]
 pub open spec fn fired_wake_queued_step(s: ComposedState, s_prime: ComposedState) -> bool {
   forall |tid: TaskId|

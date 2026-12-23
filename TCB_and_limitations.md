@@ -112,11 +112,15 @@ theorems:
 - **That a wake reaches the run queue is assumed in the model** (lion-liveness does not see the
   waker's code). In lion-executor a wake puts its task into the local queue at once. The queue
   can only grow at the back, and only the executor takes tasks out (`QueueSm` in
-  `src/types/queues.rs`); the tasks that joined are in the `joined` list of the next log
+  `src/types/queues.rs`); the tasks that joined are in the `joined` list of a later log
   entry, so the logged queue equals the real one, as the executor last saw it. All that is
-  proven there, but the two crates share only the log. lion-liveness assumes:
+  proven there. Not proven is that the executor looks at the queue in every park and after every
+  poll, as the code does: without that look, the tasks would appear in the log later. And the two
+  crates share only the log. lion-liveness assumes:
   - `fired_wake_queued_step` (every step): if a timer or io that a pending task waits for has
-    fired, the task is in the run queue or joins it in that step.
+    fired, the task is in the run queue or joins it in that step. If two tasks wait for one
+    socket, one to read and one to write, the wake of one counts for both, so such runs are
+    outside of the theorem.
   - `task_wake_queued_within` (every state, with `cap + 1` ticks): a task that waits only for
     another task or thread is in the run queue once that many ticks have ended since its last
     poll. This includes that somebody wakes it at all. A run in which nobody does is outside

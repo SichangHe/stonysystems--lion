@@ -314,11 +314,9 @@ pub open spec fn end_to_end_env(s: ComposedState, tid: TaskId) -> bool {
 //     the CURRENT registration window, and an armed-but-unfired source imposes
 //     nothing (this kills the instantaneous-delivery disease: waiting states
 //     are env-legal);
-//   - defer: the Defer op itself is the fire (delivery within the same tick —
-//     matches the executor's drain-in-tick behavior);
-//   - pass-waker: the fire is the PassWaker registration itself. Gating on the
-//     kernel's Woken event would additionally require a (currently absent)
-//     kernel-liveness assumption — see the pass_waker TEMPLATE-ONLY note.
+//   - defer: the Defer op itself is the fire (delivered when the next tick begins);
+//   - pass-waker: no event stands for the fire. That somebody wakes the task in time is
+//     assumed: task_wake_queued_within. See also the pass_waker TEMPLATE-ONLY note.
 // Delivery itself (fired ⇒ in the runnable FIFO) is ASSUMED, as a rule of the
 // model in composed_progress: fired_wake_queued_step for timers and io,
 // deferred_drain_step for yields. FIFO -> poll is proved.
