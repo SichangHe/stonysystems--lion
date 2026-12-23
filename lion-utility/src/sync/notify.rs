@@ -1,7 +1,7 @@
 //! `Notify`: a waiter goes on when another task says so. No data goes with it.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use crate::sync::queue::{Gives, Look, Queue};
+use crate::sync::queue::{Gives, Look, Queue, USED_UP};
 use lion_executor::coop;
 use std::future::{poll_fn, Future};
 use std::ops::Deref;
@@ -186,8 +186,15 @@ impl<N: Deref<Target = Notify>> NotifiedBy<N> {
         self.step = Step::Done;
         return Poll::Ready(());
       }
-      if let (Step::Made(_), Some(own)) = (&self.step, own.take()) {
-        self.step = Step::Waits(state.queue.park(1, own));
+      if let (Step::Made(_), Some(waker)) = (&self.step, own.take()) {
+        match state.queue.park(1, waker) {
+          Ok(id) => self.step = Step::Waits(id),
+          Err(waker) => {
+            own = Some(waker);
+            drop(state);
+            panic!("{USED_UP}");
+          }
+        }
         return Poll::Pending;
       }
       drop(state);

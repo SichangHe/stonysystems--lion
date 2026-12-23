@@ -8,10 +8,10 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
-**Count**: 136 trusted `external_body` items — lion-reactor 50, lion-executor 61,
-lion-timer-wheel 6, lion-slab 4, lion-utility 15. By trust kind: 43 `semantic`,
+**Count**: 135 trusted `external_body` items — lion-reactor 50, lion-executor 61,
+lion-timer-wheel 6, lion-slab 4, lion-utility 14. By trust kind: 42 `semantic`,
 25 `ghost-log`, 42 `raw`, 26 `view` (definitions in §3). The ghost-log families
-are macro-generated, so a raw grep undercounts (119 attribute lines for 136
+are macro-generated, so a raw grep undercounts (118 attribute lines for 135
 items); the §3 tables plus the two macro-invocation lists are the authoritative
 inventory. Beyond these: one made-up permission, in lion-reactor's plain Rust
 (`IoResource::set_waker_elsewhere`, listed under lion-reactor in §3), three axioms and the plain-Rust glue of
@@ -321,8 +321,8 @@ file:line is the `reactor_log_action!` / `executor_log_action!` invocation site 
 the single external_body attribute lives in the macro body (reactor ext.rs:26,
 executor ext.rs:32), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
-of this, `grep -rn "verifier::external_body"` is auxiliary only (119 attribute
-lines stand for the 136 items); the AUTHORITATIVE inventory is these tables plus
+of this, `grep -rn "verifier::external_body"` is auxiliary only (118 attribute
+lines stand for the 135 items); the AUTHORITATIVE inventory is these tables plus
 the two macro-invocation lists. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -339,7 +339,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 136 items = 43 semantic + 25 ghost-log + 42 raw + 26 view.
+Tally: 135 items = 42 semantic + 25 ghost-log + 42 raw + 26 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -561,7 +561,7 @@ SAFE code: a bounds-checked body mirroring the verified `get` (no unsafe anywher
 in the crate). It stays external only because Verus cannot express `&mut` returns,
 so its behavior is still invisible to verification.
 
-### lion-utility (15 items)
+### lion-utility (14 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
@@ -575,11 +575,10 @@ so its behavior is still invisible to verification.
 | src/sync/guarded.rs:108 | `Part::get` | raw | no ensures; requires the only permit of the part's semaphore |
 | src/sync/guarded.rs:117 | `Part::get_mut` | semantic | the same, borrowed exclusively; leaves the permit as it is |
 | src/sync/guarded.rs:130 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
-| src/sync/queue.rs:114 | `clone_waker` | raw | no ensures |
-| src/sync/queue.rs:121 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
-| src/sync/queue.rs:128 | `position` | semantic | an index within bounds, found by the standard binary search; not that it is the right one |
-| src/sync/queue.rs:377 | `Wakers::wake` | raw | no ensures |
-| src/sync/semaphore.rs:386 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
+| src/sync/queue.rs:162 | `clone_waker` | raw | no ensures |
+| src/sync/queue.rs:169 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
+| src/sync/queue.rs:602 | `Wakers::wake` | raw | no ensures |
+| src/sync/semaphore.rs:399 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
 
 Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
 trust-free: most of the crate is whole-module trusted glue. See the
@@ -653,7 +652,7 @@ above.
 
 Except for the semaphore and the mutex, lion-utility's trust is
 structured differently from the other crates. Each utility is a VERIFIED KERNEL (a
-pure Verus state machine; ~2,400 verified lines total) plus WHOLE-MODULE TRUSTED
+pure Verus state machine; ~2,700 verified lines total) plus WHOLE-MODULE TRUSTED
 GLUE (~2,200 lines): every glue file carries
 `#![cfg_attr(verus_keep_ghost, verus::trusted)]` and contains no `verus!{}` code at
 all — it is plain Rust that Verus never sees. Consequently the kernels' `requires`
@@ -664,15 +663,15 @@ total) guard the conventions the verifier cannot.
 
 | utility | verified kernel (lines) | trusted glue (lines) |
 |---|---|---|
-| waiter (shared) | 908 (kernel+coupling+proof+liveness) | — (backs the wakeup side of everything below) |
-| queue (shared) | ~332 | ~45 (keeps the wakers for all below) |
+| waiter (shared) | 908 (kernel+coupling+proof+liveness) | — (only for `Single`, the one receiver or sender of a channel) |
+| queue (shared) | ~600 | ~45 (`Single`) |
 | oneshot | 119 | ~210 |
 | mpsc | 169 | ~720 |
 | broadcast | 97 | ~330 |
 | watch | 69 | ~310 |
-| semaphore | 381 + ~421 | ~190 (passes calls on) |
+| semaphore | 381 + ~436 | ~190 (passes calls on) |
 | mutex | ~190 | ~139 + 160 (`guarded.rs`, listed in §3) |
-| notify | reuses waiter (0 own) | ~170 |
+| notify | reuses queue (0 own) | ~170 |
 | sleep | 505 | 86 |
 | timeout | 34 | 60 |
 | interval | 57 | 63 |
@@ -680,7 +679,8 @@ total) guard the conventions the verifier cannot.
 | udp | reuses tcp's IoKernel (0 own) | 163 |
 | fs + io + signal + process + task + addr | none (unverified) | ~1550 |
 
-**What the kernels prove (machine-checked):** the waiter queue/permit coupling
+**What the kernels prove (machine-checked):** the waiter queue/permit coupling of `WaiterKernel`,
+which only the channels' `Single` uses
 (`queue_view(queue) == waiters(log)`, `permit == init + available_permits(log)` —
 no phantom/lost waiters, a signal wakes the true FIFO head, exact permit
 accounting, and a verified cancellation step `remove_step` +
@@ -694,26 +694,21 @@ copy (`Grant`), also while it waits in the queue for a waiter to look. So each `
 mutex guard has permits of its own semaphore, and who reaches a mutex's data has the only one.
 Proven too: whoever asks for `n` permits never gets another number, also after waiting. After a wait that
 is checked when it runs: if the number were wrong, the permits would go back and the waiter would be told
-that the semaphore is closed. That this never happens is argued (no two waiters have the same ID),
-not proven.
+that the semaphore is closed. That this never happens is argued (the queue finds a waiter by its own ID, and
+an `Acquire` keeps the ID that it got), not proven.
 Not proven: that a permit is ever given back, that a waiter gets its own grant and not that of another
 who asked for as many,
 and what plain Rust promises: `add_permits` needs a semaphore that may grow, so a mutex's semaphore
 must not be reachable from outside (`sync/owner.rs`); `Notify` and `mpsc` call the queue unchecked.
 
-**What the kernels do not say**, though a comment might suggest it. 32 bugs were planted in the kernels,
-the queue and the semaphore: f92d440 accepted 25 of them, and since the statements were
-strengthened 4 are accepted. All 4 are in `Queue`, where nothing ties the list of wakers to the
-kernel's queue, as the search by ID (`position`) promises only an index within bounds:
-
-- `poll` tells a waiter that it was sent away, though it was not;
-- `serve` serves nobody, though someone waits and there are permits;
-- `leave` does nothing, so that the waiter stays;
-- `serve` looks at the number that another waiter asked for.
-
-So a lost wake in `Queue` is found by tests, not by the proof. To prove it, `Queue::wf` would have to say
-that the IDs are distinct and in order (they wrap around after 2^64), and `position` that it finds
-the ID if it is there, which would be more trust or a verified search.
+**The queue** (`sync/queue.rs`) is verified, with its search: all waiters are in one line in order of their
+IDs, which are distinct; the first that waits is served (by `notify_last` the last), with what was given for its number, and its
+waker is handed out; who waits stays in the line until it is served, leaves or all are sent away. The invariant
+under the semaphore's lock says that nobody waits for permits that are there. After 2^64 waits in one
+queue there are no more IDs, and the next wait panics (580 years at one per ns).
+Not proven: that a waker that is handed out is woken (plain or trusted code does it), and that
+`poll` replaces an old waker, as `Waker::will_wake` has no specification; `tests/waker_code.rs`
+tests both.
 
 Also not stated or weak: `lemma_waiter_bounded_liveness_env` concludes that a parked waiter is woken from the
 assumption that it is; `PermitKernel::give_back` promises the count only if it does not overflow;
@@ -727,17 +722,17 @@ reactor-mediated kernels (sleep, tcp) discharge the waker-matching invariant wit
 FABRICATED ghost wakers (`let ghost w: WakerView = arbitrary();`) — that both the
 tick waker and the registered waker denote the real `cx.waker()` is pure trust.
 The WaiterKernel is stronger here: its ids are glue-supplied and coupled to the
-verified queue. A waiter may ask for many permits or places: the kernel says who is first, but
-that the first one is served as soon as there are enough is trusted (`sync/queue.rs`).
+verified queue. But since `Queue` does without it, only `Single`, the one receiver or sender of a channel, uses it, and
+that is plain Rust: nothing verified connects the kernel's log to a real waker.
 
 **Honest chain to the composed proof** (there is NO machine-checked link — the
 two sides use different vocabularies, `WakerView`/`WakeWaker` vs UID/`Woken`, and
 share no statement):
 
 1. a peer task signals (send / unlock / notify) — environmental assumption;
-2. the kernel emits `WakeWaker` for the true FIFO-head waiter — MACHINE-CHECKED
-   (the crate's real per-primitive content);
-3. the glue maps the id to the real `Waker` and calls `wake()` — trusted, now
+2. `Queue` hands out the real `Waker` of the first that waits — MACHINE-CHECKED; for the one
+   receiver or sender of a channel, plain Rust (`Single`) takes it;
+3. the caller calls `wake()` on it — trusted, now
    regression-tested including the cancellation paths;
 4. the wake arrives in the executor's TaskWake drain within a bound —
    lion-liveness's `taskwake_arrival_within` ASSUMPTION (see §2 above);
@@ -748,7 +743,7 @@ guard against — a cancelled waiter silently swallowing a granted permit (a mut
 held forever), or phantom permit accumulation leaving a parked sender unwakeable
 with a free slot — are invisible to the verifier, since they live in the glue's
 conventions rather than in the kernels. Cancellation safety (`Drop` impls on all
-waiting futures backed by the verified `CancelWaker`/`remove_step` kernel step),
+waiting futures backed by the verified `Queue::leave`),
 mechanical consumption of every kernel decision, interval re-arming from its
 verified deadline ledger, and sleep failing loud on registration failure are
 therefore each pinned by the regression suites (`tests/cancel.rs`,

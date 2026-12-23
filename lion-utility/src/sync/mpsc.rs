@@ -5,7 +5,7 @@
 use crate::sync::block_on;
 use crate::sync::channel_kernel::ChannelKernel;
 use crate::sync::notify::Notify;
-use crate::sync::queue::{any_unit, Look, Queue, Single, Wakers};
+use crate::sync::queue::{any_unit, Look, Queue, Single, Wakers, USED_UP};
 use crate::time::{timeout, Duration};
 use lion_executor::coop;
 use std::collections::VecDeque;
@@ -318,8 +318,15 @@ impl<T> Future for Reserve<'_, T> {
             Ok(()) => break true,
             Err(TrySendError::Closed(())) => break false,
             Err(TrySendError::Full(())) => {
-              if let Some(own) = own.take() {
-                this.waits = Some(state.queue.park(this.n, own));
+              if let Some(waker) = own.take() {
+                match state.queue.park(this.n, waker) {
+                  Ok(id) => this.waits = Some(id),
+                  Err(waker) => {
+                    own = Some(waker);
+                    drop(state);
+                    panic!("{USED_UP}");
+                  }
+                }
                 return Poll::Pending;
               }
             }
