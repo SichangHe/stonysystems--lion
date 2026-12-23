@@ -16,6 +16,9 @@ verus! {
 
 const READABLE: u8 = 1;
 const WRITABLE: u8 = 2;
+/// The other side sends no more, or takes no more. Then no event comes again, so these stay.
+const READ_CLOSED: u8 = 4;
+const WRITE_CLOSED: u8 = 8;
 
 pub struct Wakers {
   pub read: Option<Waker>,
@@ -103,16 +106,21 @@ impl IoResource {
     &self.driver
   }
 
-  /// Notes that the resource is ready, and returns whom to wake.
-  pub(crate) fn mark_ready(&self, mode: IoMode, Tracked(auth): Tracked<&GhostVarAuth<WakersView>>)
+  /// Notes that the resource is ready, for good if this side is closed, and returns whom to wake.
+  pub(crate) fn mark_ready(&self, mode: IoMode, closed: bool, Tracked(auth): Tracked<&GhostVarAuth<WakersView>>)
     -> (r: Option<Waker>)
     requires auth.id() == self.wakers_id(),
     ensures
       match mode { IoMode::Readable => auth@.read, IoMode::Writable => auth@.write }
         == match r { Some(w) => Some(w@), None => None },
   {
-    let bit = match mode { IoMode::Readable => READABLE, IoMode::Writable => WRITABLE };
-    self.readiness.fetch_or(bit, Ordering::AcqRel);
+    let bits = match (mode, closed) {
+      (IoMode::Readable, false) => READABLE,
+      (IoMode::Readable, true) => READABLE | READ_CLOSED,
+      (IoMode::Writable, false) => WRITABLE,
+      (IoMode::Writable, true) => WRITABLE | WRITE_CLOSED,
+    };
+    self.readiness.fetch_or(bits, Ordering::AcqRel);
     let locked = self.wakers.lock();
     let held = locked.get();
     proof { auth.agree(held.half.borrow()); }
@@ -174,12 +182,12 @@ impl IoResource {
 
   #[inline]
   pub fn is_readable(&self) -> bool {
-    self.readiness.load(Ordering::Acquire) & READABLE != 0
+    self.readiness.load(Ordering::Acquire) & (READABLE | READ_CLOSED) != 0
   }
 
   #[inline]
   pub fn is_writable(&self) -> bool {
-    self.readiness.load(Ordering::Acquire) & WRITABLE != 0
+    self.readiness.load(Ordering::Acquire) & (WRITABLE | WRITE_CLOSED) != 0
   }
 
   #[inline]
@@ -323,6 +331,25 @@ mod tests {
     reactor.borrow_mut().park(Some(Duration::from_millis(0)));
     assert_eq!(weak.strong_count(), 0);
     assert_eq!(Arc::strong_count(&wakes), 1);
+  }
+
+  /// The last event of a stream may come with its last data.
+  #[test]
+  fn a_closed_side_stays_ready() {
+    let reactor = reactor();
+    let _guard = ReactorGuard::new(Some(reactor.clone()));
+    let (mut a, mut b) = UnixStream::pair().unwrap();
+    let resource = register(&mut a);
+    b.write_all(b"x").unwrap();
+    reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
+    resource.clear_readable();
+    assert!(!resource.is_readable());
+    b.write_all(b"x").unwrap();
+    drop(b);
+    reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
+    resource.clear_readable();
+    assert!(resource.is_readable());
+    deregister(&resource, &mut a);
   }
 
   #[test]
