@@ -21,7 +21,7 @@ pub(crate) enum Operation {
 
 #[derive(Debug)]
 pub(crate) struct Blocking<T> {
-  pub(crate) inner: Arc<T>,
+  inner: Arc<T>,
   /// What was read. Used up to `n_used`.
   buffer: Vec<u8>,
   n_used: usize,
@@ -33,8 +33,8 @@ pub(crate) struct Blocking<T> {
 }
 
 impl<T: Send + Sync + 'static> Blocking<T> {
-  pub(crate) fn new(inner: T) -> Self {
-    Blocking { inner: Arc::new(inner), buffer: Vec::new(), n_used: 0, position: 0, running: None, write_error: None }
+  pub(crate) fn new(inner: Arc<T>) -> Self {
+    Blocking { inner, buffer: Vec::new(), n_used: 0, position: 0, running: None, write_error: None }
   }
 
   /// How many bytes were read that nobody took yet: so far the file's own position is ahead.
