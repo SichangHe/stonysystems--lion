@@ -91,7 +91,7 @@ impl Registration {
   /// is not the current one, or is gone.
   ///
   /// If `source` has another number, it is not the one that was registered. Then the OS may still
-  /// know the resource, so that stays for good.
+  /// know the resource, so that stays as long as the reactor.
   pub fn deregister(self, source: &impl OsSource) -> IoResult<()> {
     let Registration { resource, fd } = self;
     let source = &mut Source::new(source);

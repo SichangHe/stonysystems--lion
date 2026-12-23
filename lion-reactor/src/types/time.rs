@@ -63,11 +63,6 @@ impl Duration {
   pub fn as_millis(&self) -> u64 {
     self.inner
   }
-
-  #[verifier::external_body]
-  pub fn from_std(std_duration: std::time::Duration) -> Self {
-    Duration { inner: std_duration.as_millis() as u64 }
-  }
 }
 
 impl Instant {
@@ -123,36 +118,8 @@ impl Instant {
   }
 }
 
-impl From<std::time::Duration> for Duration {
-  fn from(d: std::time::Duration) -> Self {
-    Duration { inner: d.as_millis() as u64 }
-  }
-}
-
 impl From<Duration> for std::time::Duration {
   fn from(d: Duration) -> Self {
     std::time::Duration::from_millis(d.inner)
-  }
-}
-
-impl std::ops::Add<std::time::Duration> for Instant {
-  type Output = Instant;
-
-  fn add(self, duration: std::time::Duration) -> Instant {
-    Instant { inner: self.inner.saturating_add(duration.as_millis() as u64) }
-  }
-}
-
-impl std::ops::Sub<std::time::Duration> for Instant {
-  type Output = Instant;
-
-  fn sub(self, duration: std::time::Duration) -> Instant {
-    Instant { inner: self.inner.saturating_sub(duration.as_millis() as u64) }
-  }
-}
-
-impl std::ops::AddAssign<std::time::Duration> for Instant {
-  fn add_assign(&mut self, duration: std::time::Duration) {
-    self.inner = self.inner.saturating_add(duration.as_millis() as u64);
   }
 }

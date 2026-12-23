@@ -121,16 +121,22 @@ impl<S: OsSource> Io<S> {
     self.source.as_mut().expect("the source is there until `into_source`")
   }
 
-  pub(crate) fn into_source(mut self) -> S {
-    self.deregister();
-    self.source.take().expect("the source is there until `into_source`")
+  /// Also gives the error if the OS refused to forget the source: then it may still send events for it,
+  /// which are ignored.
+  pub(crate) fn into_source(mut self) -> (S, Result<()>) {
+    let source = self.source.take().expect("the source is there until `into_source`");
+    let result = self.deregister(&source);
+    (source, result)
   }
 
-  fn deregister(&mut self) {
+  /// `source` is what was in `self.source`.
+  fn deregister(&mut self, source: &S) -> Result<()> {
     let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
-    if let (Some(source), Some(registration)) = (&self.source, state.registration.take()) {
-      let _ = registration.deregister(source);
-      state.kernel.drop_step();
+    let Some(registration) = state.registration.take() else { return Ok(()) };
+    state.kernel.drop_step();
+    match registration.deregister(source) {
+      IoResult::Ok(()) => Ok(()),
+      IoResult::Err(e) => Err(e.into()),
     }
   }
 
@@ -304,7 +310,10 @@ impl<S: OsSource> Io<S> {
 
 impl<S: OsSource> Drop for Io<S> {
   fn drop(&mut self) {
-    self.deregister();
+    if let Some(source) = self.source.take() {
+      // A destructor has nobody to give an error to. It means that somebody else closed the descriptor.
+      let _ = self.deregister(&source);
+    }
   }
 }
 
@@ -325,7 +334,9 @@ macro_rules! socket_methods {
 
       /// The socket stays non-blocking.
       pub fn into_std(self) -> std::io::Result<$Std> {
-        Ok(std::os::fd::OwnedFd::from(self.io.into_source()).into())
+        let (socket, result) = self.io.into_source();
+        result?;
+        Ok(std::os::fd::OwnedFd::from(socket).into())
       }
 
       pub fn local_addr(&self) -> std::io::Result<$Addr> {

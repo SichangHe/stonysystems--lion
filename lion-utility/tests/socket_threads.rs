@@ -2,7 +2,7 @@
 //! moment of a poll, and there is no second one: if it is missed, the task waits for ever.
 
 use lion_executor::{spawn, Runtime};
-use lion_utility::net::{AsyncFd, TcpListener, TcpStream};
+use lion_utility::net::{AsyncFd, TcpListener, TcpStream, UdpSocket};
 use lion_utility::time::{timeout, Duration};
 use std::future::Future;
 use std::io::{ErrorKind, Read, Result, Write};
@@ -284,6 +284,59 @@ fn accept_on_several_threads() {
     for thread in n_accepted {
       thread.await.unwrap();
     }
+  });
+}
+
+/// Two threads take messages from one `UdpSocket` and send the answers with it, and neither is its reactor's.
+#[test]
+#[cfg_attr(miri, ignore = "Miri knows no datagram sockets")]
+fn two_threads_use_one_udp_socket() {
+  const N: u32 = 3000;
+  Runtime::new().unwrap().block_on(async {
+    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let address = socket.local_addr().unwrap();
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let answering: Vec<_> = (0..2).map(|_| (socket.clone(), start.clone())).map(|(socket, start)| {
+      lion_executor::spawn_blocking(move || {
+        start.wait();
+        Runtime::new().unwrap().block_on(async {
+          let mut n_answers = 0;
+          loop {
+            let mut message = [0; 5];
+            let (n, from) = timeout(BOUND, socket.recv_from(&mut message)).await.expect("an event was lost").unwrap();
+            assert_eq!(n, 4);
+            assert_eq!(socket.send_to(&message[..n], from).await.unwrap(), n);
+            n_answers += 1;
+            if message[..n] == u32::MAX.to_le_bytes() {
+              return n_answers;
+            }
+          }
+        })
+      })
+    }).collect();
+    let asking = lion_executor::spawn_blocking(move || {
+      // One message at a time from each, so that no buffer is ever full and the OS drops none.
+      let ask = move || {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.connect(address).unwrap();
+        socket.set_read_timeout(Some(BOUND)).unwrap();
+        for n in (0..N).chain([u32::MAX]) {
+          socket.send(&n.to_le_bytes()).unwrap();
+          let mut answer = [0; 5];
+          assert_eq!(socket.recv(&mut answer).expect("a message or its answer was lost"), 4);
+          assert_eq!(answer[..4], n.to_le_bytes());
+        }
+      };
+      let other = thread::spawn(ask);
+      ask();
+      other.join().unwrap();
+    });
+    asking.await.unwrap();
+    let mut n_answers = 0;
+    for thread in answering {
+      n_answers += thread.await.unwrap();
+    }
+    assert_eq!(n_answers, 2 * (N + 1));
   });
 }
 
