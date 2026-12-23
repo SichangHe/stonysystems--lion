@@ -16,14 +16,14 @@ use std::io::{ErrorKind, Read, Result, Write};
 use std::net::SocketAddr;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 pub struct TcpStream {
   inner: mio::net::TcpStream,
   resource: Arc<IoResource>,
-  kernel: IoKernel,
+  kernel: Mutex<IoKernel>,
 }
 
 impl TcpStream {
@@ -53,7 +53,7 @@ impl TcpStream {
       IoResult::Ok(resource) => resource,
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
     };
-    let kernel = IoKernel::new(resource.id().0);
+    let kernel = Mutex::new(IoKernel::new(resource.id().0));
     Ok(TcpStream { inner: stream, resource, kernel })
   }
 
@@ -97,8 +97,19 @@ impl std::fmt::Debug for TcpStream {
   }
 }
 
-/// `decide` asks the kernel. Only an unsplit stream, which one thread polls at a time, can use the
-/// proven `poll_step`.
+/// `poll_step` of a socket that several threads may poll at once. Under the lock, the kernel sees
+/// one poll at a time, as proven, in the order of its decisions, not of the system calls.
+pub(crate) fn step_shared(
+  kernel: &Mutex<IoKernel>,
+  method: IoMethod,
+  was_ready: bool,
+  would_block: bool,
+) -> IoAction {
+  let mut kernel = kernel.lock().unwrap_or_else(PoisonError::into_inner);
+  kernel.poll_step(method, was_ready, would_block)
+}
+
+/// `decide` is the kernel's `poll_step`, which needs the lock only if the stream is split.
 impl TcpStream {
   fn poll_read_with(
     mut inner: &mio::net::TcpStream,
@@ -187,6 +198,7 @@ impl TcpStream {
 impl AsyncRead for TcpStream {
   fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
     let TcpStream { inner, resource, kernel } = self.get_mut();
+    let kernel = kernel.get_mut().unwrap_or_else(PoisonError::into_inner);
     Self::poll_read_with(inner, resource, cx, buf, |ready, block| {
       kernel.poll_step(IoMethod::Read, ready, block)
     })
@@ -196,6 +208,7 @@ impl AsyncRead for TcpStream {
 impl AsyncWrite for TcpStream {
   fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
     let TcpStream { inner, resource, kernel } = self.get_mut();
+    let kernel = kernel.get_mut().unwrap_or_else(PoisonError::into_inner);
     Self::poll_write_with(inner, resource, cx, buf, |ready, block| {
       kernel.poll_step(IoMethod::Write, ready, block)
     })
@@ -230,14 +243,18 @@ impl TcpStream {
 impl AsyncRead for OwnedReadHalf {
   fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
     let TcpStream { inner, resource, kernel } = &*self.inner;
-    TcpStream::poll_read_with(inner, resource, cx, buf, |ready, block| kernel.decide(ready, block))
+    TcpStream::poll_read_with(inner, resource, cx, buf, |ready, block| {
+      step_shared(kernel, IoMethod::Read, ready, block)
+    })
   }
 }
 
 impl AsyncWrite for OwnedWriteHalf {
   fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
     let TcpStream { inner, resource, kernel } = &*self.inner;
-    TcpStream::poll_write_with(inner, resource, cx, buf, |ready, block| kernel.decide(ready, block))
+    TcpStream::poll_write_with(inner, resource, cx, buf, |ready, block| {
+      step_shared(kernel, IoMethod::Write, ready, block)
+    })
   }
   fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {
     Poll::Ready(Ok(()))
@@ -254,7 +271,7 @@ impl Drop for TcpStream {
     let mut source = Source::new(&mut self.inner);
     // SAFETY: `inner` was registered with it, and is dropped only once.
     let _ = unsafe { handle.deregister_io_resource(&self.resource, &mut source) };
-    self.kernel.drop_step();
+    self.kernel.get_mut().unwrap_or_else(PoisonError::into_inner).drop_step();
   }
 }
 
@@ -274,7 +291,7 @@ impl Connect {
       IoResult::Ok(resource) => resource,
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
     };
-    let kernel = IoKernel::new(resource.id().0);
+    let kernel = Mutex::new(IoKernel::new(resource.id().0));
     Ok(Connect { stream: Some(TcpStream { inner: mio_stream, resource, kernel }) })
   }
 }

@@ -16,10 +16,10 @@ line numbers below are from before it. New and unproven, so all of it is trusted
   thread than the reactor's (it uses a ghost token made up with `assume_new`), and timers that
   come back from other threads.
 - `lion-utility/src/net`: listeners, UDP sockets and the halves of a split `TcpStream` may be
-  polled on two threads at once. They use the unproven `IoKernel::decide` instead of `poll_step`,
-  and the kernel's log lacks these polls. This also concerns the older runtimes. **To restore
-  before this branch replaces anything**: a proven step with a log that threads can share. An
-  unsplit `TcpStream` still uses `poll_step`.
+  polled on two threads at once. They call the proven `poll_step` under a `std::sync::Mutex`, in
+  the trusted glue. So the kernel's log has every poll, but in the order of the decisions: of two
+  polls at once, the one whose system call came first may be logged last. This also concerns
+  the older runtimes.
 
 **Count**: 122 trusted `external_body` items — lion-reactor 49, lion-executor 63,
 lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 36 `semantic`,

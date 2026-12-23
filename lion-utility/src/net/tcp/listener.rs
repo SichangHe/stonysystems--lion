@@ -6,7 +6,8 @@
 
 use crate::net::addr::ToSocketAddrs;
 use crate::net::tcp::kernel::{IoAction, IoKernel};
-use crate::net::tcp::stream::TcpStream;
+use crate::net::tcp::method::IoMethod;
+use crate::net::tcp::stream::{step_shared, TcpStream};
 use crate::net::waiters::Waiters;
 use lion_executor::reactor_waker;
 use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source};
@@ -15,13 +16,13 @@ use std::io::{ErrorKind, Result};
 use std::os::unix::io::AsRawFd;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 pub struct TcpListener {
   inner: mio::net::TcpListener,
   resource: Arc<IoResource>,
-  kernel: IoKernel,
+  kernel: Mutex<IoKernel>,
   acceptors: Arc<Waiters>,
 }
 
@@ -47,7 +48,7 @@ impl TcpListener {
       IoResult::Ok(resource) => resource,
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
     };
-    let kernel = IoKernel::new(resource.id().0);
+    let kernel = Mutex::new(IoKernel::new(resource.id().0));
     Ok(TcpListener { inner: listener, resource, kernel, acceptors: Arc::default() })
   }
 
@@ -107,7 +108,7 @@ impl<'a> Future for Accept<'a> {
       }
     }
 
-    match l.kernel.decide(was_ready, would_block) {
+    match step_shared(&l.kernel, IoMethod::Accept, was_ready, would_block) {
       IoAction::Arm => {
         let waker = l.acceptors.wait(key, reactor_waker(cx));
         handle.set_waker(&l.resource, Interest::READABLE, waker);
@@ -124,7 +125,7 @@ impl Drop for TcpListener {
     let mut source = Source::new(&mut self.inner);
     // SAFETY: `inner` was registered with it, and is dropped only once.
     let _ = unsafe { handle.deregister_io_resource(&self.resource, &mut source) };
-    self.kernel.drop_step();
+    self.kernel.get_mut().unwrap_or_else(PoisonError::into_inner).drop_step();
   }
 }
 

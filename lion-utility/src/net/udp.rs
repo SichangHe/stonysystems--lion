@@ -8,6 +8,8 @@
 
 use crate::net::addr::ToSocketAddrs;
 use crate::net::tcp::kernel::{IoAction, IoKernel};
+use crate::net::tcp::method::IoMethod;
+use crate::net::tcp::stream::step_shared;
 use crate::net::waiters::Waiters;
 use lion_executor::reactor_waker;
 use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source};
@@ -15,13 +17,13 @@ use std::future::Future;
 use std::io::{ErrorKind, Result};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 pub struct UdpSocket {
   inner: mio::net::UdpSocket,
   resource: Arc<IoResource>,
-  kernel: IoKernel,
+  kernel: Mutex<IoKernel>,
   receivers: Arc<Waiters>,
   senders: Arc<Waiters>,
 }
@@ -48,7 +50,7 @@ impl UdpSocket {
       IoResult::Ok(resource) => resource,
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
     };
-    let kernel = IoKernel::new(resource.id().0);
+    let kernel = Mutex::new(IoKernel::new(resource.id().0));
     Ok(UdpSocket { inner: socket, resource, kernel, receivers: Arc::default(), senders: Arc::default() })
   }
 
@@ -111,7 +113,7 @@ impl<'a> Future for RecvFrom<'a> {
       }
     }
 
-    match this.socket.kernel.decide(was_ready, would_block) {
+    match step_shared(&this.socket.kernel, IoMethod::Read, was_ready, would_block) {
       IoAction::Arm => {
         let waker = this.socket.receivers.wait(key, reactor_waker(cx));
         handle.set_waker(resource, Interest::READABLE, waker);
@@ -164,7 +166,7 @@ impl<'a> Future for SendTo<'a> {
       }
     }
 
-    match this.socket.kernel.decide(was_ready, would_block) {
+    match step_shared(&this.socket.kernel, IoMethod::Write, was_ready, would_block) {
       IoAction::Arm => {
         let waker = this.socket.senders.wait(key, reactor_waker(cx));
         handle.set_waker(resource, Interest::WRITABLE, waker);
@@ -181,6 +183,6 @@ impl Drop for UdpSocket {
     let mut source = Source::new(&mut self.inner);
     // SAFETY: `inner` was registered with it, and is dropped only once.
     let _ = unsafe { handle.deregister_io_resource(&self.resource, &mut source) };
-    self.kernel.drop_step();
+    self.kernel.get_mut().unwrap_or_else(PoisonError::into_inner).drop_step();
   }
 }

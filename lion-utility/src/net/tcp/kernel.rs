@@ -70,13 +70,6 @@ impl IoKernel {
     if arm { IoAction::Arm } else { IoAction::Complete }
   }
 
-  // `poll_step` without the log, for a socket that several threads may poll at once: a listener,
-  // a UDP socket, or a split stream, whose log then lacks these polls. The log would need a
-  // place that they can share, so nothing here is proven.
-  pub fn decide(&self, was_ready: bool, would_block: bool) -> IoAction {
-    if !was_ready || would_block { IoAction::Arm } else { IoAction::Complete }
-  }
-
   // Record dropping the resource (deregister), preserving the invariant.
   pub fn drop_step(&mut self)
     requires well_formed(*old(self)),
