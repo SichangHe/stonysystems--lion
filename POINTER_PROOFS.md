@@ -41,6 +41,14 @@
 A is done; its costs are to be measured before more is built on it. C is done by the
 `tokio-parity` branch, whose commit this branch will take over. Next: B, then D.
 
+Bugs planted in A, each rejected by Verus where it was planted: freed twice; freed while others
+refer to it; freed with the future still in it; freed with a wrong size; the future dropped twice,
+polled after it was dropped, or written over the header; the header read after it was moved out;
+the operations of another type in the header.
+
+What A does not show: that memory is freed at all (Verus lets proof values be dropped), nor what
+the axioms and the two leaves claim. The task tests count freed memory, and run under Miri.
+
 ## Plan, one commit per line
 
 A. Task memory
