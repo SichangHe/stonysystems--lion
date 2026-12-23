@@ -45,7 +45,7 @@ impl UdpSocket {
 
   fn new(mut socket: mio::net::UdpSocket) -> Result<UdpSocket> {
     let handle = ReactorHandle::new();
-    let mut source = Source::new(&mut socket as &mut dyn mio::event::Source);
+    let mut source = Source::new(&mut socket);
     let resource = match handle.register_io_resource(&mut source, Interest::READABLE_WRITABLE) {
       IoResult::Ok(resource) => resource,
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
@@ -154,7 +154,7 @@ impl<'a> Future for SendTo<'a> {
 impl Drop for UdpSocket {
   fn drop(&mut self) {
     let handle = ReactorHandle::new();
-    let mut source = Source::new(&mut self.inner as &mut dyn mio::event::Source);
+    let mut source = Source::new(&mut self.inner);
     // SAFETY: `inner` was registered with it, and is dropped only once.
     let _ = unsafe { handle.deregister_io_resource(&self.resource, &mut source) };
     self.kernel.get_mut().drop_step();

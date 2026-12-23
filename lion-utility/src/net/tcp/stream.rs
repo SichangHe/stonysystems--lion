@@ -48,7 +48,7 @@ impl TcpStream {
 
   pub(crate) fn from_mio(mut stream: mio::net::TcpStream) -> Result<TcpStream> {
     let handle = ReactorHandle::new();
-    let mut source = Source::new(&mut stream as &mut dyn mio::event::Source);
+    let mut source = Source::new(&mut stream);
     let resource = match handle.register_io_resource(&mut source, Interest::READABLE_WRITABLE) {
       IoResult::Ok(resource) => resource,
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
@@ -227,7 +227,7 @@ impl AsyncWrite for OwnedWriteHalf {
 impl Drop for TcpStream {
   fn drop(&mut self) {
     let handle = ReactorHandle::new();
-    let mut source = Source::new(&mut self.inner as &mut dyn mio::event::Source);
+    let mut source = Source::new(&mut self.inner);
     // SAFETY: `inner` was registered with it, and is dropped only once.
     let _ = unsafe { handle.deregister_io_resource(&self.resource, &mut source) };
     self.kernel.drop_step();
@@ -245,7 +245,7 @@ impl Connect {
 
   fn new(mut mio_stream: mio::net::TcpStream) -> Result<Self> {
     let handle = ReactorHandle::new();
-    let mut source = Source::new(&mut mio_stream as &mut dyn mio::event::Source);
+    let mut source = Source::new(&mut mio_stream);
     let resource = match handle.register_io_resource(&mut source, Interest::READABLE_WRITABLE) {
       IoResult::Ok(resource) => resource,
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),

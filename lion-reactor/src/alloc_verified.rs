@@ -21,6 +21,7 @@ impl Reactor {
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).registrations == old(self).registrations,
+      final(self).io_wakers == old(self).io_wakers,
       final(self).next_resource_id >= old(self).next_resource_id,
       alloc_inv(final(self).log@, final(self).next_resource_id as nat),
       free_rids_wf(final(self).free_rids@, final(self).log@, final(self).resources@, final(self).next_resource_id as nat),
