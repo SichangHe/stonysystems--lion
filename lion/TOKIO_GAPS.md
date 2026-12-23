@@ -35,7 +35,8 @@ What still differs from Tokio:
 
 - `Handle::block_on` on a thread that is not the runtime's gives timers and sockets a reactor of their
   own, gone when it returns
-  - a socket made there works afterwards only in tasks on the runtime's workers
+  - a socket made there works afterwards only in tasks on the runtime's workers; elsewhere a wait for it
+    gives an error
 - `Handle::enter` on another thread than the runtime's lets only `spawn` work
   - this counts for `Runtime::handle().enter()` in a task on a worker too; `Handle::block_on` after it has a
     new reactor, so sockets that the worker has get no events during that call
@@ -44,6 +45,9 @@ What still differs from Tokio:
     one of `lion::spawn`; Tokio's goes on
   - with work stealing the other workers take them, but nobody does while all workers block at once, e.g. the only
     one; Tokio starts another thread
+- a thread that blocks polls no reactor. So if `block_on` or a task joins a thread that waits in
+  `Handle::block_on` for a socket made by that `block_on` or task, both wait for ever; Tokio's goes on
+  - `lion/tests/known_hangs.rs` has this and other programs that hang, as ignored tests
 - shutting down never waits for blocking closures, also not `shutdown_timeout`
 
 ## 3. Wrong behaviour under an existing name (done)
@@ -227,8 +231,8 @@ What still differs from Tokio:
   - `LocalSet::block_on` on the runtime panics, and so does `spawn_local` outside a `block_on` of another
     runtime
   - after `enter`, outside `block_on`, only `spawn` works: timers and sockets panic
-  - a socket made in `Runtime::handle().block_on(..)` gets no events in the next such call, also on the
-    thread that made the runtime; `Runtime::block_on` keeps it working
+  - a socket made in `Runtime::handle().block_on(..)` gives an error if the next such call waits for it, also on
+    the thread that made the runtime; one made in `Runtime::block_on` goes on working
   - `Handle::block_on` in a task panics as Tokio's, unless in `block_in_place`; the other runtimes allow it
 - with several threads and no work stealing, only `Runtime::spawn` spreads tasks over the workers
   - `Runtime::handle().spawn` gives all to one worker
