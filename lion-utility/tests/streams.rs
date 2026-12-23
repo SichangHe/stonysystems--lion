@@ -271,3 +271,21 @@ fn async_fd_waits_for_a_pipe() {
     assert_eq!(AsyncFd::new(regular).unwrap_err().kind(), ErrorKind::PermissionDenied);
   });
 }
+
+/// The reactor waits only for reading and writing. Anything else must not wait for ever.
+#[test]
+fn other_interests_are_refused() {
+  run(async {
+    let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+    a.set_nonblocking(true).unwrap();
+    for interest in [Interest::PRIORITY, Interest::ERROR, Interest::READABLE | Interest::PRIORITY] {
+      let error = AsyncFd::with_interest(a.try_clone().unwrap(), interest).unwrap_err();
+      assert_eq!(error.kind(), ErrorKind::Unsupported);
+      let fd = AsyncFd::new(a.try_clone().unwrap()).unwrap();
+      let Err(error) = fd.ready(interest).await else { panic!("{interest:?}") };
+      assert_eq!(error.kind(), ErrorKind::Unsupported);
+      let error = fd.try_io(interest, |_| Ok(())).unwrap_err();
+      assert_eq!(error.kind(), ErrorKind::Unsupported);
+    }
+  });
+}

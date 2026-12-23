@@ -25,9 +25,21 @@ pub(crate) struct Io<S: OsSource> {
   writers: Arc<Waiters>,
 }
 
+/// The reactor waits only for these two. Without this, others would wait for ever.
+fn check(interest: Interest) -> Result<()> {
+  let known = [Interest::READABLE, Interest::WRITABLE, Interest::READABLE | Interest::WRITABLE];
+  if known.contains(&interest) {
+    return Ok(());
+  }
+  Err(std::io::Error::new(ErrorKind::Unsupported, format!("Lion cannot wait for {interest:?}")))
+}
+
 impl<S: OsSource> Io<S> {
   /// Also gives back a source that the reactor did not take.
   pub(crate) fn try_new(mut source: S, interest: Interest) -> std::result::Result<Self, (S, std::io::Error)> {
+    if let Err(e) = check(interest) {
+      return Err((source, e));
+    }
     let interest = lion_reactor::Interest { readable: interest.is_readable(), writable: interest.is_writable() };
     match ReactorHandle::new().register_io_resource(&mut Source::new(&mut source), interest) {
       IoResult::Ok(resource) => Ok(Io {
@@ -140,6 +152,7 @@ impl<S: OsSource> Io<S> {
 
   /// Waits until one direction of `interest` is ready.
   pub(crate) async fn ready(&self, interest: Interest) -> Result<Ready> {
+    check(interest)?;
     let (reader, writer) = (Waiter(&self.readers), Waiter(&self.writers));
     poll_fn(|cx| {
       let mut result = Poll::Pending;
@@ -167,6 +180,7 @@ impl<S: OsSource> Io<S> {
 
   /// `WouldBlock` without running `operation` if no direction of `interest` is ready.
   pub(crate) fn try_io<T>(&self, interest: Interest, operation: impl FnOnce(&S) -> Result<T>) -> Result<T> {
+    check(interest)?;
     if self.ready_now(interest).is_empty() {
       return Err(ErrorKind::WouldBlock.into());
     }

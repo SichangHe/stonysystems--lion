@@ -113,6 +113,8 @@ What still differs from Tokio:
 
 - missing: the `*_buf` methods, which take a `bytes::BufMut`; `peer_cred`; `peek_sender`
 - missing: `AsyncFd`'s `*_mut` and `poll_*` methods, `try_new`
+- `Interest::PRIORITY` and `ERROR`, alone or with others, give an error of kind `Unsupported`: the
+  reactor waits only for reading and writing
 - missing options: `quickack`, `set_zero_linger`, `tos`, `tclass_v6`, `bind_device`
 - `net::unix::SocketAddr` is std's
 - `net::unix::pipe` is missing
