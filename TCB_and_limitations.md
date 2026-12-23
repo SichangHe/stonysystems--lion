@@ -8,10 +8,10 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
-**Count**: 135 trusted `external_body` items — lion-reactor 50, lion-executor 61,
+**Count**: 134 trusted `external_body` items — lion-reactor 49, lion-executor 61,
 lion-timer-wheel 6, lion-slab 4, lion-utility 14. By trust kind: 42 `semantic`,
-25 `ghost-log`, 42 `raw`, 26 `view` (definitions in §3). The ghost-log families
-are macro-generated, so a raw grep undercounts (118 attribute lines for 135
+25 `ghost-log`, 41 `raw`, 26 `view` (definitions in §3). The ghost-log families
+are macro-generated, so a raw grep undercounts (117 attribute lines for 134
 items); the §3 tables plus the two macro-invocation lists are the authoritative
 inventory. Beyond these: one made-up permission, in lion-reactor's plain Rust
 (`IoResource::set_waker_elsewhere`, listed under lion-reactor in §3), three axioms and the plain-Rust glue of
@@ -327,8 +327,8 @@ file:line is the `reactor_log_action!` / `executor_log_action!` invocation site 
 the single external_body attribute lives in the macro body (reactor ext.rs:26,
 executor ext.rs:32), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
-of this, `grep -rn "verifier::external_body"` is auxiliary only (118 attribute
-lines stand for the 135 items); the AUTHORITATIVE inventory is these tables plus
+of this, `grep -rn "verifier::external_body"` is auxiliary only (117 attribute
+lines stand for the 134 items); the AUTHORITATIVE inventory is these tables plus
 the two macro-invocation lists. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -345,7 +345,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 135 items = 42 semantic + 25 ghost-log + 42 raw + 26 view.
+Tally: 134 items = 42 semantic + 25 ghost-log + 41 raw + 26 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -353,7 +353,7 @@ the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
 the real body would wrap or panic. Reaching that state needs ~2^64 live
 registrations, so it is physically unreachable; noted here for completeness.
 
-### lion-reactor (50 items)
+### lion-reactor (49 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
