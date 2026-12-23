@@ -42,6 +42,11 @@ pub(crate) fn with_current_task<R>(f: impl FnOnce(*const ()) -> R) -> Option<R> 
   (!data.is_null()).then(|| f(data))
 }
 
+/// Whether a `Runtime` is polling something on this thread, which must then not block.
+pub fn is_in_task() -> bool {
+  with_current_task(|_| ()).is_some()
+}
+
 /// Has the current task polled again after the others. If `cx` is not the task's own, wakes `cx`.
 pub fn defer(cx: &Context<'_>) {
   let own = with_current_task(|data| {

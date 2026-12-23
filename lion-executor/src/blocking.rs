@@ -78,7 +78,8 @@ impl BlockingPool {
 
 static GLOBAL: OnceLock<BlockingPool> = OnceLock::new();
 
-pub fn spawn_blocking<F, R>(f: F) -> JoinHandle<R>
+/// With no current runtime inside `f`.
+pub(crate) fn spawn<F, R>(f: F) -> JoinHandle<R>
 where
   F: FnOnce() -> R + Send + 'static,
   R: Send + 'static,

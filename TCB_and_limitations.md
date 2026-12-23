@@ -148,9 +148,6 @@ theorems:
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
   - *Shown*: a `JoinHandle` never finishes if its task panicked or its runtime was dropped
     first. Nothing ever produces `JoinError`.
-  - *Shown*: with two runtimes on one thread, the one created last stays the current reactor. A
-    task spawned on the first can hang in a sleep; and when the second is dropped, a sleep on
-    the first panics.
   - *Shown* (with the reactor's calls, not with a `TcpStream`): if data and the end of the stream
     come in one event, the short read clears the readiness, and the next read waits forever.
   - *Shown*: a sleep can end up to 1 ms early, because the clock is rounded down to 1 ms. One of

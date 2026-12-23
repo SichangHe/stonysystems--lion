@@ -170,19 +170,32 @@ thread_local! {
   static POLLING: Cell<*const Polling> = const { Cell::new(std::ptr::null()) };
 }
 
+/// Restores the outer poll, also after a panic.
+struct Restore(*const Polling);
+
+impl Drop for Restore {
+  fn drop(&mut self) {
+    POLLING.set(self.0);
+  }
+}
+
 /// Polls with `f`. Returns also whether it called `yield_current`.
 pub(super) fn with_context<R>(waker: &Waker, f: impl FnOnce(&mut Context<'_>) -> R) -> (R, bool) {
-  /// Restores the outer poll, also when `f` panics.
-  struct Restore(*const Polling);
-  impl Drop for Restore {
-    fn drop(&mut self) {
-      POLLING.set(self.0);
-    }
-  }
   let polling = Polling { data: waker.data(), has_yielded: Cell::new(false) };
   let _restore = Restore(POLLING.replace(&polling));
   let result = f(&mut Context::from_waker(waker));
   (result, polling.has_yielded.get())
+}
+
+/// Whether this thread is inside a poll of a stealing runtime, and may not block.
+pub(crate) fn is_polling() -> bool {
+  !POLLING.get().is_null()
+}
+
+/// Runs `f` as if this thread were not in a poll.
+pub(crate) fn outside_of_polls<R>(f: impl FnOnce() -> R) -> R {
+  let _restore = Restore(POLLING.replace(std::ptr::null()));
+  f()
 }
 
 /// Has the current task queued again behind the others, if `cx` is its own. Else returns false.

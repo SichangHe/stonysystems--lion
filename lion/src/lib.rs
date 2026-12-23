@@ -66,19 +66,7 @@ pub mod task {
     crate::spawn(future)
   }
 
-  // Trusted compat glue: block_in_place mirrors tokio's API. Tokio runs the
-  // blocking closure on the current worker (moving other tasks off it); Lion runs
-  // it on an isolated scoped thread so that a nested block_on inside the closure
-  // gets its own runtime/TLS and cannot perturb this worker's executor queues.
-  // The worker thread blocks on the join, which is exactly block_in_place's
-  // contract (this worker is given over to blocking work).
-  pub fn block_in_place<F, R>(f: F) -> R
-  where
-    F: FnOnce() -> R + Send,
-    R: Send,
-  {
-    std::thread::scope(|s| s.spawn(f).join().unwrap())
-  }
+  pub use lion_executor::block_in_place;
 }
 
 pub mod io {
@@ -121,22 +109,7 @@ pub mod runtime {
   pub use crate::{Runtime, StealingRuntime};
   pub use crate::multi::{MultiRuntime, MultiHandle};
 
-  // Trusted compat glue: a runtime Handle mirroring tokio's
-  // `runtime::Handle::current().block_on(..)`. Used (inside block_in_place) to
-  // drive a nested future to completion. On Lion this spins up a fresh
-  // current-thread runtime on the calling thread; combined with block_in_place's
-  // scoped-thread isolation, the nesting is sound (no outer TLS is clobbered).
-  pub struct Handle;
-
-  impl Handle {
-    pub fn current() -> Handle {
-      Handle
-    }
-
-    pub fn block_on<F: core::future::Future>(&self, future: F) -> F::Output {
-      Runtime::new().unwrap().block_on(future)
-    }
-  }
+  pub use lion_executor::{EnterGuard, ExecutorHandle as Handle, TryCurrentError};
 
   pub struct Builder {
     num_threads: usize,

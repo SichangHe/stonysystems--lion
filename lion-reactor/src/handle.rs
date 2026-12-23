@@ -33,8 +33,8 @@ impl ReturnedTimers {
 
 thread_local! {
   /// For the current reactor. Only runtimes whose tasks move between threads set it.
-  /// Null, or from `Arc::into_raw`. An `Option<Arc>` here would need a destructor, and each sleep
-  /// would check whether that is registered.
+  /// Null, or from the `Arc` in a `ReactorGuard`. An `Option<Arc>` here would need a destructor, and
+  /// each sleep would check whether that is registered.
   static RETURNED_TIMERS: Cell<*const ReturnedTimers> = const { Cell::new(std::ptr::null()) };
 }
 
@@ -45,13 +45,9 @@ fn return_timer(id: ResourceId, timer: Arc<Timer>, home: Option<Arc<ReturnedTime
   }
 }
 
-/// The thread must end with `None`, else it leaks this.
-pub fn set_returned_timers(returned: Option<Arc<ReturnedTimers>>) {
-  let old = RETURNED_TIMERS.replace(returned.map_or(std::ptr::null(), Arc::into_raw));
-  if !old.is_null() {
-    // SAFETY: from `Arc::into_raw` above, and no longer there.
-    drop(unsafe { Arc::from_raw(old) });
-  }
+/// For `ReactorGuard`, which keeps what `returned` points to. Returns the previous one.
+pub(crate) fn replace_returned_timers(returned: *const ReturnedTimers) -> *const ReturnedTimers {
+  RETURNED_TIMERS.replace(returned)
 }
 
 impl Reactor {
@@ -189,7 +185,7 @@ impl ReactorHandle {
   pub fn returned_timers(&self) -> Option<Arc<ReturnedTimers>> {
     let returned = RETURNED_TIMERS.get();
     (!returned.is_null()).then(|| {
-      // SAFETY: from `Arc::into_raw`, and still there.
+      // SAFETY: from an `Arc` that is still in its guard.
       unsafe {
         Arc::increment_strong_count(returned);
         Arc::from_raw(returned)

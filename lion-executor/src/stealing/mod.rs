@@ -12,12 +12,10 @@
 
 mod task;
 
-pub(crate) use task::yield_current;
+pub(crate) use task::{is_polling, outside_of_polls, yield_current};
 
-use crate::{ExecutorHandle, CURRENT_HANDLE};
-use lion_reactor::{
-  set_returned_timers, InterruptHandle, IoResult, Reactor, ReactorGuard, ReturnedTimers,
-};
+use crate::{tls, ExecutorHandle};
+use lion_reactor::{InterruptHandle, IoResult, Reactor, ReactorGuard, ReturnedTimers};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::future::Future;
@@ -29,6 +27,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Wake, Waker};
 use std::thread;
 use task::{with_context, AfterPoll, TaskRef};
+
+/// As Tokio's rule.
+pub(crate) const BLOCKS_A_WORKER: &str = "cannot start a runtime inside a task of another one: `block_on` \
+  would keep the thread from its other tasks. Call it inside `block_in_place`";
 
 /// A worker with tasks looks at its reactor and at the shared queue once in so many polls, or
 /// after `MAX_WAIT`.
@@ -320,12 +322,12 @@ impl Driver {
 
   /// Makes this the current thread's reactor.
   fn enter(&mut self) {
-    set_returned_timers(Some(self.returned_timers.clone()));
-    self.guard = Some(ReactorGuard::new(Some(self.reactor.clone())));
+    let returned_timers = Some(self.returned_timers.clone());
+    self.guard = Some(ReactorGuard::with_returned_timers(Some(self.reactor.clone()), returned_timers));
   }
 
+  /// Makes the one before `enter` the current one again.
   fn leave(&mut self) {
-    set_returned_timers(None);
     self.guard = None;
   }
 
@@ -392,7 +394,8 @@ struct Worker {
 impl Worker {
   fn run(mut self) {
     WORKER.set(Some((Arc::as_ptr(&self.shared), self.idx)));
-    CURRENT_HANDLE.set(Some(ExecutorHandle::stealing(self.shared.clone())));
+    let handle = ExecutorHandle::stealing(self.shared.clone());
+    let _guard = handle.enter();
     self.driver.enter();
     let mut event_timer = EventTimer::new(ticks());
     // Whether `Idle::n_searching` counts this worker.
@@ -421,7 +424,6 @@ impl Worker {
     }
     // Before the reactor goes away.
     self.driver.leave();
-    CURRENT_HANDLE.set(None);
     WORKER.set(None);
   }
 
@@ -556,17 +558,17 @@ impl StealingRuntime {
     &self.handle
   }
 
-  /// Runs `future` on this thread. Tasks run also when no call of this does.
+  /// Runs `future` on this thread. Tasks run also when no call of this does. Panics in a task of
+  /// any runtime, unless inside `block_in_place`.
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+    assert!(!is_polling() && !tls::is_in_task(), "{BLOCKS_A_WORKER}");
     let guest = self.guest.take().expect("this runtime is in `block_on` already");
     let mut driver = guest.call_back();
-    let outer_handle = CURRENT_HANDLE.replace(Some(self.handle.clone()));
-    let outer_task = crate::tls::CURRENT_TASK.replace(std::ptr::null());
+    let guard = self.handle.enter();
     driver.enter();
     let result = catch_unwind(AssertUnwindSafe(|| Self::drive(&mut driver, future)));
     driver.leave();
-    crate::tls::CURRENT_TASK.set(outer_task);
-    CURRENT_HANDLE.set(outer_handle);
+    drop(guard);
     self.guest.replace(Some(Guest::send_away(driver)));
     result.unwrap_or_else(|panic| resume_unwind(panic))
   }

@@ -3,7 +3,7 @@
 
 use lion::net::{TcpListener, TcpStream, UdpSocket};
 use lion::sync::{mpsc, oneshot};
-use lion::task::yield_now;
+use lion::task::{block_in_place, yield_now};
 use lion::time::{sleep, timeout, Duration};
 use lion::{spawn, spawn_blocking, StealingRuntime};
 use std::collections::HashSet;
@@ -670,7 +670,7 @@ fn runtimes_wake_each_other() {
     .await
     .unwrap();
     echo.await.unwrap();
-    assert_eq!(a.block_on(async { spawn(async { 7 }).await.unwrap() }), 7);
+    assert_eq!(block_in_place(|| a.block_on(async { spawn(async { 7 }).await.unwrap() })), 7);
     yield_now().await;
     assert_eq!(spawn(async { 8 }).await.unwrap(), 8);
   });
