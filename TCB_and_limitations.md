@@ -529,7 +529,7 @@ so its behavior is still invisible to verification.
 | src/sync/queue.rs:121 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
 | src/sync/queue.rs:128 | `position` | semantic | an index within bounds, found by the standard binary search; not that it is the right one |
 | src/sync/queue.rs:377 | `Wakers::wake` | raw | no ensures |
-| src/sync/semaphore.rs:378 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
+| src/sync/semaphore.rs:386 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
 
 Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
 trust-free: most of the crate is whole-module trusted glue. See the
@@ -624,7 +624,12 @@ interval's `deadline == first + fires×period`).
 **The semaphore and the mutex** are verified beyond a kernel. A permit is a token that code cannot
 copy (`Grant`), also while it waits in the queue for a waiter to look. So each `Permit` and each
 mutex guard has permits of its own semaphore, and who reaches a mutex's data has the only one.
-Not proven: that a permit is ever given back, that a waiter gets its own grant and not another's,
+Proven too: whoever asks for `n` permits never gets another number, also after waiting. After a wait that
+is checked when it runs: if the number were wrong, the permits would go back and the waiter would be told
+that the semaphore is closed. That this never happens is argued (no two waiters have the same ID),
+not proven.
+Not proven: that a permit is ever given back, that a waiter gets its own grant and not that of another
+who asked for as many,
 and what plain Rust promises: `add_permits` needs a semaphore that may grow, so a mutex's semaphore
 must not be reachable from outside (`sync/owner.rs`); `Notify` and `mpsc` call the queue unchecked.
 

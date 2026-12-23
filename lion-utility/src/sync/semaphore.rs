@@ -254,7 +254,7 @@ impl Semaphore {
   #[inline(always)]
   fn poll(&self, waits: Option<u64>, n: u32, waker: &Waker) -> (r: Step)
     ensures
-      r matches Step::Has(grant) ==> grant.id() == self.id(),
+      r matches Step::Has(grant) ==> grant.id() == self.id() && grant.n() == n,
       !(r is NeedsWaker),
   {
     if waits.is_none() {
@@ -270,15 +270,23 @@ impl Semaphore {
   #[cold]
   fn poll_waiting(&self, waits: Option<u64>, n: u32, waker: &Waker) -> (r: Step)
     ensures
-      r matches Step::Has(grant) ==> grant.id() == self.id(),
+      r matches Step::Has(grant) ==> grant.id() == self.id() && grant.n() == n,
       !(r is NeedsWaker),
   {
     let own = if waits.is_none() { Some(clone_waker(waker)) } else { None };
     let (step, _) = self.poll_with(waits, n, waker, own);
-    if let Step::NeedsWaker = step {
+    let step = if let Step::NeedsWaker = step {
       self.poll_with(waits, n, waker, Some(clone_waker(waker))).0
     } else {
       step
+    };
+    match step {
+      // Cannot be, as no two waiters have the same ID, but that is not proven.
+      Step::Has(grant) if grant.n() != n => {
+        self.give_back(grant);
+        Step::Closed
+      }
+      step => step,
     }
   }
 
@@ -506,7 +514,9 @@ impl<S: HasSemaphore> Acquire<S> {
 
   /// Must not be done.
   #[inline(always)]
-  fn step(&mut self, waker: &Waker) -> Poll<Result<Permit<S>, AcquireError>> {
+  fn step(&mut self, waker: &Waker) -> (r: Poll<Result<Permit<S>, AcquireError>>)
+    ensures r matches Poll::Ready(Ok(permit)) ==> permit.n() == old(self).n,
+  {
     let step = match &self.owner {
       Some(owner) => owner.semaphore().poll(self.waits, self.n, waker),
       None => return Poll::Ready(Err(AcquireError(()))),
