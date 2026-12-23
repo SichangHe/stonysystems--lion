@@ -8,6 +8,7 @@
 
 use crate::net::addr::ToSocketAddrs;
 use crate::net::tcp::kernel::{IoAction, IoKernel};
+use crate::net::tcp::method::IoMethod;
 use lion_executor::reactor_waker;
 use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source, Waker};
 use std::future::Future;
@@ -96,14 +97,20 @@ impl std::fmt::Debug for TcpStream {
   }
 }
 
-/// One task may read while another writes, on two threads.
+/// `decide` asks the kernel. Only an unsplit stream, which one thread polls at a time, can use the
+/// proven `poll_step`.
 impl TcpStream {
-  fn poll_read_shared(&self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
-    let this = self;
+  fn poll_read_with(
+    mut inner: &mio::net::TcpStream,
+    resource: &Arc<IoResource>,
+    cx: &mut Context<'_>,
+    buf: &mut ReadBuf<'_>,
+    decide: impl FnOnce(bool, bool) -> IoAction,
+  ) -> Poll<Result<()>> {
     let handle = ReactorHandle::new();
 
     // Observe the raw facts; the kernel decides Arm vs Complete.
-    let seen = this.resource.readiness();
+    let seen = resource.readiness();
     let was_ready = seen.is_readable();
     let mut would_block = false;
     let mut completed: Poll<Result<()>> = Poll::Ready(Ok(()));
@@ -113,58 +120,63 @@ impl TcpStream {
         std::slice::from_raw_parts_mut(u.as_mut_ptr() as *mut u8, u.len())
       };
       let len = unfilled.len();
-      match (&this.inner).read(unfilled) {
+      match inner.read(unfilled) {
         Ok(n) => {
-          if 0 < n && n < len { this.resource.clear_readable(seen); }
+          if 0 < n && n < len { resource.clear_readable(seen); }
           unsafe { buf.assume_init(n); }
           buf.advance(n);
           completed = Poll::Ready(Ok(()));
         }
         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
           would_block = true;
-          this.resource.clear_readable(seen);
+          resource.clear_readable(seen);
         }
         Err(e) => { completed = Poll::Ready(Err(e)); }
       }
     }
 
-    match this.kernel.decide(was_ready, would_block) {
+    match decide(was_ready, would_block) {
       IoAction::Arm => {
         let waker = Waker::from_std(reactor_waker(cx));
-        handle.set_waker(&this.resource, Interest::READABLE, waker);
+        handle.set_waker(resource, Interest::READABLE, waker);
         Poll::Pending
       }
       IoAction::Complete => completed,
     }
   }
 
-  fn poll_write_shared(&self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
-    let this = self;
+  fn poll_write_with(
+    mut inner: &mio::net::TcpStream,
+    resource: &Arc<IoResource>,
+    cx: &mut Context<'_>,
+    buf: &[u8],
+    decide: impl FnOnce(bool, bool) -> IoAction,
+  ) -> Poll<Result<usize>> {
     let handle = ReactorHandle::new();
 
-    let seen = this.resource.readiness();
+    let seen = resource.readiness();
     let was_ready = seen.is_writable();
     let mut would_block = false;
     let mut completed: Poll<Result<usize>> = Poll::Ready(Ok(0));
     if was_ready {
       let len = buf.len();
-      match (&this.inner).write(buf) {
+      match inner.write(buf) {
         Ok(n) => {
-          if 0 < n && n < len { this.resource.clear_writable(seen); }
+          if 0 < n && n < len { resource.clear_writable(seen); }
           completed = Poll::Ready(Ok(n));
         }
         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
           would_block = true;
-          this.resource.clear_writable(seen);
+          resource.clear_writable(seen);
         }
         Err(e) => { completed = Poll::Ready(Err(e)); }
       }
     }
 
-    match this.kernel.decide(was_ready, would_block) {
+    match decide(was_ready, would_block) {
       IoAction::Arm => {
         let waker = Waker::from_std(reactor_waker(cx));
-        handle.set_waker(&this.resource, Interest::WRITABLE, waker);
+        handle.set_waker(resource, Interest::WRITABLE, waker);
         Poll::Pending
       }
       IoAction::Complete => completed,
@@ -174,13 +186,19 @@ impl TcpStream {
 
 impl AsyncRead for TcpStream {
   fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
-    self.poll_read_shared(cx, buf)
+    let TcpStream { inner, resource, kernel } = self.get_mut();
+    Self::poll_read_with(inner, resource, cx, buf, |ready, block| {
+      kernel.poll_step(IoMethod::Read, ready, block)
+    })
   }
 }
 
 impl AsyncWrite for TcpStream {
   fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
-    self.poll_write_shared(cx, buf)
+    let TcpStream { inner, resource, kernel } = self.get_mut();
+    Self::poll_write_with(inner, resource, cx, buf, |ready, block| {
+      kernel.poll_step(IoMethod::Write, ready, block)
+    })
   }
 
   fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {
@@ -211,13 +229,15 @@ impl TcpStream {
 
 impl AsyncRead for OwnedReadHalf {
   fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
-    self.inner.poll_read_shared(cx, buf)
+    let TcpStream { inner, resource, kernel } = &*self.inner;
+    TcpStream::poll_read_with(inner, resource, cx, buf, |ready, block| kernel.decide(ready, block))
   }
 }
 
 impl AsyncWrite for OwnedWriteHalf {
   fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
-    self.inner.poll_write_shared(cx, buf)
+    let TcpStream { inner, resource, kernel } = &*self.inner;
+    TcpStream::poll_write_with(inner, resource, cx, buf, |ready, block| kernel.decide(ready, block))
   }
   fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {
     Poll::Ready(Ok(()))

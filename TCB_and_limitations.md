@@ -15,8 +15,11 @@ line numbers below are from before it. New and unproven, so all of it is trusted
 - `lion-reactor`: the readiness word of a socket with its event count, a waker set on another
   thread than the reactor's (it uses a ghost token made up with `assume_new`), and timers that
   come back from other threads.
-- `lion-utility/src/net`: `IoKernel::decide` replaces the proven `poll_step` in the glue, and the
-  sockets no longer keep the kernel's event log. This also concerns the older runtimes.
+- `lion-utility/src/net`: listeners, UDP sockets and the halves of a split `TcpStream` may be
+  polled on two threads at once. They use the unproven `IoKernel::decide` instead of `poll_step`,
+  and the kernel's log lacks these polls. This also concerns the older runtimes. **To restore
+  before this branch replaces anything**: a proven step with a log that threads can share. An
+  unsplit `TcpStream` still uses `poll_step`.
 
 **Count**: 122 trusted `external_body` items — lion-reactor 49, lion-executor 63,
 lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 36 `semantic`,
