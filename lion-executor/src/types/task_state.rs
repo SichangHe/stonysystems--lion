@@ -1,7 +1,7 @@
 //! What the proofs know about one task: who refers to it, and who may poll it next.
 //!
 //! - The count equals the references held: one per `ref` token, plus one while the live set
-//!   holds `owner`. Holding either keeps the allocation, so its address is not reused.
+//!   holds `owner`. Holding either keeps the allocation.
 //! - A task has exactly one `ticket` while it is woken or being polled, and none otherwise.
 //!   The ticket is a linear value: a single queue or the worker polling the task holds it.
 //!   Nothing here depends on which thread that is, so that a ticket may later be stolen.
@@ -103,9 +103,13 @@ impl TaskState {
 
 pub type HeaderPerm = PointsTo<TaskHeader>;
 
-/// A set of tasks, by address. Its owner alone can change it, and removing a task takes the
+/// Which task: the ID of its proof state, never reused. An address would not do: vstd does not
+/// let us prove that two tasks differ in it when both are only shared.
+pub type TaskKey = InstanceId;
+
+/// A set of tasks. Its owner alone can change it, and removing a task takes the
 /// task's `GhostSingleton`.
-pub type TaskSet = GhostSetAuth<nat>;
+pub type TaskSet = GhostSetAuth<TaskKey>;
 
 /// The queue whose `TaskSet` lists a ticket. None only for a task that is not live yet.
 pub type Holder = Option<Loc>;
@@ -330,6 +334,14 @@ TaskSm {
   }
 
   property! {
+    one_header(h: HeaderPerm, owned: HeaderPerm, i: usize) {
+      have refs >= {h};
+      have owner >= Some((owned, i));
+      assert(h == owned);
+    }
+  }
+
+  property! {
     owner_knows_live_idx(h: HeaderPerm, i: usize) {
       have owner >= Some((h, i));
       assert(pre.live_idx == i);
@@ -397,9 +409,9 @@ pub tracked struct Word {
   pub tracked state: TaskSm::state,
   pub tracked holder: TaskSm::holder,
   /// The task's place in the `TaskSet` that `holder` names.
-  pub tracked listed: Option<GhostSingleton<nat>>,
+  pub tracked listed: Option<GhostSingleton<TaskKey>>,
   /// The task's place in the `TaskSet` of its executor's `LiveTasks`.
-  pub tracked live: Option<GhostSingleton<nat>>,
+  pub tracked live: Option<GhostSingleton<TaskKey>>,
 }
 
 /// The header's plain cells and their ghost values, for the owner thread only.
@@ -428,7 +440,6 @@ pub struct WordInv;
 pub ghost struct WordKey {
   pub word: int,
   pub sm_id: InstanceId,
-  pub addr: nat,
   pub ids: CtxIds,
 }
 
@@ -472,10 +483,10 @@ impl Word {
     &&& v.state.instance_id() == k.sm_id
     &&& v.holder.instance_id() == k.sm_id
     &&& match v.listed {
-      Some(m) => m@ == k.addr && v.holder.value() == Some(Some(m.id())),
+      Some(m) => m@ == k.sm_id && v.holder.value() == Some(Some(m.id())),
       None => !(v.holder.value() matches Some(Some(_))),
     }
-    &&& v.live matches Some(m) ==> m@ == k.addr && m.id() == k.ids.live
+    &&& v.live matches Some(m) ==> m@ == k.sm_id && m.id() == k.ids.live
   }
 
   pub proof fn noted(tracked &self) -> (tracked r: WakeNoted)
@@ -511,7 +522,7 @@ impl Word {
       sm.id() == k.sm_id,
       ticket.instance_id() == k.sm_id,
       ticket.value() is None,
-      !old(set)@.contains(k.addr),
+      !old(set)@.contains(k.sm_id),
     ensures
       final(self).lists(k),
       final(self).perm == old(self).perm,
@@ -521,9 +532,9 @@ impl Word {
       r.instance_id() == k.sm_id,
       r.value() == Some(final(set).id()),
       final(set).id() == old(set).id(),
-      final(set)@ == old(set)@.insert(k.addr),
+      final(set)@ == old(set)@.insert(k.sm_id),
   {
-    self.listed = Some(set.insert(k.addr));
+    self.listed = Some(set.insert(k.sm_id));
     sm.move_ticket(None, Some(set.id()), ticket, &mut self.holder)
   }
 
@@ -549,7 +560,7 @@ impl Word {
       r.instance_id() == k.sm_id,
       r.value() is None,
       final(set).id() == old(set).id(),
-      final(set)@ == old(set)@.remove(k.addr),
+      final(set)@ == old(set)@.remove(k.sm_id),
   {
     sm.ticket_means_woken(ticket.value(), &self.state, &ticket, &self.holder);
     set.delete_singleton(self.listed.tracked_take());
@@ -632,7 +643,7 @@ impl TaskShared {
   }
 
   pub open spec fn word_key(h: HeaderPerm, sm_id: InstanceId) -> WordKey {
-    WordKey { word: h.value().state.id(), sm_id, addr: h.ptr()@.addr as nat, ids: h.value().ctx.ids() }
+    WordKey { word: h.value().state.id(), sm_id, ids: h.value().ctx.ids() }
   }
 
   pub open spec fn local_key(h: HeaderPerm, sm_id: InstanceId) -> LocalKey {

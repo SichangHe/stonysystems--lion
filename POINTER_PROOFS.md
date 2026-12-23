@@ -9,7 +9,7 @@
 |---|---|
 | executor `task_raw.rs`: `allocate`, `deallocate`, `TaskCell` | header and future are one allocation, header first; it is freed once, by the function for its type |
 | `task_raw.rs`: `poll_future`, `drop_future`, `TaskVTable` | the function pointers in the header are for the type of this future; the future is there, is not moved, and nobody else uses it |
-| `task_raw.rs`: axiom `same_address_same_task` | two live headers with one address are the same task |
+| `task_raw.rs`: axiom `same_address_same_task` | two live headers with one address are the same task. Gone since B |
 | `task_raw.rs`: `into_parts` (2), `Drop` for `TaskRef` and `LiveTask` | the token made up is the one in the value that goes away |
 | `waker.rs`, `tls.rs`: `from_waker_data`, `CURRENT_TASK` | a waker's data pointer stands for one counted reference |
 | `waker.rs`: `WakeCtx` (6 leaves) | no pointers; opaque because of a type cycle. `is_here` makes up `IsThread` |
@@ -38,20 +38,14 @@
 
 ## State
 
-Paused on Dec 22 for quota. A is done. C is done, by a commit of the `tokio-parity` branch.
+A, B and C are done, C by a commit of the `tokio-parity` branch. Only proofs changed in B.
 
-Next steps:
+Cost of A (824c062 against cc33534): spawn and memory per task the same, yield up to 0.5 ns more,
+about 4% more CPU per sleep. It is not extra work: with 50 sleeping tasks on a simulated clock,
+a sleep takes 948 instructions before and 955 after, as much more as a yield does. The rest is
+then how code or data lie in memory; nobody has looked further.
 
-1. Read the benchmark: 824c062 (branch `pointer-proofs-task-only`) against cc33534 is the trait
-   object alone, 176a527 against 824c062 the current reactor alone. If the trait object costs
-   time, look first at the two checks that abort in `cell_layout` and `allocate`: they should be
-   constant, but nobody looked at the machine code.
-2. B: take `live_idx` out of `TaskHeader` into a slot of its own between header and future, whose
-   `PointsTo` the owner holds exclusively. Then `is_disjoint` on two owners' slots proves that
-   their addresses differ. The hard part is the use in `Woken::list`, where neither side is an
-   owner; the task's invariant holds its membership in the live set, which must also name the
-   task's state machine, not only its address.
-3. D, in this order: `utility/mutex.rs`, `into_parts`, waker data, `lock.rs`.
+Next: D, in this order: `utility/mutex.rs`, `into_parts`, waker data, `lock.rs`.
 
 Check with every change: proofs of lion-executor (they build lion-reactor's too), tests of `lion`,
 lion-utility and lion-reactor, and Miri on `task_alloc`. Build the crate `lion`: only it needs a
@@ -61,6 +55,9 @@ Bugs planted in A, each rejected by Verus where it was planted: freed twice; fre
 refer to it; freed with the future still in it; freed with a wrong size; the future dropped twice,
 polled after it was dropped, or written over the header; the header read after it was moved out;
 the operations of another type in the header.
+
+Planted in B, each rejected too: another task than the finished one leaves the list; a task moved
+in the list keeps its old index; a woken task is queued twice.
 
 What A does not show: that memory is freed at all (Verus lets proof values be dropped), nor what
 the axioms and the two leaves claim. The task tests count freed memory, and run under Miri.
@@ -78,9 +75,9 @@ A. Task memory
    say nothing about the future's *value*: "hiding keeps the value" for every type is
    contradictory, by Cantor's argument.
 
-B. `same_address_same_task` goes away. The owner of a task gets exclusive memory next to the header
-(the slot for its index in the live set), so vstd's `is_disjoint` shows that two owners differ. For
-a mere reference, the live set's ghost state says which task has the address.
+B. `same_address_same_task` goes away: the proofs name a task by the ID of its state machine
+instead of its address. (The first plan was memory that the owner holds exclusively, for vstd's
+`is_disjoint`. It would have changed the header, and would not have helped where nobody is the owner.)
 
 C. The current reactor: shared ownership with a checked borrow instead of a raw pointer. Leaving a
 runtime restores the previous reactor.

@@ -191,17 +191,6 @@ impl FuturePerm {
   ;
 }
 
-/// Two permissions that coexist and have the same address are for the same allocation: the
-/// allocator hands out no address that is in use. (A header is not zero-sized.) Equality
-/// includes the pointer's provenance. That is right for a permission that a `TaskSm` stores,
-/// which came from `allocate`, but not for one derived through `vstd::raw_ptr::ptr_ref2`.
-pub axiom fn same_address_same_task(tracked a: &HeaderPerm, tracked b: &HeaderPerm)
-  requires
-    a.ptr()@.addr == b.ptr()@.addr,
-  ensures
-    a == b,
-;
-
 #[verifier::external_body]
 pub struct PanicPayload(Box<dyn std::any::Any + Send>);
 
@@ -265,7 +254,6 @@ impl LiveTask {
   pub(super) fn into_parts(self) -> (r: (*mut TaskHeader, Tracked<OwnerToken>))
     ensures
       r.1@.wf(r.0),
-      r.0@.addr == self@,
       r.1@.sm_id() == self.sm_id(),
       r.1@.future.pollable(),
   {

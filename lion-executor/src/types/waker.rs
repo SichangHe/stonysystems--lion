@@ -11,7 +11,7 @@ use vstd::resource::Loc;
 use vstd::thread::{thread_id, IsThread, ThreadId};
 use super::queues::{SharedQueue, WokenKey, WokenQueue};
 use super::task::TaskRef;
-use super::task_state::TaskSet;
+use super::task_state::{TaskKey, TaskSet};
 use crate::tls;
 
 verus! {
@@ -124,8 +124,8 @@ impl WakeCtx {
     -> (r: (Self, Tracked<IsThread>, Tracked<TaskSet>, Tracked<TaskSet>))
     ensures
       r.1@@ == r.0.thread(),
-      r.2@.id() == r.0.ids().local && r.2@@ == Set::<nat>::empty(),
-      r.3@.id() == r.0.ids().live && r.3@@ == Set::<nat>::empty(),
+      r.2@.id() == r.0.ids().local && r.2@@ == Set::<TaskKey>::empty(),
+      r.3@.id() == r.0.ids().live && r.3@@ == Set::<TaskKey>::empty(),
   {
     let (_, Tracked(here)) = thread_id();
     let tracked (local, _) = TaskSet::new(Set::empty());
