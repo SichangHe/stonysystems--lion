@@ -14,6 +14,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, RawFd};
 
+#[derive(Debug)]
 pub struct TcpSocket {
   inner: Socket,
 }

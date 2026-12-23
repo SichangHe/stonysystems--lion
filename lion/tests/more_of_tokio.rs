@@ -909,3 +909,77 @@ fn runtimes_go_on_after_a_panic_in_block_on() {
   // This runs no tasks.
   check(rt.handle().clone(), |handle, panics| handle.block_on(async { assert!(!panics, "as asked") }));
 }
+
+/// Compiles only if the futures of the `*_mut` methods need `T: Send`, but not `T: Sync`.
+#[test]
+fn a_descriptor_that_is_not_sync_is_waited_for_in_a_task() {
+  struct NotSync(std::os::unix::net::UnixStream, std::cell::Cell<u8>);
+  impl AsRawFd for NotSync {
+    fn as_raw_fd(&self) -> RawFd {
+      self.0.as_raw_fd()
+    }
+  }
+  run(async {
+    let (a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
+    a.set_nonblocking(true).unwrap();
+    let mut fd = AsyncFd::new(NotSync(a, 1.into())).unwrap();
+    let task = lion::spawn(async move {
+      fd.writable_mut().await.unwrap().retain_ready();
+      fd.readable_mut().await.unwrap().get_inner_mut().1.set(2);
+      fd.async_io_mut(Interest::READABLE, |fd| read_one(&fd.0)).await.unwrap() + fd.get_ref().1.get() as usize
+    });
+    sleep(SHORT).await;
+    b.write_all(b"x").unwrap();
+    assert_eq!(task.await.unwrap(), 3);
+  });
+}
+
+#[test]
+fn panics_of_dropped_broadcast_values_stop_nobody() {
+  #[derive(Clone)]
+  struct Panics;
+  impl Drop for Panics {
+    fn drop(&mut self) {
+      panic!("as asked");
+    }
+  }
+  run(async {
+    let (sender, receiver) = broadcast::channel(4);
+    (0..3).for_each(|_| drop(sender.send(Panics)));
+    let closed = lion::spawn({
+      let sender = sender.clone();
+      async move { sender.closed().await }
+    });
+    yield_now().await;
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(receiver))).is_err());
+    closed.await.unwrap();
+    // Tokio's keeps those after the first panic, and would panic again.
+    std::mem::forget(sender);
+  });
+}
+
+/// The OS tells it as an error of the socket, not as a message.
+#[test]
+fn a_datagram_socket_hears_that_nobody_listens() {
+  run(async {
+    for look in [false, true] {
+      let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+      let nobody = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+      socket.connect(nobody).await.unwrap();
+      // Finds nothing, so that the next one waits for an event.
+      assert!(would_block({
+        sleep(SHORT).await;
+        socket.try_recv(&mut [0])
+      }));
+      let sending = async {
+        sleep(SHORT).await;
+        socket.send(b"x").await.unwrap();
+      };
+      let hearing = async {
+        if look { socket.peek_sender().await.map(|_| ()) } else { socket.recv(&mut [0]).await.map(|_| ()) }
+      };
+      let (result, ()) = lion::join!(timeout(Duration::from_secs(5), hearing), sending);
+      assert_eq!(result.expect("the error was lost").unwrap_err().kind(), ErrorKind::ConnectionRefused);
+    }
+  });
+}

@@ -134,6 +134,7 @@ What still differs from Tokio:
 
 - `Interest::PRIORITY` and `ERROR`, alone or with others, give an error of kind `Unsupported`: the
   reactor waits only for reading and writing
+  - an error of a socket counts as ready for reading, so that the next read gives it
 - `net::unix::SocketAddr` is std's
 - `is_write_vectored` says `false` for streams, though vectored writes work: `false` alone made
   axum on 4 cores send 13% more files of 4 KiB, and 3% fewer of 64 KiB

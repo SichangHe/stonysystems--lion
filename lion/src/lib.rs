@@ -121,6 +121,12 @@ pub mod runtime {
     name: Option<String>,
   }
 
+  impl std::fmt::Debug for Builder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+      f.debug_struct("Builder").finish_non_exhaustive()
+    }
+  }
+
   /// Threads are those that run tasks, but not the one that calls `block_on`, and those that run
   /// blocking closures. With any option about threads, the runtime has its own of the latter.
   impl Builder {

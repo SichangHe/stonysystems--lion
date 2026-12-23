@@ -7,6 +7,7 @@ Lion now has nearly all functions of Tokio 1.55, not counting those that Tokio c
 
 - If the system refused to forget a socket that was closed, Lion kept the socket's memory for ever. Now the memory goes when the runtime does. `into_std`, which turns a socket into one of Rust's standard library, returns that error, as in Tokio. A socket that is just dropped still reports nothing: a destructor has nobody to tell.
 - If the next timer was more than 24.8 days away, a thread could have waited for ever, but only with an older version of a library that Lion builds on (`mio`, which talks to the system). We build with a newer one, where this cannot happen, but Lion's settings allowed the old one too. Now both are safe. I found this by reading and did not reproduce it.
+- If one computer refuses a UDP message ("nobody listens here"), a program that waited for an answer waited for ever on Lion. Now it gets the error, as in Tokio. This fault was older than this work.
 - A value sent on a `broadcast` channel stayed in memory until a later value took its place. Now it goes once all receivers have seen it, as in Tokio.
 
 ## Added
@@ -35,10 +36,11 @@ No proof was weakened, and one item fewer is trusted without proof: a conversion
 ## What was checked
 
 - all tests of the packages that changed (`lion`, `lion-utility`, `lion-reactor`, `lion-executor`, `lion-macro`) pass, in debug and release builds; `lion-macro` only in debug. The proofs of `lion-utility`, `lion-reactor` and `lion-executor` pass
-- 13 new tests run on both Lion and Tokio 1.55, and pass on both. `spawn_with` was tested on Lion only.
+- 16 new tests run on both Lion and Tokio 1.55, and pass on both. `spawn_with` was tested on Lion only.
 - two threads that use one UDP socket: a new test, which found no fault
 - Miri, a tool that finds memory errors, found none in the new tests that I ran under it: `broadcast`, `LocalRuntime`, `AsyncFd`, the counters
 - a second agent read the changes and found two small faults, both fixed: a copied file handle forgot its largest buffer, and `LocalRuntime` could not be used in one place where Tokio's can
+- a third agent compared the additions with Tokio's code. It ran 2.9 million random `broadcast` operations on Lion and Tokio, with the same results. It found six differences; all are fixed. The worst: the refused UDP message above, two ways in which a value that panics when dropped could stop a program or leave a sender waiting, and tasks that did not compile with some descriptors
 - one new test sometimes failed, on Tokio too: another test starts a process, which briefly holds a copy of the test's socket. I corrected the test, which then passed 450 times on Lion and 150 times on Tokio.
 
 ## What was not checked

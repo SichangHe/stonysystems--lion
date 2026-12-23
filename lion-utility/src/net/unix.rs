@@ -174,9 +174,9 @@ impl UnixSocket {
     Ok(UnixSocket { inner: socket2::Socket::new(socket2::Domain::UNIX, kind.nonblocking(), None)? })
   }
 
-  /// An error with this message if it is not of this kind.
-  fn check(&self, kind: socket2::Type, message: &str) -> Result<()> {
-    if self.inner.r#type()? == kind { Ok(()) } else { Err(std::io::Error::other(message)) }
+  /// An error with this message if it is of this kind.
+  fn refuse(&self, kind: socket2::Type, message: &str) -> Result<()> {
+    if self.inner.r#type()? == kind { Err(std::io::Error::other(message)) } else { Ok(()) }
   }
 
   pub fn bind(&self, path: impl AsRef<Path>) -> Result<()> {
@@ -184,13 +184,13 @@ impl UnixSocket {
   }
 
   pub fn listen(self, backlog: u32) -> Result<UnixListener> {
-    self.check(socket2::Type::STREAM, "listen cannot be called on a datagram socket")?;
+    self.refuse(socket2::Type::DGRAM, "listen cannot be called on a datagram socket")?;
     self.inner.listen(backlog.try_into().unwrap_or(i32::MAX))?;
     UnixListener::from_system(mio::net::UnixListener::from_std(OwnedFd::from(self.inner).into()))
   }
 
   pub async fn connect(self, path: impl AsRef<Path>) -> Result<UnixStream> {
-    self.check(socket2::Type::STREAM, "connect cannot be called on a datagram socket")?;
+    self.refuse(socket2::Type::DGRAM, "connect cannot be called on a datagram socket")?;
     match self.inner.connect(&socket2::SockAddr::unix(path)?) {
       Err(e) if e.raw_os_error() != Some(libc::EINPROGRESS) => return Err(e),
       _ => {}
@@ -199,7 +199,7 @@ impl UnixSocket {
   }
 
   pub fn datagram(self) -> Result<UnixDatagram> {
-    self.check(socket2::Type::DGRAM, "datagram cannot be called on a stream socket")?;
+    self.refuse(socket2::Type::STREAM, "datagram cannot be called on a stream socket")?;
     UnixDatagram::from_system(mio::net::UnixDatagram::from_std(OwnedFd::from(self.inner).into()))
   }
 

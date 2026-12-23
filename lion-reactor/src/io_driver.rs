@@ -202,7 +202,8 @@ fn collect_io_events(mio_events: &mio::event::Events) -> Vec<IoEvent> {
     let error = e.is_error();
     let read_closed = e.is_read_closed();
     let write_closed = e.is_write_closed();
-    if e.is_readable() || read_closed {
+    // The next read gives the error, e.g. that nobody listens where a datagram went.
+    if e.is_readable() || read_closed || error {
       events.push(IoEvent {
         resource: resource(),
         mode: IoMode::Readable,

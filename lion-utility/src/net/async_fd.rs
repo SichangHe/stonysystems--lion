@@ -99,8 +99,7 @@ impl<T: AsRawFd> AsyncFd<T> {
 
   /// As `ready`, but the guard also gives the descriptor out as `&mut`.
   pub async fn ready_mut(&mut self, interest: Interest) -> Result<AsyncFdReadyMutGuard<'_, T>> {
-    let (ready, seen) = self.io.ready(interest).await?;
-    let seen = self.io.keep(seen);
+    let (ready, seen) = self.io.ready_mut(interest).await?;
     Ok(AsyncFdReadyMutGuard { fd: self, ready, seen })
   }
 

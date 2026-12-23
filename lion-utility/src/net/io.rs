@@ -11,7 +11,7 @@ use std::future::poll_fn;
 use std::io::{ErrorKind, Result};
 use std::mem::MaybeUninit;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::task::{Context, Poll};
+use std::task::{ready, Context, Poll};
 use tokio::io::{Interest, Ready};
 
 /// On a thread that is not the runtime's, `Handle::block_on` makes sockets that work alone only until it returns.
@@ -248,18 +248,34 @@ impl<S: OsSource> Io<S> {
   pub(crate) async fn ready(&self, interest: Interest) -> Result<(Ready, Seen<'_>)> {
     check(interest)?;
     let (reader, writer) = (Waiter(&self.readers), Waiter(&self.writers));
-    let seen = poll_fn(|cx| {
-      let mut result = Poll::Pending;
-      if interest.is_readable() {
-        result = self.poll(cx, reader.key(), IoMethod::Read, |_, seen| Ok(seen));
-      }
-      if interest.is_writable() && result.is_pending() {
-        result = self.poll(cx, writer.key(), IoMethod::Write, |_, seen| Ok(seen));
-      }
-      result
+    let seen = poll_fn(|cx| self.poll_one(cx, interest, [reader.key(), writer.key()])).await?;
+    Ok((Self::ready_in(seen, interest), seen))
+  }
+
+  /// As `ready`. The future has the source as `&mut`, so it is `Send` also if the source is not `Sync`.
+  pub(crate) async fn ready_mut(&mut self, interest: Interest) -> Result<(Ready, Kept)> {
+    check(interest)?;
+    let (readers, writers) = (self.readers.clone(), self.writers.clone());
+    let (reader, writer) = (Waiter(&readers), Waiter(&writers));
+    let (keys, io) = ([reader.key(), writer.key()], self);
+    let seen = poll_fn(move |cx| {
+      let seen = ready!(io.poll_one(cx, interest, keys))?;
+      Poll::Ready(Ok::<_, std::io::Error>(io.keep(seen)))
     })
     .await?;
-    Ok((Self::ready_in(seen, interest), seen))
+    Ok((Self::ready_in(seen.seen(), interest), seen))
+  }
+
+  /// Until one direction of `interest` is ready. The keys are for reading and writing.
+  fn poll_one(&self, cx: &mut Context<'_>, interest: Interest, [reader, writer]: [usize; 2]) -> Poll<Result<Seen<'_>>> {
+    let mut result = Poll::Pending;
+    if interest.is_readable() {
+      result = self.poll(cx, reader, IoMethod::Read, |_, seen| Ok(seen));
+    }
+    if interest.is_writable() && result.is_pending() {
+      result = self.poll(cx, writer, IoMethod::Write, |_, seen| Ok(seen));
+    }
+    result
   }
 
   pub(crate) fn ready_in(seen: Seen<'_>, interest: Interest) -> Ready {
@@ -321,7 +337,7 @@ impl<S: OsSource> Io<S> {
     mut operation: impl FnMut(&mut S) -> Result<T>,
   ) -> Result<T> {
     loop {
-      self.ready(interest).await?;
+      self.ready_mut(interest).await?;
       match self.try_io_mut(interest, &mut operation) {
         Err(e) if e.kind() == ErrorKind::WouldBlock => {}
         result => return result,

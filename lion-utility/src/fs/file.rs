@@ -137,6 +137,9 @@ impl File {
   }
 }
 
+impl std::panic::UnwindSafe for File {}
+impl std::panic::RefUnwindSafe for File {}
+
 impl AsyncRead for File {
   fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
     self.get_mut().io.get_mut().poll_read(cx, buf)

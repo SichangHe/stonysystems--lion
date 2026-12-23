@@ -6,6 +6,7 @@ use crate::sync::block_on;
 use crate::sync::broadcast_kernel::{BRecv, BroadcastKernel};
 use crate::sync::notify::Notify;
 use std::collections::VecDeque;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub mod error {
@@ -182,9 +183,9 @@ impl<T> Sender<T> {
     let n_receivers = state.n_receivers;
     state.values.push_back(Slot { value: Some(Arc::new(Value(Mutex::new(value)))), n_waiting: n_receivers });
     drop(state);
-    // Not under the lock: its `drop` may run any code.
-    drop(oldest);
     self.channel.changed.notify_waiters();
+    // Not under the lock: its `drop` may run any code. Last, as that may panic.
+    drop(oldest);
     Ok(n_receivers)
   }
 
@@ -344,10 +345,16 @@ impl<T> Drop for Receiver<T> {
     let first_unseen = state.index_of(self.next_seq);
     let unseen: Vec<_> = state.values.range_mut(first_unseen..).map(Slot::see).collect();
     drop(state);
-    // Not under the lock, as in `send`.
-    drop(unseen);
     if is_last {
       self.channel.receivers_gone.notify_waiters();
+    }
+    // Not under the lock, as in `send`. One by one: two panics at once would abort the process.
+    let mut panics = unseen.into_iter().filter_map(|value| catch_unwind(AssertUnwindSafe(|| drop(value))).err());
+    let first = panics.next();
+    // Dropping a panic could panic too.
+    panics.for_each(std::mem::forget);
+    if let Some(panic) = first.filter(|_| !std::thread::panicking()) {
+      resume_unwind(panic);
     }
   }
 }
