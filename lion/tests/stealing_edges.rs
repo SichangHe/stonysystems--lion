@@ -3,7 +3,7 @@
 
 use lion::time::{sleep, sleep_until, Instant, Sleep};
 use lion::{Runtime, StealingRuntime};
-use std::future::{poll_fn, Future};
+use std::future::{pending, poll_fn, Future};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{mpsc, Arc};
@@ -165,4 +165,32 @@ fn sleepers_beside_a_foreign_timer() -> usize {
 #[test]
 fn a_nested_runtimes_sleep_dropped_elsewhere_leaves_other_sleeps_alone() {
   assert_eq!(sleepers_beside_a_foreign_timer(), 4);
+}
+
+struct SpawnsOnDrop(Arc<AtomicUsize>);
+impl Drop for SpawnsOnDrop {
+  fn drop(&mut self) {
+    drop(lion::spawn(async {}));
+    self.0.fetch_add(1, SeqCst);
+  }
+}
+
+fn drop_runtime_with_spawning_destructors(n: usize) -> usize {
+  let n_spawned = Arc::new(AtomicUsize::new(0));
+  let rt = StealingRuntime::new(1).unwrap();
+  let values: Vec<_> = (0..n).map(|_| SpawnsOnDrop(n_spawned.clone())).collect();
+  rt.handle().spawn(async move {
+    let _values = values;
+    pending::<()>().await
+  });
+  std::thread::sleep(Duration::from_millis(50));
+  drop(rt);
+  n_spawned.load(SeqCst)
+}
+
+/// These spawns are refused. A panic instead would abort the process at the second one.
+#[test]
+fn destructors_may_spawn_at_shutdown() {
+  assert_eq!(drop_runtime_with_spawning_destructors(1), 1);
+  assert_eq!(drop_runtime_with_spawning_destructors(3), 3);
 }

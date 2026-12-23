@@ -609,6 +609,7 @@ impl Drop for StealingRuntime {
       let _ = worker.join();
     }
     // Nothing polls any more. A spawn from now on, or from a destructor below, is refused.
+    let _guard = self.handle.enter();
     // All parts are closed before the first destructor.
     let mut tasks = Vec::new();
     for part in &self.shared.live {
