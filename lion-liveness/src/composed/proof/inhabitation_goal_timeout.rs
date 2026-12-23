@@ -60,7 +60,7 @@ pub open spec fn rtick3(tid: TID) -> el::Log {
   seq![
     bidle_tick()[0], bidle_tick()[1], bidle_tick()[2], bidle_tick()[3], bidle_tick()[4],
     ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake, task_ids: seq![tid],
+      source: ee::DrainSource::TaskWake, task_ids: seq![tid],
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
       task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()),
@@ -128,9 +128,9 @@ proof fn rexec_idx(tid: TID)
     forall |k: int| #![trigger el::is_poll_task_at(rexec(tid), k)]
       el::is_poll_task_at(rexec(tid), k) <==> (k == 6 || k == 21),
     forall |k: int| #![trigger el::is_drain_task_wake_at(rexec(tid), k)]
-      el::is_drain_task_wake_at(rexec(tid), k) <==> (k == 3 || k == 11 || k == 18),
+      el::is_drain_task_wake_at(rexec(tid), k) <==> (k == 3 || k == 5 || k == 11 || k == 13 || k == 18 || k == 20),
     forall |k: int| #![trigger el::is_drain_task_wake_at(rexec(tid), k)]
-      el::is_drain_task_wake_at(rexec(tid), k) ==> !el::task_id_in_drain_at(rexec(tid), k, tid),
+      k <= 18 && el::is_drain_task_wake_at(rexec(tid), k) ==> !el::task_id_in_drain_at(rexec(tid), k, tid),
 {
   bexec1_idx(tid); bidle_tick_idx();
   let l = rexec(tid);
@@ -143,8 +143,8 @@ proof fn rexec_idx(tid: TID)
     (el::is_park_at(l, k) <==> (k == 4 || k == 12 || k == 19)) &&
     (el::is_pop_injection_at(l, k) <==> (k == 1 || k == 9 || k == 16)) &&
     (el::is_poll_task_at(l, k) <==> (k == 6 || k == 21)) &&
-    (el::is_drain_task_wake_at(l, k) <==> (k == 3 || k == 11 || k == 18)) &&
-    (el::is_drain_task_wake_at(l, k) ==> !el::task_id_in_drain_at(l, k, tid)) by {
+    (el::is_drain_task_wake_at(l, k) <==> (k == 3 || k == 5 || k == 11 || k == 13 || k == 18 || k == 20)) &&
+    (k <= 18 && el::is_drain_task_wake_at(l, k) ==> !el::task_id_in_drain_at(l, k, tid)) by {
     if k < 8 {
       assert(l[k] == bexec1(tid)[k]);
       if k == 0 {} else if k == 1 {} else if k == 2 {} else if k == 3 {} else if k == 4 {}
@@ -276,14 +276,14 @@ proof fn rexec_inv(tid: TID)
       assert forall |k: int| j < k < i implies !#[trigger] el::is_tick_begin_at(l, k) by {}
     }
   }
-  let pw = crate::executor::invariants::park_drain_reactor_wake::park_drain_reactor_wake();
+  let pw = crate::executor::invariants::park_drain_task_wake::park_drain_task_wake();
   assert(crate::framework::local_liveness::local_liveness_satisfied(pw, l)) by {
     assert forall |i: int| #[trigger] (pw.acceptance)(l, i) implies
       exists |j: int| #![trigger (pw.fulfillment)(l, i, j)]
         j > i && (pw.fulfillment)(l, i, j) && (pw.timely)(l, i, j) by {
       assert(el::is_park_at(l, i));
       let j = i + 1;
-      assert(el::is_drain_reactor_wake_at(l, j));
+      assert(el::is_drain_task_wake_at(l, j));
       assert(j > i && (pw.fulfillment)(l, i, j) && (pw.timely)(l, i, j));
     }
   }
@@ -1157,8 +1157,8 @@ pub proof fn timeout_domain_inhabited(tid: TaskId)
     el::last_poll_is_pending(rs2(tid).executor_log, tid),
     ul::has_pass_waker_in_current_poll(rs2(tid).task_logs[tid], 3),
     ul::has_active_timer_with_waker(rs2(tid).task_logs[tid], 3),
-    // No TaskWake drain ever takes it, though 2 tick ends precede the one of tick 3.
-    forall |d: int| #[trigger] el::is_drain_task_wake_at(rs3(tid).executor_log, d) ==>
+    // No TaskWake drain takes it before the park of tick 3, though 2 tick ends precede the one at 18.
+    forall |d: int| d <= 18 && #[trigger] el::is_drain_task_wake_at(rs3(tid).executor_log, d) ==>
       !el::task_id_in_drain_at(rs3(tid).executor_log, d, tid),
     el::last_poll_idx_for_id(rs2(tid).executor_log, tid) == 6,
     el::is_drain_task_wake_at(rs3(tid).executor_log, 18),

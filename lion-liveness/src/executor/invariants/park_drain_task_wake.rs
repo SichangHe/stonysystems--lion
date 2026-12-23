@@ -1,3 +1,3 @@
 // Shared invariant template, re-exported from lion-executor-spec.
 #[allow(unused_imports)]
-pub use lion_executor_spec::invariants::park_drain_reactor_wake::*;
+pub use lion_executor_spec::invariants::park_drain_task_wake::*;

@@ -37,7 +37,7 @@ verus! {
 //   tick 1 (s0 → bs1): PopInj Some(tid); poll(Pending) registering timer RID;
 //                      reactor registers the timer, one park cycle (clock=1<2).
 //   tick 2 (bs1 → bs2): reactor clock reaches deadline 2 ⟹ WakeTask fires;
-//                       executor DrainReactorWake[tid] delivers tid; poll(Ready).
+//                       executor DrainTaskWake[tid] delivers tid; poll(Ready).
 //
 // Target: ete_reachable_N(s0, bs2, 2, 2, tid) ∧ end_to_end_response(bs2, tid).
 // ============================================================================
@@ -95,7 +95,7 @@ pub open spec fn bexec1(tid: TID) -> el::Log {
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty(),
+      source: ee::DrainSource::TaskWake, task_ids: Seq::<TID>::empty(),
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
       task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Pending,
@@ -104,7 +104,7 @@ pub open spec fn bexec1(tid: TID) -> el::Log {
   ]
 }
 
-// --- Executor log: tick 1 + tick 2 (drain reactor-wake[tid], poll Ready) ---
+// --- Executor log: tick 1 + tick 2 (drain task-wake[tid], poll Ready) ---
 pub open spec fn bexec2(tid: TID) -> el::Log {
   bexec1(tid) + seq![
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: None }),
@@ -117,7 +117,7 @@ pub open spec fn bexec2(tid: TID) -> el::Log {
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake, task_ids: seq![tid],
+      source: ee::DrainSource::TaskWake, task_ids: seq![tid],
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
       task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()),
@@ -227,7 +227,7 @@ pub proof fn bexec2_idx(tid: TID)
       source: ee::DrainSource::TaskWake, task_ids: Seq::<TID>::empty() }),
     bexec2(tid)[12] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
     bexec2(tid)[13] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake, task_ids: seq![tid] }),
+      source: ee::DrainSource::TaskWake, task_ids: seq![tid] }),
     bexec2(tid)[14] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
       task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()) }),
     bexec2(tid)[15] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
@@ -778,7 +778,7 @@ pub proof fn bexec2_flags(tid: TID, k: int)
   if 0 <= k < 8 { bexec1_idx(tid); }
 }
 
-// Queue: pop Some(tid)@1 pushes tid; poll@6 removes it (→ empty); DrainReactorWake
+// Queue: pop Some(tid)@1 pushes tid; poll@6 removes it (→ empty); DrainTaskWake
 // [tid]@13 pushes it again; poll@14 removes it.
 pub proof fn bexec1_queue(tid: TID)
   ensures
@@ -884,14 +884,14 @@ proof fn bexec1_exec_inv(tid: TID)
   }
   bexec1_tick_structure(tid);
   // local liveness
-  let p_pdrw = crate::executor::invariants::park_drain_reactor_wake::park_drain_reactor_wake();
+  let p_pdrw = crate::executor::invariants::park_drain_task_wake::park_drain_task_wake();
   assert(crate::framework::local_liveness::local_liveness_satisfied(p_pdrw, l)) by {
     assert forall |i: int| #[trigger] (p_pdrw.acceptance)(l, i) implies
       exists |j: int| #![trigger (p_pdrw.fulfillment)(l, i, j)]
         j > i && (p_pdrw.fulfillment)(l, i, j) && (p_pdrw.timely)(l, i, j) by {
       bexec1_flags(tid, i);
       if i == 4 {
-        assert(el::is_drain_reactor_wake_at(l, 5));
+        assert(el::is_drain_task_wake_at(l, 5));
         assert forall |k: int| 4 < k < 5 implies !#[trigger] el::is_tick_end_at(l, k) by { bexec1_flags(tid, k); }
         assert(5 > 4 && (p_pdrw.fulfillment)(l, 4, 5) && (p_pdrw.timely)(l, 4, 5));
       }
@@ -1044,18 +1044,18 @@ pub proof fn bexec2_exec_inv(tid: TID)
     }
   }
   bexec2_tick_structure(tid);
-  let p_pdrw = crate::executor::invariants::park_drain_reactor_wake::park_drain_reactor_wake();
+  let p_pdrw = crate::executor::invariants::park_drain_task_wake::park_drain_task_wake();
   assert(crate::framework::local_liveness::local_liveness_satisfied(p_pdrw, l)) by {
     assert forall |i: int| #[trigger] (p_pdrw.acceptance)(l, i) implies
       exists |j: int| #![trigger (p_pdrw.fulfillment)(l, i, j)]
         j > i && (p_pdrw.fulfillment)(l, i, j) && (p_pdrw.timely)(l, i, j) by {
       bexec2_flags(tid, i);
       if i == 4 {
-        assert(el::is_drain_reactor_wake_at(l, 5));
+        assert(el::is_drain_task_wake_at(l, 5));
         assert forall |k: int| 4 < k < 5 implies !#[trigger] el::is_tick_end_at(l, k) by { bexec2_flags(tid, k); }
         assert(5 > 4 && (p_pdrw.fulfillment)(l, 4, 5) && (p_pdrw.timely)(l, 4, 5));
       } else if i == 12 {
-        assert(el::is_drain_reactor_wake_at(l, 13));
+        assert(el::is_drain_task_wake_at(l, 13));
         assert forall |k: int| 12 < k < 13 implies !#[trigger] el::is_tick_end_at(l, k) by { bexec2_flags(tid, k); }
         assert(13 > 12 && (p_pdrw.fulfillment)(l, 12, 13) && (p_pdrw.timely)(l, 12, 13));
       }

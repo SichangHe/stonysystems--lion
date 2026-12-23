@@ -61,7 +61,7 @@ pub open spec fn bidle_tick() -> el::Log {
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty(),
+      source: ee::DrainSource::TaskWake, task_ids: Seq::<TID>::empty(),
     }),
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
   ]
@@ -117,7 +117,7 @@ pub proof fn bidle_tick_idx()
       source: ee::DrainSource::TaskWake, task_ids: Seq::<TID>::empty() }),
     bidle_tick()[4] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
     bidle_tick()[5] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty() }),
+      source: ee::DrainSource::TaskWake, task_ids: Seq::<TID>::empty() }),
     bidle_tick()[6] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
 {
 }
@@ -829,14 +829,14 @@ proof fn exec_append_poll_safety(l1: el::Log)
 proof fn exec_append_liveness(l1: el::Log)
   requires
     crate::framework::local_liveness::local_liveness_satisfied(
-      crate::executor::invariants::park_drain_reactor_wake::park_drain_reactor_wake(), l1),
+      crate::executor::invariants::park_drain_task_wake::park_drain_task_wake(), l1),
     crate::framework::local_liveness::local_liveness_satisfied(
       crate::executor::invariants::tick_polls_if_runnable::tick_polls_if_runnable(), l1),
     crate::executor::invariants::fifo_task_selection::fifo_queue_at(l1, l1.len() as int)
       =~= Seq::<TID>::empty(),
   ensures
     crate::framework::local_liveness::local_liveness_satisfied(
-      crate::executor::invariants::park_drain_reactor_wake::park_drain_reactor_wake(), l1 + bidle_tick()),
+      crate::executor::invariants::park_drain_task_wake::park_drain_task_wake(), l1 + bidle_tick()),
     crate::framework::local_liveness::local_liveness_satisfied(
       crate::executor::invariants::tick_polls_if_runnable::tick_polls_if_runnable(), l1 + bidle_tick()),
 {
@@ -847,7 +847,7 @@ proof fn exec_append_liveness(l1: el::Log)
   assert(l[len1 + 4] == bidle_tick()[4]);
   assert(l[len1 + 5] == bidle_tick()[5]);
 
-  let pw = crate::executor::invariants::park_drain_reactor_wake::park_drain_reactor_wake();
+  let pw = crate::executor::invariants::park_drain_task_wake::park_drain_task_wake();
   assert forall |i: int| #[trigger] (pw.acceptance)(l, i) implies
     exists |j: int| #![trigger (pw.fulfillment)(l, i, j)]
       j > i && (pw.fulfillment)(l, i, j) && (pw.timely)(l, i, j) by {
@@ -857,7 +857,7 @@ proof fn exec_append_liveness(l1: el::Log)
       let j = choose |j: int| #![trigger (pw.fulfillment)(l1, i, j)]
         j > i && (pw.fulfillment)(l1, i, j) && (pw.timely)(l1, i, j);
       assert(l[j] == l1[j]);
-      assert(el::is_drain_reactor_wake_at(l, j));
+      assert(el::is_drain_task_wake_at(l, j));
       assert forall |kk: int| i < kk < j implies !#[trigger] el::is_tick_end_at(l, kk) by {
         assert(!el::is_tick_end_at(l1, kk));
         assert(l[kk] == l1[kk]);
@@ -869,7 +869,7 @@ proof fn exec_append_liveness(l1: el::Log)
       if off == 0 {} else if off == 1 {} else if off == 2 {} else if off == 3 {}
       else if off == 5 {} else if off == 6 {} else {
         assert(off == 4);
-        assert(el::is_drain_reactor_wake_at(l, len1 + 5));
+        assert(el::is_drain_task_wake_at(l, len1 + 5));
         assert(len1 + 5 > i && (pw.fulfillment)(l, i, len1 + 5) && (pw.timely)(l, i, len1 + 5));
       }
     }

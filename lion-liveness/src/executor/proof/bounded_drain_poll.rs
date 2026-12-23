@@ -26,7 +26,6 @@ pub open spec fn executor_progress(l: Log, l_prime: Log) -> bool {
 // Goal: bounded_liveness_without_arrival(executor_module_spec(), bounded_drain_poll(source))
 //
 // This proof covers all three Drain-based contracts:
-// - Bounded ReactorWake Poll (source = ReactorWake)
 // - Bounded TaskWake Poll (source = TaskWake)
 // - Bounded Deferred Poll (source = Deferred)
 //
@@ -35,74 +34,6 @@ pub open spec fn executor_progress(l: Log, l_prime: Log) -> bool {
 // 2. trigger => response (tid gets polled via TICK_EMPTIES_QUEUE + FIFO_TASK_SELECTION)
 //
 // ============================================================================
-
-pub proof fn single_progress_has_drain_reactor_wake(l_prev: Log, l_next: Log)
-  requires
-    executor_progress(l_prev, l_next),
-  ensures
-    count_drain_between(l_next, DrainSource::ReactorWake, l_prev.len() as int, l_next.len() as int) >= 1,
-    exists |idx: int|
-      l_prev.len() as int <= idx < l_next.len() as int &&
-      is_drain_reactor_wake_at(l_next, idx),
-{
-  let start = l_prev.len() as int;
-  let end = l_next.len() as int;
-  let tick_end_idx = end - 1;
-
-  assert(is_tick_end_at(l_next, tick_end_idx));
-  assert(invariants::executor_inv(l_next));
-
-  // Step 1: TICK_HAS_PARK gives us a Park in this tick
-  let thp = invariants::tick_has_park::tick_has_park();
-  assert(action_safety_satisfied(thp, l_next));
-  assert((thp.acceptance)(l_next, tick_end_idx));
-  assert((thp.validity)(l_next, tick_end_idx));
-
-  let park_idx: int = choose |p: int|
-    0 <= p < tick_end_idx &&
-    is_park_at(l_next, p) &&
-    (forall |k: int| p < k < tick_end_idx ==> !is_tick_begin_at(l_next, k));
-
-  // Park is in the new content (same logic as single_progress_has_pop)
-  assert(is_tick_begin_at(l_next, start));
-  if park_idx < start {
-    assert(park_idx < start && start < tick_end_idx);
-    assert(!is_tick_begin_at(l_next, start));
-    assert(false);
-  }
-  assert(start <= park_idx);
-
-  // Step 2: PARK_DRAIN_REACTOR_WAKE gives us Drain(ReactorWake) after park_idx
-  let pdrw = invariants::park_drain_reactor_wake::park_drain_reactor_wake();
-  assert(local_liveness_satisfied(pdrw, l_next));
-  assert((pdrw.acceptance)(l_next, park_idx));
-
-  let drain_idx: int = choose |j: int|
-    #![trigger (pdrw.fulfillment)(l_next, park_idx, j)]
-    j > park_idx &&
-    (pdrw.fulfillment)(l_next, park_idx, j) &&
-    (pdrw.timely)(l_next, park_idx, j);
-
-  assert(is_drain_reactor_wake_at(l_next, drain_idx));
-
-  // drain_idx is within same tick (no Tick::End between park_idx and drain_idx)
-  // So drain_idx <= tick_end_idx
-  if drain_idx > tick_end_idx {
-    assert(park_idx < tick_end_idx && tick_end_idx < drain_idx);
-    assert(is_tick_end_at(l_next, tick_end_idx));
-    assert(!is_tick_end_at(l_next, tick_end_idx));
-    assert(false);
-  }
-  assert(drain_idx <= tick_end_idx);
-  assert(drain_idx < end);
-
-  // drain_idx >= start (since drain_idx > park_idx >= start)
-  assert(start <= drain_idx);
-
-  // Now we have Drain(ReactorWake) at drain_idx in [start, end)
-  count_includes_drain_at(l_next, DrainSource::ReactorWake, start, end, drain_idx);
-  assert(start <= drain_idx < end && is_drain_reactor_wake_at(l_next, drain_idx));
-}
 
 // Helper: A single tick cycle has at least one Drain(TaskWake)
 // Uses: TICK_HAS_DRAIN_TASK_WAKE (ActionSafety)
@@ -133,7 +64,7 @@ pub proof fn single_progress_has_drain_task_wake(l_prev: Log, l_next: Log)
     is_drain_task_wake_at(l_next, d) &&
     (forall |k: int| d < k < tick_end_idx ==> !is_tick_begin_at(l_next, k));
 
-  // drain_idx is in the new content (same logic as single_progress_has_drain_reactor_wake)
+  // drain_idx is in the new content (same logic as single_progress_has_pop)
   assert(is_tick_begin_at(l_next, start));
   if drain_idx < start {
     assert(drain_idx < start && start < tick_end_idx);
@@ -369,28 +300,6 @@ pub proof fn single_progress_has_tick_end(l_prev: Log, l_next: Log)
   assert(crate::executor::is_complete_tick_cycle(l_next, l_prev.len() as int, l_next.len() as int));
   assert(is_tick_end_at(l_next, l_next.len() - 1));
   count_includes_tick_end_at(l_next, l_prev.len() as int, l_next.len() as int, l_next.len() - 1);
-}
-
-pub proof fn n_ticks_yield_n_drains_reactor_wake(l: Log, l_prime: Log, n: nat)
-  requires
-    is_prefix_of(l, l_prime),
-    progress_n(executor_module_spec().progress, l, l_prime, n),
-  ensures
-    count_drain_between(l_prime, DrainSource::ReactorWake, l.len() as int, l_prime.len() as int) >= n,
-  decreases n,
-{
-  if n == 0 {
-  } else if n == 1 {
-    let l_mid = crate::executor::proof::bounded_injection_poll::progress_n_decompose(l, l_prime, n);
-    single_progress_has_drain_reactor_wake(l, l_mid);
-  } else {
-    let l_mid = crate::executor::proof::bounded_injection_poll::progress_n_decompose(l, l_prime, n);
-
-    single_progress_has_drain_reactor_wake(l, l_mid);
-    count_drain_prefix_equals(l_mid, l_prime, DrainSource::ReactorWake, l.len() as int, l_mid.len() as int);
-    n_ticks_yield_n_drains_reactor_wake(l_mid, l_prime, (n - 1) as nat);
-    count_drain_additivity_range(l_prime, DrainSource::ReactorWake, l.len() as int, l_mid.len() as int, l_prime.len() as int);
-  }
 }
 
 // Main lemma: n tick cycles yield at least n Drain(TaskWake) events

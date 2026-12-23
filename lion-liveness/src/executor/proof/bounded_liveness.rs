@@ -22,7 +22,6 @@ use crate::executor::contracts::bounded_deferred_poll;
 #[cfg(verus_keep_ghost)]
 use crate::executor::contracts::bounded_task_wake_poll;
 #[cfg(verus_keep_ghost)]
-use crate::executor::contracts::bounded_reactor_wake_poll;
 #[cfg(verus_keep_ghost)]
 use crate::framework::async_contract::*;
 #[cfg(verus_keep_ghost)]

@@ -1,4 +1,4 @@
-pub mod park_drain_reactor_wake;
+pub mod park_drain_task_wake;
 pub mod tick_polls_if_runnable;
 pub mod tick_has_park;
 pub mod tick_has_pop_injection;
@@ -15,7 +15,7 @@ use crate::framework::action_safety::*;
 verus! {
 
 pub open spec fn executor_local_liveness_inv(l: Log) -> bool {
-  local_liveness_satisfied(park_drain_reactor_wake::park_drain_reactor_wake(), l) &&
+  local_liveness_satisfied(park_drain_task_wake::park_drain_task_wake(), l) &&
   local_liveness_satisfied(tick_polls_if_runnable::tick_polls_if_runnable(), l)
 }
 

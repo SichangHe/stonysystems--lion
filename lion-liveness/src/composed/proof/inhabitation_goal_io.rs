@@ -46,7 +46,7 @@ verus! {
 //                        keeps io_ready_forward_here's consequent concretely
 //                        true at bios1, so env_N discharges for ANY value of
 //                        the uninterpreted get_io_ready_bound.
-//   tick 2 (bios1 → bios2): executor DrainReactorWake[tid] delivers tid;
+//   tick 2 (bios1 → bios2): executor DrainTaskWake[tid] delivers tid;
 //                           poll(Ready); reactor does one empty park cycle.
 //
 // All outbound reactor events (RegisterIo epoll_ctl, GetCurrentTime, PollEvents,

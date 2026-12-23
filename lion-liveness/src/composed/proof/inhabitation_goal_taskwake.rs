@@ -61,7 +61,7 @@ pub open spec fn texec2(tid: TID) -> el::Log {
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty(),
+      source: ee::DrainSource::TaskWake, task_ids: Seq::<TID>::empty(),
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
       task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()),
@@ -241,18 +241,18 @@ pub proof fn texec2_exec_inv(tid: TID)
     }
   }
   texec2_tick_structure(tid);
-  let p_pdrw = crate::executor::invariants::park_drain_reactor_wake::park_drain_reactor_wake();
+  let p_pdrw = crate::executor::invariants::park_drain_task_wake::park_drain_task_wake();
   assert(crate::framework::local_liveness::local_liveness_satisfied(p_pdrw, l)) by {
     assert forall |i: int| #[trigger] (p_pdrw.acceptance)(l, i) implies
       exists |j: int| #![trigger (p_pdrw.fulfillment)(l, i, j)]
         j > i && (p_pdrw.fulfillment)(l, i, j) && (p_pdrw.timely)(l, i, j) by {
       texec2_flags(tid, i);
       if i == 4 {
-        assert(el::is_drain_reactor_wake_at(l, 5));
+        assert(el::is_drain_task_wake_at(l, 5));
         assert forall |k: int| 4 < k < 5 implies !#[trigger] el::is_tick_end_at(l, k) by { texec2_flags(tid, k); }
         assert(5 > 4 && (p_pdrw.fulfillment)(l, 4, 5) && (p_pdrw.timely)(l, 4, 5));
       } else if i == 12 {
-        assert(el::is_drain_reactor_wake_at(l, 13));
+        assert(el::is_drain_task_wake_at(l, 13));
         assert forall |k: int| 12 < k < 13 implies !#[trigger] el::is_tick_end_at(l, k) by { texec2_flags(tid, k); }
         assert(13 > 12 && (p_pdrw.fulfillment)(l, 12, 13) && (p_pdrw.timely)(l, 12, 13));
       }

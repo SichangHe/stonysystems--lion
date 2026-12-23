@@ -34,7 +34,7 @@ pub open spec fn wexec() -> el::Log {
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake,
+      source: ee::DrainSource::TaskWake,
       task_ids: Seq::<TID>::empty(),
     }),
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
@@ -80,7 +80,7 @@ proof fn wexec_idx()
       source: ee::DrainSource::TaskWake, task_ids: Seq::<TID>::empty() }),
     wexec()[4] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
     wexec()[5] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty() }),
+      source: ee::DrainSource::TaskWake, task_ids: Seq::<TID>::empty() }),
     wexec()[6] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
 {
 }
@@ -238,15 +238,15 @@ proof fn exec_local_liveness_holds()
   let l = wexec();
   wexec_idx();
 
-  // park_drain_reactor_wake: acceptance is_park_at fires at i=4, witness j=5.
-  let p_pdrw = crate::executor::invariants::park_drain_reactor_wake::park_drain_reactor_wake();
+  // park_drain_task_wake: acceptance is_park_at fires at i=4, witness j=5.
+  let p_pdrw = crate::executor::invariants::park_drain_task_wake::park_drain_task_wake();
   assert(crate::framework::local_liveness::local_liveness_satisfied(p_pdrw, l)) by {
     assert forall |i: int| #[trigger] (p_pdrw.acceptance)(l, i) implies
       exists |j: int| #![trigger (p_pdrw.fulfillment)(l, i, j)]
         j > i && (p_pdrw.fulfillment)(l, i, j) && (p_pdrw.timely)(l, i, j) by {
       wexec_flags(i);
       if i == 4 {
-        assert(el::is_drain_reactor_wake_at(l, 5));
+        assert(el::is_drain_task_wake_at(l, 5));
         assert((p_pdrw.fulfillment)(l, 4, 5));
         assert((p_pdrw.timely)(l, 4, 5));
         assert(5 > 4 && (p_pdrw.fulfillment)(l, 4, 5) && (p_pdrw.timely)(l, 4, 5));
