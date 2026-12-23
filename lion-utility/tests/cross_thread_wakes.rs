@@ -7,7 +7,7 @@ use lion_executor::{spawn, Runtime, RuntimeBuilder};
 use lion_utility::sync::oneshot;
 use std::future::{poll_fn, Future};
 use std::hint::spin_loop;
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
@@ -65,6 +65,32 @@ fn wakes_end_the_park_for_a_task() {
   let rt = Runtime::new().unwrap();
   let task = rt.handle().spawn(turns.answer_all());
   rt.block_on(task).unwrap();
+  sender.join().unwrap();
+}
+
+/// An executor with tasks of its own to run looks for wakes from other threads only when the
+/// park tells it to.
+#[test]
+fn wakes_reach_a_busy_executor() {
+  let turns = Arc::new(Turns::default());
+  let there = turns.clone();
+  let sender = std::thread::spawn(move || there.send_all());
+  let rt = Runtime::new().unwrap();
+  let is_done = Arc::new(AtomicBool::new(false));
+  let stop = is_done.clone();
+  let busy = rt.handle().spawn(poll_fn(move |cx| {
+    if stop.load(SeqCst) {
+      return Poll::Ready(());
+    }
+    cx.waker().wake_by_ref();
+    Poll::Pending
+  }));
+  let task = rt.handle().spawn(turns.answer_all());
+  rt.block_on(async {
+    task.await.unwrap();
+    is_done.store(true, SeqCst);
+    busy.await.unwrap();
+  });
   sender.join().unwrap();
 }
 

@@ -4,6 +4,7 @@ use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;
 use crate::proof::helpers::*;
 use crate::proof::fifo_helpers::*;
+use crate::types::WakeQueue;
 use super::Executor;
 use super::inv::*;
 use vstd::prelude::*;
@@ -62,7 +63,10 @@ impl Executor {
     let mut next = self.pop_current();
     if next.is_none() {
       self.drain_reactor_ready_into_local();
-      self.drain_task_ready_into_local();
+      // With a task of this thread to run, wakes from other threads can wait until the park,
+      // and their lock is left alone.
+      let has_next = self.local_queue.len() > 0 || self.n_woken(WakeQueue::Task) > 0;
+      self.drain_task_ready_into_local(!has_next);
       next = self.pop_current();
     }
     if next.is_none() && self.pop_injection_action() {

@@ -259,14 +259,15 @@ impl Executor {
     Ghost(kept)
   }
 
-  pub fn drain_task_ready_into_local(&mut self)
+  /// With `look_remote`, also takes what other threads woke.
+  pub fn drain_task_ready_into_local(&mut self, look_remote: bool)
     requires
       old(self).inv(),
     ensures
       final(self).drained(*old(self), DrainSource::TaskWake),
   {
     let kept = self.drain(WakeQueue::Task);
-    let kept = self.drain_remote(kept);
+    let kept = if look_remote { self.drain_remote(kept) } else { kept };
     let ghost pre = *self;
     self.log_drain_task_wake_action(kept);
     proof { inv_after_event(pre, *self, self.log@.last(), old(self).queue() + kept@); }

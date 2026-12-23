@@ -99,11 +99,13 @@ theorems:
   model-side arrival assumptions remain.
 - **A wake from another thread must end the park, and no proof covers that.** The wake pushes
   the task, then interrupts. The executor resets the interrupt, and sleeps only if there was
-  none since the last reset; after the park it drains the queue. If the interrupt came before
-  the push, or the result of the reset were ignored, the task would wait until the park times
-  out, after 100 ms; such changes verify. `lion-utility/tests/cross_thread_wakes.rs` checks it
-  under load. Spawned tasks, and wakes of `block_on`'s own future, which enter no queue, rely on
-  the same order.
+  none since the last reset. After the park it drains the queue if there was an interrupt or it
+  slept; otherwise the interrupt of any wake it left there is still set at the next reset. If
+  the interrupt came before the push, or the result of the reset were ignored, the task would
+  wait until the park times out, after 100 ms, or longer if other tasks keep the executor
+  busy; such changes verify. A waker that panics inside a park loses the interrupt too.
+  `lion-utility/tests/cross_thread_wakes.rs` checks it under load. Spawned tasks, and wakes of
+  `block_on`'s own future, which enter no queue, rely on the same order.
 - **What the reactor proves about its storage**: a timer that fires is one that was
   registered, not before its deadline, and the waker woken is the one it was registered with.
   An event wakes the waker that was set last for its socket, and a socket's memory is not used

@@ -37,7 +37,9 @@ impl Executor {
     self.park_action(require_timeout);
     proof { inv_after_event(*old(self), *self, self.log@.last(), old(self).queue()); }
     self.drain_reactor_ready_into_local();
-    self.drain_task_ready_into_local();
+    // Without an interrupt or a sleep, no other thread's wake is known yet: leave their lock
+    // alone. The interrupt that follows any later wake is still set at the next reset.
+    self.drain_task_ready_into_local(was_interrupted || require_timeout);
   }
 }
 
