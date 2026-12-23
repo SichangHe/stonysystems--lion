@@ -416,6 +416,38 @@ fn a_busy_worker_ends_sleeps_in_time() {
   assert!(elapsed.as_millis() < 1000, "{elapsed:?}");
 }
 
+/// The polls are so long that the worker is to look at the shared queue all the time.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn tasks_from_outside_do_not_starve_the_workers_own() {
+  const N_OUTSIDE: usize = 50;
+  let long = std::time::Duration::from_micros(1_500);
+  let rt = runtime(1);
+  let n_own_polls = Arc::new(AtomicUsize::new(0));
+  let stop = Arc::new(AtomicBool::new(false));
+  let (n, s) = (n_own_polls.clone(), stop.clone());
+  drop(rt.handle().spawn(async move {
+    while !s.load(SeqCst) {
+      n.fetch_add(1, SeqCst);
+      spin(long);
+      yield_now().await;
+    }
+  }));
+  while n_own_polls.load(SeqCst) == 0 {
+    thread::yield_now();
+  }
+  let start = n_own_polls.load(SeqCst);
+  let outside: Vec<_> = (0..N_OUTSIDE).map(|_| rt.handle().spawn(async move { spin(long) })).collect();
+  rt.block_on(async {
+    for task in outside {
+      task.await.unwrap();
+    }
+  });
+  let n = n_own_polls.load(SeqCst) - start;
+  stop.store(true, SeqCst);
+  assert!(n + 1 >= N_OUTSIDE, "{n} own polls among {N_OUTSIDE} others");
+}
+
 /// Otherwise each such timeout would keep its task's memory until its time.
 #[test]
 fn a_sleep_dropped_on_a_worker_leaves_its_old_reactor() {

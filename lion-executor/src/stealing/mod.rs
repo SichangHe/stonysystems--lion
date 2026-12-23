@@ -339,7 +339,9 @@ impl EventTimer {
   /// To be called before each poll.
   fn is_due(&mut self) -> bool {
     self.n_polls += 1;
-    if !self.polls_are_long && self.n_polls % CLOCK_INTERVAL != 0 {
+    // Never twice in a row: each time may put a shared task ahead of the worker's own, which would
+    // starve. So with polls above `MAX_WAIT`, the reactor's turn comes at every second one.
+    if self.n_polls < 2 || !self.polls_are_long && self.n_polls % CLOCK_INTERVAL != 0 {
       return false;
     }
     let now = Instant::now();
