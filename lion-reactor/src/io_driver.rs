@@ -167,7 +167,7 @@ fn collect_io_events(
     let error = e.is_error();
     let read_closed = e.is_read_closed();
     let write_closed = e.is_write_closed();
-    if e.is_readable() {
+    if e.is_readable() || read_closed {
       events.push(IoEvent {
         resource: IoResourcePtr(resource.clone()),
         mode: IoMode::Readable,
@@ -176,7 +176,7 @@ fn collect_io_events(
         write_closed,
       });
     }
-    if e.is_writable() {
+    if e.is_writable() || write_closed {
       events.push(IoEvent {
         resource: IoResourcePtr(resource.clone()),
         mode: IoMode::Writable,

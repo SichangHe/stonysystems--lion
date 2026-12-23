@@ -129,8 +129,6 @@ theorems:
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
     than its reactor's can miss an event between the failed read and `set_waker`, and then
     sleeps forever.
-  - *Shown* (with the reactor's calls, not with a `TcpStream`): if data and the end of the stream
-    come in one event, the short read clears the readiness, and the next read waits forever.
   - *Shown*: a sleep can end up to 1 ms early, because the clock is rounded down to 1 ms. One of
     more than about 584 million years ends at once, because the milliseconds overflow.
   - *Only reasoned*: `UdpSocket` and `TcpListener` are `Sync`, and the owned halves of a

@@ -542,7 +542,11 @@ impl Reactor {
       }
 
       let resource = self.registrations.get(&event.resource);
-      let waker_opt = resource.mark_ready(event.mode, Tracked(self.io_wakers.borrow().tracked_borrow(rid@)));
+      let closed = match event.mode {
+        IoMode::Readable => event.read_closed,
+        IoMode::Writable => event.write_closed,
+      };
+      let waker_opt = resource.mark_ready(event.mode, closed, Tracked(self.io_wakers.borrow().tracked_borrow(rid@)));
       match event.mode {
         IoMode::Readable => {
           match waker_opt {
