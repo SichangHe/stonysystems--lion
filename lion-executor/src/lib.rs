@@ -37,6 +37,7 @@ pub struct Runtime {
   executor: RefCell<Box<Executor>>,
   handle: ExecutorHandle,
   reactor: Rc<RefCell<Reactor>>,
+  _pool: BlockingPool,
 }
 
 impl Runtime {
@@ -63,12 +64,13 @@ impl Runtime {
     config,
   ));
   let reactor = executor.reactor.shared().clone();
-  let handle = ExecutorHandle::new(injection_sender, executor.wake_ctx.clone(), &reactor, clock, pool);
+  let handle = ExecutorHandle::new(injection_sender, executor.wake_ctx.clone(), &reactor, clock, pool.pool().clone());
 
   Ok(Runtime {
     executor: RefCell::new(executor),
     handle,
     reactor,
+    _pool: pool,
   })
   }
 
@@ -150,7 +152,7 @@ where
 {
   match ExecutorHandle::try_current() {
     Ok(handle) => handle.spawn_blocking(f),
-    Err(_) => BlockingPool::shared().spawn((), f),
+    Err(_) => BlockingPool::shared().pool().spawn((), f),
   }
 }
 

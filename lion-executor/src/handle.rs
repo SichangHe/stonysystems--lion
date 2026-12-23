@@ -14,7 +14,7 @@ use std::thread::ThreadId;
 use crate::collections::MpscSender;
 use crate::types::join_handle::{Joined, LateWaker, Named, OnOwnThread, Shared};
 use crate::types::{waker_of, JoinHandle, NewTask, WakeCtx};
-use crate::blocking::BlockingPool;
+use crate::blocking::Pool;
 use crate::{tls, Runtime};
 
 thread_local! {
@@ -32,7 +32,7 @@ struct Inner {
   ctx: Arc<WakeCtx>,
   reactor: OwnReactor,
   clock: Arc<Clock>,
-  pool: BlockingPool,
+  pool: Arc<Pool>,
   /// Each unfinished task has a clone.
   alive: Arc<()>,
 }
@@ -68,7 +68,7 @@ impl ExecutorHandle {
     ctx: Arc<WakeCtx>,
     reactor: &Rc<RefCell<Reactor>>,
     clock: Arc<Clock>,
-    pool: BlockingPool,
+    pool: Arc<Pool>,
   ) -> Self {
     let reactor = OwnReactor { thread: tls::thread_id(), ptr: Cell::new(Rc::as_ptr(reactor)) };
     ExecutorHandle { inner: Arc::new(Inner { injection_queue, ctx, reactor, clock, pool, alive: Arc::new(()) }) }

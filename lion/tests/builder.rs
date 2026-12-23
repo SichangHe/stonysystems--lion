@@ -59,14 +59,14 @@ fn hooks_run_on_each_thread() {
     .worker_threads(2)
     .on_thread_start(note("start"))
     .on_thread_stop(note("stop"))
-    .thread_keep_alive(Duration::from_millis(10))
+    .thread_keep_alive(Duration::from_secs(3600))
     .build()
     .unwrap();
   let blocking = rt.block_on(async { spawn_blocking(|| std::thread::current().id()).await.unwrap() });
   drop(rt);
   let has = |log: &[_], what| log.contains(&(blocking, what));
   assert!(has(&log.lock().unwrap(), "start"));
-  // The worker's two, and the start of the other. Its end comes after 10 ms without work.
+  // The other ends soon after the runtime, not only after the hour.
   while !has(&log.lock().unwrap(), "stop") {
     std::thread::sleep(Duration::from_millis(1));
   }

@@ -87,10 +87,22 @@ impl Default for PoolConfig {
   }
 }
 
+/// What runtimes have of a pool. Once the last clone is gone, threads end as soon as nothing waits.
+/// A closure that comes even later, from a handle, still gets a thread.
 #[derive(Clone)]
-pub struct BlockingPool(Arc<Pool>);
+pub struct BlockingPool(Arc<Owner>);
 
-struct Pool {
+struct Owner(Arc<Pool>);
+
+impl Drop for Owner {
+  fn drop(&mut self) {
+    self.0.lock().is_closed = true;
+    self.0.work.notify_all();
+    self.0.watch.notify_all();
+  }
+}
+
+pub(crate) struct Pool {
   state: Mutex<State>,
   work: Condvar,
   /// For the spare while it is `Resting`.
@@ -115,6 +127,8 @@ struct State {
   n_moves: u64,
   /// How many threads the spare starts next, at least 1. Doubles while the queue stands still.
   n_grow: usize,
+  /// Threads do not wait for more.
+  is_closed: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -138,14 +152,14 @@ static SHARED: OnceLock<BlockingPool> = OnceLock::new();
 
 impl BlockingPool {
   pub fn new(config: PoolConfig) -> Self {
-    BlockingPool(Arc::new(Pool {
+    BlockingPool(Arc::new(Owner(Arc::new(Pool {
       state: Mutex::default(),
       work: Condvar::new(),
       watch: Condvar::new(),
       config,
       #[cfg(test)]
       n_failing: Default::default(),
-    }))
+    }))))
   }
 
   /// With at most `LION_BLOCKING_THREADS` threads, if set.
@@ -158,23 +172,27 @@ impl BlockingPool {
     SHARED.get_or_init(new).clone()
   }
 
+  pub(crate) fn pool(&self) -> &Arc<Pool> {
+    &self.0.0
+  }
+}
+
+impl Pool {
   /// Drops `keep` after the handle has the result. There is no current runtime inside `f`.
-  pub(crate) fn spawn<F, R>(&self, keep: impl Send + 'static, f: F) -> JoinHandle<R>
+  pub(crate) fn spawn<F, R>(self: &Arc<Self>, keep: impl Send + 'static, f: F) -> JoinHandle<R>
   where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
   {
     let shared = Shared::new();
     let handle = shared.clone().handle(None);
-    self.0.push(Box::new(move || {
+    self.push(Box::new(move || {
       shared.run(f);
       drop(keep);
     }));
     handle
   }
-}
 
-impl Pool {
   fn lock(&self) -> MutexGuard<'_, State> {
     self.state.lock().unwrap_or_else(PoisonError::into_inner)
   }
@@ -266,13 +284,13 @@ impl Pool {
       }
       is_first = false;
       state.n_idle += 1;
-      let (woken, wait) = self
+      let (woken, _) = self
         .work
-        .wait_timeout_while(state, self.config.keep_alive, |state| state.tasks.is_empty())
+        .wait_timeout_while(state, self.config.keep_alive, |state| state.tasks.is_empty() && !state.is_closed)
         .unwrap_or_else(PoisonError::into_inner);
       state = woken;
       state.n_idle -= 1;
-      if wait.timed_out() {
+      if state.tasks.is_empty() {
         state.n_threads -= 1;
         return;
       }
@@ -285,12 +303,12 @@ impl Pool {
       if state.tasks.is_empty() {
         state.spare = Spare::Resting;
         state.n_grow = 1;
-        let (woken, wait) = self
+        let (woken, _) = self
           .watch
-          .wait_timeout_while(state, self.config.keep_alive, |state| state.spare == Spare::Resting)
+          .wait_timeout_while(state, self.config.keep_alive, |state| state.spare == Spare::Resting && !state.is_closed)
           .unwrap_or_else(PoisonError::into_inner);
         state = woken;
-        if wait.timed_out() {
+        if state.spare == Spare::Resting {
           state.spare = Spare::Gone;
           state.n_threads -= 1;
           return None;
@@ -332,15 +350,25 @@ mod tests {
   use std::sync::atomic::Ordering::SeqCst;
   use std::sync::mpsc::{channel, Receiver, Sender};
 
+  struct Owned(BlockingPool);
+
+  impl std::ops::Deref for Owned {
+    type Target = Arc<Pool>;
+
+    fn deref(&self) -> &Arc<Pool> {
+      self.0.pool()
+    }
+  }
+
   const LONG: Duration = Duration::from_secs(if cfg!(miri) { 100 } else { 10 });
 
-  fn pool(n_eager: usize, max_threads: usize, keep_alive: Duration) -> Arc<Pool> {
-    BlockingPool::new(PoolConfig { n_eager, max_threads, keep_alive, ..PoolConfig::default() }).0
+  fn pool(n_eager: usize, max_threads: usize, keep_alive: Duration) -> Owned {
+    Owned(BlockingPool::new(PoolConfig { n_eager, max_threads, keep_alive, ..PoolConfig::default() }))
   }
 
   /// `n` closures that each wait for the next one. The last one waits for the sender. The
   /// receiver hears when the first has ended.
-  fn push_chain(pool: &Arc<Pool>, n: usize) -> (Sender<()>, Receiver<()>) {
+  fn push_chain(pool: &Owned, n: usize) -> (Sender<()>, Receiver<()>) {
     let (first, ended) = channel();
     let mut done = first;
     for _ in 0..n {
@@ -449,13 +477,14 @@ mod tests {
       on_start: Some(Arc::new(|| panic!("a hook"))),
       ..ThreadConfig::named("")
     };
-    let pool = BlockingPool::new(PoolConfig { threads, n_eager: 4, ..PoolConfig::default() }).0;
+    let pool = Owned(BlockingPool::new(PoolConfig { threads, n_eager: 4, ..PoolConfig::default() }));
     let (first, first_ended) = push_chain(&pool, 1);
     let (second, second_ended) = push_chain(&pool, 1);
-    until(|| pool.lock().tasks.len() == 1);
-    let state = pool.lock();
-    assert_eq!((state.n_threads, state.n_starting), (1, 0));
-    drop(state);
+    // Once each failed start is counted back.
+    until(|| {
+      let state = pool.lock();
+      (state.tasks.len(), state.n_threads, state.n_starting) == (1, 1, 0)
+    });
     first.send(()).unwrap();
     first_ended.recv_timeout(LONG).unwrap();
     second.send(()).unwrap();
@@ -472,6 +501,26 @@ mod tests {
       ended.recv_timeout(LONG).unwrap();
       until(|| pool.lock().n_threads == 0);
       assert!(pool.lock().spare == Spare::Gone);
+    }
+  }
+
+  #[test]
+  fn threads_end_when_nobody_has_the_pool() {
+    for n_eager in [1, 3] {
+      let owner = pool(n_eager, 100, Duration::from_secs(3600));
+      let pool = Arc::clone(&owner);
+      let (last, ended) = push_chain(&owner, 10);
+      until(|| pool.lock().tasks.is_empty());
+      drop(owner);
+      // What came before still ends.
+      last.send(()).unwrap();
+      ended.recv_timeout(LONG).unwrap();
+      until(|| pool.lock().n_threads == 0);
+      // So does what comes later.
+      let (tx, rx) = channel();
+      pool.push(Box::new(move || tx.send(()).unwrap()));
+      rx.recv_timeout(LONG).unwrap();
+      until(|| pool.lock().n_threads == 0);
     }
   }
 

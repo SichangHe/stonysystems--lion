@@ -207,6 +207,7 @@ What still differs from Tokio:
 - the thread that calls `block_on` is one of the `worker_threads`: it has no hooks and keeps its name
   - with `worker_threads(1)` there is no other
 - runtimes share one pool for blocking closures, unless an option about threads is set
+- a blocking closure that waits when its runtime goes, or comes later, still runs; Tokio cancels it
 - `Handle` has no `metrics`; `RuntimeMetrics` has only `num_workers` and `num_alive_tasks`
 - missing: `global_queue_interval`, `on_thread_park`, `on_thread_unpark`, and all that Tokio
   calls unstable

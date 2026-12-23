@@ -177,7 +177,7 @@ pub mod runtime {
       self
     }
 
-    /// How long a thread for blocking closures waits for the next one.
+    /// How long a thread for blocking closures waits for the next one, while the runtime is there.
     pub fn thread_keep_alive(&mut self, duration: Duration) -> &mut Self {
       self.pool().keep_alive = duration;
       self
