@@ -528,8 +528,8 @@ so its behavior is still invisible to verification.
 | src/sync/queue.rs:123 | `clone_waker` | raw | no ensures |
 | src/sync/queue.rs:130 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
 | src/sync/queue.rs:137 | `position` | semantic | an index within bounds, found by the standard binary search; not that it is the right one |
-| src/sync/queue.rs:356 | `Wakers::wake` | raw | no ensures |
-| src/sync/semaphore.rs:346 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
+| src/sync/queue.rs:364 | `Wakers::wake` | raw | no ensures |
+| src/sync/semaphore.rs:368 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
 
 Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
 trust-free: most of the crate is whole-module trusted glue. See the

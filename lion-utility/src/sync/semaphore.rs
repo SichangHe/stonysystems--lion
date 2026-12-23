@@ -144,6 +144,7 @@ impl State {
     }
   }
 
+  #[inline(always)]
   fn give_back(&mut self, grant: Grant) -> Option<Wakers>
     requires old(self).inv(grant.id()),
     ensures final(self).inv(grant.id()),
@@ -184,6 +185,7 @@ pub struct Semaphore {
   state: Lock<State>,
 }
 
+#[inline(always)]
 fn wake(wakers: Option<Wakers>) {
   if let Some(wakers) = wakers {
     wakers.wake();
@@ -245,7 +247,24 @@ impl Semaphore {
       r matches Step::Has(grant) ==> grant.id() == self.id(),
       !(r is NeedsWaker),
   {
-    let (step, _) = self.poll_with(waits, n, waker, None);
+    if waits.is_none() {
+      match self.try_take(n) {
+        Ok(grant) => return Step::Has(grant),
+        Err(TryAcquireError::Closed) => return Step::Closed,
+        Err(TryAcquireError::NoPermits) => {}
+      }
+    }
+    self.poll_waiting(waits, n, waker)
+  }
+
+  #[cold]
+  fn poll_waiting(&self, waits: Option<u64>, n: u32, waker: &Waker) -> (r: Step)
+    ensures
+      r matches Step::Has(grant) ==> grant.id() == self.id(),
+      !(r is NeedsWaker),
+  {
+    let own = if waits.is_none() { Some(clone_waker(waker)) } else { None };
+    let (step, _) = self.poll_with(waits, n, waker, own);
     if let Step::NeedsWaker = step {
       self.poll_with(waits, n, waker, Some(clone_waker(waker))).0
     } else {
@@ -253,6 +272,7 @@ impl Semaphore {
     }
   }
 
+  #[inline(always)]
   fn try_take(&self, n: u32) -> (r: Result<Grant, TryAcquireError>)
     ensures r matches Ok(grant) ==> grant.id() == self.id() && grant.n() == n,
   {
@@ -265,6 +285,8 @@ impl Semaphore {
       { state.try_take(n) })
   }
 
+  /// Not inlined, so that dropping a guard is small and is inlined: else the guard goes through memory.
+  #[inline(never)]
   fn give_back(&self, grant: Grant)
     requires grant.id() == self.id(),
   {
@@ -522,6 +544,7 @@ impl<S: HasSemaphore> Permit<S> {
     self.grant.take_all()
   }
 
+  #[inline(always)]
   fn give_back(&mut self) {
     let grant = self.take_all();
     if grant.n() > 0 {

@@ -243,7 +243,7 @@ impl<G> Queue<G> {
   }
 
   /// Serves waiters until `source` has too little for one.
-  #[inline]
+  #[inline(always)]
   pub(crate) fn serve_all<S: Gives<G>>(&mut self, source: &mut S) -> Option<Wakers>
     requires old(self).wf() && old(source).is_whole() && old(source).gives() == old(self).gives(),
     ensures
@@ -251,9 +251,17 @@ impl<G> Queue<G> {
       final(source).is_whole() && final(source).gives() == old(source).gives(),
       final(source).source() == old(source).source(),
   {
-    if self.is_empty() {
-      return None;
-    }
+    if self.is_empty() { None } else { self.serve_waiting(source) }
+  }
+
+  #[cold]
+  fn serve_waiting<S: Gives<G>>(&mut self, source: &mut S) -> Option<Wakers>
+    requires old(self).wf() && old(source).is_whole() && old(source).gives() == old(self).gives(),
+    ensures
+      final(self).wf() && final(self).gives() == old(self).gives(),
+      final(source).is_whole() && final(source).gives() == old(source).gives(),
+      final(source).source() == old(source).source(),
+  {
     let first = self.serve(source)?;
     let mut rest = Vec::new();
     while let Some(waker) = self.serve(source)

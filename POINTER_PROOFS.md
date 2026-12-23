@@ -98,9 +98,20 @@ What Verus cannot express, so stays trusted:
 
 The proof found a hole: safe code could add a permit to a mutex (`lion/FIXED_BUGS.md`).
 
-Time against 180fa2c on one core, best of 9: `lock` 15.4 -> 13.4 ns, handing over to a waiter 66 -> 57,
-`try_lock` 10.4 -> 9.0, `try_acquire_many` 9.3 -> 10.3. It depends on what the compiler inlines:
-other choices made `lock` 60% slower.
+Time of an uncontended lock and unlock, or acquire and release, in a task, in ns; in brackets the build
+with aligned code. exxact_lion_bench.md measured f0deb1d, which has these proofs: mutex 14.9 (15.0)
+before, 20.4 (22.6) with them; semaphore 11.1 (11.0) and 17.9 (20.5). An earlier version of this page
+said the mutex got faster: that test polled the lock directly, outside a runtime, in a build without
+link-time optimization.
+
+It was not the proofs, which are gone at run time, but the code around them:
+
+- the path without waiting was not inlined and returned its result through memory;
+- dropping a guard was too big to inline, so the guard went through memory, where a 16-byte load
+  right after an 8- and a 4-byte store makes the CPU wait.
+
+Both are fixed since. The same program on a shared, noisier core, medians of 15: mutex 19.8 (18.6)
+before the proofs, 16.8 (18.0) now; semaphore 13.2 (12.1) and 12.3 (13.2).
 
 Planted, each rejected: a permit given back twice, or to another semaphore; permits given without
 taking them, or more than are free; a mutex with 2 permits, or on a semaphore that can grow; a
