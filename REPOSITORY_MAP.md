@@ -19,6 +19,7 @@ and the proof that composes them.
 | `lion-benchmark` | Every experiment, each with its own `README.md`, `run.sh` and shipped `ref-result/` + `ref-2/` reference data | the evaluation section |
 | `mutation-test` | Proof-sensitivity experiment: does the verifier *reject* liveness-breaking mutants, and do trusted-region controls map the declared TCB boundary | the mutation-testing subsection |
 | `TCB_and_limitations.md` | Per-item inventory of everything trusted rather than verified | the trusted-computing-base discussion |
+| `lion/TOKIO_GAPS.md` | What Tokio has and Lion lacks, in the order of work | — |
 | `HANG_FIXING_STORY.md` | Two liveness incidents hit during development, both outside the verified region | the residual-risk discussion |
 
 Supporting material: `tools/` (audit scripts), `assets/` (figures and the

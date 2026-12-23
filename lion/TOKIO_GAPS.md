@@ -1,0 +1,126 @@
+# Gaps between Lion and Tokio
+(authored by agents)
+
+Compared by reading: Lion at cc33534, Tokio 1.55.0.
+Groups are in the order of work. In a group, the most needed comes first.
+
+- need: high = most servers use it; mid = many programs do; low = few do
+- size of the change, with tests: S < 100 lines, M < 400, L more
+- core: whether lion-executor's scheduler or lion-reactor must change
+
+## 1. How a task ends
+
+- `JoinHandle` waits forever if the task panicked or its runtime was dropped
+  - need high, size M, core: no
+    - a wrapper around the future does it, as upstream a2c8fc8
+- a panic in a task leaves `block_on`; Tokio catches it and gives it to the `JoinHandle`
+  - need high, same change
+- `abort` is empty; `is_finished`, `abort_handle`, `AbortHandle`, `task::Id` are missing
+  - need high, same change
+- a panic in `spawn_blocking` ends a pool thread; what is queued there never runs
+  - need high, same change
+- `JoinSet` is missing
+  - need high, size M, core: no
+
+## 2. Which runtime is meant
+
+- `spawn`, timers and sockets use the runtime created last on this thread, not the running one
+  - need mid, size M, core: only how the current reactor is set (`enter.rs`)
+  - dropping either runtime leaves the other without a current one
+- `runtime::Handle` is a stub
+  - `block_on` makes a new runtime; `spawn`, `enter`, `try_current` are missing
+  - need high, size M, core: no
+- `Runtime` lacks `spawn`, `spawn_blocking`, `enter`, `shutdown_timeout`, `shutdown_background`
+  - need mid, size S, core: no
+- `block_in_place` runs the closure on a new thread, so it must be `Send` and sees no runtime
+  - need mid, size S, core: no
+
+## 3. Wrong behaviour under an existing name
+
+- a read waits forever if data and the end of the stream come in one event
+  - need high, size S, core: no
+- `interval` ticks first after one period; Tokio's first tick is at once
+  - need high, size S, core: no
+- a sleep ends up to 1 ms early
+  - need high, size S, core: reactor's `Instant` and `Duration`, trusted code
+- `notify_waiters` does not reach a `Notified` made before it but not polled yet; Tokio's does
+  - need high: check a flag between `notified()` and `.await`, size S, core: no
+- `#[lion::main]` and `#[lion::test]` ignore `flavor` and `worker_threads`
+  - need mid, size S, core: no
+- of two tasks waiting for the same direction of a socket, the first never wakes
+  - need mid, size M, core: no
+    - the utility layer can keep a list and give the reactor one waker
+- a socket used on another thread than its reactor's can lose a wake
+  - need mid, as `MultiRuntime` lets a socket move, size M, core: reactor
+- `TcpStream::poll_read_ready` wakes itself in a loop until data comes
+  - need mid, size S, core: no
+- `to_socket_addrs` looks up names on the runtime's thread and blocks it
+  - need mid, size S, core: no
+
+## 4. Futures that are not `Send`, and macros
+
+- `spawn_local` and `LocalSet` ask for `Send`
+  - need mid, size M, core: no, as upstream c91784a
+- `select!`, `join!`, `try_join!`, `pin!`, `task_local!` are missing
+  - need high, size S, core: no
+    - Tokio's work without its runtime, so `lion` can re-export them
+- nothing makes a task that is always ready give way, as Tokio's budget (`task::coop`) does
+  - need mid, size M, core: no
+
+## 5. Sockets
+
+- `TcpStream`: no `split`, `readable`, `writable`, `ready`, `try_read`, `try_write`, `peek`,
+  `into_std`, `reunite`, and few options
+  - need high, size M, core: no
+- `UdpSocket`: no `connect`, `send`, `recv`, `try_*`, `poll_*`, `peek_from`, and no options
+  - need high, size M, core: no
+- `UnixStream`, `UnixListener`, `UnixDatagram`, `lookup_host` are missing
+  - need mid, size M, core: `OsSource` for more mio types
+- `AsyncFd` is missing
+  - need mid, size M, core: `OsSource`; upstream 3496113 has one for the old reactor
+- `TcpSocket` has few options
+  - need mid, size S, core: no
+
+## 6. Files, signals, processes
+
+- `signal::ctrl_c`, `signal::unix` are missing
+  - need high, size M, core: no
+- `fs::File`, `OpenOptions` are missing; `read_dir` gives the blocking `std` iterator
+  - need high, size L, core: no
+- `process` is missing
+  - need mid, size L, core: no; needs signals and pipes
+- `io::stdin`, `stdout`, `stderr` are missing
+  - need mid, size M, core: no
+
+## 7. More of `sync` and `time`
+
+- `RwLock`, `OnceCell`, `SetOnce`, `Barrier` are missing
+  - need high for `RwLock`, size S, core: no
+    - Tokio's work without its runtime, so `lion` can re-export them; they are not verified
+- channels: `mpsc::Sender::try_send` does not say if it was full or closed; no `blocking_send`,
+  `blocking_recv`, `recv_many`, `poll_recv`, `len`, weak senders; `oneshot` lacks `try_recv`,
+  `closed`, `is_closed`, `blocking_recv`
+  - need high, size M, core: no
+- `Semaphore`: no owned or multiple permits; `Notify`: no `enable`, no owned future
+  - need high, size M, core: no
+- `time::Duration` and `Instant` are Lion's own types with few methods; Tokio's `Duration` is
+  `std`'s
+  - need high, size M, core: no
+- `timeout_at`, `Interval::reset`, `MissedTickBehavior` are missing
+  - need mid, size S, core: no
+- `time::pause`, `advance` are missing
+  - need mid, only in tests, size M, core: reactor's clock
+
+## 8. Runtime options and counters
+
+- `Builder` ignores `thread_name`; no `on_thread_start`, `max_blocking_threads`, `start_paused`
+  - need mid, size S, core: no
+- `RuntimeMetrics` is missing
+  - need low, size S for the number of workers and live tasks, core: a counter
+- `MultiRuntime` never moves a task to another thread
+  - need high for uneven load, size L, core: yes; branch `work-stealing`
+
+## Not planned
+
+- `io_uring`, task dumps, tracing, Windows: few programs need them, or not on Lion's platforms
+- `Runtime` is not `Send`: its proofs rest on staying on one thread
