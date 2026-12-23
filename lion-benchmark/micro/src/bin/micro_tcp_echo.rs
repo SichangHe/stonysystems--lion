@@ -72,9 +72,12 @@ fn run_tokio(threads: usize, load: usize, duration: u64, port: u16, csv: bool) {
     };
 
     rt.block_on(async {
-        let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{}", port))
-            .await
-            .unwrap();
+        // As in the Lion arm. `TcpListener::bind` leaves room for only 128 waiting connections: with
+        // more clients, the rest connect a second late, and the rate comes out too high.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_reuseaddr(true).unwrap();
+        socket.bind(format!("127.0.0.1:{}", port).parse().unwrap()).unwrap();
+        let listener = socket.listen(1024).unwrap();
 
         let total_roundtrips = Arc::new(AtomicU64::new(0));
         let hist = Arc::new(std::sync::Mutex::new(Histogram::<u64>::new(3).unwrap()));
