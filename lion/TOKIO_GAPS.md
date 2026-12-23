@@ -70,8 +70,11 @@ What still differs from Tokio:
   error (only reasoned)
   - so does one made in `Handle::block_on`, if a worker took it over and the runtime then ends before
     that call does
-- a socket that a worker made or took over gets no events while that worker is blocked; so
-  `block_in_place(|| Handle::block_on(..))` in a task there waits for it for ever, where Tokio's goes on
+- a socket that a worker made or took over gets no events while a task blocks that worker, also in
+  `block_in_place`, where Tokio's goes on. So these wait:
+  - `block_in_place(|| Handle::block_on(..))` in a task there that waits for the socket: for ever
+  - `block_on`, or a task on another worker, that waits for the socket while an unrelated task blocks its
+    worker: until that task is done, so for ever if that one waits for the reader
 - a FIFO whose writer closed stays ready: polled on another thread, it wakes itself again and again until
   a new writer sends (only reasoned; not compared with Tokio)
 - without arguments `#[lion::main]` runs all on one thread; Tokio's has one per CPU

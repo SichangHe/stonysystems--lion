@@ -17,8 +17,8 @@ use std::time::Duration;
 
 const BOUND: Duration = Duration::from_secs(5);
 
-fn many() -> Runtime {
-  Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap()
+fn many(n_workers: usize) -> Runtime {
+  Builder::new_multi_thread().worker_threads(n_workers).enable_all().build().unwrap()
 }
 
 fn one() -> Runtime {
@@ -53,7 +53,7 @@ fn a_socket_works_after_a_second_runtime_that_used_it_is_gone() {
       peer
     });
     let used = lion::task::spawn_blocking(move || {
-      let other = many();
+      let other = many(2);
       let task = other.spawn(async move {
         assert_eq!(stream.read_u8().await.unwrap(), 0);
         stream
@@ -105,7 +105,7 @@ fn a_nested_park_does_not_take_the_outer_parks_panic() {
 /// short times. Each byte must be answered by one of them.
 #[test]
 fn cancelled_waits_on_both_sides_of_a_move() {
-  let runtime = many();
+  let runtime = many(2);
   for round in 0..150u64 {
     let (stream, mut peer) = pair(&runtime);
     let stream = Arc::new(stream);
@@ -157,7 +157,7 @@ fn cancelled_waits_on_both_sides_of_a_move() {
 #[test]
 fn the_first_runtime_is_dropped_during_the_moves() {
   const N: usize = 8;
-  let workers = many();
+  let workers = many(2);
   for round in 0..200 {
     let barrier = Arc::new(Barrier::new(2));
     let (send, receive) = mpsc::channel();
@@ -207,10 +207,60 @@ fn the_first_runtime_is_dropped_during_the_moves() {
   }
 }
 
+/// As `the_first_runtime_is_dropped_during_the_moves`, but the first reactor is also polled during them, so
+/// that it has events in hand.
+#[test]
+fn the_first_reactor_is_polled_and_dropped_during_the_moves() {
+  const N: usize = 8;
+  let workers = many(2);
+  for round in 0..200u64 {
+    let (send, receive) = mpsc::channel();
+    let handle = workers.handle().clone();
+    let first = std::thread::spawn(move || {
+      handle.block_on(async {
+        for _ in 0..N {
+          let (stream, peer) = Peer::pair().unwrap();
+          peer.set_read_timeout(Some(BOUND)).unwrap();
+          send.send((UnixStream::from_std(stream).unwrap(), peer)).unwrap();
+        }
+        drop(send);
+        for _ in 0..round % 40 {
+          lion::task::yield_now().await;
+        }
+        if round % 3 == 0 {
+          sleep(Duration::from_millis(1)).await;
+        }
+      })
+    });
+    let mut tasks = Vec::new();
+    let mut peers = Vec::new();
+    for (mut stream, mut peer) in receive {
+      tasks.push(workers.spawn(async move {
+        while let Ok(byte) = stream.read_u8().await {
+          stream.write_all(&[byte]).await.unwrap();
+        }
+      }));
+      peer.write_all(b"x").unwrap();
+      peers.push(peer);
+    }
+    for mut peer in &peers {
+      peer.read_exact(&mut [0]).expect("an event was lost");
+      peer.write_all(b"x").unwrap();
+    }
+    first.join().unwrap();
+    for mut peer in peers {
+      peer.read_exact(&mut [0]).expect("an event was lost");
+    }
+    for task in tasks {
+      workers.block_on(async { timeout(BOUND, task).await.expect("the end was lost").unwrap() });
+    }
+  }
+}
+
 /// Pipes move too. The last one goes back to `block_on` and then out of Lion.
 #[test]
 fn the_pipes_of_a_process_move() {
-  let runtime = many();
+  let runtime = many(2);
   let mut child = runtime.block_on(async {
     let mut command = lion::process::Command::new("cat");
     command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap()
@@ -244,7 +294,7 @@ fn the_pipes_of_a_process_move() {
 /// Leaves Lion after a move, and is registered with the first reactor again.
 #[test]
 fn a_moved_listener_leaves_and_comes_back() {
-  let runtime = many();
+  let runtime = many(2);
   let path = std::env::temp_dir().join(format!("lion-moves-{}", std::process::id()));
   let mut listener = runtime.block_on(async { UnixListener::bind(&path).unwrap() });
   for _ in 0..50 {
@@ -260,4 +310,33 @@ fn a_moved_listener_leaves_and_comes_back() {
     assert_eq!(client.read(&mut [0]).unwrap(), 0);
   }
   std::fs::remove_file(path).unwrap();
+}
+
+/// A task on the worker reads the first byte, and `block_on` the second one. Meanwhile another task blocks
+/// the worker, in the way that is allowed, until `block_on` has read.
+#[test]
+#[ignore = "an accepted limit: a socket lives on one worker, which delivers nothing while a task blocks it"]
+fn block_on_reads_from_a_socket_that_a_worker_used_while_another_task_blocks_that_worker() {
+  let runtime = many(1);
+  let (stream, mut peer) = Peer::pair().unwrap();
+  let mut stream = runtime.block_on(async { UnixStream::from_std(stream).unwrap() });
+  let task = runtime.spawn(async move {
+    assert_eq!(stream.read_u8().await.unwrap(), 1);
+    stream
+  });
+  std::thread::sleep(Duration::from_millis(20));
+  peer.write_all(&[1]).unwrap();
+  let mut stream = runtime.block_on(task).unwrap();
+  let (answer, question) = mpsc::channel();
+  let blocked = runtime.spawn(async move { lion::task::block_in_place(|| question.recv_timeout(2 * BOUND)) });
+  let writer = std::thread::spawn(move || {
+    std::thread::sleep(Duration::from_millis(50));
+    peer.write_all(&[2]).unwrap();
+    peer
+  });
+  let read = runtime.block_on(async { timeout(BOUND, stream.read_u8()).await });
+  let _peer = writer.join().unwrap();
+  answer.send(()).unwrap();
+  runtime.block_on(blocked).unwrap().unwrap();
+  assert_eq!(read.expect("no event while the worker is blocked").unwrap(), 2);
 }
