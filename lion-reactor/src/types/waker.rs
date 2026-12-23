@@ -1,3 +1,6 @@
+use std::any::Any;
+use std::cell::Cell;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::task::Waker as StdWaker;
 use vstd::prelude::*;
 use crate::spec::types::WakerView;
@@ -36,6 +39,44 @@ impl Waker {
     ensures result@ == wakes(waker),
   {
     Waker { inner: waker }
+  }
+}
+
+} // end verus!
+
+type Panic = Box<dyn Any + Send>;
+
+thread_local! {
+  /// The first panic of a waker in the running `park`.
+  static WAKER_PANIC: Cell<Option<Panic>> = const { Cell::new(None) };
+}
+
+/// A panic's payload may panic when dropped, so the others are leaked.
+fn keep_first(first: &mut Option<Panic>, next: Option<Panic>) {
+  if first.is_none() {
+    *first = next;
+  } else {
+    std::mem::forget(next);
+  }
+}
+
+/// A panic waits until `resume_waker_panic`, so that `park` handles its other events first: the OS
+/// does not send them again.
+pub(crate) fn wake_in_park(waker: Waker) {
+  if let Err(panic) = catch_unwind(AssertUnwindSafe(|| waker.inner.wake())) {
+    let mut first = WAKER_PANIC.take();
+    keep_first(&mut first, Some(panic));
+    WAKER_PANIC.set(first);
+  }
+}
+
+verus! {
+
+/// To be called at the end of a park.
+#[verifier::external_body]
+pub(crate) fn resume_waker_panic() {
+  if let Some(panic) = WAKER_PANIC.take() {
+    resume_unwind(panic);
   }
 }
 
