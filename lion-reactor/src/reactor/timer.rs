@@ -254,7 +254,12 @@ impl Reactor {
       ),
       wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
       final(self).wakers_held(),
-      result matches IoResult::Ok(id) ==> final(self).wheel.is_pair(**timer, id.0) && final(self).wheel.places.holds(timer.id()),
+      result matches IoResult::Ok(id) ==> {
+        &&& final(self).wheel.is_pair(**timer, id.0)
+        &&& final(self).wheel.places.holds(timer.id())
+        &&& final(self).wheel.get_entry(id.0) == Some(
+              Entry { deadline: deadline.inner, timer: *timer, waker: waker.inner, id: Ghost(id.0) })
+      },
   {
     let result = self.note_register_timer(deadline, &waker);
     if let IoResult::Ok(id) = &result {
@@ -531,7 +536,12 @@ impl Reactor {
       ),
       wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
       final(self).wakers_held(),
-      result.0 matches IoResult::Ok(id) ==> final(self).wheel.is_pair(*timer, id.0) && final(self).wheel.places.holds(timer.id()),
+      result.0 matches IoResult::Ok(id) ==> {
+        &&& final(self).wheel.is_pair(*timer, id.0)
+        &&& final(self).wheel.places.holds(timer.id())
+        &&& final(self).wheel.get_entry(id.0) matches Some(e)
+        &&& e.deadline == deadline.inner && e.timer.id() == timer.id() && e.waker == waker.inner
+      },
   {
     proof { self.wheel.ids(); }
     self.note_deregister_timer(old_id);
