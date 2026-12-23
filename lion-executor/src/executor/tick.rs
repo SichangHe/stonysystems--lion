@@ -11,6 +11,10 @@ use vstd::prelude::*;
 
 verus! {
 
+/// After so many polls the executor looks for wakes from other threads, also if tasks here keep
+/// the local queue full. A look costs a few nanoseconds.
+const POLLS_PER_LOOK: usize = 16;
+
 impl Executor {
   // TERMINATION (unproven — the only exec loop in the repo exempted from the
   // decreases check; disclosed in TCB_and_limitations.md §2): the drain loop
@@ -211,6 +215,9 @@ impl Executor {
           assert(is_poll_task_at(self.log@, i));
           assert(poll_ok_at(self.log@, i, get_poll_task_id(self.log@[i]), get_poll_consumed(self.log@[i])));
         }
+      }
+      if *count % POLLS_PER_LOOK == 0 {
+        self.take_cross_thread_wakes();
       }
       match self.next_task() {
         Some((task_id, c)) => {

@@ -107,6 +107,35 @@ fn a_task_that_always_wakes_itself_starves_no_other_source() {
   other_thread.join().unwrap();
 }
 
+/// The other thread is done before the busy task goes on, so the number of polls is not a matter of luck.
+#[test]
+fn a_wake_from_another_thread_is_seen_soon_though_the_queue_never_runs_empty() {
+  let slot = Slot::default();
+  let is_done = Arc::new(AtomicBool::new(false));
+  let n_polls = Runtime::new().unwrap().block_on(async {
+    let (slot2, is_done2) = (slot.clone(), is_done.clone());
+    let waits = spawn(async move {
+      wait_in(slot2).await;
+      is_done2.store(true, SeqCst);
+    });
+    let busy = spawn(async move {
+      while slot.lock().unwrap().is_none() {
+        turns(1).await;
+      }
+      std::thread::spawn(move || wake(&slot)).join().unwrap();
+      let mut n_polls = 0;
+      while !is_done.load(SeqCst) {
+        turns(1).await;
+        n_polls += 1;
+      }
+      n_polls
+    });
+    waits.await.unwrap();
+    busy.await.unwrap()
+  });
+  assert!(n_polls <= 20, "{n_polls} polls");
+}
+
 /// Wakes the task in the slot when it is dropped.
 struct WakeOnDrop(Slot);
 
