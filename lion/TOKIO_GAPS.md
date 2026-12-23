@@ -116,6 +116,8 @@ What still differs from Tokio:
 - missing options: `quickack`, `set_zero_linger`, `tos`, `tclass_v6`, `bind_device`
 - `net::unix::SocketAddr` is std's
 - `net::unix::pipe` is missing
+- `is_write_vectored` says `false` for streams, though vectored writes work: with `true`, axum sent
+  6% fewer files of 4 KiB on one core, and only 3% more of 64 KiB
 
 ## 6. Files, signals, processes (done)
 

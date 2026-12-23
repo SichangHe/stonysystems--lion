@@ -69,6 +69,19 @@ where
   echo.await.unwrap();
 }
 
+/// Though `is_write_vectored` says `false`.
+#[test]
+fn a_vectored_write_sends_all_buffers_at_once() {
+  run(async {
+    let (mut a, mut b) = tcp_pair().await;
+    assert!(!a.is_write_vectored());
+    assert_eq!(a.write_vectored(&[IoSlice::new(b"one"), IoSlice::new(b"two")]).await.unwrap(), 6);
+    let mut buf = [0; 6];
+    b.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"onetwo");
+  });
+}
+
 #[test]
 fn halves_run_in_different_tasks() {
   run(async {

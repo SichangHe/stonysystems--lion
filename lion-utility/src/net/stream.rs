@@ -44,8 +44,11 @@ macro_rules! impl_write {
         $stream.poll_write_with(cx, len, |mut socket| socket.write_vectored(bufs))
       }
 
+      /// `poll_write_vectored` works all the same. With `true`, hyper no longer copies small
+      /// bodies behind their headers, and axum sent 6% fewer files of 4 KiB on one core (12% on
+      /// four, there also with other changes), but only 2 to 3% more of 64 KiB.
       fn is_write_vectored(&self) -> bool {
-        true
+        false
       }
 
       fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {
