@@ -65,23 +65,29 @@ pub open spec fn in_deferred_queue(s: ComposedState, tid: TaskId) -> bool {
     s.executor_log, tid, executor_log::last_poll_idx_for_id(s.executor_log, tid))
 }
 
-// STEP constraint (goes in composed_progress): the MODELED routing for the
-// Deferred queue, replacing the free `wake_delivers_here` defer disjunct. A task
-// in the deferred queue at `s` is TAKEN by any Drain{Deferred} appended in the
-// step s → s_prime (one-shot: the deferred queue is drained entirely each tick).
-// Combined with tick_has_drain_deferred (a Drain{Deferred} occurs each tick) and
-// in_deferred_queue persistence (a not-yet-re-polled deferred task stays queued),
-// this DERIVES delivery: deferred task → next tick's drain → runnable FIFO → poll.
-// Pinned to the actual Defer event (via in_deferred_queue), not a free assumption.
-// Vacuous for traces with no deferred tasks (antecedent false).
+// tid is in the runnable FIFO before the step, or some drain of the step puts it there. The
+// drain may be of any source: the executor keeps a woken task in ONE queue, that of its first
+// wake, so a later wake from another source finds the task queued and adds nothing.
+pub open spec fn queued_or_drained_in_step(
+  l: executor_log::Log, l_prime: executor_log::Log, tid: TaskId,
+) -> bool {
+  ||| crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, l.len() as int).contains(tid)
+  ||| exists |d: int|
+        #![trigger l_prime[d]]
+        l.len() as int <= d < l_prime.len() &&
+        executor_log::is_drain_at(l_prime, d) &&
+        executor_log::task_id_in_drain_at(l_prime, d, tid)
+}
+
+// STEP constraint (goes in composed_progress): the MODELED routing of a yield. A task that
+// yielded (in_deferred_queue) is runnable, or the step drains it. Not always from the
+// Deferred queue: a task that is also woken in the poll in which it yields goes to the
+// TaskWake queue only.
 pub open spec fn deferred_drain_step(s: ComposedState, s_prime: ComposedState) -> bool {
-  forall |tid: TaskId, d: int|
-    #![trigger s_prime.executor_log[d], in_deferred_queue(s, tid)]
-    in_deferred_queue(s, tid) &&
-    s.executor_log.len() as int <= d < s_prime.executor_log.len() &&
-    executor_log::is_drain_deferred_at(s_prime.executor_log, d)
-    ==>
-    executor_log::task_id_in_drain_at(s_prime.executor_log, d, tid)
+  forall |tid: TaskId|
+    #![trigger in_deferred_queue(s, tid)]
+    in_deferred_queue(s, tid) ==>
+    queued_or_drained_in_step(s.executor_log, s_prime.executor_log, tid)
 }
 
 // ============================================================================
@@ -156,56 +162,32 @@ pub open spec fn reactor_wake_pending(s: ComposedState, tid: TaskId) -> bool {
     s.executor_log, tid, executor_log::last_poll_idx_for_id(s.executor_log, tid))
 }
 
-// STEP constraint (goes in composed_progress): the MODELED routing for the
-// ReactorWake queue, replacing the free wake_delivers_here timer/io disjuncts. A
-// task in the reactor-wake queue at `s` is TAKEN by any Drain{ReactorWake}
-// appended in the step s → s_prime. Combined with single_progress_has_drain_
-// reactor_wake (a Drain{ReactorWake} occurs each tick) and reactor_wake_pending
-// persistence, this DERIVES delivery: fired wake → next tick's drain → runnable
-// FIFO → poll. Pinned to the actual WakeTask event (via reactor_wake_arrival),
-// not a free assumption. Vacuous for traces with no fired reactor wakes.
+// STEP constraint (goes in composed_progress): the MODELED routing of a timer or io wake. A
+// task whose wake fired (reactor_wake_pending) is runnable, or the step drains it. Not always
+// from the ReactorWake queue: a task that a task wake queued before stays where it is.
+// Says nothing of a task that also waits for a task wake: if another thread has pushed that
+// wake but not yet interrupted the executor, a tick may leave the task in the queue of the
+// other threads. taskwake_arrival_within covers such a task.
 #[verifier::opaque]
 pub open spec fn reactor_wake_drain_step(s: ComposedState, s_prime: ComposedState) -> bool {
-  forall |tid: TaskId, d: int|
-    #![trigger s_prime.executor_log[d], reactor_wake_pending(s, tid)]
+  forall |tid: TaskId|
+    #![trigger reactor_wake_pending(s, tid)]
     reactor_wake_pending(s, tid) &&
-    s.executor_log.len() as int <= d < s_prime.executor_log.len() &&
-    executor_log::is_drain_reactor_wake_at(s_prime.executor_log, d)
+    !crate::utilities::spec::log::has_pass_waker_in_current_poll(
+      s.task_logs[tid], (s.task_logs[tid].len() - 1) as int)
     ==>
-    executor_log::task_id_in_drain_at(s_prime.executor_log, d, tid)
+    queued_or_drained_in_step(s.executor_log, s_prime.executor_log, tid)
 }
 
 // ============================================================================
-// TaskWake queue DERIVED quantities (wake-routing, Phase C).
-//
-// The task-wake queue is the SET of tasks whose waker was invoked by another
-// task/utility — a `Woken` event in the task's OWN utility log (self-identifying,
-// no owner resolution). Unlike timer/io, the ARRIVAL is EXTERNAL (another entity),
-// so "will the Woken fire" is legitimately an ASSUMPTION (like injection's spawn);
-// the ROUTING (Woken → drain → FIFO → poll) is DERIVED here the same way as the
-// other queues. This models the routing; the real utility-wake arrival assumption
-// (replacing pass_waker.assumption_fn ≡ true) is a separate step.
+// TaskWake queue. Unlike timer/io, the ARRIVAL is EXTERNAL (another task, utility or
+// thread), so it is an ASSUMPTION: taskwake_arrival_within, which also covers that a
+// Drain{TaskWake} takes the wake. No clause says which drain of a tick does: a tick may
+// log several, only one of them takes a given wake, and one may leave wakes from other
+// threads.
 // ============================================================================
 
-// The task-wake ARRIVAL for tid: tid's waker was invoked (a Woken event) in its
-// current poll. Self-identifying (in tid's own task log). Pinned to the Woken event.
-#[verifier::opaque]
-pub open spec fn taskwake_arrival(s: ComposedState, tid: TaskId) -> bool {
-  s.task_logs.contains_key(tid) &&
-  crate::utilities::spec::log::has_woken_in_current_poll(
-    s.task_logs[tid], (s.task_logs[tid].len() - 1) as int)
-}
-
-// A Drain{TaskWake} event containing tid occurs strictly after `start`.
-pub open spec fn taskwake_drained_after(l: executor_log::Log, tid: TaskId, start: int) -> bool {
-  exists |d: int|
-    #![trigger l[d]]
-    start < d < l.len() &&
-    executor_log::is_drain_task_wake_at(l, d) &&
-    executor_log::task_id_in_drain_at(l, d, tid)
-}
-
-// d-bounded variant: a Drain{TaskWake} containing tid occurs strictly within
+// A Drain{TaskWake} containing tid occurs strictly within
 // (start, end). Used as the "not yet delivered" guard of the drain-membership
 // arrival clause taskwake_arrival_within: only drains BEFORE the considered one
 // exempt it (open interval excluding `end`), so the FIRST post-window drain is
@@ -216,34 +198,6 @@ pub open spec fn taskwake_drained_in(l: executor_log::Log, tid: TaskId, start: i
     start < d < end &&
     executor_log::is_drain_task_wake_at(l, d) &&
     executor_log::task_id_in_drain_at(l, d, tid)
-}
-
-// tid currently sits in the (derived) TaskWake queue: its most recent poll ended
-// Pending, its waker was invoked (taskwake_arrival), and no Drain{TaskWake} has taken
-// it since. Determined ENTIRELY by the logs (Woken op + executor drains).
-#[verifier::opaque]
-pub open spec fn taskwake_pending(s: ComposedState, tid: TaskId) -> bool {
-  s.task_logs.contains_key(tid) &&
-  executor_log::last_poll_is_pending(s.executor_log, tid) &&
-  taskwake_arrival(s, tid) &&
-  !taskwake_drained_after(
-    s.executor_log, tid, executor_log::last_poll_idx_for_id(s.executor_log, tid))
-}
-
-// STEP constraint (goes in composed_progress): the MODELED routing for the TaskWake
-// queue, replacing the free wake_delivers_here pass_waker disjunct. A task whose waker
-// was invoked (taskwake_pending) is TAKEN by any Drain{TaskWake} appended in the step.
-// Combined with single_progress_has_drain_task_wake + taskwake_pending persistence, this
-// DERIVES delivery. Vacuous for traces with no Woken task.
-#[verifier::opaque]
-pub open spec fn taskwake_drain_step(s: ComposedState, s_prime: ComposedState) -> bool {
-  forall |tid: TaskId, d: int|
-    #![trigger s_prime.executor_log[d], taskwake_pending(s, tid)]
-    taskwake_pending(s, tid) &&
-    s.executor_log.len() as int <= d < s_prime.executor_log.len() &&
-    executor_log::is_drain_task_wake_at(s_prime.executor_log, d)
-    ==>
-    executor_log::task_id_in_drain_at(s_prime.executor_log, d, tid)
 }
 
 }

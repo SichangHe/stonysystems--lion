@@ -130,10 +130,12 @@ pub proof fn composed_depth_arrival_to_poll(
   ete_reachable_N_implies_env(s, s_d, d, cap, tid);
   crate::framework::module_spec::env_progress_n_implies_progress_n(progress, s, s_d, d, env, tid);
   crate::composed::proof::end_to_end::progress_n_preserves_wf(s, s_d, d);
-  if exists |pidx: int| 0 <= pidx < s_d.executor_log.len()
+  crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
+    s_d.executor_log, tid, enter_idx, s_d.executor_log.len() as int);
+  if exists |pidx: int| enter_idx <= pidx < s_d.executor_log.len()
     && crate::executor::spec::log::is_poll_task_for_id_at(s_d.executor_log, pidx, tid) {
     // already polled in the delivery segment — persists to l' (prefix)
-    let pidx: int = choose |pidx: int| 0 <= pidx < s_d.executor_log.len()
+    let pidx: int = choose |pidx: int| enter_idx <= pidx < s_d.executor_log.len()
       && crate::executor::spec::log::is_poll_task_for_id_at(s_d.executor_log, pidx, tid);
     ete_reachable_N_implies_env(s_d, l_prime, m, cap, tid);
     crate::framework::module_spec::env_progress_n_implies_progress_n(
@@ -142,11 +144,7 @@ pub proof fn composed_depth_arrival_to_poll(
     assert(executor_log::is_prefix_of(s_d.executor_log, l_prime.executor_log));
     assert(s_d.executor_log[pidx] == l_prime.executor_log[pidx]);
   } else {
-    // never polled, so unfinished and still in FIFO at s_d's end — the remaining
-    // m > C steps drain it
-    crate::executor::proof::bounded_liveness::not_finished_extends(s_d.executor_log, tid, 0, enter_idx);
-    crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
-      s_d.executor_log, tid, enter_idx, s_d.executor_log.len() as int);
+    // still in FIFO at s_d's end — the remaining m > C steps drain it
     assert(crate::composed::proof::end_to_end::tid_in_fifo_queue_at(
       s_d.executor_log, s_d.executor_log.len() as int, tid));
     assert(0 < s_d.executor_log.len());

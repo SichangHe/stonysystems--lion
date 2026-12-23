@@ -681,10 +681,6 @@ pub proof fn composed_progress_witness()
   crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
   reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
   assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  // Phase C: taskwake_drain_step vacuous — empty_composed_state has empty task_logs.
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
 }
 
 }

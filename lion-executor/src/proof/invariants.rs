@@ -55,7 +55,7 @@ pub open spec fn inv_park_drain_reactor_wake(l: Log) -> bool {
 // If the FIFO queue is non-empty at tick_begin, then a PollTask occurs before tick_end
 pub open spec fn inv_tick_polls_if_runnable(l: Log) -> bool {
   forall |i: int|
-    is_tick_begin_at(l, i) && has_live_entry(l, i) ==>
+    is_tick_begin_at(l, i) && fifo_queue_at(l, i).len() > 0 ==>
     exists |j: int| #![auto]
       j > i && is_poll_task_at(l, j) &&
       (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(l, k))
@@ -114,11 +114,10 @@ pub open spec fn inv_tick_has_drain_task_wake(l: Log) -> bool {
 }
 
 // E9: FIFO_TASK_SELECTION
-// Every PollTask uses up queue entries from the front: entries of finished tasks,
-// then its own entry or a stale one (see poll_ok_at).
+// Every PollTask must select the head of the FIFO queue
 pub open spec fn inv_fifo_task_selection(l: Log) -> bool {
   forall |i: int| is_poll_task_at(l, i) ==> {
-    poll_ok_at(l, i, get_poll_task_id(l[i]), get_poll_consumed(l[i]))
+    is_fifo_head_at(l, i, get_poll_task_id(l[i]))
   }
 }
 
@@ -179,7 +178,7 @@ pub proof fn eq_tick_polls_if_runnable(l: Log)
 {
   let p = tick_polls_if_runnable();
   if local_liveness_satisfied(p, l) {
-    assert forall |i: int| is_tick_begin_at(l, i) && has_live_entry(l, i) implies
+    assert forall |i: int| is_tick_begin_at(l, i) && fifo_queue_at(l, i).len() > 0 implies
       (exists |j: int| #![auto] j > i && is_poll_task_at(l, j) &&
         (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(l, k))) by {
       assert((p.acceptance)(l, i));
@@ -191,7 +190,7 @@ pub proof fn eq_tick_polls_if_runnable(l: Log)
   if inv_tick_polls_if_runnable(l) {
     assert forall |i: int| #[trigger] (p.acceptance)(l, i) implies
       (exists |j: int| #![trigger (p.fulfillment)(l, i, j)] j > i && (p.fulfillment)(l, i, j) && (p.timely)(l, i, j)) by {
-      assert(is_tick_begin_at(l, i) && has_live_entry(l, i));
+      assert(is_tick_begin_at(l, i) && fifo_queue_at(l, i).len() > 0);
       let j = choose |j: int| #![auto] j > i && is_poll_task_at(l, j) &&
         (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(l, k));
       assert((p.fulfillment)(l, i, j));
@@ -323,7 +322,7 @@ pub proof fn eq_fifo_task_selection(l: Log)
   let p = fifo_task_selection();
   if action_safety_satisfied(p, l) {
     assert forall |i: int| is_poll_task_at(l, i) implies
-      poll_ok_at(l, i, get_poll_task_id(l[i]), get_poll_consumed(l[i])) by {
+      is_fifo_head_at(l, i, get_poll_task_id(l[i])) by {
       assert((p.acceptance)(l, i));
       assert((p.validity)(l, i));
     }

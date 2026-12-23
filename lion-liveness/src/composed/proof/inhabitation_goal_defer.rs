@@ -367,7 +367,7 @@ pub open spec fn dexec2(tid: TID) -> el::Log {
       source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty(),
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()),
     }),
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
   ]
@@ -384,7 +384,7 @@ pub proof fn dexec2_idx(tid: TID)
     dexec2(tid)[13] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
       source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty() }),
     dexec2(tid)[14] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1 }),
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()) }),
     dexec2(tid)[15] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
 {
   bexec1_idx(tid);
@@ -525,8 +525,8 @@ pub proof fn dexec2_exec_inv(tid: TID)
   assert(crate::framework::action_safety::action_safety_satisfied(p_fifo, l)) by {
     assert forall |i: int| #[trigger] (p_fifo.acceptance)(l, i) implies (p_fifo.validity)(l, i) by {
       dexec2_flags(tid, i);
-      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 6, tid, 1)); }
-      else if i == 14 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 14, tid, 1)); }
+      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::is_fifo_head_at(l, 6, tid)); }
+      else if i == 14 { assert(crate::executor::invariants::fifo_task_selection::is_fifo_head_at(l, 14, tid)); }
     }
   }
   let p_vtp = crate::executor::invariants::valid_task_polling::valid_task_polling();
@@ -1287,16 +1287,11 @@ pub proof fn ds1_composed_progress(tid: TID)
   crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
   reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
   assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
   reveal(crate::composed::spec::wake_queues::deferred_drain_step);
   assert(crate::composed::spec::wake_queues::deferred_drain_step(s, s2)) by {
-    assert forall |t2: TaskId, d: int|
-      crate::composed::spec::wake_queues::in_deferred_queue(s, t2) &&
-      s.executor_log.len() as int <= d < s2.executor_log.len() &&
-      el::is_drain_deferred_at(s2.executor_log, d)
-      implies el::task_id_in_drain_at(s2.executor_log, d, t2) by {
+    assert forall |t2: TaskId| #[trigger] crate::composed::spec::wake_queues::in_deferred_queue(s, t2)
+      implies crate::composed::spec::wake_queues::queued_or_drained_in_step(
+        s.executor_log, s2.executor_log, t2) by {
       // arrival_witness has empty task_logs ⟹ in_deferred_queue false ⟹ vacuous.
       assert(!s.task_logs.contains_key(t2));
     }
@@ -1330,13 +1325,10 @@ pub proof fn ds2_composed_progress(tid: TID)
   crate::composed::spec::alignment::monotonic_alignment_holds_no_two_ops(s2);
   ds_am_state(s2, tid);
   dexec2_pops(tid);
-  // reactor_wake vacuous (dreac1 no waketask), taskwake vacuous (dtask_pending no woken).
+  // reactor_wake vacuous (dreac1 no waketask).
   crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
   reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
   assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
   // deferred_drain_step NON-VACUOUS: tid is in the deferred queue at ds1 (pending +
   // Defer), and the step's Drain{Deferred}@10 carries [tid].
   assert(crate::composed::spec::wake_queues::in_deferred_queue(s, tid)) by {
@@ -1368,15 +1360,13 @@ pub proof fn ds2_composed_progress(tid: TID)
   }
   reveal(crate::composed::spec::wake_queues::deferred_drain_step);
   assert(crate::composed::spec::wake_queues::deferred_drain_step(s, s2)) by {
-    assert forall |t2: TaskId, d: int|
-      crate::composed::spec::wake_queues::in_deferred_queue(s, t2) &&
-      s.executor_log.len() as int <= d < s2.executor_log.len() &&
-      el::is_drain_deferred_at(s2.executor_log, d)
-      implies el::task_id_in_drain_at(s2.executor_log, d, t2) by {
+    assert forall |t2: TaskId| #[trigger] crate::composed::spec::wake_queues::in_deferred_queue(s, t2)
+      implies crate::composed::spec::wake_queues::queued_or_drained_in_step(
+        s.executor_log, s2.executor_log, t2) by {
       assert(t2 == tid);  // only tid has a task log ⟹ only tid can be in the deferred queue
       // the only Drain{Deferred} in [8,16) is @10, carrying [tid].
-      dexec2_flags(tid, d);
-      assert(d == 10);
+      dexec2_flags(tid, 10);
+      assert(el::is_drain_at(s2.executor_log, 10));
       assert(el::task_id_in_drain_at(s2.executor_log, 10, tid)) by {
         let ids = ee::get_drain_task_ids(s2.executor_log[10]);
         assert(ids =~= seq![tid]);

@@ -63,7 +63,7 @@ pub open spec fn qexec1(tid: TID) -> el::Log {
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
       task_id: qother(tid), task: None,
-      result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1
+      result: crate::executor::spec::types::PollResult::Ready(()),
     }),
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
   ]
@@ -88,7 +88,7 @@ pub open spec fn qexec2(tid: TID) -> el::Log {
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
       task_id: tid, task: None,
-      result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1
+      result: crate::executor::spec::types::PollResult::Ready(()),
     }),
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
   ]
@@ -178,7 +178,7 @@ pub proof fn qexec1_idx(tid: TID)
       source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty() }),
     qexec1(tid)[6] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
       task_id: qother(tid), task: None,
-      result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1 }),
+      result: crate::executor::spec::types::PollResult::Ready(()) }),
     qexec1(tid)[7] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
 {
 }
@@ -199,7 +199,7 @@ pub proof fn qexec2_idx(tid: TID)
       source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty() }),
     qexec2(tid)[14] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
       task_id: tid, task: None,
-      result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1 }),
+      result: crate::executor::spec::types::PollResult::Ready(()) }),
     qexec2(tid)[15] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
 {
   qexec1_idx(tid);
@@ -461,7 +461,7 @@ proof fn qexec1_exec_inv(tid: TID)
   assert(crate::framework::action_safety::action_safety_satisfied(p_fifo, l)) by {
     assert forall |i: int| #[trigger] (p_fifo.acceptance)(l, i) implies (p_fifo.validity)(l, i) by {
       qexec1_flags(tid, i);
-      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 6, qother(tid), 1)); }
+      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::is_fifo_head_at(l, 6, qother(tid))); }
     }
   }
   let p_vtp = crate::executor::invariants::valid_task_polling::valid_task_polling();
@@ -578,8 +578,8 @@ pub proof fn qexec2_exec_inv(tid: TID)
   assert(crate::framework::action_safety::action_safety_satisfied(p_fifo, l)) by {
     assert forall |i: int| #[trigger] (p_fifo.acceptance)(l, i) implies (p_fifo.validity)(l, i) by {
       qexec2_flags(tid, i);
-      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 6, qother(tid), 1)); }
-      else if i == 14 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 14, tid, 1)); }
+      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::is_fifo_head_at(l, 6, qother(tid))); }
+      else if i == 14 { assert(crate::executor::invariants::fifo_task_selection::is_fifo_head_at(l, 14, tid)); }
     }
   }
   let p_vtp = crate::executor::invariants::valid_task_polling::valid_task_polling();
@@ -1464,7 +1464,6 @@ proof fn q_wake_queue_steps(s: ComposedState, s2: ComposedState, tid: TID)
   ensures
     crate::composed::spec::wake_queues::deferred_drain_step(s, s2),
     crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2),
-    crate::composed::spec::wake_queues::taskwake_drain_step(s, s2),
 {
   // Deferred: nothing is deferred at s.
   q_no_deferred(s, tid);
@@ -1476,16 +1475,6 @@ proof fn q_wake_queue_steps(s: ComposedState, s2: ComposedState, tid: TID)
   no_reactor_wake_pending_no_waketask(s);
   reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
   assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  // TaskWake: no Woken in any of s's task logs.
-  qtask_op_facts();
-  assert forall |t2: TID| #[trigger] s.task_logs.contains_key(t2) implies
-    (forall |j: int| 0 <= j < s.task_logs[t2].len() ==> !ue::is_woken(s.task_logs[t2][j])) by {
-    assert(s == qs1(tid) && t2 == qother(tid));
-    assert(s.task_logs[t2] == qtask_ready());
-  }
-  no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
 }
 
 // ============================================================================
