@@ -23,7 +23,7 @@ I added what at least 2 of the 400 packages use, and two things that only 1 uses
 
 The task also named two methods or groups of methods that I left out as too rare: the counters of a runtime (`Handle::metrics`), which 1 package uses, and the rarest methods for waiting on foreign file descriptors (`*_mut` of `AsyncFd`), of which 1 package uses one.
 
-On the way we noticed that 4 methods of Lion's files (`sync_all`, `sync_data`, `set_len`, `set_times`) need exclusive access to the file, where Tokio's do not. A program that shares a file between tasks may therefore not compile on Lion. I wrote this down but did not change it.
+On the way we noticed that some methods of Lion's files differed from Tokio's. `sync_all`, `sync_data`, `set_len` and `set_times` needed exclusive access to the file, so a program that shares a file between tasks could fail to compile. `metadata`, `set_permissions` and `try_clone` did not wait for a write that was still running, so a file could seem too short. All of them now behave as Tokio's.
 
 ## Also done: a review of the work-stealing branch
 
@@ -35,7 +35,7 @@ I also merged that branch with mine as a trial. Three files conflicted, all easy
 
 - all tests of the four packages that I changed pass, in both build modes (debug and optimized)
 - the proofs of all 9 packages that have some still pass. No proof was weakened, and nothing new has to be trusted without proof. The new functions themselves are tested, not proven
-- the 16 new tests for part 3 also pass on the real Tokio
+- the 20 new tests for part 3 also pass on the real Tokio
 - a second agent read the changes. It found that reading a named pipe reported the end of the data before anybody had opened it for writing; that is fixed and tested
 - one of my own tests failed once. The test was wrong: another test starts a process at the same time, which briefly keeps a copy of the connection open. I corrected it, and the tests then passed 200 times in a row
 - with Lion in Tokio's place, 2 real packages pass their own tests (`inotify`, `netlink-sys`), and 2 more compile (`futures-buffered`, `tokio-vsock`)
@@ -49,20 +49,17 @@ I also merged that branch with mine as a trial. Three files conflicted, all easy
 
 ## Which added functions were tested against Tokio
 
-The 16 tests in `lion/tests/more_of_tokio.rs` ran unchanged, except for the name of the library, on Lion and on Tokio 1.55, and pass on both. I did this by hand: the repository has no test that runs Tokio. Each function was tested on one or two types, not on every type that has it.
+The 20 tests in `lion/tests/more_of_tokio.rs` ran unchanged, except for the name of the library, on Lion and on Tokio 1.55, and pass on both. I did this by hand: the repository has no test that runs Tokio. Each function was tested on one or two types, not on every type that has it.
 
 Tested on both:
 
 - buffers: `try_read_buf`, `recv_buf`, `recv_buf_from`, `try_recv_buf`, `try_recv_buf_from`
-- pipes: `pipe`, `open_receiver`, `open_sender`, `read_write`, `from_owned_fd`, `into_blocking_fd`, reading, writing, and the end of the data
-- `AsyncFd`: `try_new`, `poll_read_ready`, `poll_write_ready`, `clear_ready_matching`
-- `peer_cred`, `set_zero_linger`, `File::set_times`, `DirBuilder`
+- pipes: `pipe`, `open_receiver`, `open_sender`, `read_write`, `unchecked`, `from_file`, `from_owned_fd`, both also in the unchecked form, `into_blocking_fd`, `into_nonblocking_fd`, `try_read_vectored`, `try_write_vectored`, reading, writing, and the end of the data
+- `AsyncFd`: `try_new`, `try_with_interest`, `register`, `register_with_interest`, `poll_read_ready`, `poll_write_ready`, `clear_ready_matching`
+- when a descriptor cannot be registered: `AsyncFd` gives it back, and a pipe closes it, as its signature has no way to give it back
+- files: `sync_all`, `sync_data`, `set_len`, `set_times` and `metadata` on a file that tasks share or that is still being written, `DirBuilder`
+- `peer_cred`, `set_zero_linger`
 - `cooperative`, `poll_proceed`, the `id` and `runtime_flavor` of a handle, `time::error::Elapsed`
 - closing the input of a child process with `shutdown`
-
-Added, but called by no test:
-
-- pipes: `from_file`, `from_file_unchecked`, `from_owned_fd_unchecked`, `into_nonblocking_fd`, `unchecked`, `try_read_vectored`, `try_write_vectored`
-- `AsyncFd`: `register`, `register_with_interest`, `try_with_interest`
 
 Two changes differ from Tokio on purpose, so their tests are for Lion only: starting tasks while a thread ends, and the error of a socket whose runtime has ended.
