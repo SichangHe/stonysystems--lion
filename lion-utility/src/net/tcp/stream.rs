@@ -6,7 +6,7 @@
 // event log it maintains stays faithful to the real I/O.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use crate::net::addr::ToSocketAddrs;
+use crate::net::addr::{resolve, ToSocketAddrs};
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
 use lion_executor::create_reactor_waker_for_current;
@@ -29,7 +29,7 @@ pub struct TcpStream {
 
 impl TcpStream {
   pub async fn connect<A: ToSocketAddrs>(addr: A) -> Result<TcpStream> {
-    let addrs = addr.to_socket_addrs()?;
+    let addrs = resolve(addr).await?;
     let mut last_err = None;
     for addr in addrs {
       match mio::net::TcpStream::connect(addr) {
@@ -63,11 +63,13 @@ impl TcpStream {
   pub fn set_nodelay(&self, nodelay: bool) -> Result<()> { self.inner.set_nodelay(nodelay) }
   pub fn nodelay(&self) -> Result<bool> { self.inner.nodelay() }
 
+  /// Only the last task that called this or `poll_read` is woken.
   pub fn poll_read_ready(&self, cx: &mut Context<'_>) -> Poll<Result<()>> {
     if self.resource.is_readable() {
       Poll::Ready(Ok(()))
     } else {
-      cx.waker().wake_by_ref();
+      let waker = Waker::from_std(cx.waker().clone());
+      ReactorHandle::new().set_waker(&self.resource, Interest::READABLE, waker);
       Poll::Pending
     }
   }

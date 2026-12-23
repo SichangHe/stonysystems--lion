@@ -90,7 +90,7 @@ pub mod io {
 pub mod net {
   // TCP comes from the formally verified lion-utility crate; UdpSocket is not
   // yet ported, so it still comes from the legacy unverified crate.
-  pub use lion_utility_verified::net::{TcpListener, TcpSocket, TcpStream, ToSocketAddrs};
+  pub use lion_utility_verified::net::{lookup_host, TcpListener, TcpSocket, TcpStream, ToSocketAddrs};
   pub use lion_utility_verified::net::UdpSocket;
 }
 
@@ -109,11 +109,10 @@ pub mod sync {
 }
 
 pub mod time {
-  // sleep/sleep_until now come from the formally verified lion-utility crate
-  // (verified kernel + thin trusted glue); the rest still come from the legacy
-  // unverified utility crate until they are ported.
   pub use lion_utility_verified::time::{sleep, sleep_until, Sleep};
-  pub use lion_utility_verified::time::{timeout, interval, interval_at, Duration, Elapsed, Instant, Interval, Timeout};
+  pub use lion_utility_verified::time::{
+    interval, interval_at, timeout, timeout_at, Duration, Elapsed, Instant, Interval, MissedTickBehavior, Timeout,
+  };
 }
 
 pub mod runtime {

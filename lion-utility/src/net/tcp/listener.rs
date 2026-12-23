@@ -6,12 +6,12 @@
 // sharing of a listener) model.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use crate::net::addr::ToSocketAddrs;
+use crate::net::addr::{resolve, ToSocketAddrs};
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
 use crate::net::tcp::stream::TcpStream;
-use lion_executor::create_reactor_waker_for_current;
-use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source, Waker};
+use crate::net::waiters::Waiters;
+use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source};
 use std::cell::UnsafeCell;
 use std::future::Future;
 use std::io::{ErrorKind, Result};
@@ -25,6 +25,7 @@ pub struct TcpListener {
   inner: mio::net::TcpListener,
   resource: Arc<IoResource>,
   kernel: UnsafeCell<IoKernel>,
+  acceptors: Arc<Waiters>,
 }
 
 unsafe impl Send for TcpListener {}
@@ -32,7 +33,7 @@ unsafe impl Sync for TcpListener {}
 
 impl TcpListener {
   pub async fn bind<A: ToSocketAddrs>(addr: A) -> Result<TcpListener> {
-    let addrs = addr.to_socket_addrs()?;
+    let addrs = resolve(addr).await?;
     let mut last_err = None;
     for addr in addrs {
       match mio::net::TcpListener::bind(addr) {
@@ -53,7 +54,7 @@ impl TcpListener {
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
     };
     let kernel = IoKernel::new(resource.id().0);
-    Ok(TcpListener { inner: listener, resource, kernel: UnsafeCell::new(kernel) })
+    Ok(TcpListener { inner: listener, resource, kernel: UnsafeCell::new(kernel), acceptors: Arc::default() })
   }
 
   pub fn from_std(listener: std::net::TcpListener) -> Result<TcpListener> {
@@ -72,10 +73,23 @@ struct Accept<'a> {
   listener: &'a TcpListener,
 }
 
+impl Accept<'_> {
+  fn key(&self) -> usize {
+    self as *const Self as usize
+  }
+}
+
+impl Drop for Accept<'_> {
+  fn drop(&mut self) {
+    self.listener.acceptors.remove(self.key());
+  }
+}
+
 impl<'a> Future for Accept<'a> {
   type Output = Result<(TcpStream, SocketAddr)>;
 
-  fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    let key = self.key();
     let l = self.listener;
     let handle = ReactorHandle::new();
     let kernel = unsafe { &mut *l.kernel.get() };
@@ -101,7 +115,7 @@ impl<'a> Future for Accept<'a> {
 
     match kernel.poll_step(IoMethod::Accept, was_ready, would_block) {
       IoAction::Arm => {
-        let waker = Waker::from_std(create_reactor_waker_for_current());
+        let waker = l.acceptors.wait(key, cx.waker());
         handle.set_waker(&l.resource, Interest::READABLE, waker);
         Poll::Pending
       }

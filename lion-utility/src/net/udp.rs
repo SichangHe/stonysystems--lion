@@ -7,11 +7,11 @@
 // under cargo.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use crate::net::addr::ToSocketAddrs;
+use crate::net::addr::{resolve, ToSocketAddrs};
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
-use lion_executor::create_reactor_waker_for_current;
-use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source, Waker};
+use crate::net::waiters::Waiters;
+use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source};
 use std::cell::UnsafeCell;
 use std::future::Future;
 use std::io::{ErrorKind, Result};
@@ -24,6 +24,8 @@ pub struct UdpSocket {
   inner: mio::net::UdpSocket,
   resource: Arc<IoResource>,
   kernel: UnsafeCell<IoKernel>,
+  receivers: Arc<Waiters>,
+  senders: Arc<Waiters>,
 }
 
 unsafe impl Send for UdpSocket {}
@@ -31,7 +33,7 @@ unsafe impl Sync for UdpSocket {}
 
 impl UdpSocket {
   pub async fn bind<A: ToSocketAddrs>(addr: A) -> Result<UdpSocket> {
-    let addrs = addr.to_socket_addrs()?;
+    let addrs = resolve(addr).await?;
     let mut last_err = None;
     for addr in addrs {
       match mio::net::UdpSocket::bind(addr) {
@@ -52,7 +54,13 @@ impl UdpSocket {
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
     };
     let kernel = IoKernel::new(resource.id().0);
-    Ok(UdpSocket { inner: socket, resource, kernel: UnsafeCell::new(kernel) })
+    Ok(UdpSocket {
+      inner: socket,
+      resource,
+      kernel: UnsafeCell::new(kernel),
+      receivers: Arc::default(),
+      senders: Arc::default(),
+    })
   }
 
   pub fn from_std(socket: std::net::UdpSocket) -> Result<UdpSocket> {
@@ -78,11 +86,24 @@ struct RecvFrom<'a> {
   buf: &'a mut [u8],
 }
 
+impl RecvFrom<'_> {
+  fn key(&self) -> usize {
+    self as *const Self as usize
+  }
+}
+
+impl Drop for RecvFrom<'_> {
+  fn drop(&mut self) {
+    self.socket.receivers.remove(self.key());
+  }
+}
+
 impl<'a> Future for RecvFrom<'a> {
   type Output = Result<(usize, SocketAddr)>;
 
-  fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
+    let key = this.key();
     let handle = ReactorHandle::new();
     let resource = &this.socket.resource;
 
@@ -103,7 +124,7 @@ impl<'a> Future for RecvFrom<'a> {
     let kernel = unsafe { &mut *this.socket.kernel.get() };
     match kernel.poll_step(IoMethod::Read, was_ready, would_block) {
       IoAction::Arm => {
-        let waker = Waker::from_std(create_reactor_waker_for_current());
+        let waker = this.socket.receivers.wait(key, cx.waker());
         handle.set_waker(resource, Interest::READABLE, waker);
         Poll::Pending
       }
@@ -118,11 +139,24 @@ struct SendTo<'a> {
   target: SocketAddr,
 }
 
+impl SendTo<'_> {
+  fn key(&self) -> usize {
+    self as *const Self as usize
+  }
+}
+
+impl Drop for SendTo<'_> {
+  fn drop(&mut self) {
+    self.socket.senders.remove(self.key());
+  }
+}
+
 impl<'a> Future for SendTo<'a> {
   type Output = Result<usize>;
 
-  fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
+    let key = this.key();
     let handle = ReactorHandle::new();
     let resource = &this.socket.resource;
 
@@ -143,7 +177,7 @@ impl<'a> Future for SendTo<'a> {
     let kernel = unsafe { &mut *this.socket.kernel.get() };
     match kernel.poll_step(IoMethod::Write, was_ready, would_block) {
       IoAction::Arm => {
-        let waker = Waker::from_std(create_reactor_waker_for_current());
+        let waker = this.socket.senders.wait(key, cx.waker());
         handle.set_waker(resource, Interest::WRITABLE, waker);
         Poll::Pending
       }
