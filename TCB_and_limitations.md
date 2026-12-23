@@ -153,8 +153,6 @@ theorems:
     come in one event, the short read clears the readiness, and the next read waits forever.
   - *Shown*: a sleep can end up to 1 ms early, because the clock is rounded down to 1 ms. One of
     more than about 584 million years ends at once, because the milliseconds overflow.
-  - *Only reasoned*: a socket holds one waker per direction, so of two tasks in `recv_from` or
-    `accept` on one socket, the first is never woken.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped, and then
     their memory is never freed.
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for

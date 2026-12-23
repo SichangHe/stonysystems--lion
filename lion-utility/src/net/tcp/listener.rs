@@ -7,8 +7,9 @@
 use crate::net::addr::ToSocketAddrs;
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::stream::TcpStream;
+use crate::net::waiters::Waiters;
 use lion_executor::reactor_waker;
-use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source, Waker};
+use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source};
 use std::future::Future;
 use std::io::{ErrorKind, Result};
 use std::os::unix::io::AsRawFd;
@@ -21,6 +22,7 @@ pub struct TcpListener {
   inner: mio::net::TcpListener,
   resource: Arc<IoResource>,
   kernel: IoKernel,
+  acceptors: Arc<Waiters>,
 }
 
 impl TcpListener {
@@ -46,7 +48,7 @@ impl TcpListener {
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
     };
     let kernel = IoKernel::new(resource.id().0);
-    Ok(TcpListener { inner: listener, resource, kernel })
+    Ok(TcpListener { inner: listener, resource, kernel, acceptors: Arc::default() })
   }
 
   pub fn from_std(listener: std::net::TcpListener) -> Result<TcpListener> {
@@ -65,10 +67,23 @@ struct Accept<'a> {
   listener: &'a TcpListener,
 }
 
+impl Accept<'_> {
+  fn key(&self) -> usize {
+    self as *const Self as usize
+  }
+}
+
+impl Drop for Accept<'_> {
+  fn drop(&mut self) {
+    self.listener.acceptors.remove(self.key());
+  }
+}
+
 impl<'a> Future for Accept<'a> {
   type Output = Result<(TcpStream, SocketAddr)>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    let key = self.key();
     let l = self.listener;
     let handle = ReactorHandle::new();
 
@@ -94,7 +109,7 @@ impl<'a> Future for Accept<'a> {
 
     match l.kernel.decide(was_ready, would_block) {
       IoAction::Arm => {
-        let waker = Waker::from_std(reactor_waker(cx));
+        let waker = l.acceptors.wait(key, reactor_waker(cx));
         handle.set_waker(&l.resource, Interest::READABLE, waker);
         Poll::Pending
       }

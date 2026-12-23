@@ -1,7 +1,7 @@
 //! Sockets on one runtime.
 
 use lion_executor::{spawn, Runtime, StealingRuntime};
-use lion_utility::net::TcpStream;
+use lion_utility::net::{TcpListener, TcpStream, UdpSocket};
 use lion_utility::time::{sleep, timeout, Duration};
 use std::future::Future;
 use std::io::Write;
@@ -21,6 +21,48 @@ async fn pair() -> (TcpStream, std::net::TcpStream) {
   let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
   let stream = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
   (stream, listener.accept().unwrap().0)
+}
+
+async fn accept_and_receive_in_many_tasks() {
+  let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+  let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+  let (address, udp_address) = (listener.local_addr().unwrap(), socket.local_addr().unwrap());
+  let (mut accepting, mut receiving) = (Vec::new(), Vec::new());
+  for _ in 0..4 {
+    let (listener, socket) = (listener.clone(), socket.clone());
+    accepting.push(spawn(async move { listener.accept().await.map(|_| ()) }));
+    receiving.push(spawn(async move { socket.recv_from(&mut [0; 8]).await.map(|(n, _)| n) }));
+  }
+  // One that stops waiting must not take a wake with it.
+  let _ = timeout(Duration::from_millis(10), listener.accept()).await;
+  let _ = timeout(Duration::from_millis(10), socket.recv_from(&mut [0; 8])).await;
+  let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+  let mut streams = Vec::new();
+  for _ in 0..4 {
+    streams.push(std::net::TcpStream::connect(address).unwrap());
+    sender.send_to(b"abc", udp_address).unwrap();
+    sleep(Duration::from_millis(2)).await;
+  }
+  for task in accepting {
+    task.await.unwrap().unwrap();
+  }
+  for task in receiving {
+    assert_eq!(task.await.unwrap().unwrap(), 3);
+  }
+}
+
+#[test]
+fn many_tasks_accept_and_receive_on_one_socket() {
+  run(accept_and_receive_in_many_tasks());
+}
+
+#[test]
+fn many_tasks_accept_and_receive_on_one_socket_on_any_thread() {
+  let runtime = StealingRuntime::new(4).unwrap();
+  let bound = Duration::from_secs(20);
+  for _ in 0..50 {
+    runtime.block_on(timeout(bound, accept_and_receive_in_many_tasks())).expect("the test hangs");
+  }
 }
 
 #[test]
