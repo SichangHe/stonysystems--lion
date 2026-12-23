@@ -24,7 +24,7 @@ pub struct Executor {
   /// task out.
   pub local: Tracked<QueueSm::seen>,
   pub deferred: Tracked<QueueSm::seen>,
-  /// Makes every sleep in `park` end with a look at the local queue.
+  /// Makes every sleep end with a look at the local queue and one `Park` in the log: see `inv`.
   pub sleep: Tracked<SleepToken>,
   pub injection_queue: MpscReceiver<NewTask>,
   pub cross_thread_wakes: MpscReceiver<TaskRef>,

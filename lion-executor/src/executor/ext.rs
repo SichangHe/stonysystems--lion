@@ -1,5 +1,5 @@
 use crate::tls;
-use crate::types::{Duration, Joins, NewTask, PanicPayload, PollResult, Sleep, SleepStage, TID, TaskView, WakeQueue};
+use crate::types::{Duration, Joins, NewTask, PanicPayload, PollResult, Reactor, Sleep, SleepStage, SleepToken, TID, TaskView, WakeQueue};
 use crate::spec::log::*;
 use crate::proof::invariants::*;
 use crate::spec::fifo_queue::*;
@@ -178,23 +178,33 @@ impl Executor {
     payload.resume()
   }
 
-  /// The caller logs the park, once it has seen who woke up.
+  /// Raw sleep in the reactor, which wakes tasks meanwhile. Takes only the reactor, no claims.
+  /// Only for `park_action`.
   #[verifier::external_body]
+  fn park_raw(reactor: &mut Reactor, timeout: Option<Duration>, sleep: Tracked<&SleepToken>)
+    requires
+      sleep@@.stage is Asleep,
+  {
+    reactor.flush_pending_deregister();
+    reactor.park(timeout);
+  }
+
+  /// One sleep. The caller must log it, once it has seen who woke up.
   pub fn park_action(&mut self, require_timeout: bool)
     requires
-      old(self).sleep@@.stage is Asleep,
+      old(self).sleep@@.stage is Awake,
     ensures
-      final(self).log == old(self).log,
-      final(self).same_queues(*old(self)),
-      final(self).same_tasks(*old(self)),
+      *final(self) == (Executor { sleep: final(self).sleep, reactor: final(self).reactor, ..*old(self) }),
+      final(self).sleep@.id() == old(self).sleep@.id(),
+      final(self).sleep@@ == (Sleep { stage: SleepStage::Asleep, ..old(self).sleep@@ }),
   {
     let timeout = if require_timeout {
       Some(Duration::from_millis(100))
     } else {
       Some(Duration::zero())
     };
-    self.reactor.flush_pending_deregister();
-    self.reactor.park(timeout);
+    proof { self.sleep.borrow_mut().fall_asleep(); }
+    Self::park_raw(&mut self.reactor, timeout, Tracked(self.sleep.borrow()));
   }
 
   #[verifier::external_body]
@@ -215,13 +225,17 @@ impl Executor {
         _ => old(self).sleep@@,
       }),
   {
-    while let Some(task) = Self::try_recv_raw(&self.cross_thread_wakes)
+    let mut next = Self::try_recv_raw(&self.cross_thread_wakes);
+    while next.is_some()
       invariant *self == *old(self),
+      ensures next is None,
     {
+      let Some(task) = next else { break; };
       task.wake();
+      next = Self::try_recv_raw(&self.cross_thread_wakes);
     }
     proof {
-      if self.sleep@@.stage is Asleep { self.sleep.borrow_mut().take_wakes(); }
+      if self.sleep@@.stage is Asleep { self.sleep.borrow_mut().take_wakes(next); }
     }
   }
 

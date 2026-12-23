@@ -109,8 +109,8 @@ QueueSm {
     #[sharding(variable)] pub now: Joins,
     /// The queue as the executor last saw it. Only with this token may a task be taken out.
     #[sharding(variable)] pub seen: Joins,
-    /// Held by the executor. Each sleep must go once through `fall_asleep`, `take_wakes` and
-    /// `look_after_sleep`, in this order.
+    /// Held by the executor. Each `Executor::park_action` goes through `fall_asleep`. The next one,
+    /// and `Executor::inv`, need `take_wakes` and `look_after_sleep` first, in this order.
     #[sharding(variable)] pub sleep: Sleep,
   }
 
@@ -231,8 +231,10 @@ impl SleepToken {
     self.sm.fall_asleep(&mut self.state);
   }
 
-  pub proof fn take_wakes(tracked &mut self)
+  /// `last` is what came last out of the channel from other threads: nothing.
+  pub proof fn take_wakes(tracked &mut self, last: Option<TaskRef>)
     requires
+      last is None,
       old(self)@.stage is Asleep,
     ensures
       final(self).id() == old(self).id(),
@@ -280,7 +282,7 @@ impl ExecutorTokens {
     &&& self.live.id() == ids.live && self.live@ == Set::<nat>::empty()
     &&& self.members.id() == ids.members && self.members@ == Set::<nat>::empty()
     &&& self.local.instance_id() == ids.local.sm && self.local.value() == Joins::empty()
-    &&& self.sleep.id() == ids.local.sm && self.sleep@.stage is Awake
+    &&& self.sleep.id() == ids.local.sm && self.sleep@ == (Sleep { stage: SleepStage::Awake, n_over: 0 })
     &&& self.deferred.instance_id() == ids.deferred.sm && self.deferred.value() == Joins::empty()
   }
 }
@@ -448,7 +450,7 @@ impl WokenQueue {
       r.1@.instance_id() == r.0.key().queue.sm,
       r.1@.value() == Joins::empty(),
       r.2@.id() == r.0.key().queue.sm,
-      r.2@@.stage is Awake,
+      r.2@@ == (Sleep { stage: SleepStage::Awake, n_over: 0 }),
   {
     let (cell, Tracked(perm)) = PCell::new(VecDeque::new());
     let tracked (set, _) = TaskSet::new(Set::empty());

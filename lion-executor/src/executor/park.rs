@@ -12,9 +12,10 @@ use vstd::tokens::{UniqueValueToken, ValueToken};
 verus! {
 
 impl Executor {
-  /// Sleeps until something happens. The next log entry is that of the sleep, and it names all tasks
-  /// that joined the local queue before the look that follows the sleep: those woken before it, by
-  /// the reactor in it, and by other threads whose wakes `take_cross_thread_wakes` found after it.
+  /// Sleeps until something happens. The next log entry is that of the sleep. It names all tasks that
+  /// joined the local queue since the entry before, until the look that follows the sleep: those that
+  /// the reactor woke in it, those that other threads woke, once their wakes are out of the
+  /// channel, and any that joined before the sleep.
   pub fn park(&mut self)
     requires
       old(self).inv(),
@@ -24,7 +25,7 @@ impl Executor {
         joined: old(self).names(final(self).local@.value().since(old(self).local@.value())),
       })),
       final(self).local@.value().extends(old(self).local@.value()),
-      // `local` is what `look_after_sleep` saw: nothing else ends a sleep.
+      // One sleep, and `local` is what `look_after_sleep` saw: nothing else ends a sleep.
       final(self).sleep@@.n_over == old(self).sleep@@.n_over + 1,
       old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
       is_park_at(final(self).log@, old(self).log@.len() as int),
@@ -41,7 +42,6 @@ impl Executor {
     let block_on_woken = self.take_block_on_woken_action();
     let require_timeout = !was_interrupted && !block_on_woken && !has_deferred && !has_local_tasks;
 
-    proof { self.sleep.borrow_mut().fall_asleep(); }
     self.park_action(require_timeout);
     self.take_cross_thread_wakes();
     self.wake_ctx.queue(WakeQueue::Local)
