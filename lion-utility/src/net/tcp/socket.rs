@@ -49,6 +49,11 @@ impl TcpSocket {
     self.inner.set_linger(linger)
   }
 
+  /// Dropping the stream then resets the connection, and what was not sent is lost.
+  pub fn set_zero_linger(&self) -> Result<()> {
+    self.set_linger(Some(Duration::ZERO))
+  }
+
   pub fn take_error(&self) -> Result<Option<std::io::Error>> {
     self.inner.take_error()
   }

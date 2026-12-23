@@ -7,8 +7,9 @@ use lion_executor::spawn_blocking;
 mod dir;
 mod file;
 
-pub use dir::{read_dir, DirEntry, ReadDir};
+pub use dir::{read_dir, DirBuilder, DirEntry, ReadDir};
 pub use file::{File, OpenOptions};
+pub use std::fs::FileTimes;
 
 pub async fn read_to_string(path: impl AsRef<Path>) -> std::io::Result<String> {
   let path = path.as_ref().to_owned();

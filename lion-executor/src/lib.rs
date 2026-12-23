@@ -185,7 +185,7 @@ pub use stealing::StealingRuntime;
 pub use types::JoinHandle;
 pub use types::join_handle::{contain, AbortHandle, Id, JoinError};
 pub use types::waker::reactor_waker;
-pub use handle::{EnterGuard, ExecutorHandle, TryCurrentError};
+pub use handle::{EnterGuard, ExecutorHandle, RuntimeFlavor, RuntimeId, TryCurrentError};
 
 pub struct RuntimeBuilder {
   config: RuntimeConfig,

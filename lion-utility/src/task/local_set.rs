@@ -6,13 +6,15 @@ use lion_executor::{contain, AbortHandle, ExecutorHandle, JoinHandle, Runtime};
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::future::{poll_fn, Future};
+use std::mem::ManuallyDrop;
 use std::pin::{pin, Pin};
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
 thread_local! {
-  /// The set whose task, `run_until` or guard is running.
-  static CURRENT: RefCell<Option<Rc<Set>>> = const { RefCell::new(None) };
+  /// The set whose task, `run_until` or guard is running. Without a destructor, so that sets work in
+  /// those of other thread-locals. `LocalEnterGuard` drops it.
+  static CURRENT: RefCell<Option<ManuallyDrop<Rc<Set>>>> = const { RefCell::new(None) };
 }
 
 #[derive(Default)]
@@ -28,7 +30,7 @@ struct Set {
 
 impl Set {
   fn enter(self: &Rc<Self>) -> LocalEnterGuard {
-    LocalEnterGuard(CURRENT.replace(Some(self.clone())))
+    LocalEnterGuard(swap_current(Some(self.clone())))
   }
 
   async fn run<F: Future>(self: Rc<Self>, future: F) -> F::Output {
@@ -148,20 +150,24 @@ impl fmt::Debug for LocalSet {
   }
 }
 
+fn swap_current(set: Option<Rc<Set>>) -> Option<Rc<Set>> {
+  CURRENT.replace(set.map(ManuallyDrop::new)).map(ManuallyDrop::into_inner)
+}
+
 /// Guards must be dropped in the reverse order in which they were made.
 #[must_use]
 pub struct LocalEnterGuard(Option<Rc<Set>>);
 
 impl Drop for LocalEnterGuard {
   fn drop(&mut self) {
-    drop(CURRENT.replace(self.0.take()));
+    drop(swap_current(self.0.take()));
   }
 }
 
 /// Spawns into the current `LocalSet`, or else, where Tokio's panics, on the current runtime.
 #[track_caller]
 pub fn spawn_local<F: Future<Output: 'static> + 'static>(future: F) -> JoinHandle<F::Output> {
-  match CURRENT.with_borrow(Clone::clone) {
+  match CURRENT.with_borrow(|set| set.as_deref().cloned()) {
     Some(set) => set.spawn(future),
     None => ExecutorHandle::current().spawn_local(future),
   }

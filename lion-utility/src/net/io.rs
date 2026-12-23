@@ -4,10 +4,12 @@
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
 use crate::net::waiters::{Waiter, Waiters};
+use bytes::BufMut;
 use lion_executor::{coop, reactor_waker};
 use lion_reactor::{IoResource, IoResult, OsSource, ReactorHandle, Seen, Source};
 use std::future::poll_fn;
 use std::io::{ErrorKind, Result};
+use std::mem::MaybeUninit;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 use tokio::io::{Interest, Ready};
@@ -24,6 +26,8 @@ pub(crate) struct Io<S: OsSource> {
   /// `resource` may be polled only during `block_on`, a worker's always is.
   moved: OnceLock<Arc<IoResource>>,
   interest: lion_reactor::Interest,
+  /// Whether it may be used before the first event.
+  starts_ready: bool,
   /// Records each poll. Locked so that tasks on different threads may share the socket.
   kernel: Mutex<IoKernel>,
   readers: Arc<Waiters>,
@@ -48,6 +52,17 @@ pub(crate) fn clear(method: IoMethod, seen: Seen<'_>) {
   }
 }
 
+/// Has `read` fill the first free part of `buf`. `read` must be a read of the OS: the memory may not be
+/// initialized, and as many bytes as it returns count as filled.
+pub(crate) fn read_into<B: BufMut + ?Sized>(buf: &mut B, read: impl FnOnce(&mut [u8]) -> Result<usize>) -> Result<usize> {
+  // SAFETY: the OS only writes there.
+  let free = unsafe { &mut *(buf.chunk_mut().as_uninit_slice_mut() as *mut [MaybeUninit<u8>] as *mut [u8]) };
+  let n = read(free)?;
+  // SAFETY: the OS filled so many bytes.
+  unsafe { buf.advance_mut(n) };
+  Ok(n)
+}
+
 impl<S: OsSource> Io<S> {
   /// Also gives back a source that the reactor did not take.
   pub(crate) fn try_new(source: S, interest: Interest) -> std::result::Result<Self, (S, std::io::Error)> {
@@ -62,6 +77,7 @@ impl<S: OsSource> Io<S> {
         resource,
         moved: OnceLock::new(),
         interest,
+        starts_ready: true,
         readers: Arc::default(),
         writers: Arc::default(),
       }),
@@ -71,6 +87,14 @@ impl<S: OsSource> Io<S> {
 
   pub(crate) fn new(source: S, interest: Interest) -> Result<Self> {
     Self::try_new(source, interest).map_err(|(_, e)| e)
+  }
+
+  /// As `new`, but the first read waits for an event.
+  pub(crate) fn new_unready(source: S, interest: Interest) -> Result<Self> {
+    let mut io = Self::new(source, interest)?;
+    io.starts_ready = false;
+    clear(IoMethod::Read, io.resource.look());
+    Ok(io)
   }
 
   pub(crate) fn source(&self) -> &S {
@@ -100,7 +124,7 @@ impl<S: OsSource> Io<S> {
   }
 
   /// Registers the source with the current reactor instead of its first. If that fails, all stays as
-  /// it is. The new resource starts as ready, and the OS reports to the new reactor what is there
+  /// it is. The new resource starts as the first did, and the OS reports to the new reactor what is there
   /// already, so nothing from before or during the move is lost.
   ///
   /// The waiters are woken to look at the new resource. One that is just about to wait for the old one
@@ -115,6 +139,9 @@ impl<S: OsSource> Io<S> {
     let IoResult::Ok(resource) = ReactorHandle::new().register_io_resource(&mut source, self.interest) else {
       return;
     };
+    if !self.starts_ready {
+      clear(IoMethod::Read, resource.look());
+    }
     kernel.drop_step();
     *kernel = IoKernel::new(resource.id().0);
     let _ = self.moved.set(resource);
@@ -138,6 +165,9 @@ impl<S: OsSource> Io<S> {
   /// The one place where a socket waits. `operation` runs only if the source is ready; if it
   /// would block, or the source is not ready, the waiter `key` is woken at the next event. It gets
   /// the look from before it ran, to clear.
+  ///
+  /// Where it would wait for a socket whose runtime has ended, it gives an error: nothing would wake it.
+  /// Tokio's gives one also if the source is ready.
   pub(crate) fn poll<'a, T>(
     &'a self,
     cx: &mut Context<'_>,
@@ -180,6 +210,8 @@ impl<S: OsSource> Io<S> {
           // After this added itself to the waiters: see `move_here`.
           if !std::ptr::eq(self.current().as_ref(), seen.resource()) {
             cx.waker().wake_by_ref();
+          } else if seen.resource().is_abandoned() {
+            return Poll::Ready(Err(std::io::Error::other("the runtime of this socket has ended")));
           }
           Poll::Pending
         }
@@ -215,7 +247,7 @@ impl<S: OsSource> Io<S> {
     Ok((Self::ready_in(seen, interest), seen))
   }
 
-  fn ready_in(seen: Seen<'_>, interest: Interest) -> Ready {
+  pub(crate) fn ready_in(seen: Seen<'_>, interest: Interest) -> Ready {
     let states = [
       (interest.is_readable() && seen.is_readable(), Ready::READABLE),
       (interest.is_readable() && seen.is_read_closed(), Ready::READ_CLOSED),
