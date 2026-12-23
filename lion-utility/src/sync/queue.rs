@@ -301,13 +301,15 @@ impl<G> Queue<G> {
         Look::Pending => exists |i: int| {
           let old_waiter = old(self).line()[i];
           &&& #[trigger] is_at(old(self).line(), i, id) && old_waiter.turn is Waits
-          &&& final(self).line() == old(self).line()
+          &&& final(self).line() == old(self).line() && *final(own) == *old(own)
             || *old(own) is Some && final(self).line() == old(self).line().update(i, Waiter {
               id, n: old_waiter.n, turn: Turn::Waits((*old(own)).unwrap()) })
+              && *final(own) == Some(old_waiter.turn->Waits_0)
         },
         Look::NeedsWaker => final(self).line() == old(self).line(),
       },
       (*old(own)) is Some ==> !(r is NeedsWaker),
+      !(r is Pending) ==> *final(own) == *old(own),
   {
     let Some(position) = position(&self.waiters, id) else {
       return Look::Ready(None);
@@ -526,7 +528,8 @@ impl<G> Queue<G> {
       final(self).wf() && final(self).gives() == old(self).gives(),
       final(self).has_permit() == old(self).has_permit(),
       final(self).next() is None,
-      forall |i: int| 0 <= i < final(self).line().len() ==> #[trigger] final(self).line()[i].turn is Served,
+      forall |i: int| 0 <= i < final(self).line().len() ==>
+        (#[trigger] final(self).line()[i]).turn is Served && old(self).line().contains(final(self).line()[i]),
       forall |i: int| 0 <= i < old(self).line().len() ==> match #[trigger] old(self).line()[i].turn {
         Turn::Waits(waker) => r.all().contains(waker),
         Turn::Served(_) => final(self).line().contains(old(self).line()[i]),
@@ -538,6 +541,7 @@ impl<G> Queue<G> {
         self.wf() && self.gives() == old(self).gives() && self.has_permit() == old(self).has_permit(),
         forall |i: int| 0 <= i < old(self).line().len() ==> self.line().contains(#[trigger] old(self).line()[i])
           || old(self).line()[i].turn is Waits && rest@.contains(old(self).line()[i].turn->Waits_0),
+        forall |i: int| 0 <= i < self.line().len() ==> old(self).line().contains(#[trigger] self.line()[i]),
       decreases self.n_unserved(),
     {
       let ghost (line, first, wakers) = (self.waiters@, self.first as int, rest@);
