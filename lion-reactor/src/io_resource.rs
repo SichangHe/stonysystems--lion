@@ -5,7 +5,7 @@ use crate::io_driver::IoDriver;
 use crate::lock::{Invariant, Lock};
 use crate::spec::types::{ResourceIdView, WakerView};
 use crate::types::{Interest, IoMode, ResourceId, Waker};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use vstd::open_local_invariant;
 use vstd::prelude::*;
@@ -14,8 +14,28 @@ use vstd::resource::Loc;
 
 verus! {
 
-const READABLE: u8 = 1;
-const WRITABLE: u8 = 2;
+const READABLE: u32 = 1;
+const WRITABLE: u32 = 2;
+/// The rest of the word counts events.
+const ONE_EVENT: u32 = 4;
+
+/// What a thread saw of a resource before it used the socket.
+#[derive(Clone, Copy)]
+pub struct Readiness {
+  word: u32,
+}
+
+impl Readiness {
+  #[inline]
+  pub fn is_readable(self) -> bool {
+    self.word & READABLE != 0
+  }
+
+  #[inline]
+  pub fn is_writable(self) -> bool {
+    self.word & WRITABLE != 0
+  }
+}
 
 pub struct Wakers {
   pub read: Option<Waker>,
@@ -54,7 +74,7 @@ impl Invariant for Held {
 
 pub struct IoResource {
   id: ResourceId,
-  readiness: AtomicU8,
+  readiness: AtomicU32,
   /// Locked because the socket can be dropped or used on another thread.
   wakers: Lock<Held>,
   driver: Arc<IoDriver>,
@@ -85,7 +105,7 @@ impl IoResource {
     let resource = IoResource {
       id,
       // Assume ready: the first attempt finds out.
-      readiness: AtomicU8::new(READABLE | WRITABLE),
+      readiness: AtomicU32::new(READABLE | WRITABLE),
       wakers: Lock::new(held, Ghost(auth.id())),
       driver,
     };
@@ -112,7 +132,7 @@ impl IoResource {
         == match r { Some(w) => Some(w@), None => None },
   {
     let bit = match mode { IoMode::Readable => READABLE, IoMode::Writable => WRITABLE };
-    self.readiness.fetch_or(bit, Ordering::AcqRel);
+    self.note_event(bit);
     let locked = self.wakers.lock();
     let held = locked.get();
     proof { auth.agree(held.half.borrow()); }
@@ -173,26 +193,63 @@ impl IoResource {
   }
 
   #[inline]
-  pub fn is_readable(&self) -> bool {
-    self.readiness.load(Ordering::Acquire) & READABLE != 0
-  }
-
-  #[inline]
-  pub fn is_writable(&self) -> bool {
-    self.readiness.load(Ordering::Acquire) & WRITABLE != 0
-  }
-
-  #[inline]
-  pub fn clear_readable(&self) {
-    self.readiness.fetch_and(!READABLE, Ordering::AcqRel);
-  }
-
-  #[inline]
-  pub fn clear_writable(&self) {
-    self.readiness.fetch_and(!WRITABLE, Ordering::AcqRel);
+  pub fn readiness(&self) -> Readiness {
+    Readiness { word: self.readiness.load(Ordering::Acquire) }
   }
 }
 
+}
+
+impl IoResource {
+  fn note_event(&self, bit: u32) {
+    let mut word = self.readiness.load(Ordering::Relaxed);
+    while let Err(now) = self.readiness.compare_exchange_weak(
+      word, word.wrapping_add(ONE_EVENT) | bit, Ordering::AcqRel, Ordering::Relaxed,
+    ) {
+      word = now;
+    }
+  }
+
+  /// Notes that the socket was not readable. `seen` is from before it was tried: if there was an
+  /// event since, on the reactor's thread, that may be news, and this does nothing.
+  #[inline]
+  pub fn clear_readable(&self, seen: Readiness) {
+    self.clear(READABLE, seen);
+  }
+
+  /// As `clear_readable`.
+  #[inline]
+  pub fn clear_writable(&self, seen: Readiness) {
+    self.clear(WRITABLE, seen);
+  }
+
+  #[inline]
+  fn clear(&self, bit: u32, seen: Readiness) {
+    let mut word = seen.word;
+    // Fails also if another task just cleared the other bit.
+    while let Err(now) =
+      self.readiness.compare_exchange_weak(word, word & !bit, Ordering::AcqRel, Ordering::Acquire)
+    {
+      if now / ONE_EVENT != seen.word / ONE_EVENT {
+        return;
+      }
+      word = now;
+    }
+  }
+
+  /// `Reactor::set_waker` on a thread that is not the reactor's. Returns the wakers that this
+  /// one replaces.
+  ///
+  /// An event may come before the waker is there and find the old one. But then it had marked
+  /// the resource before it took the lock, so this sees it and wakes the task itself.
+  pub(crate) fn set_waker_elsewhere(&self, interest: Interest, waker: Waker) -> Wakers {
+    let old_wakers = self.set_waker(interest, waker.clone(), Tracked::assume_new());
+    let now = self.readiness();
+    if interest.readable && now.is_readable() || interest.writable && now.is_writable() {
+      waker.inner.wake();
+    }
+    old_wakers
+  }
 }
 
 #[cfg(test)]
@@ -240,14 +297,14 @@ mod tests {
     let _guard = reactor.enter();
     let (mut a, mut b) = UnixStream::pair().unwrap();
     let resource = register(&mut a);
-    resource.clear_readable();
+    resource.clear_readable(resource.readiness());
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
     ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker);
     b.write_all(b"x").unwrap();
     reactor.park(Some(Duration::from_millis(1000)));
     assert_eq!(wakes.0.load(SeqCst), 1);
-    assert!(resource.is_readable());
+    assert!(resource.readiness().is_readable());
     let _guard = reactor.enter();
     deregister(&resource, &mut a);
     assert_eq!(Arc::strong_count(&wakes), 1);

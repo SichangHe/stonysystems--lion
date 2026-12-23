@@ -74,10 +74,17 @@ impl ReactorHandle {
     }
   }
 
+  /// Also works where the resource's reactor is not the current one.
   pub fn set_waker(&self, resource: &IoResource, interest: Interest, waker: Waker) {
     // The old wakers are dropped when nothing borrows the reactor: that can run any code.
-    let _old_wakers = with_current_reactor(|reactor| reactor.set_waker(resource, interest, waker))
-      .expect("ReactorHandle used outside reactor context");
+    let mut waker = Some(waker);
+    let old_wakers = with_current_reactor(|reactor| {
+      let ours = Arc::ptr_eq(reactor.registrations.driver(), resource.driver());
+      ours.then(|| reactor.set_waker(resource, interest, waker.take().unwrap()))
+    });
+    if let None = old_wakers.flatten() {
+      resource.set_waker_elsewhere(interest, waker.take().unwrap());
+    }
   }
 
   /// Uses the allocation of the timer that was deregistered last, if it can. A deadline that

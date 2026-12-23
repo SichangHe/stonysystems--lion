@@ -8,10 +8,8 @@
 
 use crate::net::addr::ToSocketAddrs;
 use crate::net::tcp::kernel::{IoAction, IoKernel};
-use crate::net::tcp::method::IoMethod;
 use lion_executor::create_reactor_waker_for_current;
 use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source, Waker};
-use std::cell::UnsafeCell;
 use std::future::Future;
 use std::io::{ErrorKind, Read, Result, Write};
 use std::net::SocketAddr;
@@ -64,7 +62,7 @@ impl TcpStream {
   pub fn nodelay(&self) -> Result<bool> { self.inner.nodelay() }
 
   pub fn poll_read_ready(&self, cx: &mut Context<'_>) -> Poll<Result<()>> {
-    if self.resource.is_readable() {
+    if self.resource.readiness().is_readable() {
       Poll::Ready(Ok(()))
     } else {
       cx.waker().wake_by_ref();
@@ -73,10 +71,11 @@ impl TcpStream {
   }
 
   pub fn try_io<R, I>(&self, _interest: I, f: impl FnOnce() -> Result<R>) -> Result<R> {
+    let seen = self.resource.readiness();
     match f() {
       Ok(v) => Ok(v),
       Err(e) if e.kind() == ErrorKind::WouldBlock => {
-        self.resource.clear_readable();
+        self.resource.clear_readable(seen);
         Err(e)
       }
       Err(e) => Err(e),
@@ -96,13 +95,15 @@ impl std::fmt::Debug for TcpStream {
   }
 }
 
-impl AsyncRead for TcpStream {
-  fn poll_read(self: Pin<&mut Self>, _cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
-    let this = self.get_mut();
+/// One task may read while another writes, on two threads.
+impl TcpStream {
+  fn poll_read_shared(&self, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
+    let this = self;
     let handle = ReactorHandle::new();
 
     // Observe the raw facts; the kernel decides Arm vs Complete.
-    let was_ready = this.resource.is_readable();
+    let seen = this.resource.readiness();
+    let was_ready = seen.is_readable();
     let mut would_block = false;
     let mut completed: Poll<Result<()>> = Poll::Ready(Ok(()));
     if was_ready {
@@ -111,22 +112,22 @@ impl AsyncRead for TcpStream {
         std::slice::from_raw_parts_mut(u.as_mut_ptr() as *mut u8, u.len())
       };
       let len = unfilled.len();
-      match this.inner.read(unfilled) {
+      match (&this.inner).read(unfilled) {
         Ok(n) => {
-          if 0 < n && n < len { this.resource.clear_readable(); }
+          if 0 < n && n < len { this.resource.clear_readable(seen); }
           unsafe { buf.assume_init(n); }
           buf.advance(n);
           completed = Poll::Ready(Ok(()));
         }
         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
           would_block = true;
-          this.resource.clear_readable();
+          this.resource.clear_readable(seen);
         }
         Err(e) => { completed = Poll::Ready(Err(e)); }
       }
     }
 
-    match this.kernel.poll_step(IoMethod::Read, was_ready, would_block) {
+    match this.kernel.decide(was_ready, would_block) {
       IoAction::Arm => {
         let waker = Waker::from_std(create_reactor_waker_for_current());
         handle.set_waker(&this.resource, Interest::READABLE, waker);
@@ -135,32 +136,31 @@ impl AsyncRead for TcpStream {
       IoAction::Complete => completed,
     }
   }
-}
 
-impl AsyncWrite for TcpStream {
-  fn poll_write(self: Pin<&mut Self>, _cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
-    let this = self.get_mut();
+  fn poll_write_shared(&self, buf: &[u8]) -> Poll<Result<usize>> {
+    let this = self;
     let handle = ReactorHandle::new();
 
-    let was_ready = this.resource.is_writable();
+    let seen = this.resource.readiness();
+    let was_ready = seen.is_writable();
     let mut would_block = false;
     let mut completed: Poll<Result<usize>> = Poll::Ready(Ok(0));
     if was_ready {
       let len = buf.len();
-      match this.inner.write(buf) {
+      match (&this.inner).write(buf) {
         Ok(n) => {
-          if 0 < n && n < len { this.resource.clear_writable(); }
+          if 0 < n && n < len { this.resource.clear_writable(seen); }
           completed = Poll::Ready(Ok(n));
         }
         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
           would_block = true;
-          this.resource.clear_writable();
+          this.resource.clear_writable(seen);
         }
         Err(e) => { completed = Poll::Ready(Err(e)); }
       }
     }
 
-    match this.kernel.poll_step(IoMethod::Write, was_ready, would_block) {
+    match this.kernel.decide(was_ready, would_block) {
       IoAction::Arm => {
         let waker = Waker::from_std(create_reactor_waker_for_current());
         handle.set_waker(&this.resource, Interest::WRITABLE, waker);
@@ -169,59 +169,61 @@ impl AsyncWrite for TcpStream {
       IoAction::Complete => completed,
     }
   }
+}
+
+impl AsyncRead for TcpStream {
+  fn poll_read(self: Pin<&mut Self>, _cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
+    self.poll_read_shared(buf)
+  }
+}
+
+impl AsyncWrite for TcpStream {
+  fn poll_write(self: Pin<&mut Self>, _cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
+    self.poll_write_shared(buf)
+  }
 
   fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {
     Poll::Ready(Ok(()))
   }
 
   fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {
-    let this = self.get_mut();
-    this.inner.shutdown(std::net::Shutdown::Write)?;
+    self.inner.shutdown(std::net::Shutdown::Write)?;
     Poll::Ready(Ok(()))
   }
 }
 
 // ── into_split: two owned halves sharing one TcpStream (hence one IoKernel) ──
-// thread-per-core ⇒ no cross-thread sharing of a stream ⇒ the UnsafeCell + unsafe
-// Send is sound. Both halves' polls go through the SAME verified IoKernel, so this
-// adds no new proof obligation — it reuses the stream's verified poll path.
 pub struct OwnedReadHalf {
-  inner: Arc<UnsafeCell<TcpStream>>,
+  inner: Arc<TcpStream>,
 }
 
 pub struct OwnedWriteHalf {
-  inner: Arc<UnsafeCell<TcpStream>>,
+  inner: Arc<TcpStream>,
 }
-
-unsafe impl Send for OwnedReadHalf {}
-unsafe impl Send for OwnedWriteHalf {}
 
 impl TcpStream {
   pub fn into_split(self) -> (OwnedReadHalf, OwnedWriteHalf) {
-    let arc = Arc::new(UnsafeCell::new(self));
+    let arc = Arc::new(self);
     (OwnedReadHalf { inner: arc.clone() }, OwnedWriteHalf { inner: arc })
   }
 }
 
 impl AsyncRead for OwnedReadHalf {
-  fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
-    let stream = unsafe { &mut *self.inner.get() };
-    Pin::new(stream).poll_read(cx, buf)
+  fn poll_read(self: Pin<&mut Self>, _cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
+    self.inner.poll_read_shared(buf)
   }
 }
 
 impl AsyncWrite for OwnedWriteHalf {
-  fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
-    let stream = unsafe { &mut *self.inner.get() };
-    Pin::new(stream).poll_write(cx, buf)
+  fn poll_write(self: Pin<&mut Self>, _cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
+    self.inner.poll_write_shared(buf)
   }
-  fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
-    let stream = unsafe { &mut *self.inner.get() };
-    Pin::new(stream).poll_flush(cx)
+  fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {
+    Poll::Ready(Ok(()))
   }
-  fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
-    let stream = unsafe { &mut *self.inner.get() };
-    Pin::new(stream).poll_shutdown(cx)
+  fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {
+    self.inner.inner.shutdown(std::net::Shutdown::Write)?;
+    Poll::Ready(Ok(()))
   }
 }
 
@@ -263,7 +265,8 @@ impl Future for Connect {
     let stream = self.stream.as_ref().expect("Connect polled after completion");
     let handle = ReactorHandle::new();
 
-    if stream.resource.is_writable() {
+    let seen = stream.resource.readiness();
+    if seen.is_writable() {
       if let Some(e) = stream.inner.take_error()? {
         return Poll::Ready(Err(e));
       }
@@ -281,7 +284,7 @@ impl Future for Connect {
           // Not connected yet: the flag we saw was the optimistic init (or a
           // stale signal); consume it before arming so the next wake is
           // edge-driven.
-          stream.resource.clear_writable();
+          stream.resource.clear_writable(seen);
         }
         Err(e) => return Poll::Ready(Err(e)),
       }
