@@ -1,5 +1,6 @@
 use std::any::Any;
 use std::cell::Cell;
+use std::mem::ManuallyDrop;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::task::Waker as StdWaker;
 use vstd::prelude::*;
@@ -47,8 +48,9 @@ impl Waker {
 type Panic = Box<dyn Any + Send>;
 
 thread_local! {
-  /// The first panic of a waker in the running `park`.
-  static WAKER_PANIC: Cell<Option<Panic>> = const { Cell::new(None) };
+  /// The first panic of a waker in the running `park`. Without a destructor: else a `park` in the
+  /// destructor of another thread-local could find it gone, and panic.
+  static WAKER_PANIC: Cell<Option<ManuallyDrop<Panic>>> = const { Cell::new(None) };
 }
 
 /// A panic's payload may panic when dropped, so the others are leaked.
@@ -64,13 +66,18 @@ fn keep_first(first: &mut Option<Panic>, next: Option<Panic>) {
 /// does not send them again.
 ///
 /// The waker may run another `park` on this thread. That one must not find this one's panic, so it is
-/// set aside meanwhile. Nothing else that a `park` runs after its first wake is foreign code, so each
-/// `park` starts with an empty `WAKER_PANIC`, and leaves it empty however it ends.
+/// set aside meanwhile.
+///
+/// After its first wake, a `park` runs one more thing that can be foreign: it clones a socket's waker, not
+/// inside this function. lion-utility gives only its own `Arc` there, which does not panic. So each `park`
+/// starts with an empty `WAKER_PANIC`, and leaves it empty however it ends. For others that use
+/// `ReactorHandle::set_waker`, a clone that panics ends the `park` at once, and a panic kept before comes out
+/// of the next one.
 pub(crate) fn wake_in_park(waker: Waker) {
-  let mut first = WAKER_PANIC.take();
+  let mut first = WAKER_PANIC.take().map(ManuallyDrop::into_inner);
   let result = catch_unwind(AssertUnwindSafe(|| waker.inner.wake()));
   keep_first(&mut first, result.err());
-  WAKER_PANIC.set(first);
+  WAKER_PANIC.set(first.map(ManuallyDrop::new));
 }
 
 verus! {
@@ -79,7 +86,7 @@ verus! {
 #[verifier::external_body]
 pub(crate) fn resume_waker_panic() {
   if let Some(panic) = WAKER_PANIC.take() {
-    resume_unwind(panic);
+    resume_unwind(ManuallyDrop::into_inner(panic));
   }
 }
 

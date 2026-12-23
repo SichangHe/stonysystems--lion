@@ -363,8 +363,8 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/lock.rs:92 | `Lock::lock` | semantic | the guard is for this lock. A panic with the lock held leaves the contents whole |
 | src/lock.rs:104 | `Locked::contents` | semantic | what the mutex holds is what `Lock::new` put there: the cell and the permission for it, inside a vstd `LocalInvariant`. That the contents change only in place and are whole again afterwards is verified on top of this (`open`) |
 | src/lock.rs:114 | `Locked::get` | semantic | a shared reference to the contents, which satisfy the invariant. A vstd invariant lends nothing beyond the block that opens it, and no panic may happen in the block, as it may when a waker is cloned |
-| src/types/waker.rs:26 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
-| src/types/waker.rs:82 | `resume_waker_panic` | raw | no ensures — at the end of a park, continues the first panic of a waker in it |
+| src/types/waker.rs:27 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
+| src/types/waker.rs:86 | `resume_waker_panic` | raw | no ensures — at the end of a park, continues the first panic of a waker in it |
 | src/reactor/timer.rs:564 | `Reactor::next_deadline` | raw | no ensures (opaque effect) — reads wheel's next deadline |
 | src/reactor/timer.rs:573 | `Reactor::flush_pending_deregister` | raw | no ensures (state havoced) — deregisters the timer that was deferred, if it is still in the wheel. A call site of `deregister_timer`, see below |
 | src/types/source.rs:8 | `struct Source` | view | opaque wrapper of `&mut dyn mio::event::Source` |

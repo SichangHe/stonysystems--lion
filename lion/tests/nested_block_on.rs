@@ -92,6 +92,29 @@ fn a_socket_that_moves_to_the_worker() {
   }
 }
 
+/// An unrelated task blocks the worker that has the socket, until the reader is done.
+#[test]
+fn others_read_from_a_socket_of_the_worker_meanwhile() {
+  let runtime = many();
+  runtime.block_on(async {
+    let (mut stream, peer) = pair();
+    let peer = write_later(peer, b"a");
+    let task = runtime.spawn(async move { (stream.read_u8().await.unwrap(), stream) });
+    let (_, mut stream) = task.await.unwrap();
+    let (done, wait_done) = oneshot::channel();
+    let (blocks, wait_blocks) = oneshot::channel();
+    let blocking = runtime.spawn(async {
+      blocks.send(()).unwrap();
+      inside(wait_done).unwrap();
+    });
+    wait_blocks.await.unwrap();
+    write_later(peer.join().unwrap(), b"b");
+    assert_eq!(timeout(BOUND, stream.read_u8()).await.expect("an event was lost").unwrap(), b'b');
+    done.send(()).unwrap();
+    blocking.await.unwrap();
+  });
+}
+
 /// `inner` runs inside a task while another thread wakes, or spawns, a task of the same worker. Returns
 /// how long after `inner` that task runs.
 ///
