@@ -12,3 +12,6 @@ lion-reactor = { path = "../lion-reactor", package = "lion-reactor" }
 lion-utility-verified = { path = "../lion-utility", package = "lion-utility" }
 lion-macro = { path = "../lion-macro" }
 tokio = { version = "1", features = ["sync", "macros", "io-util", "net", "rt"] }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
