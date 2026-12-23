@@ -5,7 +5,7 @@ use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
 use crate::net::waiters::{Waiter, Waiters};
 use bytes::BufMut;
-use lion_executor::{coop, reactor_waker};
+use lion_executor::coop;
 use lion_reactor::{IoResource, IoResult, OsSource, ReactorHandle, Seen, Source};
 use std::future::poll_fn;
 use std::io::{ErrorKind, Result};
@@ -200,7 +200,7 @@ impl<S: OsSource> Io<S> {
       match (action, result) {
         (IoAction::Complete, Some(result)) => Poll::Ready(result),
         _ => {
-          let waker = self.waiters(method).wait(key, reactor_waker(cx));
+          let waker = self.waiters(method).wait(key, cx.waker().clone());
           let interest = match method {
             IoMethod::Read | IoMethod::Accept => lion_reactor::Interest::READABLE,
             IoMethod::Write => lion_reactor::Interest::WRITABLE,

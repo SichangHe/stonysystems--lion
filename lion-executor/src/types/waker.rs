@@ -207,10 +207,9 @@ impl WakeCtx {
 /// A waker's data pointer is a `TaskRef`'s; each waker owns one reference.
 /// Trusted: that each function here takes, keeps or adds as many references as its waker owns
 /// before and after. Why Verus cannot check it: see `TaskRef::from_waker_data`.
-struct TaskWaker<const FROM_REACTOR: bool>;
+struct TaskWaker;
 
-impl<const FROM_REACTOR: bool> TaskWaker<FROM_REACTOR> {
-  const QUEUE: WakeQueue = if FROM_REACTOR { WakeQueue::Reactor } else { WakeQueue::Task };
+impl TaskWaker {
   const VTABLE: &'static RawWakerVTable =
     &RawWakerVTable::new(Self::clone, Self::wake, Self::wake_by_ref, Self::drop);
 
@@ -221,11 +220,11 @@ impl<const FROM_REACTOR: bool> TaskWaker<FROM_REACTOR> {
   }
 
   unsafe fn wake(data: *const ()) {
-    unsafe { TaskRef::from_waker_data(data) }.wake(Self::QUEUE);
+    unsafe { TaskRef::from_waker_data(data) }.wake(WakeQueue::Task);
   }
 
   unsafe fn wake_by_ref(data: *const ()) {
-    ManuallyDrop::new(unsafe { TaskRef::from_waker_data(data) }).wake_by_ref(Self::QUEUE);
+    ManuallyDrop::new(unsafe { TaskRef::from_waker_data(data) }).wake_by_ref(WakeQueue::Task);
   }
 
   unsafe fn drop(data: *const ()) {
@@ -251,7 +250,7 @@ impl<'a> TaskContext<'a> {
   #[inline(always)]
   pub(crate) fn enter(task: &'a TaskRef) -> Self {
     let data = task.raw() as *const ();
-    let raw = RawWaker::new(data, TaskWaker::<false>::VTABLE);
+    let raw = RawWaker::new(data, TaskWaker::VTABLE);
     TaskContext {
       waker: ManuallyDrop::new(unsafe { Waker::from_raw(raw) }),
       outer: tls::CURRENT_TASK.replace(data),
@@ -277,16 +276,5 @@ impl Drop for TaskContext<'_> {
 
 /// Wakes `task`, and keeps its memory, but not its future.
 pub(crate) fn waker_of(task: &TaskRef) -> Waker {
-  unsafe { Waker::from_raw(TaskWaker::<false>::clone(task.raw() as *const ())) }
-}
-
-/// What a socket gives to the reactor: wakes the current task as the reactor's wakes do. If
-/// `cx` is not the task's own, as in `FuturesUnordered`, only its waker tells whom to poll.
-pub fn reactor_waker(cx: &Context<'_>) -> Waker {
-  tls::with_current_task(|data| {
-    // SAFETY: the current task's data.
-    (cx.waker().data() == data).then(|| unsafe { Waker::from_raw(TaskWaker::<true>::clone(data)) })
-  })
-  .flatten()
-  .unwrap_or_else(|| cx.waker().clone())
+  unsafe { Waker::from_raw(TaskWaker::clone(task.raw() as *const ())) }
 }
