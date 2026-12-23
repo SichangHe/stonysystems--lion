@@ -79,7 +79,7 @@ impl<'a, T: ?Sized> Future for Lock<'a, T> {
   type Output = MutexGuard<'a, T>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::CHEAP, |cx| {
       let this = unsafe { self.get_unchecked_mut() };
       match Pin::new(&mut this.acquire).poll(cx) {
         Poll::Ready(Ok(permit)) => Poll::Ready(MutexGuard { mutex: this.mutex, _permit: permit }),
@@ -120,7 +120,7 @@ impl<T: ?Sized> Future for LockOwned<T> {
   type Output = OwnedMutexGuard<T>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::CHEAP, |cx| {
       let this = unsafe { self.get_unchecked_mut() };
       let m = this.mutex.as_ref().expect("LockOwned polled after completion");
       match poll_acquire_inner(&m.sem.inner, &this.granted, &mut this.id, &mut this.parked, cx) {

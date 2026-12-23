@@ -133,7 +133,7 @@ impl<'a> Future for Notified<'a> {
   type Output = ();
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::CHEAP, |cx| {
       let this = unsafe { self.get_unchecked_mut() };
       if this.flag.load(Ordering::Acquire) != PENDING {
         this.completed = true;

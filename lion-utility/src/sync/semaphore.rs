@@ -214,7 +214,7 @@ impl<'a> Future for Acquire<'a> {
   type Output = Result<SemaphorePermit<'a>, AcquireError>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::CHEAP, |cx| {
       let this = unsafe { self.get_unchecked_mut() };
       match poll_acquire_inner(&this.sem.inner, &this.granted, &mut this.id, &mut this.parked, cx) {
         Poll::Ready(Ok(())) => {

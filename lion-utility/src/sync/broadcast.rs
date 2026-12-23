@@ -195,7 +195,7 @@ impl<'a, T: Clone> Future for Recv<'a, T> {
   type Output = Result<T, RecvError>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::CHEAP, |cx| {
       let this = self.get_mut();
       let mut g = this.rx.inner.lock().unwrap();
 

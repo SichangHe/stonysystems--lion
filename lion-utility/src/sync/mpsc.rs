@@ -235,7 +235,7 @@ impl<'a, T> Future for Reserve<'a, T> {
   type Output = Result<Permit<'a, T>, SendError<()>>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::CHEAP, |cx| {
       let this = unsafe { self.get_unchecked_mut() };
       let mut g = this.tx.inner.lock().unwrap();
       loop {
@@ -322,7 +322,7 @@ impl<'a, T> Future for Send<'a, T> {
   type Output = Result<(), SendError<T>>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::CHEAP, |cx| {
       let this = unsafe { self.get_unchecked_mut() };
       let mut g = this.tx.inner.lock().unwrap();
       loop {
@@ -427,7 +427,7 @@ impl<'a, T> Future for Recv<'a, T> {
   type Output = Option<T>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::CHEAP, |cx| {
       let this = self.get_mut();
       let mut g = this.rx.inner.lock().unwrap();
       loop {
@@ -599,7 +599,7 @@ impl<'a, T> Future for UnboundedRecv<'a, T> {
   type Output = Option<T>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::CHEAP, |cx| {
       let this = self.get_mut();
       let mut g = this.rx.inner.lock().unwrap();
       loop {

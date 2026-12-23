@@ -97,7 +97,7 @@ impl<S: OsSource> Io<S> {
     method: IoMethod,
     operation: impl FnOnce(&S) -> Result<T>,
   ) -> Poll<Result<T>> {
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::SYSTEM_CALL, |cx| {
       let was_ready = self.is_ready(method);
       let result = was_ready.then(|| operation(self.source()));
       let would_block = matches!(&result, Some(Err(e)) if e.kind() == ErrorKind::WouldBlock);

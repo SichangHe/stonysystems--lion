@@ -1,6 +1,7 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
-//! A budget for each turn of a task: after so many operations that were ready at once, the next
-//! ones say `Pending`, and the task goes on after the others. As Tokio's `task::coop`.
+//! A budget for each turn of a task: once operations that were ready at once have used it up, the
+//! next ones say `Pending`, and the task goes on after the others. As Tokio's `task::coop`, but
+//! cheap operations use less: a turn's end takes about as long as 40 of them.
 
 use std::cell::Cell;
 use std::future::{poll_fn, Future};
@@ -8,8 +9,12 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use crate::tls;
 
-/// As Tokio's.
-const N_OPERATIONS: u32 = 128;
+/// So a turn has at most 128 system calls, as many as Tokio's.
+const BUDGET: u32 = 1024;
+
+/// What an operation costs.
+pub const CHEAP: u32 = 1;
+pub const SYSTEM_CALL: u32 = 8;
 
 /// More than one turn can use.
 const NO_LIMIT: u32 = u32::MAX;
@@ -28,19 +33,23 @@ impl Drop for Restore {
 }
 
 pub(crate) fn start_turn() -> Restore {
-  Restore(N_LEFT.replace(N_OPERATIONS))
+  Restore(N_LEFT.replace(BUDGET))
 }
 
 /// Polls `operation` if the task has budget left. Only a ready one costs budget.
 #[inline]
-pub fn limited<T>(cx: &mut Context<'_>, operation: impl FnOnce(&mut Context<'_>) -> Poll<T>) -> Poll<T> {
+pub fn limited<T>(
+  cx: &mut Context<'_>,
+  cost: u32,
+  operation: impl FnOnce(&mut Context<'_>) -> Poll<T>,
+) -> Poll<T> {
   N_LEFT.with(|n_left| {
     if n_left.get() == 0 {
       return give_way(cx);
     }
     let result = operation(cx);
     if result.is_ready() {
-      n_left.set(n_left.get().saturating_sub(1));
+      n_left.set(n_left.get().saturating_sub(cost));
     }
     result
   })
@@ -62,9 +71,9 @@ pub fn has_budget_remaining() -> bool {
   N_LEFT.get() != 0
 }
 
-/// Counts as one operation. For loops that call nothing which counts.
+/// Costs as much as a system call. For loops that call nothing which counts.
 pub async fn consume_budget() {
-  poll_fn(|cx| limited(cx, |_| Poll::Ready(()))).await
+  poll_fn(|cx| limited(cx, SYSTEM_CALL, |_| Poll::Ready(()))).await
 }
 
 /// `future` without a limit.
