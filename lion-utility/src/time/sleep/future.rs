@@ -11,7 +11,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use crate::time::Instant;
-use lion_reactor::{Instant as Tick, IoResult, ReactorHandle, ResourceId, Timer, Waker};
+use lion_reactor::{Instant as Tick, IoResult, ReactorHandle, ResourceId, ReturnedTimers, Timer, Waker};
 use std::time::Duration;
 use std::sync::Arc;
 use crate::time::sleep::kernel::{SleepKernel, SleepAction};
@@ -20,8 +20,8 @@ pub struct Sleep {
   deadline: Instant,
   /// Has the deadline in the reactor's time, rounded up to its ticks of 1 ms.
   kernel: SleepKernel,
-  /// The timer registered last, with its id.
-  timer: Option<(ResourceId, Arc<Timer>)>,
+  /// The timer registered last, with its id and where another thread returns it.
+  timer: Option<(ResourceId, Arc<Timer>, Option<Arc<ReturnedTimers>>)>,
 }
 
 impl Sleep {
@@ -40,8 +40,8 @@ impl Sleep {
 
   #[inline]
   fn release_timer(&mut self) {
-    if let Some((rid, timer)) = self.timer.take() {
-      ReactorHandle::new().deregister_timer(rid, timer);
+    if let Some((rid, timer, home)) = self.timer.take() {
+      ReactorHandle::new().deregister_timer(rid, timer, home);
     }
   }
 
@@ -115,8 +115,8 @@ impl Future for Sleep {
         let waker = Waker::from_std(cx.waker().clone());
         let deadline = Tick { inner: this.kernel.deadline };
         match handle.register_timer(deadline, waker) {
-          IoResult::Ok((rid, timer)) => {
-            this.timer = Some((rid, timer));
+          IoResult::Ok((rid, timer, home)) => {
+            this.timer = Some((rid, timer, home));
             Some(rid.0)
           }
           IoResult::Err(_) => None,

@@ -3,6 +3,7 @@
 
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use crate::handle::ReturnedTimers;
 use crate::io_resource::IoResource;
 use crate::spec::types::SourceView;
 use crate::types::{
@@ -22,6 +23,8 @@ pub struct IoDriver {
   registry: mio::Registry,
   released: Mutex<Released>,
   role: OnceLock<Role>,
+  /// Empty if tasks of this reactor's thread never move to others.
+  returned_timers: OnceLock<Arc<ReturnedTimers>>,
 }
 
 /// The address of the resource that an event is for.
@@ -112,6 +115,7 @@ impl Registrations {
       registry: poll.registry().try_clone()?,
       released: Mutex::new(Released { resources: Vec::new(), closed: false }),
       role: OnceLock::new(),
+      returned_timers: OnceLock::new(),
     });
     let waker = mio::Waker::new(poll.registry(), INTERRUPT)?;
     let interrupt = InterruptHandleInner::new(waker);
@@ -143,6 +147,11 @@ impl crate::reactor::Reactor {
   /// the group that are not.
   pub fn join_group(&self, group: Group, is_worker: bool) {
     let _ = self.registrations.driver.role.set(Role { group, is_worker });
+  }
+
+  /// From now on, `deregister_returned` finds the timers of this reactor that sleeps on other threads leave.
+  pub fn accept_returned_timers(&self) {
+    let _ = self.registrations.driver.returned_timers.set(Arc::default());
   }
 
   /// Whether the last park saw an event of a source, or there was an interrupt.
@@ -244,6 +253,11 @@ impl IoDriver {
       (Some(here), Some(there)) => here.is_worker && !there.is_worker && here.group == there.group,
       _ => false,
     }
+  }
+
+  #[inline]
+  pub(crate) fn returned_timers(&self) -> Option<&Arc<ReturnedTimers>> {
+    self.returned_timers.get()
   }
 
   pub(crate) fn register(
