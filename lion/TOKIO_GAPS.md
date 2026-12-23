@@ -116,8 +116,8 @@ What still differs from Tokio:
 - missing options: `quickack`, `set_zero_linger`, `tos`, `tclass_v6`, `bind_device`
 - `net::unix::SocketAddr` is std's
 - `net::unix::pipe` is missing
-- `is_write_vectored` says `false` for streams, though vectored writes work: with `true`, axum sent
-  5 to 12% fewer files of 4 KiB, and only 2 to 3% more of 64 KiB
+- `is_write_vectored` says `false` for streams, though vectored writes work: `false` alone made
+  axum on 4 cores send 13% more files of 4 KiB, and 3% fewer of 64 KiB
 
 ## 6. Files, signals, processes (done)
 
@@ -144,7 +144,8 @@ What still differs from Tokio:
   - axum on 4 cores sends as many files as at cc33534, with 5 threads
   - on one core it still starts 51 threads for 50 connections, and sends 16% fewer files of 4 KiB and
     10% fewer of 64 KiB than at cc33534; still not behind Tokio
-    - likely, not tested: the queue stands still because no worker gets the core
+    - a guess, not tested: the queue may stand still for 0.2 ms because nobody got the CPU, and the
+      pool takes that for blocked closures
   - 100 closures that block 10 ms at once take 14 to 16 ms instead of 13 to 14
 - `Command::spawn` listens to `SIGCHLD`; Tokio uses a pidfd where Linux has one
 - one thread, `lion-signal`, passes on the signals of all runtimes; Tokio's runtime does it

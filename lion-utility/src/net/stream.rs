@@ -45,8 +45,8 @@ macro_rules! impl_write {
       }
 
       /// `poll_write_vectored` works all the same. With `true`, hyper no longer copies small
-      /// bodies behind their headers, and axum sent 5 to 12% fewer files of 4 KiB, but only 2 to
-      /// 3% more of 64 KiB.
+      /// bodies behind their headers. `false` alone made axum on 4 cores send 13% more files of
+      /// 4 KiB, and 3% fewer of 64 KiB.
       fn is_write_vectored(&self) -> bool {
         false
       }
