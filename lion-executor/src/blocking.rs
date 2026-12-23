@@ -11,9 +11,10 @@
 //! that becomes free tries again.
 
 use std::collections::VecDeque;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
-use crate::types::join_handle::{JoinHandle, Shared};
+use crate::types::join_handle::{contain, JoinHandle, Shared};
 
 type Task = Box<dyn FnOnce() + Send>;
 
@@ -40,7 +41,17 @@ impl ThreadConfig {
     ThreadConfig { name: Arc::new(move || name.clone()), stack_size: None, on_start: None, on_stop: None }
   }
 
+  /// A panic in `name` is an error. One in a hook is only printed, and the thread goes on: others
+  /// count on it.
   pub fn spawn(&self, f: impl FnOnce() + Send + 'static) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let spawned = catch_unwind(AssertUnwindSafe(|| self.try_spawn(f)));
+    spawned.unwrap_or_else(|payload| {
+      std::mem::forget(payload);
+      Err(std::io::Error::other("cannot name the thread"))
+    })
+  }
+
+  fn try_spawn(&self, f: impl FnOnce() + Send + 'static) -> std::io::Result<std::thread::JoinHandle<()>> {
     let mut thread = std::thread::Builder::new().name((self.name)());
     if let Some(size) = self.stack_size {
       thread = thread.stack_size(size);
@@ -48,11 +59,11 @@ impl ThreadConfig {
     let (on_start, on_stop) = (self.on_start.clone(), self.on_stop.clone());
     thread.spawn(move || {
       if let Some(on_start) = on_start {
-        on_start();
+        contain(|| on_start());
       }
       f();
       if let Some(on_stop) = on_stop {
-        on_stop();
+        contain(|| on_stop());
       }
     })
   }
@@ -424,6 +435,31 @@ mod tests {
     let pool = pool(1, 4, IDLE);
     pool.n_failing.store(1, SeqCst);
     pool.push(Box::new(|| ()));
+  }
+
+  #[test]
+  fn panics_in_hooks_and_names_lose_no_closure() {
+    let n_names = std::sync::atomic::AtomicUsize::new(0);
+    let threads = ThreadConfig {
+      // Only the first works.
+      name: Arc::new(move || {
+        assert_eq!(n_names.fetch_add(1, SeqCst), 0, "a name");
+        String::new()
+      }),
+      on_start: Some(Arc::new(|| panic!("a hook"))),
+      ..ThreadConfig::named("")
+    };
+    let pool = BlockingPool::new(PoolConfig { threads, n_eager: 4, ..PoolConfig::default() }).0;
+    let (first, first_ended) = push_chain(&pool, 1);
+    let (second, second_ended) = push_chain(&pool, 1);
+    until(|| pool.lock().tasks.len() == 1);
+    let state = pool.lock();
+    assert_eq!((state.n_threads, state.n_starting), (1, 0));
+    drop(state);
+    first.send(()).unwrap();
+    first_ended.recv_timeout(LONG).unwrap();
+    second.send(()).unwrap();
+    second_ended.recv_timeout(LONG).unwrap();
   }
 
   #[test]

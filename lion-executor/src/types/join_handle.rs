@@ -117,7 +117,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Runs what may panic but has nobody to tell. Leaks the panic: dropping it could panic too.
-fn contain(f: impl FnOnce()) {
+pub fn contain(f: impl FnOnce()) {
   if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
     std::mem::forget(payload);
   }
