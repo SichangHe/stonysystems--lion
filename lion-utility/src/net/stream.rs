@@ -114,14 +114,14 @@ macro_rules! stream_methods {
       }
 
       fn poll_read_in(&self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
-        self.io.poll(cx, POLLER, IoMethod::Read, |mut socket| {
+        self.io.poll(cx, POLLER, IoMethod::Read, |mut socket, seen| {
           // SAFETY: the socket only writes there.
           let unfilled = unsafe { &mut *(buf.unfilled_mut() as *mut [MaybeUninit<u8>] as *mut [u8]) };
           let len = unfilled.len();
           let n = socket.read(unfilled)?;
           if 0 < n && n < len {
             // There is no more, so the next read need not find that out.
-            self.io.clear(IoMethod::Read);
+            self.io.clear(IoMethod::Read, seen);
           }
           // SAFETY: the OS filled so many bytes.
           unsafe { buf.assume_init(n) };
@@ -136,10 +136,10 @@ macro_rules! stream_methods {
         len: usize,
         write: impl FnOnce(&$System) -> Result<usize>,
       ) -> Poll<Result<usize>> {
-        self.io.poll(cx, POLLER, IoMethod::Write, |socket| {
+        self.io.poll(cx, POLLER, IoMethod::Write, |socket, seen| {
           let n = write(socket)?;
           if 0 < n && n < len {
-            self.io.clear(IoMethod::Write);
+            self.io.clear(IoMethod::Write, seen);
           }
           Ok(n)
         })

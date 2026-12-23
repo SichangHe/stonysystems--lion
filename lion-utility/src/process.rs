@@ -274,7 +274,7 @@ macro_rules! output_pipe {
 
     impl AsyncRead for $Pipe {
       fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
-        self.io.poll(cx, POLLER, IoMethod::Read, |mut pipe| {
+        self.io.poll(cx, POLLER, IoMethod::Read, |mut pipe, _| {
           let n = pipe.read(buf.initialize_unfilled())?;
           buf.advance(n);
           Ok(())
@@ -290,7 +290,7 @@ pipe!(ChildStdin, mio::unix::pipe::Sender, Interest::WRITABLE);
 
 impl AsyncWrite for ChildStdin {
   fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
-    self.io.poll(cx, POLLER, IoMethod::Write, |mut pipe| pipe.write(buf))
+    self.io.poll(cx, POLLER, IoMethod::Write, |mut pipe, _| pipe.write(buf))
   }
 
   fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {

@@ -54,7 +54,7 @@ impl UnixListener {
 
   /// Only the last task that called this is woken.
   pub fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<Result<(UnixStream, SocketAddr)>> {
-    let (stream, addr) = ready!(self.io.poll(cx, POLLER, IoMethod::Accept, |listener| listener.accept()))?;
+    let (stream, addr) = ready!(self.io.poll(cx, POLLER, IoMethod::Accept, |listener, _| listener.accept()))?;
     Poll::Ready(UnixStream::from_system(stream).map(|stream| (stream, addr)))
   }
 }

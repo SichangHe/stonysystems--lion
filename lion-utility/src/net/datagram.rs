@@ -24,7 +24,7 @@ macro_rules! datagram_methods {
       }
 
       pub fn poll_send(&self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
-        self.io.poll(cx, POLLER, IoMethod::Write, |socket| socket.send(buf))
+        self.io.poll(cx, POLLER, IoMethod::Write, |socket, _| socket.send(buf))
       }
 
       pub fn try_send(&self, buf: &[u8]) -> Result<usize> {
@@ -36,7 +36,7 @@ macro_rules! datagram_methods {
       }
 
       pub fn poll_recv(&self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
-        self.io.poll(cx, POLLER, IoMethod::Read, |socket| {
+        self.io.poll(cx, POLLER, IoMethod::Read, |socket, _| {
           let n = socket.recv(buf.initialize_unfilled())?;
           buf.advance(n);
           Ok(())
@@ -52,7 +52,7 @@ macro_rules! datagram_methods {
       }
 
       pub fn poll_recv_from(&self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<$Addr>> {
-        self.io.poll(cx, POLLER, IoMethod::Read, |socket| {
+        self.io.poll(cx, POLLER, IoMethod::Read, |socket, _| {
           let (n, addr) = socket.recv_from(buf.initialize_unfilled())?;
           buf.advance(n);
           Ok(addr)
