@@ -19,6 +19,10 @@ signal-hook-registry = "1.4"
 socket2 = { version = "0.5", features = ["all"] }
 tokio = { version = "1", default-features = false, features = ["io-util", "macros", "net"] }
 
+[dev-dependencies]
+# For `tests/review.rs`, which compares with it.
+tokio = { version = "1", features = ["full"] }
+
 [lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ["cfg(verus_keep_ghost)"] }
 
