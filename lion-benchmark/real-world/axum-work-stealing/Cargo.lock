@@ -537,6 +537,7 @@ dependencies = [
 name = "lion-utility"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "libc",
  "lion-executor",
  "lion-framework-spec",

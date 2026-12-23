@@ -2,7 +2,7 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 macro_rules! datagram_methods {
-  ($Socket:ident, $Addr:ty) => {
+  ($Socket:ident, $System:ty, $Addr:ty) => {
     impl $Socket {
       pub fn peer_addr(&self) -> Result<$Addr> {
         self.io.source().peer_addr()
@@ -61,6 +61,33 @@ macro_rules! datagram_methods {
 
       pub fn try_recv_from(&self, buf: &mut [u8]) -> Result<(usize, $Addr)> {
         self.io.try_io(Interest::READABLE, |socket| socket.recv_from(buf))
+      }
+
+      /// Receives into the free space of `buf`, as the other `*_buf` methods.
+      pub async fn recv_buf<B: BufMut>(&self, buf: &mut B) -> Result<usize> {
+        self.io.run(IoMethod::Read, |socket| read_into(buf, |buf| socket.recv(buf))).await
+      }
+
+      pub fn try_recv_buf<B: BufMut>(&self, buf: &mut B) -> Result<usize> {
+        self.io.try_io(Interest::READABLE, |socket| read_into(buf, |buf| socket.recv(buf)))
+      }
+
+      pub async fn recv_buf_from<B: BufMut>(&self, buf: &mut B) -> Result<(usize, $Addr)> {
+        self.io.run(IoMethod::Read, |socket| Self::recv_into(socket, buf)).await
+      }
+
+      pub fn try_recv_buf_from<B: BufMut>(&self, buf: &mut B) -> Result<(usize, $Addr)> {
+        self.io.try_io(Interest::READABLE, |socket| Self::recv_into(socket, buf))
+      }
+
+      fn recv_into<B: BufMut>(socket: &$System, buf: &mut B) -> Result<(usize, $Addr)> {
+        let mut from = None;
+        let n = read_into(buf, |buf| {
+          let (n, addr) = socket.recv_from(buf)?;
+          from = Some(addr);
+          Ok(n)
+        })?;
+        Ok((n, from.expect("it was received")))
       }
     }
   };

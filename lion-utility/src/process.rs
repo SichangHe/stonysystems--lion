@@ -1,12 +1,11 @@
 //! Child processes, over `std::process`. Waiting for one listens to `SIGCHLD`.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use crate::net::io::{Io, POLLER};
-use crate::net::tcp::method::IoMethod;
+use crate::net::pipe::{Receiver, Sender};
 use crate::signal::unix::{signal, Signal, SignalKind};
 use std::ffi::OsStr;
 use std::future::Future;
-use std::io::{Read, Result, Write};
+use std::io::{IoSlice, Result};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -14,7 +13,7 @@ use std::pin::Pin;
 use std::process::{ExitStatus, Output, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, Interest, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 
 /// Dropped before they ended.
 static ORPHANS: Mutex<Vec<std::process::Child>> = Mutex::new(Vec::new());
@@ -224,25 +223,21 @@ impl Drop for Child {
   }
 }
 
-macro_rules! pipe {
-  ($Pipe:ident, $System:ty, $interest:expr) => {
+macro_rules! child_pipe {
+  ($Pipe:ident, $End:ident) => {
     #[derive(Debug)]
     pub struct $Pipe {
-      io: Io<$System>,
+      pipe: $End,
     }
 
     impl $Pipe {
       pub fn from_std(pipe: std::process::$Pipe) -> Result<Self> {
-        let pipe = <$System>::from(pipe);
-        pipe.set_nonblocking(true)?;
-        Ok($Pipe { io: Io::new(pipe, $interest)? })
+        Ok($Pipe { pipe: $End::from_owned_fd(pipe.into())? })
       }
 
       /// It then blocks again, as another process needs it.
       pub fn into_owned_fd(self) -> Result<OwnedFd> {
-        let pipe = self.io.into_source();
-        pipe.set_nonblocking(false)?;
-        Ok(pipe.into())
+        self.pipe.into_blocking_fd()
       }
     }
 
@@ -256,13 +251,13 @@ macro_rules! pipe {
 
     impl AsRawFd for $Pipe {
       fn as_raw_fd(&self) -> RawFd {
-        self.io.source().as_raw_fd()
+        self.pipe.as_raw_fd()
       }
     }
 
     impl AsFd for $Pipe {
       fn as_fd(&self) -> BorrowedFd<'_> {
-        self.io.source().as_fd()
+        self.pipe.as_fd()
       }
     }
   };
@@ -270,15 +265,11 @@ macro_rules! pipe {
 
 macro_rules! output_pipe {
   ($Pipe:ident) => {
-    pipe!($Pipe, mio::unix::pipe::Receiver, Interest::READABLE);
+    child_pipe!($Pipe, Receiver);
 
     impl AsyncRead for $Pipe {
       fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
-        self.io.poll(cx, POLLER, IoMethod::Read, |mut pipe, _| {
-          let n = pipe.read(buf.initialize_unfilled())?;
-          buf.advance(n);
-          Ok(())
-        })
+        Pin::new(&mut self.get_mut().pipe).poll_read(cx, buf)
       }
     }
   };
@@ -286,19 +277,31 @@ macro_rules! output_pipe {
 
 output_pipe!(ChildStdout);
 output_pipe!(ChildStderr);
-pipe!(ChildStdin, mio::unix::pipe::Sender, Interest::WRITABLE);
+child_pipe!(ChildStdin, Sender);
 
+/// `shutdown` closes the pipe, as dropping it does.
 impl AsyncWrite for ChildStdin {
   fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
-    self.io.poll(cx, POLLER, IoMethod::Write, |mut pipe, _| pipe.write(buf))
+    Pin::new(&mut self.get_mut().pipe).poll_write(cx, buf)
   }
 
-  fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {
-    Poll::Ready(Ok(()))
+  fn poll_write_vectored(
+    self: Pin<&mut Self>,
+    cx: &mut Context<'_>,
+    bufs: &[IoSlice<'_>],
+  ) -> Poll<Result<usize>> {
+    Pin::new(&mut self.get_mut().pipe).poll_write_vectored(cx, bufs)
   }
 
-  /// Dropping it closes the pipe; this does not.
-  fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {
-    Poll::Ready(Ok(()))
+  fn is_write_vectored(&self) -> bool {
+    true
+  }
+
+  fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
+    Pin::new(&mut self.get_mut().pipe).poll_flush(cx)
+  }
+
+  fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
+    Pin::new(&mut self.get_mut().pipe).poll_shutdown(cx)
   }
 }

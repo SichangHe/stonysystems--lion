@@ -26,6 +26,7 @@ pub mod task {
 
   pub mod coop {
     pub use lion_executor::coop::{consume_budget, has_budget_remaining, unconstrained, Unconstrained};
+    pub use lion_executor::coop::{cooperative, poll_proceed, Coop, RestoreOnPending};
   }
 
   // Tokio's code, not verified.
@@ -46,7 +47,7 @@ pub mod io {
   pub use lion_utility_verified::io::{stderr, stdin, stdout, Stderr, Stdin, Stdout};
 
   pub mod unix {
-    pub use lion_utility_verified::net::{AsyncFd, AsyncFdReadyGuard, TryIoError};
+    pub use lion_utility_verified::net::{AsyncFd, AsyncFdReadyGuard, AsyncFdRegisterError, TryIoError};
   }
 }
 
@@ -60,7 +61,8 @@ pub mod net {
   }
 
   pub mod unix {
-    pub use lion_utility_verified::net::unix::{OwnedReadHalf, OwnedWriteHalf, ReadHalf, SocketAddr, WriteHalf};
+    pub use lion_utility_verified::net::pipe;
+    pub use lion_utility_verified::net::unix::{OwnedReadHalf, OwnedWriteHalf, ReadHalf, SocketAddr, UCred, WriteHalf};
     pub use lion_utility_verified::net::ReuniteError;
   }
 }
@@ -86,11 +88,15 @@ pub mod time {
   pub use lion_utility_verified::time::{
     interval, interval_at, timeout, timeout_at, Duration, Elapsed, Instant, Interval, MissedTickBehavior, Timeout,
   };
+
+  pub mod error {
+    pub use lion_utility_verified::time::Elapsed;
+  }
 }
 
 pub mod runtime {
   pub use crate::multi::{MultiRuntime, MultiHandle};
-  pub use lion_executor::{EnterGuard, ExecutorHandle as Handle, TryCurrentError};
+  pub use lion_executor::{EnterGuard, ExecutorHandle as Handle, RuntimeFlavor, RuntimeId as Id, TryCurrentError};
   pub use crate::StealingRuntime;
   use crate::JoinHandle;
   use lion_executor::blocking::{BlockingPool, PoolConfig, ThreadConfig};

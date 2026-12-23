@@ -5,6 +5,7 @@
 
 use std::cell::Cell;
 use std::future::{poll_fn, Future};
+use std::marker::PhantomData;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use crate::tls;
@@ -77,6 +78,62 @@ pub fn has_budget_remaining() -> bool {
 /// Costs as much as a system call. For loops that call nothing which counts.
 pub async fn consume_budget() {
   poll_fn(|cx| limited(cx, SYSTEM_CALL, |_| Poll::Ready(()))).await
+}
+
+/// For a source that is no `Future`: whoever calls this gives way if the budget is used up. Costs as much as a
+/// system call, unless what this returns is dropped without `made_progress`.
+pub fn poll_proceed(cx: &mut Context<'_>) -> Poll<RestoreOnPending> {
+  let n = N_LEFT.get();
+  if n == 0 {
+    return give_way(cx);
+  }
+  if n != NO_LIMIT {
+    N_LEFT.set(n.saturating_sub(SYSTEM_CALL));
+  }
+  Poll::Ready(RestoreOnPending { n_left: Cell::new(n), _not_send: PhantomData })
+}
+
+#[must_use = "dropping it at once gives the budget back"]
+#[derive(Debug)]
+pub struct RestoreOnPending {
+  /// From before. `NO_LIMIT` if there is nothing to give back.
+  n_left: Cell<u32>,
+  /// The budget is this thread's.
+  _not_send: PhantomData<*mut ()>,
+}
+
+impl RestoreOnPending {
+  pub fn made_progress(&self) {
+    self.n_left.set(NO_LIMIT);
+  }
+}
+
+impl Drop for RestoreOnPending {
+  fn drop(&mut self) {
+    if self.n_left.get() != NO_LIMIT {
+      N_LEFT.set(self.n_left.get());
+    }
+  }
+}
+
+/// `future`, but it gives way if the budget is used up. Costs as much as a system call once it is ready.
+pub fn cooperative<F: Future>(future: F) -> Coop<F> {
+  Coop { future }
+}
+
+#[must_use = "futures do nothing unless polled"]
+pub struct Coop<F> {
+  future: F,
+}
+
+impl<F: Future> Future for Coop<F> {
+  type Output = F::Output;
+
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+    // SAFETY: the field is never moved.
+    let future = unsafe { self.map_unchecked_mut(|s| &mut s.future) };
+    limited(cx, SYSTEM_CALL, |cx| future.poll(cx))
+  }
 }
 
 /// `future` without a limit.

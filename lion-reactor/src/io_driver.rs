@@ -11,6 +11,7 @@ use crate::types::{
   Source,
 };
 use mio::unix::SourceFd;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use vstd::prelude::*;
@@ -21,7 +22,7 @@ verus! {
 #[verifier::external_body]
 pub struct IoDriver {
   registry: mio::Registry,
-  released: Mutex<Released>,
+  registered: Mutex<Registered>,
   role: OnceLock<Role>,
   /// Empty if tasks of this reactor's thread never move to others.
   returned_timers: OnceLock<Arc<ReturnedTimers>>,
@@ -65,8 +66,8 @@ impl Registrations {
     requires self.has(*ptr),
     ensures *r == ptr.resource(),
   {
-    // SAFETY: from `Arc::into_raw` in `register`. That reference is still there, and stays while
-    // `self` is borrowed: only `free_released` drops it.
+    // SAFETY: the address of an `Arc` in `Registered`, which stays there while `self` is borrowed:
+    // only `free_released` drops it.
     unsafe { &*ptr.0 }
   }
 
@@ -78,8 +79,8 @@ impl Registrations {
       final(self).resources() <= old(self).resources(),
       final(self).sources() == old(self).sources(),
   {
-    let resources = std::mem::take(&mut lock(&self.driver.released).resources);
-    drop(resources);
+    let released = std::mem::take(&mut lock(&self.driver.registered).released);
+    drop(released);
   }
 
   /// With the handle that interrupts its poll.
@@ -113,7 +114,7 @@ impl Registrations {
     let poll = mio::Poll::new()?;
     let driver = Arc::new(IoDriver {
       registry: poll.registry().try_clone()?,
-      released: Mutex::new(Released { resources: Vec::new(), closed: false }),
+      registered: Mutex::default(),
       role: OnceLock::new(),
       returned_timers: OnceLock::new(),
     });
@@ -167,14 +168,16 @@ impl Drop for Registrations {
 }
 
 impl Registrations {
-  /// Frees what was released, and lets later deregistrations free at once: there will be no
-  /// more polls.
+  /// There will be no more polls. Frees what was released, lets later deregistrations free at once, and
+  /// wakes who waits for a socket: they find that it `is_abandoned`.
   pub(crate) fn close(&mut self) {
-    let mut released = lock(&self.driver.released);
-    released.closed = true;
-    let resources = std::mem::take(&mut released.resources);
+    let mut registered = lock(&self.driver.registered);
+    registered.closed = true;
+    let released = std::mem::take(&mut registered.released);
+    let abandoned: Vec<_> = registered.resources.values().cloned().collect();
+    drop(registered);
     drop(released);
-    drop(resources);
+    abandoned.iter().for_each(|resource| resource.abandon());
   }
 }
 
@@ -220,7 +223,7 @@ fn collect_io_events(mio_events: &mio::event::Events) -> Vec<IoEvent> {
 }
 
 /// The reactors of one runtime with several threads. No two calls of `new` give the same.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Group(u64);
 
 impl Group {
@@ -230,13 +233,29 @@ impl Group {
   }
 }
 
+impl Default for Group {
+  fn default() -> Self {
+    Self::new()
+  }
+}
+
+impl std::fmt::Display for Group {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    self.0.fmt(f)
+  }
+}
+
 struct Role {
   group: Group,
   is_worker: bool,
 }
 
-struct Released {
-  resources: Vec<Arc<IoResource>>,
+#[derive(Default)]
+struct Registered {
+  /// What the OS knows, by the address that it knows. So each stays where it is.
+  resources: HashMap<usize, Arc<IoResource>>,
+  /// Deregistered, but the events of the last poll may still name them.
+  released: Vec<Arc<IoResource>>,
   /// Nothing will poll again.
   closed: bool,
 }
@@ -266,13 +285,12 @@ impl IoDriver {
     source: &mut Source,
     interest: Interest,
   ) -> IoResult<()> {
-    let registration = Arc::into_raw(resource.clone());
-    let token = mio::Token(registration.expose_provenance());
-    match self.registry.register(&mut SourceFd(&source.fd), token, interest_to_mio(interest)) {
+    let address = Arc::as_ptr(resource).expose_provenance();
+    lock(&self.registered).resources.insert(address, resource.clone());
+    match self.registry.register(&mut SourceFd(&source.fd), mio::Token(address), interest_to_mio(interest)) {
       Ok(()) => IoResult::Ok(()),
       Err(e) => {
-        // SAFETY: from `into_raw` just above. If it fails, nothing is registered.
-        drop(unsafe { Arc::from_raw(registration) });
+        lock(&self.registered).resources.remove(&address);
         IoResult::Err(IoError { inner: e })
       }
     }
@@ -280,26 +298,21 @@ impl IoDriver {
 
   /// # Safety
   ///
-  /// `source` must be what `resource` was registered with, here, and this must be called at
-  /// most once: it gives up the registration's reference.
+  /// `source` must be what `resource` was registered with, here, and this must be called at most once:
+  /// else the resource may be freed while the OS still knows its address.
   pub(crate) unsafe fn deregister(
     &self,
     resource: &Arc<IoResource>,
     source: &mut Source,
   ) -> IoResult<()> {
     if let Err(e) = self.registry.deregister(&mut SourceFd(&source.fd)) {
-      // The OS may still know the address, so the registration keeps its reference for good.
+      // The OS may still know the address, so the resource stays for good.
       return IoResult::Err(IoError { inner: e });
     }
-    // SAFETY: `register` made this reference, and the caller promises that it is still there.
-    let registration = unsafe { Arc::from_raw(Arc::as_ptr(resource)) };
-    let mut released = lock(&self.released);
-    if !released.closed {
-      // The events of the last poll may still name it.
-      released.resources.push(registration);
-    } else {
-      drop(released);
-      drop(registration);
+    let mut registered = lock(&self.registered);
+    let resource = registered.resources.remove(&Arc::as_ptr(resource).addr());
+    if !registered.closed {
+      registered.released.extend(resource);
     }
     IoResult::Ok(())
   }

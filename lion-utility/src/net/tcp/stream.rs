@@ -2,12 +2,12 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::net::addr::{first_ok, ToSocketAddrs};
-use crate::net::io::{readiness_methods, socket_methods, Io, POLLER};
+use crate::net::io::{read_into, readiness_methods, socket_methods, Io, POLLER};
 use crate::net::stream::{half_methods, impl_read, impl_write, stream_methods, ReuniteError};
 use crate::net::tcp::method::IoMethod;
+use bytes::BufMut;
 use socket2::SockRef;
 use std::io::{ErrorKind, IoSlice, IoSliceMut, Read, Result, Write};
-use std::mem::MaybeUninit;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -64,5 +64,10 @@ impl TcpStream {
 
   pub fn set_linger(&self, linger: Option<Duration>) -> Result<()> {
     SockRef::from(self).set_linger(linger)
+  }
+
+  /// Dropping it then resets the connection, and what was not sent is lost.
+  pub fn set_zero_linger(&self) -> Result<()> {
+    self.set_linger(Some(Duration::ZERO))
   }
 }

@@ -3,8 +3,9 @@
 
 use crate::net::addr::{first_ok, resolve, ToSocketAddrs};
 use crate::net::datagram::datagram_methods;
-use crate::net::io::{readiness_methods, socket_methods, Io, POLLER};
+use crate::net::io::{read_into, readiness_methods, socket_methods, Io, POLLER};
 use crate::net::tcp::method::IoMethod;
+use bytes::BufMut;
 use std::io::{ErrorKind, Result};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::task::{Context, Poll};
@@ -16,7 +17,7 @@ pub struct UdpSocket {
 
 socket_methods!(UdpSocket, mio::net::UdpSocket, std::net::UdpSocket, SocketAddr);
 readiness_methods!(UdpSocket);
-datagram_methods!(UdpSocket, SocketAddr);
+datagram_methods!(UdpSocket, mio::net::UdpSocket, SocketAddr);
 
 macro_rules! options {
   ($($get:ident, $set:ident: $T:ty;)*) => {

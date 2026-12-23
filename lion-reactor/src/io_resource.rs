@@ -19,8 +19,10 @@ const WRITABLE: u32 = 2;
 /// The other side sends no more, or takes no more. Then no event comes again, so these stay.
 const READ_CLOSED: u32 = 4;
 const WRITE_CLOSED: u32 = 8;
+/// The reactor is gone, so no event comes any more.
+const ABANDONED: u32 = 16;
 /// The rest of the word counts events.
-const ONE_EVENT: u32 = 16;
+const ONE_EVENT: u32 = 32;
 
 /// What was known of a resource at one time.
 #[derive(Clone, Copy)]
@@ -279,6 +281,22 @@ impl Seen<'_> {
 }
 
 impl IoResource {
+  /// The reactor is gone: wakes who waits, for good.
+  pub(crate) fn abandon(&self) {
+    // In this order: whoever stores a waker later sees the bit after that.
+    self.readiness.fetch_or(ABANDONED, Ordering::AcqRel);
+    let locked = self.wakers.lock();
+    let Wakers { read, write } = &locked.get().wakers;
+    let wakers = [read.clone(), write.clone()];
+    drop(locked);
+    wakers.into_iter().flatten().for_each(|waker| waker.inner.wake());
+  }
+
+  /// Whether nothing will wake a waker of this resource any more. To be asked after one was stored.
+  pub fn is_abandoned(&self) -> bool {
+    self.look().word & ABANDONED != 0
+  }
+
   /// `Reactor::set_waker` where the resource's reactor is not at hand: on another thread, inside
   /// another runtime, or during a park. Returns the wakers that this one replaces.
   ///
