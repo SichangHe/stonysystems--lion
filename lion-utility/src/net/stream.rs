@@ -121,7 +121,7 @@ macro_rules! stream_methods {
           let n = socket.read(unfilled)?;
           if 0 < n && n < len {
             // There is no more, so the next read need not find that out.
-            self.io.clear(IoMethod::Read, seen);
+            crate::net::io::clear(IoMethod::Read, seen);
           }
           // SAFETY: the OS filled so many bytes.
           unsafe { buf.assume_init(n) };
@@ -139,7 +139,7 @@ macro_rules! stream_methods {
         self.io.poll(cx, POLLER, IoMethod::Write, |socket, seen| {
           let n = write(socket)?;
           if 0 < n && n < len {
-            self.io.clear(IoMethod::Write, seen);
+            crate::net::io::clear(IoMethod::Write, seen);
           }
           Ok(n)
         })

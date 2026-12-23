@@ -24,11 +24,16 @@ const ONE_EVENT: u32 = 16;
 
 /// What was known of a resource at one time.
 #[derive(Clone, Copy)]
-pub struct Readiness {
+pub struct Seen<'a> {
+  resource: &'a IoResource,
   word: u32,
 }
 
-impl Readiness {
+impl<'a> Seen<'a> {
+  pub fn resource(self) -> &'a IoResource {
+    self.resource
+  }
+
   #[inline]
   pub fn is_readable(self) -> bool {
     self.word & (READABLE | READ_CLOSED) != 0
@@ -212,43 +217,46 @@ impl IoResource {
     wakers
   }
 
+  /// What is known now.
   #[inline]
-  pub fn readiness(&self) -> Readiness {
-    Readiness { word: self.readiness.load(Ordering::Acquire) }
+  pub fn look(&self) -> Seen<'_> {
+    Seen { resource: self, word: self.readiness.load(Ordering::Acquire) }
   }
 }
 
 }
 
 // A socket may be used on another thread than its reactor's, which marks it ready meanwhile.
-impl IoResource {
-  /// Notes that the OS had no more to read. `seen` is from before it was asked. If there was an
-  /// event since, that may be news, for which no other event comes, and this does nothing.
+impl Seen<'_> {
+  /// Notes that the OS had no more to read when it was asked after this look. If there was an event
+  /// since the look, that may be news, for which no other event comes, and this does nothing.
   #[inline]
-  pub fn clear_readable(&self, seen: Readiness) {
-    self.clear(READABLE, seen);
+  pub fn clear_readable(self) {
+    self.clear(READABLE);
   }
 
   /// As `clear_readable`.
   #[inline]
-  pub fn clear_writable(&self, seen: Readiness) {
-    self.clear(WRITABLE, seen);
+  pub fn clear_writable(self) {
+    self.clear(WRITABLE);
   }
 
   #[inline]
-  fn clear(&self, bit: u32, seen: Readiness) {
-    let mut word = seen.word;
+  fn clear(self, bit: u32) {
+    let mut word = self.word;
     // Fails also if another task just cleared the other bit.
-    while let Err(now) =
-      self.readiness.compare_exchange_weak(word, word & !bit, Ordering::AcqRel, Ordering::Acquire)
-    {
-      if now / ONE_EVENT != seen.word / ONE_EVENT {
+    while let Err(now) = self.resource.readiness.compare_exchange_weak(
+      word, word & !bit, Ordering::AcqRel, Ordering::Acquire,
+    ) {
+      if now / ONE_EVENT != self.word / ONE_EVENT {
         return;
       }
       word = now;
     }
   }
+}
 
+impl IoResource {
   /// `Reactor::set_waker` where the resource's reactor is not at hand: on another thread, inside
   /// another runtime, or during a park. Returns the wakers that this one replaces.
   ///
@@ -261,7 +269,7 @@ impl IoResource {
   /// for such a socket. `mark_ready` still returns the waker that is stored.
   pub(crate) fn set_waker_elsewhere(&self, interest: Interest, waker: Waker) -> Wakers {
     let old_wakers = self.set_waker(interest, waker.clone(), Tracked::assume_new());
-    let now = self.readiness();
+    let now = self.look();
     if interest.readable && now.is_readable() || interest.writable && now.is_writable() {
       waker.inner.wake();
     }
@@ -317,14 +325,14 @@ mod tests {
     let _guard = ReactorGuard::new(Some(reactor.clone()));
     let (mut a, mut b) = UnixStream::pair().unwrap();
     let resource = register(&mut a);
-    resource.clear_readable(resource.readiness());
+    resource.look().clear_readable();
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
     ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker);
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     assert_eq!(wakes.0.load(SeqCst), 1);
-    assert!(resource.readiness().is_readable());
+    assert!(resource.look().is_readable());
     deregister(&resource, &mut a);
     assert_eq!(Arc::strong_count(&wakes), 1);
   }
@@ -336,16 +344,16 @@ mod tests {
     let _guard = ReactorGuard::new(Some(reactor.clone()));
     let (mut a, mut b) = UnixStream::pair().unwrap();
     let resource = register(&mut a);
-    let seen = resource.readiness();
+    let seen = resource.look();
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
-    resource.clear_readable(seen);
-    assert!(resource.readiness().is_readable());
+    seen.clear_readable();
+    assert!(resource.look().is_readable());
     // One direction does not keep the other from being cleared.
-    let seen = resource.readiness();
-    resource.clear_writable(seen);
-    resource.clear_readable(seen);
-    assert!(!resource.readiness().is_readable() && !resource.readiness().is_writable());
+    let seen = resource.look();
+    seen.clear_writable();
+    seen.clear_readable();
+    assert!(!resource.look().is_readable() && !resource.look().is_writable());
     deregister(&resource, &mut a);
   }
 
@@ -356,7 +364,7 @@ mod tests {
     let guard = ReactorGuard::new(Some(reactor.clone()));
     let (mut a, mut b) = UnixStream::pair().unwrap();
     let resource = register(&mut a);
-    resource.clear_readable(resource.readiness());
+    resource.look().clear_readable();
     drop(guard);
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
@@ -379,7 +387,7 @@ mod tests {
       fn wake(self: Arc<Self>) {
         for (resource, mut socket) in std::mem::take(&mut *self.0.lock().unwrap()) {
           let result = unsafe {
-            resource.driver().deregister(&resource, &mut Source::new(&mut socket))
+            resource.driver().deregister(&resource, &mut Source::new(&socket))
           };
           assert!(matches!(result, IoResult::Ok(())));
         }
@@ -449,13 +457,13 @@ mod tests {
     let resource = register(&mut a);
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
-    resource.clear_readable(resource.readiness());
-    assert!(!resource.readiness().is_readable());
+    resource.look().clear_readable();
+    assert!(!resource.look().is_readable());
     b.write_all(b"x").unwrap();
     drop(b);
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
-    resource.clear_readable(resource.readiness());
-    assert!(resource.readiness().is_readable());
+    resource.look().clear_readable();
+    assert!(resource.look().is_readable());
     deregister(&resource, &mut a);
   }
 
@@ -466,7 +474,7 @@ mod tests {
     let (mut a, _b) = UnixStream::pair().unwrap();
     let resource = register(&mut a);
     let again = ReactorHandle::new()
-      .register_io_resource(&mut Source::new(&mut a), Interest::READABLE);
+      .register_io_resource(&mut Source::new(&a), Interest::READABLE);
     assert!(matches!(again, IoResult::Err(_)));
     deregister(&resource, &mut a);
   }

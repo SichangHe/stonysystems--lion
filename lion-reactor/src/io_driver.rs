@@ -9,6 +9,8 @@ use crate::types::{
   Duration, Interest, InterruptHandle, InterruptHandleInner, IoError, IoEvent, IoMode, IoResult,
   Source,
 };
+use mio::unix::SourceFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use vstd::prelude::*;
 
@@ -19,6 +21,7 @@ verus! {
 pub struct IoDriver {
   registry: mio::Registry,
   released: Mutex<Released>,
+  always_polled: AtomicBool,
 }
 
 /// The address of the resource that an event is for.
@@ -108,6 +111,7 @@ impl Registrations {
     let driver = Arc::new(IoDriver {
       registry: poll.registry().try_clone()?,
       released: Mutex::new(Released { resources: Vec::new(), closed: false }),
+      always_polled: AtomicBool::new(false),
     });
     let waker = mio::Waker::new(poll.registry(), INTERRUPT)?;
     let interrupt = InterruptHandleInner::new(waker);
@@ -134,6 +138,12 @@ impl Registrations {
 }
 
 impl crate::reactor::Reactor {
+  /// This reactor's thread does nothing but poll it and run tasks, as long as the runtime lives. So
+  /// it takes over sockets of others that its tasks wait for.
+  pub fn set_always_polled(&self) {
+    self.registrations.driver.always_polled.store(true, Ordering::Relaxed);
+  }
+
   /// Whether the last park saw an event of a source, or there was an interrupt.
   pub fn saw_events(&self) -> bool {
     !self.registrations.events.is_empty() || self.registrations.interrupt.is_interrupted()
@@ -211,6 +221,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl IoDriver {
+  /// Whether `Reactor::set_always_polled` was called.
+  pub(crate) fn is_always_polled(&self) -> bool {
+    self.always_polled.load(Ordering::Relaxed)
+  }
+
   pub(crate) fn register(
     &self,
     resource: &Arc<IoResource>,
@@ -219,10 +234,10 @@ impl IoDriver {
   ) -> IoResult<()> {
     let registration = Arc::into_raw(resource.clone());
     let token = mio::Token(registration.expose_provenance());
-    match self.registry.register(source.inner, token, interest_to_mio(interest)) {
+    match self.registry.register(&mut SourceFd(&source.fd), token, interest_to_mio(interest)) {
       Ok(()) => IoResult::Ok(()),
       Err(e) => {
-        // SAFETY: from `into_raw` just above. An `OsSource` that fails did not register it.
+        // SAFETY: from `into_raw` just above. If it fails, nothing is registered.
         drop(unsafe { Arc::from_raw(registration) });
         IoResult::Err(IoError { inner: e })
       }
@@ -238,7 +253,7 @@ impl IoDriver {
     resource: &Arc<IoResource>,
     source: &mut Source,
   ) -> IoResult<()> {
-    if let Err(e) = self.registry.deregister(source.inner) {
+    if let Err(e) = self.registry.deregister(&mut SourceFd(&source.fd)) {
       // The OS may still know the address, so the registration keeps its reference for good.
       return IoResult::Err(IoError { inner: e });
     }

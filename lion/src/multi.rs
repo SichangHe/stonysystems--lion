@@ -53,8 +53,8 @@ impl MultiRuntime {
   ) -> std::io::Result<Self> {
     assert!(num_threads >= 1, "need at least 1 worker");
 
-    let new_runtime = move || {
-      let mut builder = RuntimeBuilder::new().can_pause(false);
+    let new_runtime = move |is_worker| {
+      let mut builder = RuntimeBuilder::new().can_pause(false).always_polled(is_worker);
       if let Some(interval) = event_interval {
         builder = builder.event_interval(interval);
       }
@@ -63,7 +63,7 @@ impl MultiRuntime {
       }
       builder.build()
     };
-    let main_runtime = new_runtime()?;
+    let main_runtime = new_runtime(false)?;
     let mut handles = Vec::with_capacity(num_threads);
     let mut shutdown_txs = Vec::with_capacity(num_threads);
     let mut workers = Vec::with_capacity(num_threads);
@@ -81,7 +81,7 @@ impl MultiRuntime {
       let worker = threads.spawn(move || {
         // Dropped after the runtime.
         let _running = running;
-        let rt = new_runtime().expect("failed to create worker runtime");
+        let rt = new_runtime(true).expect("failed to create worker runtime");
         tx.send(rt.handle().clone()).unwrap();
         let _ = rt.block_on(shutdown_rx);
       })?;

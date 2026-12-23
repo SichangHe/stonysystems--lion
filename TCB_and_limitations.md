@@ -125,7 +125,7 @@ theorems:
   stores its waker with a made-up permission (`IoResource::set_waker_elsewhere`), so the log has no
   entry for it, and that an event wakes that waker is argued there and tested
   (`lion-utility/tests/socket_threads.rs`), not proven. Nor is it proven that a socket clears its
-  readiness only if no event came since it looked (`IoResource::clear`, plain Rust). Also
+  readiness only if no event came since it looked (`Seen::clear`, plain Rust). Also
   not covered: `reactor/enter.rs`, which holds the current reactor.
 - **What nothing proves about a `park`**: that it handles every event it polled, waits no longer
   than asked, or frees what was released. A `park` that skips its events verifies. The proofs
@@ -144,10 +144,23 @@ theorems:
   also with wakes from another thread.
 - **Sockets** (`lion-utility/src/net/io.rs`, plain Rust): all of them wait in one function, which
   calls the verified `IoKernel` under a lock. What the kernel is told about the socket is trusted.
+  Registrations go by descriptor number: a type that is `OsSource` promises (`unsafe`) that it
+  gives the same number each time.
   `lion::io` is Tokio's module, not verified.
+- **A socket can move to another reactor, and no proof covers that.** In a runtime of several threads,
+  the reactor of `block_on` is polled only during `block_on`, a worker's always is
+  (`RuntimeBuilder::always_polled`, a promise). A socket of the first kind of reactor moves, at most once, to
+  the first worker that waits for it: `Io::move_here`, plain Rust. The new reactor and a fresh `IoKernel` start
+  as for a new socket, and their proofs hold for it from there. The old reactor's log does not hear that it
+  left, as for a socket dropped on another thread. Argued at `move_here`, not proven: that the second call of
+  the `unsafe` `deregister_io_resource` happens once and with the right source, and that no waiter is left
+  with the old reactor. Of a second registration that fails, nothing remains.
+  `lion-utility/tests/socket_move_model.py` tries all orders of the steps for two waiters, but not
+  weaker memory orders; `socket_moves.rs` there and the tests in `net/io.rs` check fixed orders, load, and
+  Miri. A socket that was moved, or made on a worker, gets no events once that runtime is gone.
 - **`AsyncFd`**: the user's descriptor must stay open while it is registered. If it is closed but
   a duplicate lives, and another registered file gets its number, then dropping the `AsyncFd`
-  deregisters the wrong file, and an event may name freed memory. Not prevented.
+  deregisters the wrong file, a move to a worker registers it, and an event may name freed memory. Not prevented.
 - **Futures that are not `Send`**: `spawn_local` puts them into `OnOwnThread`, which claims to be
   `Send` because a task's type must be. Trusted: only the runtime's thread polls and drops them.
   `spawn_local` checks its thread, a `Runtime` cannot leave its thread, and it has the only
@@ -171,9 +184,6 @@ theorems:
   program removes that handler.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
-  - *Shown*: a socket gets its events only while the thread that made it polls. One that was made
-    in the `block_on` of a runtime of several threads, and then given to a worker, waits for ever
-    once that `block_on` is over, until the next one.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped, and then
     their memory is never freed.
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
@@ -332,13 +342,13 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/reactor/ext.rs:225 | `Reactor::io_event_ready_action` | ghost-log | ghost log gains `IoEventReady{event@}`; exec fields unchanged |
 | src/reactor/ext.rs:244 | `Reactor::publish_cached_now` | raw | no ensures — writes the park-cycle clock observation into the trusted handle layer's thread-local cache (`handle.rs CACHED_NOW`), entirely outside verified state; a stale value can only delay a completion decision |
 | src/reactor/ext.rs:280 | `Reactor::wake_task_action` | ghost-log | log gains `WakeTask{waker@, source_rid@}`; fields unchanged (real effect: `wake`) |
-| src/io_driver.rs:18 | `struct IoDriver` | view | opaque: the mio registry and the list of released resources |
-| src/io_driver.rs:25 | `struct IoResourcePtr` | view | opaque address of an `IoResource`, from an event |
-| src/io_driver.rs:34 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), are uninterpreted, so only the leaves here say anything of them. vstd has no `Arc::into_raw`, so its raw pointers cannot be used |
-| src/io_driver.rs:56 | `Registrations::get` | semantic | a reference to the resource of an event that is not freed. It borrows `Registrations`, and `free_released` needs that mutably, so Rust rejects freeing a resource that is being looked at |
-| src/io_driver.rs:69 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it |
-| src/io_driver.rs:80 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
-| src/io_driver.rs:94 | `Registrations::driver` | raw | no ensures |
+| src/io_driver.rs:20 | `struct IoDriver` | view | opaque: the mio registry and the list of released resources |
+| src/io_driver.rs:28 | `struct IoResourcePtr` | view | opaque address of an `IoResource`, from an event |
+| src/io_driver.rs:37 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), are uninterpreted, so only the leaves here say anything of them. vstd has no `Arc::into_raw`, so its raw pointers cannot be used |
+| src/io_driver.rs:59 | `Registrations::get` | semantic | a reference to the resource of an event that is not freed. It borrows `Registrations`, and `free_released` needs that mutably, so Rust rejects freeing a resource that is being looked at |
+| src/io_driver.rs:72 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it |
+| src/io_driver.rs:83 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
+| src/io_driver.rs:97 | `Registrations::driver` | raw | no ensures |
 | src/lock.rs:71 | `struct Lock` | view | `std::sync::Mutex` with an invariant. vstd has no mutex; its `RwLock` spins and never drops what is in it, which would leak wakers. A `PCell` does not do: a socket may be used or dropped on another thread |
 | src/lock.rs:76 | `struct Locked` | view | opaque guard |
 | src/lock.rs:83 | `Lock::new` | semantic | requires the invariant |
@@ -349,7 +359,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/waker.rs:76 | `resume_waker_panic` | raw | no ensures — at the end of a park, continues the first panic of a waker in it |
 | src/reactor/timer.rs:564 | `Reactor::next_deadline` | raw | no ensures (opaque effect) — reads wheel's next deadline |
 | src/reactor/timer.rs:573 | `Reactor::flush_pending_deregister` | raw | no ensures (state havoced) — deregisters the timer that was deferred, if it is still in the wheel. A call site of `deregister_timer`, see below |
-| src/types/source.rs:9 | `struct Source` | view | opaque wrapper of `&mut dyn mio::event::Source` |
+| src/types/source.rs:8 | `struct Source` | view | opaque wrapper of `&mut dyn mio::event::Source` |
 | src/types/source.rs:17 | `Source::view` | view | uninterpreted spec view onto `SourceView` |
 | src/types/interrupt_handle.rs:72 | `struct InterruptHandle` | view | opaque wrapper (Arc + AtomicU8 + mio::Waker) |
 | src/types/interrupt_handle.rs:80 | `InterruptHandle::view` | view | uninterpreted spec view (`int`) |
@@ -366,7 +376,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/time.rs:98 | `Instant::sub` | raw | no ensures (opaque effect) — saturating sub |
 
 Not an `external_body`, so not in the count: `IoResource::set_waker_elsewhere`
-(src/io_resource.rs:262, plain Rust) calls `set_waker` with `Tracked::assume_new()`, a made-up
+(src/io_resource.rs:270, plain Rust) calls `set_waker` with `Tracked::assume_new()`, a made-up
 half of the ghost variable that ties the stored wakers to the reactor's log. It is for a socket that is
 polled where its reactor is not at hand.
 
@@ -385,8 +395,8 @@ invariants, which every function of `Reactor` keeps:
 | `deregister_timer` → `deregister_timer` | the timer is in the wheel under this ID | the pending one, as above; `contains` was just checked |
 | `flush_pending_deregister` → `deregister_timer` | the same | the same |
 | `register_timer` → `renew_timer`, `register_timer` | the deadline is after `wheel.elapsed` | `register_timer` raises an earlier deadline to 1 ms after `wheel.elapsed` |
-| `set_waker` → `set_waker` | this reactor registered the resource and has not deregistered it (`is_registered`) | the resource's driver was just compared with the reactor's; the socket owns the resource and deregisters it only when dropped |
-| `deregister_io_resource` → `deregister_io_resource` | `is_registered`, and with this source | the resource's driver was just compared with the reactor's; once, by the caller's `unsafe` promise: only in the sockets' `Drop` |
+| `set_waker` → `set_waker` | this reactor registered the resource and has not deregistered it (`is_registered`) | the resource's driver was just compared with the reactor's; the socket owns the resource, and deregisters it through this reactor only when dropped; a move away from this reactor runs on another thread and does not change its log |
+| `deregister_io_resource` → `deregister_io_resource` | `is_registered`, and with this source | the resource's driver was just compared with the reactor's; once, by the caller's `unsafe` promise: in `Io::deregister`, when the socket is dropped or taken apart, for the resource it has then, and in `Io::move_here` for the one it had |
 | `deregister_io_resource` → `IoDriver::deregister` | the resource was registered with this driver, and is deregistered once | the driver comes from the resource; the same promise |
 
 ### lion-executor (61 items)

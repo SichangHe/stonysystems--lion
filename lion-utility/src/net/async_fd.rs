@@ -2,9 +2,9 @@
 //! upstream's (3496113, Shuai Mu).
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use crate::net::io::Io;
+use crate::net::io::{clear, Io};
 use crate::net::tcp::method::IoMethod;
-use lion_reactor::{FdSource, Readiness};
+use lion_reactor::{FdSource, Seen};
 use std::fmt;
 use std::io::{ErrorKind, Result};
 use std::os::fd::{AsRawFd, RawFd};
@@ -77,7 +77,7 @@ pub struct AsyncFdReadyGuard<'a, T: AsRawFd> {
   fd: &'a AsyncFd<T>,
   ready: Ready,
   /// From when `ready` was found.
-  seen: Readiness,
+  seen: Seen<'a>,
 }
 
 impl<'a, T: AsRawFd> AsyncFdReadyGuard<'a, T> {
@@ -85,10 +85,10 @@ impl<'a, T: AsRawFd> AsyncFdReadyGuard<'a, T> {
   /// nothing if one came since this guard was made.
   pub fn clear_ready(&mut self) {
     if self.ready.is_readable() {
-      self.fd.io.clear(IoMethod::Read, self.seen);
+      clear(IoMethod::Read, self.seen);
     }
     if self.ready.is_writable() {
-      self.fd.io.clear(IoMethod::Write, self.seen);
+      clear(IoMethod::Write, self.seen);
     }
     self.ready = Ready::EMPTY;
   }

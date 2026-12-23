@@ -1,5 +1,4 @@
-use mio::{unix::SourceFd, Registry, Token};
-use std::io::Result;
+use std::marker::PhantomData;
 use std::os::fd::{AsRawFd, RawFd};
 use vstd::prelude::*;
 use crate::spec::types::SourceView;
@@ -8,7 +7,8 @@ verus! {
 
 #[verifier::external_body]
 pub struct Source<'a> {
-  pub(crate) inner: &'a mut dyn mio::event::Source,
+  pub(crate) fd: RawFd,
+  _source: PhantomData<&'a ()>,
 }
 
 impl View for Source<'_> {
@@ -22,27 +22,42 @@ impl View for Source<'_> {
 
 } // end verus!
 
-/// What the OS can give events for.
+/// What the OS can give events for. It is registered by its number, so that any reactor can take
+/// it over and any thread can deregister it: mio's own types refuse a second `Registry` in debug
+/// builds.
 ///
 /// # Safety
 ///
-/// The token of a registration is an address, which the reactor reads when an event has it. So
-/// `register` must pass on exactly the token that it was given, or fail without registering, and
-/// no events may come after `deregister` succeeded.
-pub unsafe trait OsSource: mio::event::Source {}
+/// `fd` must return the same number each time.
+pub unsafe trait OsSource {
+  fn fd(&self) -> RawFd;
+}
 
-// SAFETY: mio passes the token to the OS, which returns it unchanged. Each is one file
-// descriptor, registered with one call.
-unsafe impl OsSource for mio::net::TcpListener {}
-unsafe impl OsSource for mio::net::TcpStream {}
-unsafe impl OsSource for mio::net::UdpSocket {}
-unsafe impl OsSource for mio::net::UnixStream {}
-unsafe impl OsSource for mio::net::UnixListener {}
-unsafe impl OsSource for mio::net::UnixDatagram {}
-unsafe impl OsSource for mio::unix::pipe::Sender {}
-unsafe impl OsSource for mio::unix::pipe::Receiver {}
-// Also if the number means another file by now, or none.
-unsafe impl<T> OsSource for FdSource<T> {}
+macro_rules! mio_sources {
+  ($($T:ty),* $(,)?) => {
+    $(
+      // SAFETY: a mio type is one descriptor, which it keeps until it is dropped.
+      unsafe impl OsSource for $T {
+        fn fd(&self) -> RawFd {
+          self.as_raw_fd()
+        }
+      }
+    )*
+  };
+}
+
+mio_sources! {
+  mio::net::TcpListener, mio::net::TcpStream, mio::net::UdpSocket,
+  mio::net::UnixStream, mio::net::UnixListener, mio::net::UnixDatagram,
+  mio::unix::pipe::Sender, mio::unix::pipe::Receiver,
+}
+
+// SAFETY: asked once. The number may mean another file by now, or none.
+unsafe impl<T> OsSource for FdSource<T> {
+  fn fd(&self) -> RawFd {
+    self.fd
+  }
+}
 
 /// What `T` says is its file descriptor, asked once.
 pub struct FdSource<T> {
@@ -56,22 +71,8 @@ impl<T: AsRawFd> FdSource<T> {
   }
 }
 
-impl<T> mio::event::Source for FdSource<T> {
-  fn register(&mut self, registry: &Registry, token: Token, interest: mio::Interest) -> Result<()> {
-    SourceFd(&self.fd).register(registry, token, interest)
-  }
-
-  fn reregister(&mut self, registry: &Registry, token: Token, interest: mio::Interest) -> Result<()> {
-    SourceFd(&self.fd).reregister(registry, token, interest)
-  }
-
-  fn deregister(&mut self, registry: &Registry) -> Result<()> {
-    SourceFd(&self.fd).deregister(registry)
-  }
-}
-
 impl<'a> Source<'a> {
-  pub fn new(source: &'a mut impl OsSource) -> Self {
-    Source { inner: source }
+  pub fn new(source: &'a impl OsSource) -> Self {
+    Source { fd: source.fd(), _source: PhantomData }
   }
 }

@@ -83,17 +83,25 @@ impl ReactorHandle {
 
   /// Also works where the resource's reactor is not the current one. Wakes at once if an event
   /// came on that reactor's thread since the resource was found not ready.
-  pub fn set_waker(&self, resource: &IoResource, interest: Interest, waker: Waker) {
-    let mut waker = Some(waker);
+  ///
+  /// Returns whether the current reactor should take the socket over: it is always polled, and
+  /// the socket's own is not.
+  pub fn set_waker(&self, resource: &IoResource, interest: Interest, waker: Waker) -> bool {
+    let (mut waker, mut is_better) = (Some(waker), false);
     // The old wakers are dropped when nothing borrows the reactor: that can run any code.
     let old_wakers = with_current_reactor(|reactor| {
       let ours = Arc::ptr_eq(reactor.registrations.driver(), resource.driver());
-      ours.then(|| reactor.set_waker(resource, interest, waker.take().unwrap()))
+      if ours {
+        return Some(reactor.set_waker(resource, interest, waker.take().unwrap()));
+      }
+      is_better = reactor.registrations.driver().is_always_polled() && !resource.driver().is_always_polled();
+      None
     });
     // On its own reactor's thread no event can have come since.
     if old_wakers.flatten().is_none() {
       resource.set_waker_elsewhere(interest, waker.take().unwrap());
     }
+    is_better
   }
 
   /// Uses the allocation of the timer that was deregistered last, if it can. A deadline that
