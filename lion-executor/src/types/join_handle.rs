@@ -442,6 +442,46 @@ impl fmt::Debug for AbortHandle {
 mod tests {
   use super::*;
 
+  /// Polls the handle in its `wake`, as an executor may that runs what is woken at once.
+  #[derive(Default)]
+  struct PollsNow {
+    handle: Mutex<Option<JoinHandle<i32>>>,
+    result: Mutex<Option<Result<i32, JoinError>>>,
+  }
+
+  impl Wake for PollsNow {
+    fn wake(self: Arc<Self>) {
+      let mut handle = lock(&self.handle).take().unwrap();
+      let Poll::Ready(result) = Pin::new(&mut handle).poll(&mut Context::from_waker(Waker::noop()))
+      else { panic!("woken too early") };
+      *lock(&self.result) = Some(result);
+    }
+  }
+
+  #[test]
+  fn a_waker_may_poll_the_handle_at_once() {
+    for completes in [true, false] {
+      let (ended, end) = std::sync::mpsc::channel();
+      std::thread::spawn(move || {
+        let shared = Shared::new();
+        let mut task = Box::pin(Joined::new(std::future::ready(7), shared.clone()));
+        let mut handle = shared.handle(None);
+        let polls = Arc::new(PollsNow::default());
+        let waker = polls.clone().into();
+        assert!(Pin::new(&mut handle).poll(&mut Context::from_waker(&waker)).is_pending());
+        *lock(&polls.handle) = Some(handle);
+        if completes {
+          assert!(task.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
+        }
+        drop(task);
+        let result = lock(&polls.result).take().unwrap();
+        ended.send(result.ok()).unwrap();
+      });
+      let result = end.recv_timeout(std::time::Duration::from_secs(10)).expect("deadlock or panic");
+      assert_eq!(result, completes.then_some(7));
+    }
+  }
+
   /// The order alone, without a runtime, for Miri with many seeds.
   #[test]
   fn an_abort_during_the_start_is_not_lost() {

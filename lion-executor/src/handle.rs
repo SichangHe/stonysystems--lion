@@ -16,7 +16,7 @@ use crate::collections::MpscSender;
 use crate::types::join_handle::{Joined, LateWaker, Named, OnOwnThread, Shared};
 use crate::types::{self, waker_of, Duration, JoinHandle, NewTask, TaskContext, WakeCtx};
 use crate::blocking::Pool;
-use crate::{tls, Group, RuntimeBuilder};
+use crate::{stealing, tls, Group, RuntimeBuilder};
 
 thread_local! {
   static CURRENT: RefCell<Option<Current>> = const { RefCell::new(None) };
@@ -31,10 +31,11 @@ struct Current {
 /// Whose reactor the timers and sockets of a thread use. Not always the current handle's: in
 /// `block_on` of a runtime with several threads on a worker, it is the worker's.
 #[derive(Clone)]
-struct Host {
-  ctx: Arc<WakeCtx>,
-  group: Option<Group>,
-  reactor: Rc<RefCell<Reactor>>,
+pub(crate) struct Host {
+  /// Of the executor on this thread, or, where a `StealingRuntime` uses it, of its own.
+  pub(crate) ctx: Arc<WakeCtx>,
+  pub(crate) group: Option<Group>,
+  pub(crate) reactor: Rc<RefCell<Reactor>>,
 }
 
 /// Refers to a runtime from any thread. Does not keep it running.
@@ -47,14 +48,33 @@ pub struct ExecutorHandle {
 }
 
 struct Inner {
-  injection_queue: MpscSender<NewTask>,
-  ctx: Arc<WakeCtx>,
-  reactor: OwnReactor,
+  tasks: Tasks,
   clock: Arc<Clock>,
   pool: Arc<Pool>,
   group: Option<Group>,
   /// Each unfinished task has a clone.
   alive: Arc<()>,
+}
+
+/// Who runs the tasks.
+enum Tasks {
+  OneThread(OneThread),
+  Stealing(Arc<stealing::Shared>),
+}
+
+struct OneThread {
+  injection_queue: MpscSender<NewTask>,
+  ctx: Arc<WakeCtx>,
+  reactor: OwnReactor,
+}
+
+impl Inner {
+  fn one_thread(&self) -> Option<&OneThread> {
+    match &self.tasks {
+      Tasks::OneThread(runtime) => Some(runtime),
+      Tasks::Stealing(_) => None,
+    }
+  }
 }
 
 /// The runtime's reactor, for its own thread only.
@@ -92,7 +112,16 @@ impl ExecutorHandle {
     group: Option<Group>,
   ) -> Self {
     let reactor = OwnReactor { thread: tls::thread_id(), ptr: Cell::new(Rc::as_ptr(reactor)) };
-    ExecutorHandle { inner: Arc::new(Inner { injection_queue, ctx, reactor, clock, pool, group, alive: Arc::new(()) }), spawns_on: None }
+    Self::with_tasks(Tasks::OneThread(OneThread { injection_queue, ctx, reactor }), clock, pool, group)
+  }
+
+  /// `clock` must not be one that can pause: nothing here sets it forward.
+  pub(crate) fn stealing(shared: Arc<stealing::Shared>, clock: Arc<Clock>, pool: Arc<Pool>, group: Group) -> Self {
+    Self::with_tasks(Tasks::Stealing(shared), clock, pool, Some(group))
+  }
+
+  fn with_tasks(tasks: Tasks, clock: Arc<Clock>, pool: Arc<Pool>, group: Option<Group>) -> Self {
+    ExecutorHandle { inner: Arc::new(Inner { tasks, clock, pool, group, alive: Arc::new(()) }), spawns_on: None }
   }
 
   /// As this one, but tasks of its `spawn` go to `other`.
@@ -106,11 +135,9 @@ impl ExecutorHandle {
 
   /// On the runtime's thread.
   pub(crate) fn close(&self) {
-    self.inner.reactor.ptr.set(null());
-  }
-
-  pub(crate) fn ctx(&self) -> &Arc<WakeCtx> {
-    &self.inner.ctx
+    if let Some(runtime) = self.inner.one_thread() {
+      runtime.reactor.ptr.set(null());
+    }
   }
 
   /// The runtime that runs the caller, or that the caller entered. Panics if there is none.
@@ -128,15 +155,17 @@ impl ExecutorHandle {
   }
 
   /// While the guard lives, `spawn` means this runtime. So do timers and sockets on the
-  /// runtime's own thread; on other threads they panic, unlike Tokio's.
+  /// runtime's own thread; on other threads they panic, unlike Tokio's. A `StealingRuntime` has no
+  /// own thread.
   pub fn enter(&self) -> EnterGuard<'_> {
     self.enter_with(self.own_host())
   }
 
   /// On the runtime's thread.
   fn own_host(&self) -> Option<Host> {
-    let reactor = self.inner.reactor.get()?;
-    Some(Host { ctx: self.inner.ctx.clone(), group: self.inner.group, reactor })
+    let runtime = self.inner.one_thread()?;
+    let reactor = runtime.reactor.get()?;
+    Some(Host { ctx: runtime.ctx.clone(), group: self.inner.group, reactor })
   }
 
   /// With the reactor of `runtime`, which is on this thread.
@@ -144,7 +173,7 @@ impl ExecutorHandle {
     self.enter_with(runtime.own_host())
   }
 
-  fn enter_with(&self, host: Option<Host>) -> EnterGuard<'_> {
+  pub(crate) fn enter_with(&self, host: Option<Host>) -> EnterGuard<'_> {
     let reactor = host.as_ref().map(|host| host.reactor.clone());
     let previous = swap_current(Some(Current { handle: Self::without_other(&self.inner), host }));
     let _clock = ClockGuard::new(self.inner.clock.clone());
@@ -172,11 +201,15 @@ impl ExecutorHandle {
 
   /// Returns the task's waker. `note` gets it before the task can run.
   fn start(&self, future: impl Future<Output = ()> + Send + 'static, note: impl FnOnce(&Waker)) -> Waker {
-    let task = NewTask::new(future, self.inner.ctx.clone());
+    let runtime = match &self.inner.tasks {
+      Tasks::OneThread(runtime) => runtime,
+      Tasks::Stealing(shared) => return shared.spawn(future, note),
+    };
+    let task = NewTask::new(future, runtime.ctx.clone());
     let waker = waker_of(task.task());
     note(&waker);
-    self.inner.injection_queue.send(task);
-    self.inner.ctx.interrupt();
+    runtime.injection_queue.send(task);
+    runtime.ctx.interrupt();
     waker
   }
 
@@ -195,9 +228,9 @@ impl ExecutorHandle {
     self.start(OnOwnThread(future), note)
   }
 
-  /// Whether this is the thread of the runtime.
+  /// Whether this is the thread of the runtime. A `StealingRuntime` has none.
   pub fn is_here(&self) -> bool {
-    tls::thread_id() == self.inner.reactor.thread
+    self.inner.one_thread().is_some_and(|runtime| tls::thread_id() == runtime.reactor.thread)
   }
 
   /// As `spawn_local`, but the task starts when the closure is called.
@@ -219,8 +252,8 @@ impl ExecutorHandle {
     R: Send + 'static,
   {
     let handle = self.clone();
-    let ctx = self.inner.ctx.clone();
-    let busy = self.inner.clock.busy(move || ctx.interrupt());
+    let ctx = self.inner.one_thread().map(|runtime| runtime.ctx.clone());
+    let busy = self.inner.clock.busy(move || if let Some(ctx) = &ctx { ctx.interrupt() });
     self.inner.pool.spawn(busy, move || {
       let _guard = handle.enter();
       f()
@@ -236,7 +269,10 @@ impl ExecutorHandle {
   /// Elsewhere, and in a waker that runs inside a park, they go to a new reactor that ends with this
   /// call; the runtime's workers can take the sockets over. So it is on a worker after `enter` on
   /// `Runtime::handle`: then sockets of the worker get no events during the call.
+  ///
+  /// Panics on a thread that polls something of a `StealingRuntime`, unless inside `block_in_place`.
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+    stealing::assert_may_block();
     if let Some(host) = self.host() {
       return self.block_on_inside(host, future);
     }

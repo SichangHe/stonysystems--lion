@@ -1,0 +1,677 @@
+//! Tests of `StealingRuntime`. Nothing in it is proven. Workers sleep without a time limit, so
+//! a lost wake hangs a test instead of slowing it down.
+
+use lion::net::{TcpListener, TcpStream, UdpSocket};
+use lion::sync::{mpsc, oneshot};
+use lion::task::{block_in_place, yield_now};
+use lion::time::{sleep, timeout, Duration};
+use lion::{spawn, spawn_blocking, StealingRuntime};
+use std::collections::HashSet;
+use std::future::{poll_fn, Future};
+use std::pin::{pin, Pin};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+use std::thread::{self, ThreadId};
+use std::time::Instant;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const SCALE: usize = if cfg!(miri) { 1 } else { 100 };
+
+fn runtime(n_workers: usize) -> StealingRuntime {
+  StealingRuntime::new(n_workers).unwrap()
+}
+
+fn spin(time: std::time::Duration) {
+  let start = Instant::now();
+  while start.elapsed() < time {
+    std::hint::spin_loop();
+  }
+}
+
+/// Fails if two threads poll it at once, or if a poll does not see what the last one wrote.
+struct Checked<F> {
+  future: F,
+  is_polled: AtomicBool,
+  /// Not atomic, so that Miri notices a missing order between polls.
+  n_polls: usize,
+  threads: Arc<Mutex<HashSet<ThreadId>>>,
+}
+
+impl<F: Future + Unpin> Future for Checked<F> {
+  type Output = F::Output;
+
+  fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+    assert!(!self.is_polled.swap(true, SeqCst), "two workers poll one task");
+    self.n_polls += 1;
+    self.threads.lock().unwrap().insert(thread::current().id());
+    let result = Pin::new(&mut self.future).poll(cx);
+    self.is_polled.store(false, SeqCst);
+    result
+  }
+}
+
+fn checked<F: Future>(future: F, threads: &Arc<Mutex<HashSet<ThreadId>>>) -> Checked<Pin<Box<F>>> {
+  Checked {
+    future: Box::pin(future),
+    is_polled: AtomicBool::new(false),
+    n_polls: 0,
+    threads: threads.clone(),
+  }
+}
+
+#[test]
+fn block_on_and_spawn_return_results() {
+  let rt = runtime(2);
+  assert_eq!(rt.block_on(async { spawn(async { 1 }).await.unwrap() + 1 }), 2);
+  let task = rt.handle().spawn(async { spawn(async { 3 }).await.unwrap() });
+  assert_eq!(rt.block_on(task).unwrap(), 3);
+}
+
+/// One worker gets all tasks, then keeps busy until the others have run them.
+#[test]
+fn idle_workers_take_tasks_from_a_busy_one() {
+  let rt = runtime(4);
+  let n_tasks = 10 * SCALE;
+  let n_run = Arc::new(AtomicUsize::new(0));
+  let threads = Arc::new(Mutex::new(HashSet::new()));
+  let (n, t) = (n_run.clone(), threads.clone());
+  let busy = rt.handle().spawn(async move {
+    for _ in 0..n_tasks {
+      let n = n.clone();
+      drop(spawn(checked(async move { n.fetch_add(1, SeqCst); }, &t)));
+    }
+    let start = Instant::now();
+    while n.load(SeqCst) < n_tasks {
+      assert!(start.elapsed().as_secs() < 60, "tasks were left with a busy worker");
+      thread::yield_now();
+    }
+    thread::current().id()
+  });
+  let busy = rt.block_on(busy).unwrap();
+  assert!(!threads.lock().unwrap().contains(&busy));
+}
+
+/// The first task of a batch runs first, and the order within a batch is kept.
+#[test]
+fn one_worker_runs_tasks_in_order() {
+  let rt = runtime(1);
+  let order = Arc::new(Mutex::new(Vec::new()));
+  let o = order.clone();
+  rt.block_on(rt.handle().spawn(async move {
+    let tasks: Vec<_> = (0..200)
+      .map(|i| {
+        let o = o.clone();
+        spawn(async move { o.lock().unwrap().push(i) })
+      })
+      .collect();
+    for task in tasks {
+      task.await.unwrap();
+    }
+  }))
+  .unwrap();
+  assert_eq!(*order.lock().unwrap(), (0..200).collect::<Vec<_>>());
+}
+
+/// Tasks yield, wake each other and themselves from all sides while workers steal them.
+#[test]
+fn no_task_is_lost_or_polled_twice_at_once() {
+  let n_rounds = if cfg!(miri) { 10 } else { 2_000 };
+  for n_workers in [1, 2, 4, 8] {
+    let rt = runtime(n_workers);
+    let threads = Arc::new(Mutex::new(HashSet::new()));
+    let tasks: Vec<_> = (0..if cfg!(miri) { 4 } else { 32 })
+      .map(|i| {
+        let (to, mut from) = mpsc::channel::<usize>(1 + i % 3);
+        let sender = rt.handle().spawn(checked(
+          async move {
+            for round in 0..n_rounds {
+              if round % 7 == i % 7 {
+                yield_now().await;
+              }
+              to.send(round).await.ok().unwrap();
+            }
+          },
+          &threads,
+        ));
+        let receiver = rt.handle().spawn(checked(
+          async move {
+            for round in 0..n_rounds {
+              assert_eq!(from.recv().await, Some(round));
+            }
+          },
+          &threads,
+        ));
+        [sender, receiver]
+      })
+      .collect();
+    rt.block_on(async {
+      for task in tasks.into_iter().flatten() {
+        task.await.unwrap();
+      }
+    });
+  }
+}
+
+/// Threads outside wake tasks that go idle at the same moment, with all workers near sleep.
+#[test]
+fn wakes_from_outside_reach_sleeping_workers() {
+  let rt = runtime(3);
+  let n_rounds = if cfg!(miri) { 20 } else { 50_000 };
+  let senders: Vec<_> = (0..2)
+    .map(|_| {
+      let (sent, seen) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+      let waker = Arc::new(Mutex::new(None::<Waker>));
+      let (s, e, w) = (sent.clone(), seen.clone(), waker.clone());
+      drop(rt.handle().spawn(poll_fn(move |cx| {
+        *w.lock().unwrap() = Some(cx.waker().clone());
+        let sent = s.load(SeqCst);
+        e.store(sent, SeqCst);
+        if sent == n_rounds { Poll::Ready(()) } else { Poll::Pending }
+      })));
+      thread::spawn(move || {
+        for round in 1..=n_rounds {
+          for _ in 0..round % 200 {
+            std::hint::spin_loop();
+          }
+          sent.store(round, SeqCst);
+          let waker = waker.lock().unwrap().clone();
+          if let Some(waker) = waker {
+            waker.wake();
+          }
+          let start = Instant::now();
+          while seen.load(SeqCst) != round {
+            assert!(start.elapsed().as_secs() < 60, "wake {round} was lost");
+            thread::yield_now();
+          }
+        }
+      })
+    })
+    .collect();
+  senders.into_iter().for_each(|s| s.join().unwrap());
+}
+
+#[test]
+fn panics_reach_the_join_handle_and_spare_the_workers() {
+  struct PanicsOnDrop;
+  impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+      panic!("a destructor panics");
+    }
+  }
+  let rt = runtime(2);
+  rt.block_on(async {
+    for _ in 0..10 {
+      assert!(spawn(async { panic!("a task panics") }).await.is_err());
+      let _ = spawn(async {
+        let _value = PanicsOnDrop;
+        yield_now().await;
+      })
+      .await;
+      // Leaks the panic on purpose, which Miri reports.
+      if !cfg!(miri) {
+        // The error has the value, whose destructor would panic here, too.
+        std::mem::forget(spawn(async { std::panic::panic_any(PanicsOnDrop) }).await.unwrap_err());
+      }
+    }
+    let tasks: Vec<_> = (0..100).map(|i| spawn(async move { i })).collect();
+    for (i, task) in tasks.into_iter().enumerate() {
+      assert_eq!(task.await.unwrap(), i);
+    }
+  });
+}
+
+/// Every task holds its worker until all workers have one, so no worker may sleep while a task
+/// is queued behind another.
+#[test]
+fn no_worker_sleeps_while_a_task_waits() {
+  const N: usize = 4;
+  let rt = runtime(N);
+  for round in 0..if cfg!(miri) { 10 } else { 10_000 } {
+    let all_run = Arc::new(std::sync::Barrier::new(N + 1));
+    let hold = |all_run: &Arc<std::sync::Barrier>| {
+      let all_run = all_run.clone();
+      async move {
+        all_run.wait();
+      }
+    };
+    if round % 2 == 0 {
+      (0..N).for_each(|_| drop(rt.handle().spawn(hold(&all_run))));
+    } else {
+      let holds: Vec<_> = (0..N).map(|_| hold(&all_run)).collect();
+      drop(rt.handle().spawn(async move { holds.into_iter().for_each(|hold| drop(spawn(hold))) }));
+    }
+    all_run.wait();
+  }
+}
+
+#[test]
+fn busy_workers_run_tasks_from_outside() {
+  let rt = runtime(2);
+  let stop = Arc::new(AtomicBool::new(false));
+  let busy: Vec<_> = (0..6)
+    .map(|_| {
+      let stop = stop.clone();
+      rt.handle().spawn(async move {
+        while !stop.load(SeqCst) {
+          yield_now().await;
+        }
+      })
+    })
+    .collect();
+  rt.block_on(rt.handle().spawn(async move { stop.store(true, SeqCst) })).unwrap();
+  rt.block_on(async {
+    for task in busy {
+      task.await.unwrap();
+    }
+  });
+}
+
+/// Shuts down while tasks run, wait, move, spawn, and are woken from outside.
+#[test]
+fn shutdown_while_stealing_drops_every_task() {
+  struct Counted(Arc<AtomicUsize>);
+  impl Counted {
+    fn new(n: &Arc<AtomicUsize>) -> Self {
+      n.fetch_add(1, SeqCst);
+      Counted(n.clone())
+    }
+  }
+  impl Drop for Counted {
+    fn drop(&mut self) {
+      self.0.fetch_sub(1, SeqCst);
+    }
+  }
+  for round in 0..if cfg!(miri) { 3 } else { 300 } {
+    let n_alive = Arc::new(AtomicUsize::new(0));
+    let rt = runtime(1 + round % 4);
+    let wakers = Arc::new(Mutex::new(Vec::<Waker>::new()));
+    for i in 0..20 {
+      let (counted, n, wakers) = (Counted::new(&n_alive), n_alive.clone(), wakers.clone());
+      drop(rt.handle().spawn(async move {
+        let _counted = counted;
+        for j in 0.. {
+          if j % 3 == i % 3 {
+            let counted = Counted::new(&n);
+            drop(spawn(async move {
+              let _counted = counted;
+              yield_now().await;
+            }));
+          }
+          if i % 4 == 0 {
+            let mut is_first = true;
+            poll_fn(|cx| {
+              wakers.lock().unwrap().push(cx.waker().clone());
+              if std::mem::take(&mut is_first) { Poll::Pending } else { Poll::Ready(()) }
+            })
+            .await;
+          } else {
+            yield_now().await;
+          }
+        }
+      }));
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let (w, s) = (wakers.clone(), stop.clone());
+    let waking = thread::spawn(move || {
+      while !s.load(SeqCst) {
+        let wakers = std::mem::take(&mut *w.lock().unwrap());
+        wakers.into_iter().for_each(Waker::wake);
+        thread::yield_now();
+      }
+    });
+    let handle = rt.handle().clone();
+    spin(std::time::Duration::from_micros(round as u64 * 10));
+    drop(rt);
+    // Refused. Its handle says so.
+    let late = handle.spawn(async {});
+    let mut late = std::pin::pin!(late);
+    let poll = late.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+    assert!(matches!(poll, Poll::Ready(Err(_))));
+    stop.store(true, SeqCst);
+    waking.join().unwrap();
+    wakers.lock().unwrap().clear();
+    assert_eq!(n_alive.load(SeqCst), 0, "round {round}");
+  }
+}
+
+/// Tasks that hold their worker for a while, so that idle ones steal what is behind them. Fewer
+/// than workers: one that has such a task does not steal.
+fn keep_busy(rt: &StealingRuntime, n_spinning: usize) -> Arc<AtomicBool> {
+  let stop = Arc::new(AtomicBool::new(false));
+  for _ in 0..n_spinning {
+    let stop = stop.clone();
+    drop(rt.handle().spawn(async move {
+      while !stop.load(SeqCst) {
+        spin(std::time::Duration::from_micros(50));
+        yield_now().await;
+      }
+    }));
+  }
+  stop
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn timers_wake_tasks_that_move() {
+  let rt = runtime(4);
+  let stop = keep_busy(&rt, 2);
+  let threads = Arc::new(Mutex::new(HashSet::new()));
+  let tasks: Vec<_> = (0..200u64)
+    .map(|i| {
+      let t = threads.clone();
+      rt.handle().spawn(checked(
+        async move {
+          let mut j = 0;
+          // The tasks are short: a woken worker may often come too late to steal any. But not
+          // for ever.
+          while j < 20 || t.lock().unwrap().len() < 2 {
+            j += 1;
+            let time = Duration::from_millis(1 + (i + j) % 5);
+            let start = Instant::now();
+            sleep(time).await;
+            assert!(start.elapsed() >= time, "woke early");
+            // Leaves a timer behind, often on another worker.
+            assert!(timeout(Duration::from_millis(60_000), yield_now()).await.is_ok());
+          }
+        },
+        &threads,
+      ))
+    })
+    .collect();
+  rt.block_on(async {
+    for task in tasks {
+      task.await.unwrap();
+    }
+  });
+  stop.store(true, SeqCst);
+}
+
+/// The worker always has tasks, whose polls take 1 ms. 128 of them between two looks at the
+/// reactor would be too many.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_busy_worker_ends_sleeps_in_time() {
+  let rt = runtime(1);
+  let stop = Arc::new(AtomicBool::new(false));
+  for _ in 0..2 {
+    let stop = stop.clone();
+    drop(rt.handle().spawn(async move {
+      while !stop.load(SeqCst) {
+        spin(std::time::Duration::from_millis(1));
+        yield_now().await;
+      }
+    }));
+  }
+  let task = rt.handle().spawn(async {
+    let start = Instant::now();
+    for _ in 0..20 {
+      sleep(Duration::from_millis(5)).await;
+    }
+    start.elapsed()
+  });
+  let elapsed = rt.block_on(task).unwrap();
+  stop.store(true, SeqCst);
+  // About 160 ms on a free CPU, and 2.5 s without a look at the time.
+  assert!(elapsed.as_millis() < 1000, "{elapsed:?}");
+}
+
+/// The polls are so long that the worker is to look at the shared queue all the time.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn tasks_from_outside_do_not_starve_the_workers_own() {
+  const N_OUTSIDE: usize = 50;
+  let long = std::time::Duration::from_micros(1_500);
+  let rt = runtime(1);
+  let n_own_polls = Arc::new(AtomicUsize::new(0));
+  let stop = Arc::new(AtomicBool::new(false));
+  let (n, s) = (n_own_polls.clone(), stop.clone());
+  drop(rt.handle().spawn(async move {
+    while !s.load(SeqCst) {
+      n.fetch_add(1, SeqCst);
+      spin(long);
+      yield_now().await;
+    }
+  }));
+  while n_own_polls.load(SeqCst) == 0 {
+    thread::yield_now();
+  }
+  let start = n_own_polls.load(SeqCst);
+  let outside: Vec<_> = (0..N_OUTSIDE).map(|_| rt.handle().spawn(async move { spin(long) })).collect();
+  rt.block_on(async {
+    for task in outside {
+      task.await.unwrap();
+    }
+  });
+  let n = n_own_polls.load(SeqCst) - start;
+  stop.store(true, SeqCst);
+  assert!(n + 1 >= N_OUTSIDE, "{n} own polls among {N_OUTSIDE} others");
+}
+
+/// Otherwise each such timeout would keep its task's memory until its time.
+#[test]
+fn a_sleep_dropped_on_a_worker_leaves_its_old_reactor() {
+  struct Noop;
+  impl std::task::Wake for Noop {
+    fn wake(self: Arc<Self>) {}
+  }
+  let rt = runtime(1);
+  let noop = Arc::new(Noop);
+  rt.block_on(async {
+    let mut sleep = Box::pin(sleep(Duration::from_millis(3_600_000)));
+    let waker = noop.clone().into();
+    assert!(sleep.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+    drop(waker);
+    assert_eq!(Arc::strong_count(&noop), 2);
+    spawn(async move { drop(sleep) }).await.unwrap();
+    // Its reactor looks at the returned timers.
+    yield_now().await;
+  });
+  assert_eq!(Arc::strong_count(&noop), 1);
+}
+
+/// Reads and writes of one connection run in two tasks, which move while they wait.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn sockets_wake_tasks_that_move() {
+  let rt = runtime(4);
+  let stop = keep_busy(&rt, 2);
+  let threads = Arc::new(Mutex::new(HashSet::new()));
+  let t = threads.clone();
+  rt.block_on(async move {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    const N_CONNECTIONS: usize = 50;
+    const N_ROUNDS: usize = 200;
+    let t2 = t.clone();
+    let server = spawn(async move {
+      for _ in 0..N_CONNECTIONS {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        drop(spawn(checked(
+          async move {
+            let mut buf = [0; 1000];
+            loop {
+              let n = stream.read(&mut buf).await.unwrap();
+              if n == 0 {
+                return;
+              }
+              stream.write_all(&buf[..n]).await.unwrap();
+            }
+          },
+          &t2,
+        )));
+      }
+    });
+    let clients: Vec<_> = (0..N_CONNECTIONS)
+      .map(|i| {
+        let t = t.clone();
+        spawn(async move {
+          let (mut read, mut write) = TcpStream::connect(addr).await.unwrap().into_split();
+          let writer = spawn(checked(
+            async move {
+              for round in 0..N_ROUNDS {
+                let message = [(i + round) as u8; 300];
+                write.write_all(&message).await.unwrap();
+                if round % 5 == 0 {
+                  yield_now().await;
+                }
+              }
+              write
+            },
+            &t,
+          ));
+          let reader = spawn(checked(
+            async move {
+              for round in 0..N_ROUNDS {
+                let mut message = [0; 300];
+                read.read_exact(&mut message).await.unwrap();
+                assert_eq!(message, [(i + round) as u8; 300]);
+              }
+            },
+            &t,
+          ));
+          reader.await.unwrap();
+          drop(writer.await.unwrap());
+        })
+      })
+      .collect();
+    for client in clients {
+      client.await.unwrap();
+    }
+    server.await.unwrap();
+  });
+  stop.store(true, SeqCst);
+  assert!(threads.lock().unwrap().len() > 1);
+}
+
+/// The reactor of `block_on`'s thread has the socket, and must work also after it returned.
+/// The reactor's thread notes events while a worker polls the socket over and over.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn no_socket_event_is_lost_during_a_poll_on_another_thread() {
+  use std::io::{Read, Write};
+  const N_ROUNDS: usize = 20_000;
+  let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+  let addr = listener.local_addr().unwrap();
+  let peer = thread::spawn(move || {
+    let (mut stream, _) = listener.accept().unwrap();
+    stream.set_nodelay(true).unwrap();
+    let mut byte = [0];
+    for _ in 0..N_ROUNDS {
+      stream.read_exact(&mut byte).unwrap();
+      stream.write_all(&byte).unwrap();
+    }
+  });
+  let rt = runtime(1);
+  rt.block_on(async {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.set_nodelay(true).unwrap();
+    spawn(async move {
+      let mut byte = [0];
+      for round in 0..N_ROUNDS {
+        stream.write_all(&[round as u8]).await.unwrap();
+        // Then waits in earnest, now and then just when the answer comes.
+        let mut n_tries = round % 100;
+        let mut read = pin!(stream.read_exact(&mut byte));
+        poll_fn(|cx| loop {
+          let result = read.as_mut().poll(cx);
+          if result.is_ready() || n_tries == 0 {
+            return result;
+          }
+          n_tries -= 1;
+        })
+        .await
+        .unwrap();
+        assert_eq!(byte, [round as u8]);
+      }
+    })
+    .await
+    .unwrap();
+  });
+  peer.join().unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_socket_made_in_block_on_works_afterwards() {
+  let rt = runtime(2);
+  let (a, b) = rt.block_on(async {
+    (UdpSocket::bind("127.0.0.1:0").await.unwrap(), UdpSocket::bind("127.0.0.1:0").await.unwrap())
+  });
+  let addr = b.local_addr().unwrap();
+  let echo = rt.handle().spawn(async move {
+    let mut buf = [0; 10];
+    for _ in 0..100 {
+      assert_eq!(b.recv_from(&mut buf).await.unwrap().0, 3);
+    }
+  });
+  let (tx, rx) = std::sync::mpsc::channel();
+  drop(rt.handle().spawn(async move {
+    echo.await.unwrap();
+    tx.send(()).unwrap();
+  }));
+  drop(rt.handle().spawn(async move {
+    for _ in 0..100 {
+      a.send_to(b"abc", addr).await.unwrap();
+      sleep(Duration::from_millis(1)).await;
+    }
+  }));
+  rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the socket's events were lost");
+  assert_eq!(rt.block_on(async { 1 }), 1);
+}
+
+#[test]
+fn block_on_can_yield_and_be_woken_by_its_own_poll() {
+  let rt = runtime(1);
+  rt.block_on(async {
+    for _ in 0..10 {
+      yield_now().await;
+      let mut is_first = true;
+      poll_fn(|cx| {
+        cx.waker().wake_by_ref();
+        if std::mem::take(&mut is_first) { Poll::Pending } else { Poll::Ready(()) }
+      })
+      .await;
+    }
+  });
+  let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rt.block_on(async { panic!("block_on's future panics") })));
+  assert!(panicked.is_err());
+  let (tx, rx) = oneshot::channel();
+  rt.block_on(async {
+    drop(spawn(async move { tx.send(5) }));
+    assert_eq!(rx.await.ok(), Some(5));
+    // Its threads never end, which Miri reports.
+    if !cfg!(miri) {
+      assert_eq!(spawn_blocking(|| 6).await.unwrap(), 6);
+    }
+  });
+}
+
+/// Two runtimes of this kind, and a one-thread runtime, wake each other's tasks.
+#[test]
+fn runtimes_wake_each_other() {
+  let (a, b) = (runtime(2), runtime(2));
+  let n = 5 * SCALE;
+  let (to_b, mut from_a) = mpsc::channel(1);
+  let (to_a, mut from_b) = mpsc::channel(1);
+  let echo = b.handle().spawn(async move {
+    while let Some(i) = from_a.recv().await {
+      to_a.send(i).await.ok().unwrap();
+    }
+  });
+  let one = lion::Runtime::new().unwrap();
+  one.block_on(async {
+    a.handle().spawn(async move {
+      for i in 0..n {
+        to_b.send(i).await.ok().unwrap();
+        assert_eq!(from_b.recv().await, Some(i));
+      }
+    })
+    .await
+    .unwrap();
+    echo.await.unwrap();
+    assert_eq!(block_in_place(|| a.block_on(async { spawn(async { 7 }).await.unwrap() })), 7);
+    yield_now().await;
+    assert_eq!(spawn(async { 8 }).await.unwrap(), 8);
+  });
+}

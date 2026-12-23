@@ -15,6 +15,7 @@ mod spec;
 mod proof;
 pub mod types;
 mod handle;
+mod stealing;
 pub mod tls;
 pub mod blocking;
 pub mod coop;
@@ -31,11 +32,12 @@ use lion_reactor::Reactor;
 pub use lion_reactor::Group;
 use config::RuntimeConfig;
 use collections::mpsc_queue;
-use types::NewTask;
+use types::{NewTask, WakeCtx};
 use executor::Executor;
 
 pub struct Runtime {
   executor: RefCell<Box<Executor>>,
+  ctx: Arc<WakeCtx>,
   handle: ExecutorHandle,
   reactor: Rc<RefCell<Reactor>>,
   _pool: BlockingPool,
@@ -69,10 +71,12 @@ impl Runtime {
     config,
   ));
   let reactor = executor.reactor.shared().clone();
-  let handle = ExecutorHandle::new(injection_sender, executor.wake_ctx.clone(), &reactor, clock, pool.pool().clone(), group.map(|(group, _)| group));
+  let ctx = executor.wake_ctx.clone();
+  let handle = ExecutorHandle::new(injection_sender, ctx.clone(), &reactor, clock, pool.pool().clone(), group.map(|(group, _)| group));
 
   Ok(Runtime {
     executor: RefCell::new(executor),
+    ctx,
     handle,
     reactor,
     _pool: pool,
@@ -114,10 +118,11 @@ impl Runtime {
   /// With `current` as the current runtime, but this one's reactor and tasks.
   fn block_on_as<F: Future>(&self, current: &ExecutorHandle, future: F) -> F::Output {
     assert!(self.executor.try_borrow_mut().is_ok(), "`block_on` inside a task of the same runtime");
+    stealing::assert_may_block();
     let _guard = current.enter_on(&self.handle);
     let mut future = pin!(future);
     // Stands in for `future`, which stays on this stack.
-    let task = NewTask::new(std::future::ready(()), self.handle.ctx().clone()).into_block_on();
+    let task = NewTask::new(std::future::ready(()), self.ctx.clone()).into_block_on();
 
     loop {
       tls::set_block_on_woken(false);
@@ -165,11 +170,18 @@ where
   }
 }
 
+/// Runs `f` here, where it may block the thread, also with `block_on` and in a task of a `StealingRuntime`.
+/// The thread's other tasks and sockets wait until it is done, unless another worker takes the tasks.
+pub fn block_in_place<R>(f: impl FnOnce() -> R) -> R {
+  tls::block_in_place(f)
+}
+
 /// The ID of the task that calls this, if one does.
 pub fn try_id() -> Option<Id> {
   tls::current_task_id().map(Id)
 }
 
+pub use stealing::StealingRuntime;
 pub use types::JoinHandle;
 pub use types::join_handle::{contain, AbortHandle, Id, JoinError};
 pub use types::waker::reactor_waker;

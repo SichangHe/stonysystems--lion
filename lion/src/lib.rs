@@ -1,6 +1,7 @@
 pub mod multi;
 
 pub use lion_executor::Runtime;
+pub use lion_executor::StealingRuntime;
 pub use lion_executor::RuntimeBuilder;
 pub use lion_executor::ExecutorHandle as Handle;
 
@@ -36,11 +37,7 @@ pub mod task {
     try_id().expect("Can't get a task id when not inside a task")
   }
 
-  /// Runs `f` here. Other tasks of this thread wait until it is done: unlike Tokio, Lion does
-  /// not move them. `f` may use `runtime::Handle::block_on`.
-  pub fn block_in_place<R>(f: impl FnOnce() -> R) -> R {
-    f()
-  }
+  pub use lion_executor::block_in_place;
 }
 
 pub mod io {
@@ -94,6 +91,7 @@ pub mod time {
 pub mod runtime {
   pub use crate::multi::{MultiRuntime, MultiHandle};
   pub use lion_executor::{EnterGuard, ExecutorHandle as Handle, TryCurrentError};
+  pub use crate::StealingRuntime;
   use crate::JoinHandle;
   use lion_executor::blocking::{BlockingPool, PoolConfig, ThreadConfig};
   use lion_executor::RuntimeBuilder;
@@ -104,6 +102,7 @@ pub mod runtime {
   pub struct Builder {
     /// `None` for all on the thread that calls `block_on`.
     num_threads: Option<usize>,
+    is_stealing: bool,
     event_interval: Option<usize>,
     start_paused: bool,
     /// Else runtimes share a pool.
@@ -114,7 +113,7 @@ pub mod runtime {
   /// blocking closures. With any option about threads, the runtime has its own of the latter.
   impl Builder {
     fn new(num_threads: Option<usize>) -> Self {
-      Builder { num_threads, event_interval: None, start_paused: false, pool: None }
+      Builder { num_threads, is_stealing: false, event_interval: None, start_paused: false, pool: None }
     }
 
     pub fn new_current_thread() -> Self {
@@ -191,6 +190,12 @@ pub mod runtime {
       self
     }
 
+    /// For `new_multi_thread`: idle workers take tasks from busy ones, also those of `lion::spawn`.
+    pub fn work_stealing(&mut self, is_stealing: bool) -> &mut Self {
+      self.is_stealing = is_stealing;
+      self
+    }
+
     /// After how many tasks to look for events. Panics if `n` is 0.
     #[track_caller]
     pub fn event_interval(&mut self, n: u32) -> &mut Self {
@@ -211,6 +216,9 @@ pub mod runtime {
         assert!(!self.start_paused, "`start_paused` needs `new_current_thread`");
         let default = ThreadConfig::named("lion-worker");
         let threads = self.pool.as_ref().map_or(&default, |pool| &pool.threads);
+        if self.is_stealing {
+          return Ok(Runtime::Stealing(StealingRuntime::with_config(num_threads, threads, pool)?));
+        }
         return Ok(Runtime::Multi(MultiRuntime::with_config(num_threads, self.event_interval, threads, pool)?));
       }
       let mut builder = RuntimeBuilder::new().start_paused(self.start_paused);
@@ -248,6 +256,7 @@ pub mod runtime {
   pub enum Runtime {
     Single(crate::Runtime),
     Multi(MultiRuntime),
+    Stealing(StealingRuntime),
   }
 
   pub type RuntimeInstance = Runtime;
@@ -255,9 +264,15 @@ pub mod runtime {
   impl std::ops::Deref for Runtime {
     type Target = crate::Runtime;
 
-    /// The one that `block_on` drives, for `LocalSet::block_on`.
+    /// The one that `block_on` drives, for `LocalSet::block_on`. Panics with work stealing, where no
+    /// thread has such a runtime.
+    #[track_caller]
     fn deref(&self) -> &crate::Runtime {
-      self.main()
+      match self {
+        Runtime::Single(rt) => rt,
+        Runtime::Multi(rt) => rt.main_runtime(),
+        Runtime::Stealing(_) => panic!("`LocalSet` does not work in a runtime with work stealing"),
+      }
     }
   }
 
@@ -267,52 +282,54 @@ pub mod runtime {
       Ok(Runtime::Single(crate::Runtime::new()?))
     }
 
-    /// The one that `block_on` drives.
-    fn main(&self) -> &crate::Runtime {
+    pub fn block_on<F: Future>(&self, future: F) -> F::Output {
       match self {
-        Runtime::Single(rt) => rt,
-        Runtime::Multi(rt) => rt.main_runtime(),
+        Runtime::Single(rt) => rt.block_on(future),
+        Runtime::Multi(rt) => rt.block_on(future),
+        Runtime::Stealing(rt) => rt.block_on(future),
       }
     }
 
-    pub fn block_on<F: Future>(&self, future: F) -> F::Output {
-      self.main().block_on(future)
-    }
-
-    /// With several threads, tasks of its `spawn` all go to one worker, and run also while nobody
-    /// calls `block_on`.
+    /// With several threads, tasks of its `spawn` run also while nobody calls `block_on`. They all go to
+    /// one worker, unless workers steal.
     pub fn handle(&self) -> &Handle {
       match self {
         Runtime::Single(rt) => rt.handle(),
         Runtime::Multi(rt) => rt.outside(),
+        Runtime::Stealing(rt) => rt.handle(),
       }
     }
 
     pub fn metrics(&self) -> RuntimeMetrics {
-      let mut handles = match self {
-        Runtime::Single(_) => vec![],
-        Runtime::Multi(rt) => rt.handle().handles().to_vec(),
+      let (n_workers, mut handles) = match self {
+        Runtime::Single(_) => (1, vec![]),
+        Runtime::Multi(rt) => (rt.handle().handles().len(), rt.handle().handles().to_vec()),
+        Runtime::Stealing(rt) => (rt.n_workers(), vec![]),
       };
-      let n_workers = handles.len().max(1);
       handles.push(self.handle().clone());
       RuntimeMetrics { n_workers, handles }
     }
 
     pub fn enter(&self) -> EnterGuard<'_> {
-      self.main().enter()
+      match self {
+        Runtime::Single(rt) => rt.enter(),
+        Runtime::Multi(rt) => rt.main_runtime().enter(),
+        Runtime::Stealing(rt) => rt.handle().enter(),
+      }
     }
 
     /// With several threads, the tasks are spread over the workers, and run also while nobody calls
-    /// `block_on`. Those of `lion::spawn` and `Handle::current` stay on the current thread.
+    /// `block_on`. Those of `lion::spawn` and `Handle::current` stay on the current thread, unless workers steal.
     pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
       match self {
         Runtime::Single(rt) => rt.spawn(future),
         Runtime::Multi(rt) => rt.handle().spawn(future),
+        Runtime::Stealing(rt) => rt.handle().spawn(future),
       }
     }
 
     pub fn spawn_blocking<R: Send + 'static>(&self, f: impl FnOnce() -> R + Send + 'static) -> JoinHandle<R> {
-      self.main().spawn_blocking(f)
+      self.handle().spawn_blocking(f)
     }
 
     /// As dropping it, but does not wait for the tasks that other threads poll now.

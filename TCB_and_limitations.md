@@ -163,12 +163,26 @@ theorems:
   waiters, but not weaker memory orders; `socket_moves.rs` there and the tests in `net/io.rs` check fixed
   orders, load, and Miri.
 - **A moved socket loses no reactor that would have gone on, with two exceptions.** Argued, not proven:
-  workers end only after `MultiRuntime::tell_workers`. Dropping it, `shutdown_timeout` and
+  workers end only after `MultiRuntime::tell_workers`. In a `StealingRuntime` they
+  end only when it is dropped. Dropping it, `shutdown_timeout` and
   `shutdown_background` need the runtime for themselves, so no `block_on` of it runs then or comes later. The
   main reactor is thus polled for the last time before the first worker ends. A worker that is late ends
   after its current turn. The exceptions: a `Handle::block_on` on another thread can go on after the
   workers, and a waker that panics in a worker's park ends that worker alone. Sockets that moved there then get no
   events.
+- **The runtime whose workers take tasks from each other** (`StealingRuntime`, `lion-executor/src/stealing/`,
+  plain Rust): nothing of it is proven, neither that no task is lost or polled twice at once, nor any order
+  or liveness. It has its own task type, queues, locks and sleep protocol; the verified executor does not run there.
+  - Its sockets and timers use the same verified kernels and reactor as the other runtimes. But a task often
+    waits on another thread than its reactor's, so what is said above of `set_waker_elsewhere` is there the
+    usual case.
+  - On x86-64, one `unsafe` call reads the CPU's cycle counter (`ticks`, with `_rdtsc`). It only chooses when a
+    busy worker looks at its reactor before 128 polls are over; no timer or deadline uses it.
+  - `Driver` claims to be `Send`: its reactor goes to another thread only while no guard for it lives.
+  - Miri and the tests in `lion/tests/stealing.rs` and `stealing_edges.rs` check it.
+- **Timers that come back from other threads** (`ReturnedTimers` in `lion-reactor/src/handle.rs`, plain Rust): a sleep
+  that ends on another thread puts its timer on a list of its reactor, which deregisters it before its next park.
+  Only reactors of a `StealingRuntime` have the list. That the timer is the reactor's own is checked there.
 - **`AsyncFd`**: the user's descriptor must stay open while it is registered. If it is closed but
   a duplicate lives, and another registered file gets its number, then dropping the `AsyncFd`
   deregisters the wrong file, a move to a worker registers it, and an event may name freed memory. Not prevented.
@@ -353,13 +367,13 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/reactor/ext.rs:225 | `Reactor::io_event_ready_action` | ghost-log | ghost log gains `IoEventReady{event@}`; exec fields unchanged |
 | src/reactor/ext.rs:244 | `Reactor::publish_cached_now` | raw | no ensures — writes the park-cycle clock observation into the trusted handle layer's thread-local cache (`handle.rs CACHED_NOW`), entirely outside verified state; a stale value can only delay a completion decision |
 | src/reactor/ext.rs:280 | `Reactor::wake_task_action` | ghost-log | log gains `WakeTask{waker@, source_rid@}`; fields unchanged (real effect: `wake`) |
-| src/io_driver.rs:20 | `struct IoDriver` | view | opaque: the mio registry and the list of released resources |
-| src/io_driver.rs:28 | `struct IoResourcePtr` | view | opaque address of an `IoResource`, from an event |
-| src/io_driver.rs:37 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), are uninterpreted, so only the leaves here say anything of them. vstd has no `Arc::into_raw`, so its raw pointers cannot be used |
-| src/io_driver.rs:59 | `Registrations::get` | semantic | a reference to the resource of an event that is not freed. It borrows `Registrations`, and `free_released` needs that mutably, so Rust rejects freeing a resource that is being looked at |
-| src/io_driver.rs:72 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it |
-| src/io_driver.rs:83 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
-| src/io_driver.rs:97 | `Registrations::driver` | raw | no ensures |
+| src/io_driver.rs:21 | `struct IoDriver` | view | opaque: the mio registry and the list of released resources |
+| src/io_driver.rs:31 | `struct IoResourcePtr` | view | opaque address of an `IoResource`, from an event |
+| src/io_driver.rs:40 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), are uninterpreted, so only the leaves here say anything of them. vstd has no `Arc::into_raw`, so its raw pointers cannot be used |
+| src/io_driver.rs:62 | `Registrations::get` | semantic | a reference to the resource of an event that is not freed. It borrows `Registrations`, and `free_released` needs that mutably, so Rust rejects freeing a resource that is being looked at |
+| src/io_driver.rs:75 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it |
+| src/io_driver.rs:86 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
+| src/io_driver.rs:100 | `Registrations::driver` | raw | no ensures |
 | src/lock.rs:71 | `struct Lock` | view | `std::sync::Mutex` with an invariant. vstd has no mutex; its `RwLock` spins and never drops what is in it, which would leak wakers. A `PCell` does not do: a socket may be used or dropped on another thread |
 | src/lock.rs:76 | `struct Locked` | view | opaque guard |
 | src/lock.rs:83 | `Lock::new` | semantic | requires the invariant |
@@ -463,7 +477,7 @@ invariants, which every function of `Reactor` keeps:
 | src/types/waker.rs:163 | `WakeCtx::remote` | semantic | returns the queue for wakes from other threads that the IDs name |
 | src/types/waker.rs:185 | `WakeCtx::is_same` | semantic | `Arc`s that point to the same context are equal |
 | src/types/waker.rs:199 | `WakeCtx::interrupt` | raw | no ensures — ends the executor's park, or keeps the next one from sleeping |
-| src/tls.rs:32 | `tls::set_block_on_woken` | raw | no ensures — sets the TLS flag for a wake of `block_on`'s own future |
+| src/tls.rs:36 | `tls::set_block_on_woken` | raw | no ensures — sets the TLS flag for a wake of `block_on`'s own future |
 | src/executor/ext.rs:39 | `Executor::tick_begin_action` | ghost-log | ghost log gains `Tick{result:None}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
 | src/executor/ext.rs:44 | `Executor::tick_end_action` | ghost-log | ghost log gains `Tick{result:Some(())}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
 | src/executor/ext.rs:51 | `Executor::log_poll_task_action` | ghost-log | ghost log gains `PollTask{task_id, task@, result}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |

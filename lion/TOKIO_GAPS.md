@@ -39,9 +39,10 @@ What still differs from Tokio:
 - `Handle::enter` on another thread than the runtime's lets only `spawn` work
   - this counts for `Runtime::handle().enter()` in a task on a worker too; `Handle::block_on` after it has a
     new reactor, so sockets that the worker has get no events during that call
-- `block_in_place` does not move the thread's other tasks away; branch `work-stealing`
+- `block_in_place` does not move the thread's other tasks away, except with `Builder::work_stealing`
   - so `block_in_place(|| Handle::current().block_on(..))` waits for ever for a task of the same thread, e.g.
     one of `lion::spawn`; Tokio's goes on
+  - with work stealing the other workers take them, but nobody does if there is only one worker
 - shutting down never waits for blocking closures, also not `shutdown_timeout`
 
 ## 3. Wrong behaviour under an existing name (done)
@@ -207,7 +208,7 @@ What still differs from Tokio:
 - paused time jumps to the next timer only if no socket is ready either; Tokio does not look
 - `time::pause` moves the time up to 1 ms on, to a whole tick, so that timers end exactly on time
 
-## 8. Runtime options and counters (done, except work stealing)
+## 8. Runtime options and counters (done)
 
 - `Builder` ignores `thread_name`; no `on_thread_start`, `max_blocking_threads`, `start_paused`
   (done)
@@ -217,11 +218,17 @@ What still differs from Tokio:
 - `RuntimeMetrics` is missing (done)
   - need low, size S for the number of workers and live tasks, core: a counter
 - `MultiRuntime` never moves a task to another thread
-  - need high for uneven load, size L, core: yes; branch `work-stealing`
+  - need high for uneven load, size L, core: yes
+  - done with `Builder::work_stealing(true)`, a `StealingRuntime`; not verified
 
 What still differs from Tokio:
 
-- with several threads, only `Runtime::spawn` spreads tasks over the workers
+- work stealing is off unless asked for. With it:
+  - `LocalSet::block_on` on the runtime panics, and so does `spawn_local` outside a `block_on` of another
+    runtime
+  - after `enter`, outside `block_on`, only `spawn` works: timers and sockets panic
+  - `Handle::block_on` in a task panics as Tokio's, unless in `block_in_place`; the other runtimes allow it
+- with several threads and no work stealing, only `Runtime::spawn` spreads tasks over the workers
   - `Runtime::handle().spawn` gives all to one worker
   - `lion::spawn` and `Handle::current().spawn` keep them on the current thread; inside `block_on`,
     or after `enter`, that is the thread of `block_on`, and they run only while someone calls that

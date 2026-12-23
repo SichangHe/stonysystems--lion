@@ -46,6 +46,11 @@ impl Reactor {
     }
     old
   }
+
+  /// Whether a timer or a socket is registered here.
+  pub fn is_in_use(&self) -> bool {
+    self.next_deadline().is_some() || Arc::strong_count(self.registrations.driver()) > 1
+  }
 }
 
 #[inline]

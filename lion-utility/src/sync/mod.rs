@@ -38,7 +38,7 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
   }
 
   assert!(
-    !lion_executor::tls::is_in_task(),
+    lion_executor::tls::may_block(),
     "Cannot block the current thread from within a runtime: it must drive the other tasks"
   );
   let waker = std::sync::Arc::new(Thread(std::thread::current())).into();

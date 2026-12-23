@@ -54,6 +54,8 @@ impl Reactor {
 
   #[inline]
   pub(crate) fn flush_pending_deregister(&mut self) {
+  let old = self.inner.borrow_mut().deregister_returned();
+  drop(old);
   self.inner.borrow_mut().flush_pending_deregister();
   }
 }
