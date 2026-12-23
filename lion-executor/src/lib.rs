@@ -16,35 +16,18 @@ mod proof;
 pub mod types;
 mod handle;
 pub mod tls;
-pub mod blocking;
+mod blocking;
 
 use std::future::Future;
 use std::pin::pin;
 use std::task::Poll;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
-use lion_reactor::{Reactor, ReactorGuard};
+use lion_reactor::Reactor;
 use config::RuntimeConfig;
-use handle::InnerHandle;
 use collections::mpsc_queue;
-use types::{NewTask, WakeCtx};
+use types::NewTask;
 use executor::Executor;
-
-#[derive(Clone)]
-pub struct ExecutorHandle {
-  inner: InnerHandle,
-}
-
-impl ExecutorHandle {
-  pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> types::JoinHandle<T> {
-  self.inner.spawn(future)
-  }
-}
-
-thread_local! {
-  static CURRENT_HANDLE: RefCell<Option<ExecutorHandle>> = RefCell::new(None);
-}
 
 pub struct Runtime {
   executor: RefCell<Box<Executor>>,
@@ -76,12 +59,7 @@ impl Runtime {
     config,
   ));
   let reactor = executor.reactor.shared().clone();
-  let inner_handle = InnerHandle::new(injection_sender, executor.wake_ctx.clone());
-  let handle = ExecutorHandle { inner: inner_handle };
-
-  CURRENT_HANDLE.with(|h| {
-    *h.borrow_mut() = Some(handle.clone());
-  });
+  let handle = ExecutorHandle::new(injection_sender, executor.wake_ctx.clone(), &reactor);
 
   Ok(Runtime {
     executor: RefCell::new(executor),
@@ -94,11 +72,40 @@ impl Runtime {
   &self.handle
   }
 
+  /// For tasks that need not be waited for. They run while `block_on` runs.
+  pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
+    self.handle.spawn(future)
+  }
+
+  pub fn spawn_blocking<F, R>(&self, f: F) -> JoinHandle<R>
+  where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+  {
+    self.handle.spawn_blocking(f)
+  }
+
+  /// See `ExecutorHandle::enter`.
+  pub fn enter(&self) -> EnterGuard<'_> {
+    self.handle.enter()
+  }
+
+  /// As dropping it: that never waits for blocking closures.
+  pub fn shutdown_background(self) {}
+
+  /// As dropping it: that never waits for blocking closures.
+  pub fn shutdown_timeout(self, _timeout: std::time::Duration) {}
+
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
-    let _guard = ReactorGuard::new(Some(self.reactor.clone()));
+    self.block_on_as(&self.handle, future)
+  }
+
+  /// With `current` as the current runtime, but this one's reactor and tasks.
+  fn block_on_as<F: Future>(&self, current: &ExecutorHandle, future: F) -> F::Output {
+    let _guard = current.enter_with(Some(self.reactor.clone()));
     let mut future = pin!(future);
     // Stands in for `future`, which stays on this stack.
-    let task = NewTask::new(std::future::ready(()), self.handle.inner.ctx.clone()).into_block_on();
+    let task = NewTask::new(std::future::ready(()), self.handle.ctx().clone()).into_block_on();
 
     loop {
       tls::set_block_on_woken(false);
@@ -108,27 +115,39 @@ impl Runtime {
         tls::set_block_on_woken(true);
         return result;
       }
-      let mut exec = self.executor.borrow_mut();
-      exec.tick();
+      let mut executor = self.executor.try_borrow_mut()
+        .expect("`block_on` inside a task of the same runtime");
+      executor.tick();
     }
   }
 }
 
 impl Drop for Runtime {
   fn drop(&mut self) {
-  // A runtime kept in a thread-local may outlive this one.
-  let _ = CURRENT_HANDLE.try_with(|h| h.take());
-  self.executor.get_mut().shut_down();
+    // Destructors of futures may spawn, and drop timers.
+    let _guard = self.handle.enter();
+    self.executor.get_mut().shut_down();
+    self.handle.close();
   }
 }
 
+/// On the current runtime. Panics if there is none.
+#[track_caller]
 pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
-  CURRENT_HANDLE.with(|h| {
-  h.borrow()
-    .as_ref()
-    .expect("lion::spawn() called outside Lion runtime context")
-    .spawn(future)
-  })
+  handle::with_current(|current| current.spawn(future)).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Runs `f` on a thread of a pool that all runtimes share. If there is a current runtime, it is
+/// also the current one inside `f`.
+pub fn spawn_blocking<F, R>(f: F) -> JoinHandle<R>
+where
+  F: FnOnce() -> R + Send + 'static,
+  R: Send + 'static,
+{
+  match ExecutorHandle::try_current() {
+    Ok(handle) => handle.spawn_blocking(f),
+    Err(_) => blocking::spawn(f),
+  }
 }
 
 /// The ID of the task that calls this, if one does.
@@ -139,7 +158,7 @@ pub fn try_id() -> Option<Id> {
 pub use types::JoinHandle;
 pub use types::join_handle::{AbortHandle, Id, JoinError};
 pub use types::waker::create_reactor_waker_for_current;
-pub use blocking::spawn_blocking;
+pub use handle::{EnterGuard, ExecutorHandle, TryCurrentError};
 
 pub struct RuntimeBuilder {
   config: RuntimeConfig,

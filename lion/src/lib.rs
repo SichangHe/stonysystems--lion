@@ -56,7 +56,7 @@ pub mod task {
 
     pub fn block_on<F: core::future::Future>(
       &self,
-      rt: &crate::runtime::RuntimeInstance,
+      rt: &crate::runtime::Runtime,
       future: F,
     ) -> F::Output {
       rt.block_on(future)
@@ -73,18 +73,10 @@ pub mod task {
     crate::spawn(future)
   }
 
-  // Trusted compat glue: block_in_place mirrors tokio's API. Tokio runs the
-  // blocking closure on the current worker (moving other tasks off it); Lion runs
-  // it on an isolated scoped thread so that a nested block_on inside the closure
-  // gets its own runtime/TLS and cannot perturb this worker's executor queues.
-  // The worker thread blocks on the join, which is exactly block_in_place's
-  // contract (this worker is given over to blocking work).
-  pub fn block_in_place<F, R>(f: F) -> R
-  where
-    F: FnOnce() -> R + Send,
-    R: Send,
-  {
-    std::thread::scope(|s| s.spawn(f).join().unwrap())
+  /// Runs `f` here. Other tasks of this thread wait until it is done: unlike Tokio, Lion does
+  /// not move them. `f` may use `runtime::Handle::block_on`.
+  pub fn block_in_place<R>(f: impl FnOnce() -> R) -> R {
+    f()
   }
 }
 
@@ -125,25 +117,11 @@ pub mod time {
 }
 
 pub mod runtime {
-  pub use crate::Runtime;
   pub use crate::multi::{MultiRuntime, MultiHandle};
-
-  // Trusted compat glue: a runtime Handle mirroring tokio's
-  // `runtime::Handle::current().block_on(..)`. Used (inside block_in_place) to
-  // drive a nested future to completion. On Lion this spins up a fresh
-  // current-thread runtime on the calling thread; combined with block_in_place's
-  // scoped-thread isolation, the nesting is sound (no outer TLS is clobbered).
-  pub struct Handle;
-
-  impl Handle {
-    pub fn current() -> Handle {
-      Handle
-    }
-
-    pub fn block_on<F: core::future::Future>(&self, future: F) -> F::Output {
-      Runtime::new().unwrap().block_on(future)
-    }
-  }
+  pub use lion_executor::{EnterGuard, ExecutorHandle as Handle, TryCurrentError};
+  use crate::JoinHandle;
+  use std::future::Future;
+  use std::time::Duration;
 
   pub struct Builder {
     num_threads: usize,
@@ -182,33 +160,64 @@ pub mod runtime {
       self
     }
 
-    pub fn build(&mut self) -> std::io::Result<RuntimeInstance> {
+    pub fn build(&mut self) -> std::io::Result<Runtime> {
       if self.num_threads <= 1 {
-        Ok(RuntimeInstance::Single(Runtime::new()?))
+        Ok(Runtime::Single(crate::Runtime::new()?))
       } else {
-        Ok(RuntimeInstance::Multi(MultiRuntime::new(self.num_threads)?))
+        Ok(Runtime::Multi(MultiRuntime::new(self.num_threads)?))
       }
     }
   }
 
-  pub enum RuntimeInstance {
-    Single(Runtime),
+  /// What `Builder` makes.
+  pub enum Runtime {
+    Single(crate::Runtime),
     Multi(MultiRuntime),
   }
 
-  impl RuntimeInstance {
-    pub fn block_on<F: std::future::Future>(&self, future: F) -> F::Output {
+  pub type RuntimeInstance = Runtime;
+
+  impl Runtime {
+    /// Runs all on the thread that calls `block_on`, unlike Tokio's.
+    pub fn new() -> std::io::Result<Self> {
+      Ok(Runtime::Single(crate::Runtime::new()?))
+    }
+
+    /// The one that `block_on` drives.
+    fn main(&self) -> &crate::Runtime {
       match self {
-        RuntimeInstance::Single(rt) => rt.block_on(future),
-        RuntimeInstance::Multi(rt) => rt.block_on(future),
+        Runtime::Single(rt) => rt,
+        Runtime::Multi(rt) => rt.main_runtime(),
       }
     }
 
-    pub fn handle(&self) -> &crate::Handle {
+    pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+      self.main().block_on(future)
+    }
+
+    pub fn handle(&self) -> &Handle {
+      self.main().handle()
+    }
+
+    pub fn enter(&self) -> EnterGuard<'_> {
+      self.main().enter()
+    }
+
+    pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
       match self {
-        RuntimeInstance::Single(rt) => rt.handle(),
-        RuntimeInstance::Multi(rt) => rt.handle().executor_handle(),
+        Runtime::Single(rt) => rt.spawn(future),
+        Runtime::Multi(rt) => rt.handle().spawn(future),
       }
     }
+
+    pub fn spawn_blocking<R: Send + 'static>(&self, f: impl FnOnce() -> R + Send + 'static) -> JoinHandle<R> {
+      self.main().spawn_blocking(f)
+    }
+
+    /// As dropping it: that never waits for blocking closures.
+    pub fn shutdown_background(self) {}
+
+    /// As dropping it: that never waits for blocking closures.
+    pub fn shutdown_timeout(self, _timeout: Duration) {}
   }
 }

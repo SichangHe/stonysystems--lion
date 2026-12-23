@@ -171,7 +171,9 @@ fn spawning_on_a_runtime_that_is_gone_is_cancelled() {
 }
 
 // tokio
+// Miri is too slow for the order of the timers.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn a_join_set_gives_what_ended_first() {
   run(async {
     let mut set = JoinSet::new();

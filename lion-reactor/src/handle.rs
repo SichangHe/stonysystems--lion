@@ -248,6 +248,7 @@ mod tests {
     assert!(with_current_reactor(|_| ()).is_none());
   }
 
+  /// Leaks the first reactor, so Miri needs `-Zmiri-ignore-leaks`.
   #[test]
   fn guards_in_the_wrong_order_panic_and_leave_no_dangling_reactor() {
     let guard = ReactorGuard::new(Some(reactor()));

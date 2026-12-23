@@ -21,9 +21,6 @@ impl MultiHandle {
     self.inner.handles[idx].spawn(future)
   }
 
-  pub fn executor_handle(&self) -> &ExecutorHandle {
-    &self.inner.handles[0]
-  }
 }
 
 pub struct MultiRuntime {
@@ -79,6 +76,11 @@ impl MultiRuntime {
 
   pub fn handle(&self) -> &MultiHandle {
     &self.handle
+  }
+
+  /// The one on the thread that made this.
+  pub fn main_runtime(&self) -> &Runtime {
+    &self.main_runtime
   }
 
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {

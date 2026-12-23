@@ -131,9 +131,6 @@ theorems:
   timer or socket, or sets a waker, it panics; a timer that it drops stays until its time.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
-  - *Shown*: with two runtimes on one thread, the one created last stays the current reactor. A
-    task spawned on the first can hang in a sleep; and when the second is dropped, a sleep on
-    the first panics.
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
     than its reactor's can miss an event between the failed read and `set_waker`, and then
     sleeps forever.
@@ -512,6 +509,9 @@ gets the task polled again rests on its wake, as for any other wake.
 `Executor::continue_panic` stays for `NewTask`s without a `Joined`; `spawn` makes none.
 `lion-utility/src/task/join_set.rs` has no `unsafe`; both are covered by tests only
 (`lion-utility/tests/{join,panic_abort}.rs`).
+Also `src/handle.rs`: which runtime is the current one. A handle has the address of the runtime's
+reactor and may go to any thread (`unsafe impl Send` and `Sync`); it uses the address only on the
+runtime's own thread, and `Runtime::drop` clears it (`tests/runtime_context.rs`).
 
 **lion-timer-wheel (6).** A trusted framing layer over `Vec` slot mutations —
 each ensures pins the exact single-slot effect plus the exact `level_counts`

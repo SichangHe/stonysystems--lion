@@ -22,18 +22,18 @@ Groups are in the order of work. In a group, the most needed comes first.
 - `JoinSet` is missing
   - need high, size M, core: no
 
-## 2. Which runtime is meant
+## 2. Which runtime is meant (done)
 
-- `spawn`, timers and sockets use the runtime created last on this thread, not the running one
-  - need mid, size M, core: only how the current reactor is set (`enter.rs`)
-  - dropping either runtime leaves the other without a current one
-- `runtime::Handle` is a stub
-  - `block_on` makes a new runtime; `spawn`, `enter`, `try_current` are missing
-  - need high, size M, core: no
-- `Runtime` lacks `spawn`, `spawn_blocking`, `enter`, `shutdown_timeout`, `shutdown_background`
-  - need mid, size S, core: no
-- `block_in_place` runs the closure on a new thread, so it must be `Send` and sees no runtime
-  - need mid, size S, core: no
+Before, `spawn`, timers and sockets used the runtime made last on this thread, and
+`runtime::Handle` was a stub. What still differs from Tokio:
+
+- `Handle::block_on` gives timers and sockets a reactor of their own, gone when it returns
+  - a socket made there cannot be used afterwards
+- `Handle::enter` on another thread than the runtime's lets only `spawn` work
+- `block_in_place` does not move the thread's other tasks away; branch `work-stealing`
+- shutting down never waits for blocking closures
+- the blocking pool has a fixed number of threads, each with its own queue
+  - a closure that waits for a later one can hang; need mid, size S, core: no
 
 ## 3. Wrong behaviour under an existing name
 
