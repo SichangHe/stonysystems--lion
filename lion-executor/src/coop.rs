@@ -16,7 +16,7 @@ const BUDGET: u32 = 1024;
 pub const CHEAP: u32 = 1;
 pub const SYSTEM_CALL: u32 = 8;
 
-/// More than one turn can use.
+/// Never counted down: a thread that polls no task gets no new budget.
 const NO_LIMIT: u32 = u32::MAX;
 
 thread_local! {
@@ -49,7 +49,10 @@ pub fn limited<T>(
     }
     let result = operation(cx);
     if result.is_ready() {
-      n_left.set(n_left.get().saturating_sub(cost));
+      let n = n_left.get();
+      if n != NO_LIMIT {
+        n_left.set(n.saturating_sub(cost));
+      }
     }
     result
   })
@@ -93,5 +96,31 @@ impl<F: Future> Future for Unconstrained<F> {
     // SAFETY: the field is never moved.
     let future = unsafe { self.map_unchecked_mut(|s| &mut s.future) };
     without_limit(|| future.poll(cx))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::task::Waker;
+
+  fn spend() -> bool {
+    limited(&mut Context::from_waker(Waker::noop()), SYSTEM_CALL, |_| Poll::Ready(())).is_ready()
+  }
+
+  #[test]
+  fn only_a_turn_counts() {
+    assert!(spend());
+    assert_eq!(N_LEFT.get(), NO_LIMIT);
+    let turn = start_turn();
+    assert!((0..BUDGET / SYSTEM_CALL).all(|_| spend()));
+    assert!(!spend());
+    without_limit(|| {
+      assert!(spend());
+      assert_eq!(N_LEFT.get(), NO_LIMIT);
+    });
+    assert!(!spend());
+    drop(turn);
+    assert!(spend());
   }
 }
