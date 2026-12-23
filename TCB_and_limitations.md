@@ -183,6 +183,7 @@ theorems:
 - **Timers that come back from other threads** (`ReturnedTimers` in `lion-reactor/src/handle.rs`, plain Rust): a sleep
   that ends on another thread puts its timer on a list of its reactor, which deregisters it before its next park.
   Only reactors of a `StealingRuntime` have the list. That the timer is the reactor's own is checked there.
+  A reactor that sleeps is not woken for it, so an idle one keeps the timer's memory a while longer.
 - **`AsyncFd`**: the user's descriptor must stay open while it is registered. If it is closed but
   a duplicate lives, and another registered file gets its number, then dropping the `AsyncFd`
   deregisters the wrong file, a move to a worker registers it, and an event may name freed memory. Not prevented.

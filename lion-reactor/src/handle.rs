@@ -22,6 +22,9 @@ thread_local! {
 
 /// Where other threads leave timers of one reactor that they are done with. Without it such a
 /// timer, and its waker, would stay in the wheel until its time.
+///
+/// `push` does not wake a reactor that sleeps, which would cost a system call for each timeout that ends
+/// early. So an idle one keeps the timer until something else wakes it, at the latest the timer.
 #[derive(Default)]
 pub struct ReturnedTimers(Mutex<Vec<(ResourceId, Arc<Timer>)>>);
 
