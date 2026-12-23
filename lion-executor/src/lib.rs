@@ -136,7 +136,11 @@ impl Drop for Runtime {
   fn drop(&mut self) {
     // Destructors of futures may spawn, and drop timers.
     let _guard = self.handle.enter();
-    self.executor.get_mut().shut_down();
+    let executor = self.executor.get_mut();
+    // Drops the tasks that were never polled, while this runtime is the current one. From now on,
+    // `spawn` drops its task at once: nothing would poll it, and a destructor may wait for it.
+    drop(std::mem::replace(&mut executor.injection_queue, mpsc_queue().1));
+    executor.shut_down();
     self.handle.close();
   }
 }
