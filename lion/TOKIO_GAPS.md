@@ -157,7 +157,6 @@ What still differs from Tokio:
 
 What still differs from Tokio:
 
-- `File::{sync_all, sync_data, set_len, set_times}` take `&mut self`, Tokio's `&self`
 - missing: `File::set_max_buf_size`; `Command::spawn_with`
 - `fs::read_dir` was `std`'s blocking iterator; programs that looped over it must now `.await`
 - the blocking pool starts one thread per core at once, and more only when none became free for

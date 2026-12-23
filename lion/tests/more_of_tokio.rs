@@ -1,8 +1,8 @@
 //! What popular crates use of Tokio, and Lion got last.
 
 use lion::fs::{DirBuilder, File, FileTimes};
-use lion::io::unix::{AsyncFd, AsyncFdReadyGuard};
-use lion::io::{AsyncReadExt, AsyncWriteExt, Interest, Ready};
+use lion::io::unix::{AsyncFd, AsyncFdReadyGuard, AsyncFdRegisterError};
+use lion::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, Interest, Ready};
 use lion::net::unix::pipe;
 use lion::net::{TcpListener, TcpStream, UdpSocket, UnixDatagram, UnixStream};
 use lion::process::Command;
@@ -12,12 +12,12 @@ use lion::task::coop::{cooperative, has_budget_remaining, poll_proceed};
 use lion::task::yield_now;
 use lion::time::{sleep, timeout};
 use std::future::{poll_fn, Future};
-use std::io::{ErrorKind, Read, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::io::{ErrorKind, IoSlice, IoSliceMut, Read, Write};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, SystemTime};
@@ -198,6 +198,79 @@ fn a_pipe_comes_from_std_and_goes_there() {
 }
 
 #[test]
+fn a_pipe_comes_from_files_and_parts() {
+  run(async {
+    let (reader, writer) = std::io::pipe().unwrap();
+    let mut receiver = pipe::Receiver::from_file(std::fs::File::from(OwnedFd::from(reader))).unwrap();
+    let mut sender = pipe::Sender::from_file(std::fs::File::from(OwnedFd::from(writer))).unwrap();
+    sender.write_all(b"ab").await.unwrap();
+    receiver.read_exact(&mut [0; 2]).await.unwrap();
+
+    // The same descriptors, which still do not block, so they need no check.
+    let numbers = [receiver.as_raw_fd(), sender.as_raw_fd()];
+    let (reader, writer) = (receiver.into_nonblocking_fd().unwrap(), sender.into_nonblocking_fd().unwrap());
+    assert_eq!([reader.as_raw_fd(), writer.as_raw_fd()], numbers);
+    let mut reader = std::fs::File::from(reader);
+    assert_eq!(reader.read(&mut [0]).unwrap_err().kind(), ErrorKind::WouldBlock);
+    let receiver = pipe::Receiver::from_file_unchecked(reader).unwrap();
+    let sender = pipe::Sender::from_owned_fd_unchecked(writer).unwrap();
+
+    sender.writable().await.unwrap();
+    assert_eq!(sender.try_write_vectored(&[IoSlice::new(b"abc"), IoSlice::new(b"de")]).unwrap(), 5);
+    receiver.readable().await.unwrap();
+    let (mut a, mut b) = ([0; 2], [0; 9]);
+    let n = receiver.try_read_vectored(&mut [IoSliceMut::new(&mut a), IoSliceMut::new(&mut b)]).unwrap();
+    assert_eq!((n, &a, &b[..3]), (5, b"ab", &b"cde"[..]));
+    let error = receiver.try_read_vectored(&mut [IoSliceMut::new(&mut a)]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::WouldBlock);
+
+    // The other two directions.
+    let receiver = pipe::Receiver::from_owned_fd_unchecked(receiver.into_nonblocking_fd().unwrap()).unwrap();
+    let writer = std::fs::File::from(sender.into_nonblocking_fd().unwrap());
+    let sender = pipe::Sender::from_file_unchecked(writer).unwrap();
+    sender.writable().await.unwrap();
+    assert_eq!(sender.try_write(b"x").unwrap(), 1);
+    receiver.readable().await.unwrap();
+    assert_eq!(receiver.try_read(&mut a).unwrap(), 1);
+  });
+}
+
+/// A failed registration closes the descriptor, which has no other owner.
+#[test]
+fn what_is_no_pipe_is_closed() {
+  let dir = Dir::new("no-pipe");
+  let path = dir.0.join("file");
+  std::fs::write(&path, "").unwrap();
+  let locked = || {
+    let file = std::fs::File::options().read(true).write(true).open(&path).unwrap();
+    file.lock().unwrap();
+    file
+  };
+  run(async {
+    let options = || {
+      let mut options = pipe::OpenOptions::new();
+      options.unchecked(true);
+      options
+    };
+    // It reaches the registration, unlike with a check.
+    let failures: [&dyn Fn() -> Option<std::io::Error>; 6] = [
+      &|| options().open_receiver(&path).err(),
+      &|| options().open_sender(&path).err(),
+      &|| pipe::Receiver::from_file_unchecked(locked()).err(),
+      &|| pipe::Sender::from_file_unchecked(locked()).err(),
+      &|| pipe::Receiver::from_owned_fd_unchecked(locked().into()).err(),
+      &|| pipe::Sender::from_owned_fd_unchecked(locked().into()).err(),
+    ];
+    for fail in failures {
+      assert_eq!(fail().unwrap().kind(), ErrorKind::PermissionDenied);
+      // Not at once: a process that another test starts at this moment has a copy for a while.
+      let file = std::fs::File::open(&path).unwrap();
+      while file.try_lock().is_err() { sleep(SHORT).await }
+    }
+  });
+}
+
+#[test]
 fn shutdown_ends_the_input_of_a_child() {
   run(async {
     let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
@@ -270,6 +343,53 @@ fn async_fd_gives_back_what_it_cannot_wait_for() {
   });
 }
 
+/// Counts how often it is dropped.
+struct Counted(OwnedFd, Arc<AtomicUsize>);
+
+impl AsRawFd for Counted {
+  fn as_raw_fd(&self) -> RawFd {
+    self.0.as_raw_fd()
+  }
+}
+
+impl Drop for Counted {
+  fn drop(&mut self) {
+    self.1.fetch_add(1, SeqCst);
+  }
+}
+
+#[test]
+fn async_fd_takes_the_descriptor_or_gives_it_back() {
+  type Registered = Result<AsyncFd<Counted>, AsyncFdRegisterError<Counted>>;
+  // SAFETY: nobody closes or changes the descriptor while it is there.
+  let ways: [fn(Counted) -> Registered; 3] = [
+    |fd| unsafe { AsyncFd::register(fd) },
+    |fd| unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) },
+    |fd| AsyncFd::try_with_interest(fd, Interest::READABLE),
+  ];
+  run(async {
+    for register in ways {
+      let n_drops = Arc::new(AtomicUsize::new(0));
+      let file = std::fs::File::open("Cargo.toml").unwrap();
+      let number = file.as_raw_fd();
+      let (fd, cause) = register(Counted(file.into(), n_drops.clone())).err().unwrap().into_parts();
+      assert_eq!((cause.kind(), fd.as_raw_fd()), (ErrorKind::PermissionDenied, number));
+      std::fs::File::from(fd.0.try_clone().unwrap()).read_exact(&mut [0]).unwrap();
+      assert_eq!(n_drops.load(SeqCst), 0);
+      drop(fd);
+      assert_eq!(n_drops.load(SeqCst), 1);
+
+      let (a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
+      a.set_nonblocking(true).unwrap();
+      let fd = register(Counted(a.into(), n_drops.clone())).ok().unwrap();
+      b.write_all(b"x").unwrap();
+      assert_eq!(fd.readable().await.unwrap().ready(), Ready::READABLE);
+      drop(fd.into_inner());
+      assert_eq!(n_drops.load(SeqCst), 2);
+    }
+  });
+}
+
 #[test]
 fn zero_linger_resets_the_connection() {
   run(async {
@@ -299,6 +419,37 @@ fn directories_and_times_of_files() {
     let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     file.set_times(FileTimes::new().set_modified(time)).await.unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), time);
+  });
+}
+
+/// Methods with `&self` come after the write that still runs.
+#[test]
+fn a_shared_file_waits_for_its_writes() {
+  let dir = Dir::new("shared");
+  run(async {
+    let mut file = File::options().read(true).write(true).create(true).open(dir.0.join("file")).await.unwrap();
+    for n in 1..=20 {
+      file.write_all(&[7; 100_000]).await.unwrap();
+      assert_eq!(file.metadata().await.unwrap().len(), n * 100_000);
+    }
+    let file = Arc::new(file);
+    let tasks: Vec<_> = (0..20).map(|n| (n, file.clone())).map(|(n, file)| lion::spawn(async move {
+      match n % 4 {
+        0 => file.sync_all().await,
+        1 => file.sync_data().await,
+        2 => file.set_len(5).await,
+        _ => file.set_times(FileTimes::new().set_modified(SystemTime::UNIX_EPOCH)).await,
+      }
+    })).collect();
+    for task in tasks { task.await.unwrap().unwrap() }
+    let mut file = Arc::into_inner(file).unwrap();
+    assert_eq!(file.metadata().await.unwrap().len(), 5);
+    file.rewind().await.unwrap();
+    let mut data = Vec::new();
+    file.read_to_end(&mut data).await.unwrap();
+    assert_eq!(data, [7; 5]);
+    let mut file = file.into_std().await;
+    assert_eq!(file.read(&mut [0]).unwrap(), 0);
   });
 }
 
