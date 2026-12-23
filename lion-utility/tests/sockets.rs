@@ -9,7 +9,7 @@ use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
 
 fn run(test: impl Future<Output = ()>) {
   let bound = Duration::from_secs(20);
@@ -136,4 +136,21 @@ fn a_socket_wakes_the_waker_that_polled_it_on_any_thread() {
   let task = runtime.handle().spawn(timeout(bound, wait_selectively()));
   runtime.block_on(timeout(bound, wait_selectively())).expect("hangs in block_on");
   runtime.block_on(task).unwrap().expect("hangs on a worker");
+}
+
+/// Else the read would wait for an event that came already.
+#[test]
+fn try_io_clears_only_the_direction_that_would_block() {
+  run(async {
+    let would_block = || Err::<(), _>(std::io::ErrorKind::WouldBlock.into());
+    let (mut stream, mut peer) = pair().await;
+    peer.write_all(b"x").unwrap();
+    sleep(Duration::from_millis(20)).await;
+    assert!(stream.try_io(Interest::WRITABLE, would_block).is_err());
+    assert_eq!(timeout(Duration::from_secs(5), stream.read_u8()).await.unwrap().unwrap(), b'x');
+    let (mut stream, _peer) = pair().await;
+    sleep(Duration::from_millis(20)).await;
+    assert!(stream.try_io(Interest::READABLE, would_block).is_err());
+    timeout(Duration::from_secs(5), stream.write_all(b"x")).await.unwrap().unwrap();
+  });
 }

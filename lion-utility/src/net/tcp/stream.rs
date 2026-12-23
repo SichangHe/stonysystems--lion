@@ -72,12 +72,18 @@ impl TcpStream {
     }
   }
 
-  pub fn try_io<R, I>(&self, _interest: I, f: impl FnOnce() -> Result<R>) -> Result<R> {
+  /// `f` must do I/O on this socket, and say `WouldBlock` only if the OS did, for `interest`.
+  pub fn try_io<R>(&self, interest: tokio::io::Interest, f: impl FnOnce() -> Result<R>) -> Result<R> {
     let seen = self.resource.readiness();
     match f() {
       Ok(v) => Ok(v),
       Err(e) if e.kind() == ErrorKind::WouldBlock => {
-        self.resource.clear_readable(seen);
+        if interest.is_readable() {
+          self.resource.clear_readable(seen);
+        }
+        if interest.is_writable() {
+          self.resource.clear_writable(seen);
+        }
         Err(e)
       }
       Err(e) => Err(e),
