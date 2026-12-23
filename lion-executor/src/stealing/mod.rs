@@ -180,7 +180,7 @@ impl Shared {
   }
 
   fn remove_live(&self, task: &TaskRef) {
-    let mut live = lock(&self.live[task.live_part].0);
+    let mut live = lock(&self.live[task.live_part as usize].0);
     let idx = task.live_idx.load(SeqCst);
     let ours = live.tasks.swap_remove(idx);
     if let Some(moved) = live.tasks.get(idx) {

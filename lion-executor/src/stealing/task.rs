@@ -23,8 +23,9 @@ pub(super) type TaskRef = Arc<Task<dyn Future<Output = ()> + Send>>;
 
 pub(super) struct Task<F: ?Sized> {
   state: AtomicU8,
-  /// The index in `Shared::live`.
-  pub(super) live_part: usize,
+  /// The index in `Shared::live`. Small, to fit beside `state`: with 8 more bytes per task, glibc
+  /// was much slower at freeing tasks that another thread had spawned.
+  pub(super) live_part: u32,
   /// The index in that part's `tasks`. Used only with its lock held.
   pub(super) live_idx: AtomicUsize,
   pub(super) shared: Arc<Shared>,
@@ -56,7 +57,7 @@ pub(super) fn new<F: Future<Output = ()> + Send + 'static>(
 ) -> TaskRef {
   Arc::new(Task {
     state: AtomicU8::new(WOKEN),
-    live_part,
+    live_part: live_part as u32,
     live_idx: AtomicUsize::new(usize::MAX),
     shared,
     waker_vtable: Task::<F>::WAKER,
