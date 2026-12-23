@@ -259,18 +259,20 @@ impl Seen<'_> {
   ///
   /// Such an event may have found no waker, or an earlier one. But `mark_ready` sets the readiness
   /// before it takes the lock. So if it had the lock before the new waker was stored, this sees the
-  /// event. A side that is closed for good is ready without an event, and does not count.
+  /// event: the count moved, or, if this look was between the count and the bits, a side that was not
+  /// ready is now. A side that was ready then, with the same count, is no news: the OS was asked after
+  /// the event. So one that is closed for good wakes nobody again and again.
   pub(crate) fn wake_if_event_since(self, interest: Interest) {
     let now = self.resource.look();
-    if now.word / ONE_EVENT == self.word / ONE_EVENT {
+    let moved = now.word / ONE_EVENT != self.word / ONE_EVENT;
+    let read = interest.readable && now.is_readable() && (moved || !self.is_readable());
+    let write = interest.writable && now.is_writable() && (moved || !self.is_writable());
+    if !read && !write {
       return;
     }
     let locked = self.resource.wakers.lock();
     let wakers = &locked.get().wakers;
-    let ready = [
-      (interest.readable && now.is_readable()).then(|| wakers.read.clone()),
-      (interest.writable && now.is_writable()).then(|| wakers.write.clone()),
-    ];
+    let ready = [read.then(|| wakers.read.clone()), write.then(|| wakers.write.clone())];
     drop(locked);
     ready.into_iter().flatten().flatten().for_each(|waker| waker.inner.wake());
   }
@@ -328,6 +330,25 @@ mod tests {
       ReactorHandle::new().deregister_io_resource(resource, &mut Source::new(socket))
     };
     assert!(matches!(result, IoResult::Ok(())));
+  }
+
+  /// `mark_ready` on another thread is between the count and the bits when the poll looks, and is over
+  /// before the poll stores its waker.
+  #[test]
+  fn a_look_at_half_an_event_loses_nothing() {
+    let reactor = reactor();
+    let _guard = ReactorGuard::new(Some(reactor.clone()));
+    let (mut a, _b) = UnixStream::pair().unwrap();
+    let resource = register(&mut a);
+    resource.look().clear_readable();
+    resource.readiness.fetch_add(ONE_EVENT, Ordering::AcqRel);
+    let seen = resource.look();
+    assert!(!seen.is_readable());
+    resource.readiness.fetch_or(READABLE, Ordering::AcqRel);
+    let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
+    ReactorHandle::new().set_waker(seen, Interest::READABLE, Waker::from_std(wakes.clone().into()));
+    assert_eq!(wakes.0.load(SeqCst), 1);
+    deregister(&resource, &mut a);
   }
 
   #[test]
