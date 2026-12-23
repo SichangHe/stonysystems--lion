@@ -114,9 +114,9 @@ theorems:
   can only grow at the back, and only the executor takes tasks out (`QueueSm` in
   `src/types/queues.rs`); the tasks that joined are in the `joined` list of a later log
   entry, so the logged queue equals the real one, as the executor last saw it. All that is
-  proven there. Not proven is that the executor looks at the queue in every park and after every
-  poll, as the code does: without that look, the tasks would appear in the log later. And the two
-  crates share only the log. lion-liveness assumes:
+  proven there. Not proven is that the executor looks at the queue in every park, as the code
+  does: without that look, the proofs still pass, and the tasks would appear in a later `Wakes`. And
+  the two crates share only the log. lion-liveness assumes:
   - `fired_wake_queued_step` (every step): if a timer or io that a pending task waits for has
     fired, the task is in the run queue or joins it in that step. If two tasks wait for one
     socket, one to read and one to write, the wake of one counts for both, so such runs are

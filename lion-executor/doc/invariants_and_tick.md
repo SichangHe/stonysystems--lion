@@ -52,6 +52,10 @@ since: in `joined` of `PollTask` or `Park`, in the IDs of `Drain{Deferred}`, or,
 task or starts a tick outside of these, in an entry `Wakes{joined}`, which it writes only if
 there are any. After a poll the logged queue is `drop_n(queue, consumed) + joined`.
 
+Tasks that wake each other keep this queue full, so the executor takes the wakes of other threads
+not only when it is empty, but also every `POLLS_PER_LOOK` polls (`tick.rs`). Otherwise such a wake
+waits until the tick ends, 128 polls. No proof covers that bound; `tests/local_queue.rs` does.
+
 The coupling invariants are bundled in `Executor::inv` (`src/executor/inv.rs`).
 
 **This is why `park`'s signature shows `inv`

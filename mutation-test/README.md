@@ -47,8 +47,8 @@ the ledger it broke is gone. M07 now loses yields, since the drains of the wake 
 and M08 is in `LiveTasks::insert`. results/ and RESULTS.md show the original run. Two mutants are
 milder now: M09 takes the second task and puts the head last, which only breaks the order, and
 C1 loses only wakes from other threads. Both pass stress; under C1,
-`lion-utility/tests/task_alloc.rs::wakes_from_other_threads_arrive` hangs. M05–M08 hung stress before M07
-and M08 changed; stress was not run on the new M07 and M08.
+`lion-utility/tests/task_alloc.rs::wakes_from_other_threads_arrive` hangs. M05–M08, with the new M07
+and M08, hang stress 3 times out of 3.
 
 ## Expected output
 
