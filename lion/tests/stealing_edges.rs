@@ -1,13 +1,14 @@
 //! `StealingRuntime` in unusual programs. From the review by exxact_lion_parity.md, which found
 //! that each of these went wrong.
 
+use lion::net::UdpSocket;
 use lion::time::{sleep, sleep_until, Instant, Sleep};
 use lion::{Runtime, StealingRuntime};
 use std::future::{pending, poll_fn, Future};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{mpsc, Arc};
-use std::task::Poll;
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 const LONG: Duration = Duration::from_secs(3);
@@ -193,4 +194,88 @@ fn drop_runtime_with_spawning_destructors(n: usize) -> usize {
 fn destructors_may_spawn_at_shutdown() {
   assert_eq!(drop_runtime_with_spawning_destructors(1), 1);
   assert_eq!(drop_runtime_with_spawning_destructors(3), 3);
+}
+
+#[derive(Default)]
+struct PanickingWaker(AtomicUsize);
+
+impl Wake for PanickingWaker {
+  fn wake(self: Arc<Self>) {
+    self.0.fetch_add(1, SeqCst);
+    panic!("a user's waker");
+  }
+}
+
+/// All datagrams arrive while the only worker is busy, so one look at the reactor finds them.
+fn receivers_beside(waker: Waker) -> usize {
+  let rt = StealingRuntime::new(1).unwrap();
+  let n_done = Arc::new(AtomicUsize::new(0));
+  let n = n_done.clone();
+  rt.block_on(async move {
+    let (addrs, from) = mpsc::channel();
+    for i in 0..21 {
+      let (n, addrs, waker) = (n.clone(), addrs.clone(), waker.clone());
+      lion::spawn(async move {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        addrs.send(socket.local_addr().unwrap()).unwrap();
+        let mut buf = [0; 8];
+        let mut recv = Box::pin(socket.recv_from(&mut buf));
+        if i == 10 {
+          let _ = recv.as_mut().poll(&mut Context::from_waker(&waker));
+          pending::<()>().await;
+        }
+        recv.await.unwrap();
+        n.fetch_add(1, SeqCst);
+      });
+    }
+    sleep(Duration::from_millis(100)).await;
+    lion::spawn(async move {
+      let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+      for addr in from.try_iter() {
+        sender.send_to(b"x", addr).unwrap();
+      }
+    });
+    sleep(SHORT).await;
+  });
+  n_done.load(SeqCst)
+}
+
+/// The OS does not send the other events of that batch again.
+#[test]
+fn a_panicking_waker_loses_no_other_socket_event() {
+  assert_eq!(receivers_beside(Waker::noop().clone()), 20);
+  assert_eq!(receivers_beside(Arc::new(PanickingWaker::default()).into()), 20);
+}
+
+#[test]
+fn a_panicking_waker_loses_no_other_wake_of_its_socket() {
+  let waker = Arc::new(PanickingWaker::default());
+  let panicking: Waker = waker.clone().into();
+  let rt = StealingRuntime::new(1).unwrap();
+  let n_done = Arc::new(AtomicUsize::new(0));
+  let n = n_done.clone();
+  rt.block_on(async move {
+    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr = socket.local_addr().unwrap();
+    for i in 0..9 {
+      let (n, socket, panicking) = (n.clone(), socket.clone(), panicking.clone());
+      lion::spawn(async move {
+        let mut buf = [0; 8];
+        let mut recv = Box::pin(socket.recv_from(&mut buf));
+        if i == 4 {
+          let _ = recv.as_mut().poll(&mut Context::from_waker(&panicking));
+          pending::<()>().await;
+        }
+        recv.await.unwrap();
+        n.fetch_add(1, SeqCst);
+      });
+    }
+    sleep(Duration::from_millis(50)).await;
+    let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    for _ in 0..8 {
+      sender.send_to(b"x", addr).unwrap();
+    }
+    sleep(SHORT).await;
+  });
+  assert_eq!((n_done.load(SeqCst), waker.0.load(SeqCst)), (8, 1));
 }

@@ -30,11 +30,9 @@ impl Wake for Waiters {
     self.wake_by_ref();
   }
 
-  /// Wakes all: who finds nothing waits again.
+  /// Wakes all, also if one panics: who finds nothing waits again.
   fn wake_by_ref(self: &Arc<Self>) {
     let waiters = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
-    for (_, waker) in waiters {
-      waker.wake();
-    }
+    lion_reactor::wake_all(waiters.into_iter().map(|(_, waker)| waker));
   }
 }

@@ -290,7 +290,7 @@ impl Reactor {
       final(self).registrations == old(self).registrations,
       final(self).io_wakers == old(self).io_wakers,
   {
-    waker.inner.wake();
+    crate::types::waker::wake_in_park(waker);
   }
 }
 

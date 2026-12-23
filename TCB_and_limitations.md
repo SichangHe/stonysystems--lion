@@ -23,10 +23,10 @@ line numbers below are from before it. New and unproven, so all of it is trusted
   polls at once, the one whose system call came first may be logged last. This also concerns
   the older runtimes.
 
-**Count**: 120 trusted `external_body` items — lion-reactor 49, lion-executor 61,
+**Count**: 121 trusted `external_body` items — lion-reactor 50, lion-executor 61,
 lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 36 `semantic`,
-25 `ghost-log`, 37 `raw`, 24 `view` (definitions in §3). The ghost-log families
-are macro-generated, so a raw grep undercounts (103 attribute lines for 120
+25 `ghost-log`, 38 `raw`, 24 `view` (definitions in §3). The ghost-log families
+are macro-generated, so a raw grep undercounts (104 attribute lines for 121
 items); the §3 tables plus the two macro-invocation lists are the authoritative
 inventory. Beyond these: one axiom and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
@@ -136,10 +136,10 @@ theorems:
 - **What nothing proves about a `park`**: that it handles every event it polled, waits no longer
   than asked, or frees what was released. A `park` that skips its events verifies. The proofs
   say what a handled event does.
-- **After a waker panics inside `park`**, the other timers that were due stay in the wheel's
-  `pending` list, and if the caller catches the panic and goes on, `register_timer` and
-  `deregister_timer` run although they require that list to be empty. Their code handles it, but
-  only a test covers that (`handle.rs::timers_work_after_a_waker_panicked`).
+- **A waker that panics inside `park`**: `wake_task_action` catches it, and `resume_waker_panic`
+  goes on with the first such panic at the end of the park, so all other events and timers are
+  handled before. Only tests cover that (`handle.rs::timers_work_after_a_waker_panicked`,
+  `stealing_edges.rs`). Not covered: a waker whose `clone` panics, which still ends the park at once.
 - **Code that runs while the reactor is borrowed**: `park` wakes tasks, frees released sockets
   with their wakers, and flushes the last timer. The current reactor is a counted `RefCell`, so
   a waker that is not Lion's own cannot get a second `&mut Reactor` there. If it registers a
@@ -280,7 +280,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 120 items = 36 semantic + 25 ghost-log + 36 raw + 23 view.
+Tally: 121 items = 36 semantic + 25 ghost-log + 37 raw + 23 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -309,7 +309,8 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/reactor/ext.rs:196 | `Reactor::poll_events_action` | ghost-log | log gains `Outbound::PollEvents` whose logged count equals the returned event vec length; fields unchanged; each event is for a resource that is not freed. Residual trust: the OS returns the tokens it was given, not after a successful deregister, and its flags match real readiness. Which sources keep the token is an `unsafe trait` (`types/source.rs::OsSource`), implemented for four mio sockets |
 | src/reactor/ext.rs:225 | `Reactor::io_event_ready_action` | ghost-log | ghost log gains `IoEventReady{event@}`; exec fields unchanged |
 | src/reactor/ext.rs:244 | `Reactor::publish_cached_now` | raw | no ensures — writes the park-cycle clock observation into the trusted handle layer's thread-local cache (`handle.rs CACHED_NOW`), entirely outside verified state; a stale value can only delay a completion decision |
-| src/reactor/ext.rs:280 | `Reactor::wake_task_action` | ghost-log | log gains `WakeTask{waker@, source_rid@}`; fields unchanged (real effect: `wake`) |
+| src/reactor/ext.rs:280 | `Reactor::wake_task_action` | ghost-log | log gains `WakeTask{waker@, source_rid@}`; fields unchanged (real effect: `wake`; a panic of it is kept for `resume_waker_panic`) |
+| src/types/waker.rs | `resume_waker_panic` | raw | no ensures — goes on with the first panic of a waker in this park, if any |
 | src/io_driver.rs:18 | `struct IoDriver` | view | opaque: the mio registry and the list of released resources |
 | src/io_driver.rs:25 | `struct IoResourcePtr` | view | opaque address of an `IoResource`, from an event |
 | src/io_driver.rs:34 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), are uninterpreted, so only the leaves here say anything of them. vstd has no `Arc::into_raw`, so its raw pointers cannot be used |

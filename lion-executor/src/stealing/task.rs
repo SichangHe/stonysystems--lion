@@ -124,7 +124,7 @@ impl Task<dyn Future<Output = ()> + Send> {
 }
 
 /// A panic's payload may panic when dropped.
-fn drop_quietly(panic: Box<dyn Any + Send>) {
+pub(super) fn drop_quietly(panic: Box<dyn Any + Send>) {
   if let Err(another) = catch_unwind(AssertUnwindSafe(|| drop(panic))) {
     std::mem::forget(another);
   }

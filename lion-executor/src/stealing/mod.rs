@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Relaxed, SeqCst}};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Wake, Waker};
 use std::thread;
-use task::{with_context, AfterPoll, TaskRef};
+use task::{drop_quietly, with_context, AfterPoll, TaskRef};
 
 /// As Tokio's rule.
 pub(crate) const BLOCKS_A_WORKER: &str = "cannot start a runtime inside a task of another one: `block_on` \
@@ -333,13 +333,22 @@ impl Driver {
 
   /// Handles events, and sleeps until there is one if `may_sleep`.
   fn park(&mut self, may_sleep: bool) {
-    let old = self.reactor.borrow_mut().deregister_returned(&self.returned_timers);
-    drop(old);
-    self.reactor.borrow_mut().flush_pending_deregister();
     let timeout = if may_sleep { None } else { Some(lion_reactor::Duration::from_millis(0)) };
-    // Our wakers do not panic, but a future may give a timer one of its own that does. The
-    // panic belongs to no task, and its message was printed.
-    let _ = catch_unwind(AssertUnwindSafe(|| self.reactor.borrow_mut().park(timeout)));
+    // Our wakers do not panic, but a future may give a timer one of its own that does, when woken
+    // or dropped. The panic belongs to no task, and its message was printed.
+    let steps: [&dyn Fn(); 3] = [
+      &|| {
+        let old = self.reactor.borrow_mut().deregister_returned(&self.returned_timers);
+        drop(old);
+      },
+      &|| self.reactor.borrow_mut().flush_pending_deregister(),
+      &|| drop(self.reactor.borrow_mut().park(timeout)),
+    ];
+    for step in steps {
+      if let Err(panic) = catch_unwind(AssertUnwindSafe(step)) {
+        drop_quietly(panic);
+      }
+    }
   }
 }
 
