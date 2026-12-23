@@ -5,8 +5,8 @@ use crate::reactor::enter::with_current_reactor;
 use crate::io_resource::IoResource;
 use crate::types::{Instant, Interest, IoResult, ResourceId, Source, Waker};
 use lion_timer_wheel::Timer;
-use std::cell::Cell;
-use std::sync::Arc;
+use std::cell::{Cell, RefCell};
+use std::sync::{Arc, Mutex};
 
 // Park-cycle clock cache. `get_current_time_action` (the reactor's one real
 // clock read per park cycle) stores its observation here; `cached_now()` lets
@@ -18,6 +18,45 @@ use std::sync::Arc;
 // clock — never early. Thread-local: one reactor per thread.
 thread_local! {
   static CACHED_NOW: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// Where other threads leave timers of one reactor that they are done with. Without it such a
+/// timer, and its waker, would stay in the wheel until its time.
+#[derive(Default)]
+pub struct ReturnedTimers(Mutex<Vec<(ResourceId, Arc<Timer>)>>);
+
+impl ReturnedTimers {
+  pub fn push(&self, id: ResourceId, timer: Arc<Timer>) {
+    self.0.lock().unwrap().push((id, timer));
+  }
+}
+
+thread_local! {
+  /// For the current reactor. Only runtimes whose tasks move between threads set it.
+  static RETURNED_TIMERS: RefCell<Option<Arc<ReturnedTimers>>> = const { RefCell::new(None) };
+}
+
+pub fn set_returned_timers(returned: Option<Arc<ReturnedTimers>>) {
+  RETURNED_TIMERS.set(returned);
+}
+
+impl Reactor {
+  pub fn deregister_returned(&mut self, returned: &ReturnedTimers) {
+    let timers = std::mem::take(&mut *returned.0.lock().unwrap());
+    let mut old = Vec::new();
+    for (id, timer) in timers {
+      if self.wheel.contains(&timer) {
+        old.extend(self.deregister_timer(id, &timer));
+      }
+    }
+    // Wakers are dropped when nothing borrows the reactor: that can run any code.
+    drop(old);
+  }
+
+  /// Whether a timer or a socket is registered here.
+  pub fn is_in_use(&self) -> bool {
+    self.next_deadline().is_some() || Arc::strong_count(self.registrations.driver()) > 1
+  }
 }
 
 #[inline]
@@ -129,18 +168,29 @@ impl ReactorHandle {
     result
   }
 
-  /// A timer of another reactor stays there until its time.
+  /// Where to return a timer that is registered here now.
   #[inline]
-  pub fn deregister_timer(&self, id: ResourceId, timer: Arc<Timer>) {
+  pub fn returned_timers(&self) -> Option<Arc<ReturnedTimers>> {
+    RETURNED_TIMERS.with_borrow(|r| r.clone())
+  }
+
+  /// A timer of another reactor stays there until its time, or until it is in that reactor's
+  /// `ReturnedTimers`: `home`.
+  #[inline]
+  pub fn deregister_timer(&self, id: ResourceId, timer: Arc<Timer>, home: Option<Arc<ReturnedTimers>>) {
+    let mut timer = Some(timer);
     // What this returns is dropped when nothing borrows the reactor: it may hold the last
     // reference to a waker.
     let _old = with_current_reactor(|reactor| {
-      if !reactor.wheel.owns(&timer) {
+      if !reactor.wheel.owns(timer.as_ref().unwrap()) {
         return None;
       }
-      let (id, timer) = reactor.pending_deregister.replace((id, timer))?;
+      let (id, timer) = reactor.pending_deregister.replace((id, timer.take().unwrap()))?;
       if reactor.wheel.contains(&timer) { reactor.deregister_timer(id, &timer) } else { None }
     });
+    if let (Some(timer), Some(home)) = (timer, home) {
+      home.push(id, timer);
+    }
   }
 }
 
@@ -211,7 +261,7 @@ mod tests {
     let woken = waker.wakes.load(SeqCst);
     let guard = reactor.enter();
     for (id, timer) in due {
-      ReactorHandle::new().deregister_timer(id, timer);
+      ReactorHandle::new().deregister_timer(id, timer, None);
       register(deadline, &waker);
     }
     drop(guard);

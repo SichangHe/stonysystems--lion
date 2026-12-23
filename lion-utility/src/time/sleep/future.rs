@@ -9,14 +9,14 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use lion_reactor::{Duration, Instant, ReactorHandle, ResourceId, Timer, Waker, IoResult};
+use lion_reactor::{Duration, Instant, ReactorHandle, ResourceId, ReturnedTimers, Timer, Waker, IoResult};
 use std::sync::Arc;
 use crate::time::sleep::kernel::{SleepKernel, SleepAction};
 
 pub struct Sleep {
   kernel: SleepKernel,
-  /// The timer registered last, with its id.
-  timer: Option<(ResourceId, Arc<Timer>)>,
+  /// The timer registered last, with its id and its reactor's `ReturnedTimers`.
+  timer: Option<(ResourceId, Arc<Timer>, Option<Arc<ReturnedTimers>>)>,
 }
 
 impl Sleep {
@@ -38,8 +38,8 @@ impl Sleep {
 
   #[inline]
   fn release_timer(&mut self) {
-    if let Some((rid, timer)) = self.timer.take() {
-      ReactorHandle::new().deregister_timer(rid, timer);
+    if let Some((rid, timer, home)) = self.timer.take() {
+      ReactorHandle::new().deregister_timer(rid, timer, home);
     }
   }
 
@@ -98,7 +98,7 @@ impl Future for Sleep {
       let deadline = Instant { inner: this.kernel.deadline };
       match handle.register_timer(deadline, waker) {
         IoResult::Ok((rid, timer)) => {
-          this.timer = Some((rid, timer));
+          this.timer = Some((rid, timer, handle.returned_timers()));
           Some(rid.0)
         }
         IoResult::Err(_) => None,
