@@ -1,79 +1,93 @@
+//! Runs closures that block, on threads that all runtimes share.
+
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::thread;
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 use crate::types::join_handle::{JoinHandle, Shared};
 
-struct Task {
-  f: Box<dyn FnOnce() + Send>,
+type Task = Box<dyn FnOnce() + Send>;
+
+/// As Tokio's.
+const MAX_THREADS: usize = 512;
+const IDLE: Duration = Duration::from_secs(10);
+
+struct Pool {
+  state: Mutex<State>,
+  work: Condvar,
+  max_threads: usize,
 }
 
-struct Worker {
-  queue: Arc<Mutex<VecDeque<Task>>>,
-  thread: thread::Thread,
+#[derive(Default)]
+struct State {
+  tasks: VecDeque<Task>,
+  n_threads: usize,
+  /// Waiting. Each of them can take one of `tasks`.
+  n_idle: usize,
 }
 
-pub struct BlockingPool {
-  workers: Vec<Worker>,
-  next: AtomicUsize,
+static POOL: OnceLock<Pool> = OnceLock::new();
+
+/// Of `LION_BLOCKING_THREADS`, if set.
+fn pool() -> &'static Pool {
+  POOL.get_or_init(|| Pool {
+    state: Mutex::default(),
+    work: Condvar::new(),
+    max_threads: std::env::var("LION_BLOCKING_THREADS")
+      .ok()
+      .and_then(|s| s.parse().ok())
+      .filter(|n| *n > 0)
+      .unwrap_or(MAX_THREADS),
+  })
 }
 
-impl BlockingPool {
-  pub fn new(num_threads: usize) -> Self {
-    let mut workers = Vec::with_capacity(num_threads);
+impl Pool {
+  fn lock(&self) -> MutexGuard<'_, State> {
+    self.state.lock().unwrap_or_else(PoisonError::into_inner)
+  }
 
-    for _ in 0..num_threads {
-      let queue = Arc::new(Mutex::new(VecDeque::<Task>::new()));
-      let queue_clone = queue.clone();
-
-      let h = thread::spawn(move || {
-        loop {
-          loop {
-            let task = queue_clone.lock().unwrap().pop_front();
-            match task {
-              Some(t) => (t.f)(),
-              None => break,
-            }
-          }
-          thread::park();
-        }
-      });
-
-      workers.push(Worker {
-        queue,
-        thread: h.thread().clone(),
-      });
-
-      std::mem::forget(h);
-    }
-
-    BlockingPool {
-      workers,
-      next: AtomicUsize::new(0),
+  /// A closure waits only if the pool has all its threads and they are busy.
+  fn push(&'static self, task: Task) {
+    let mut state = self.lock();
+    state.tasks.push_back(task);
+    if state.tasks.len() <= state.n_idle {
+      drop(state);
+      self.work.notify_one();
+    } else if state.n_threads < self.max_threads {
+      state.n_threads += 1;
+      drop(state);
+      let thread = std::thread::Builder::new().name("lion-blocking".into());
+      if let Err(e) = thread.spawn(move || self.run()) {
+        let mut state = self.lock();
+        state.n_threads -= 1;
+        // Else one of the others takes the closure.
+        assert!(state.n_threads > 0, "cannot start a thread for blocking closures: {e}");
+      }
     }
   }
 
-  pub fn spawn<F, R>(&self, f: F) -> JoinHandle<R>
-  where
-    F: FnOnce() -> R + Send + 'static,
-    R: Send + 'static,
-  {
-    let shared = Shared::new();
-    let handle = shared.clone().handle(None);
-    let task = Task { f: Box::new(move || shared.run(f)) };
-
-    let n = self.workers.len();
-    let idx = self.next.fetch_add(1, Ordering::Relaxed) % n;
-
-    let worker = &self.workers[idx];
-    worker.queue.lock().unwrap().push_back(task);
-    worker.thread.unpark();
-
-    handle
+  /// One thread. The closures do not panic: `Shared::run` catches it.
+  fn run(&self) {
+    let mut state = self.lock();
+    loop {
+      while let Some(task) = state.tasks.pop_front() {
+        drop(state);
+        task();
+        state = self.lock();
+      }
+      state.n_idle += 1;
+      let (woken, wait) = self
+        .work
+        .wait_timeout_while(state, IDLE, |state| state.tasks.is_empty())
+        .unwrap_or_else(PoisonError::into_inner);
+      state = woken;
+      state.n_idle -= 1;
+      if wait.timed_out() {
+        state.n_threads -= 1;
+        return;
+      }
+    }
   }
 }
-
-static GLOBAL: OnceLock<BlockingPool> = OnceLock::new();
 
 /// With no current runtime inside `f`.
 pub(crate) fn spawn<F, R>(f: F) -> JoinHandle<R>
@@ -81,17 +95,8 @@ where
   F: FnOnce() -> R + Send + 'static,
   R: Send + 'static,
 {
-  GLOBAL
-    .get_or_init(|| {
-      let n = std::env::var("LION_BLOCKING_THREADS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or_else(|| {
-          std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-        });
-      BlockingPool::new(n)
-    })
-    .spawn(f)
+  let shared = Shared::new();
+  let handle = shared.clone().handle(None);
+  pool().push(Box::new(move || shared.run(f)));
+  handle
 }
