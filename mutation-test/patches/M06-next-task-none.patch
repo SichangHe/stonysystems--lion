@@ -1,12 +1,11 @@
 diff --git a/lion-executor/src/executor/next_task.rs b/lion-executor/src/executor/next_task.rs
-index 682c6c41..6b8ba37d 100644
 --- a/lion-executor/src/executor/next_task.rs
 +++ b/lion-executor/src/executor/next_task.rs
-@@ -42,6 +42,7 @@ impl Executor {
-           Seq::empty().push(result.unwrap()@) + self.local_queue@,
-       result.is_none() ==> fifo_queue_matches(self.log@, self.local_queue@),
+@@ -59,6 +59,7 @@
+         None => final(self).inv(),
+       },
    {
 +    return None; // M06
-     // Path 1: Pop directly from local queue
-     if let Some(task_id) = self.local_queue.pop_front() {
-       proof {
+     let mut next = self.pop_current();
+     if next.is_none() {
+       self.drain_reactor_ready_into_local();
