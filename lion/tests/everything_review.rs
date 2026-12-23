@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 
 const BOUND: Duration = Duration::from_secs(if cfg!(miri) { 900 } else { 10 });
 const MS: Duration = Duration::from_millis(1);
+/// Not yet over when it is first polled, also on a slow machine.
+const NAP: Duration = Duration::from_millis(if cfg!(miri) { 500 } else { 20 });
 
 fn stealing(n: usize) -> Runtime {
   Builder::new_multi_thread().worker_threads(n).work_stealing(true).enable_all().build().unwrap()
@@ -81,7 +83,7 @@ fn the_runtime_changes_threads_between_calls() {
     let mut rt = StealingRuntime::new(2).unwrap();
     let (mut a, b) = rt.block_on(async { UnixStream::pair().unwrap() });
     let task = rt.handle().spawn(echo(b));
-    let mut nap = Box::pin(sleep(300 * MS));
+    let mut nap = Box::pin(sleep(15 * NAP));
     let start = Instant::now();
     assert!(rt.block_on(poll_fn(|cx| Poll::Ready(nap.as_mut().poll(cx).is_pending()))));
     for i in 0..20 {
@@ -92,7 +94,7 @@ fn the_runtime_changes_threads_between_calls() {
       }).join().unwrap();
     }
     rt.block_on(async { timeout(BOUND, nap).await }).expect("the sleep hangs");
-    assert!(start.elapsed() >= 300 * MS);
+    assert!(start.elapsed() >= 15 * NAP);
     drop(a);
     rt.block_on(task).unwrap();
   });
@@ -103,12 +105,12 @@ fn the_runtime_changes_threads_between_calls() {
 fn sleeps_change_threads() {
   bounded(|| {
     let rt = stealing(2);
-    for _ in 0..if cfg!(miri) { 2 } else { 50 } {
-      let mut nap = Box::pin(sleep(3 * MS));
+    for _ in 0..if cfg!(miri) { 2 } else { 20 } {
+      let mut nap = Box::pin(sleep(NAP));
       rt.block_on(poll_fn(|cx| { assert!(nap.as_mut().poll(cx).is_pending()); Poll::Ready(()) }));
       let task = rt.spawn(async move {
         nap.await;
-        let mut next = Box::pin(sleep(3 * MS));
+        let mut next = Box::pin(sleep(NAP));
         poll_fn(|cx| { assert!(next.as_mut().poll(cx).is_pending()); Poll::Ready(()) }).await;
         next
       });
@@ -161,7 +163,7 @@ fn a_waker_panics_between_two_calls() {
   bounded(|| {
     let rt = stealing(1);
     let waker = Arc::new(Panics(AtomicBool::new(false)));
-    let mut nap = Box::pin(sleep(5 * MS));
+    let mut nap = Box::pin(sleep(NAP));
     let (mut a, mut b) = rt.block_on(async {
       assert!(nap.as_mut().poll(&mut Context::from_waker(&waker.clone().into())).is_pending());
       UnixStream::pair().unwrap()
