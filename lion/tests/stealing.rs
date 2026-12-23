@@ -285,7 +285,8 @@ fn shutdown_while_stealing_drops_every_task() {
   }
 }
 
-/// Polls `n_spinning` tasks that keep moving others: they hold their worker for a while.
+/// Tasks that hold their worker for a while, so that idle ones steal what is behind them. Fewer
+/// than workers: one that has such a task does not steal.
 fn keep_busy(rt: &StealingRuntime, n_spinning: usize) -> Arc<AtomicBool> {
   let stop = Arc::new(AtomicBool::new(false));
   for _ in 0..n_spinning {
@@ -304,7 +305,7 @@ fn keep_busy(rt: &StealingRuntime, n_spinning: usize) -> Arc<AtomicBool> {
 #[cfg_attr(miri, ignore)]
 fn timers_wake_tasks_that_move() {
   let rt = runtime(4);
-  let stop = keep_busy(&rt, 6);
+  let stop = keep_busy(&rt, 2);
   let threads = Arc::new(Mutex::new(HashSet::new()));
   let tasks: Vec<_> = (0..200u64)
     .map(|i| {
@@ -338,7 +339,7 @@ fn timers_wake_tasks_that_move() {
 #[cfg_attr(miri, ignore)]
 fn sockets_wake_tasks_that_move() {
   let rt = runtime(4);
-  let stop = keep_busy(&rt, 6);
+  let stop = keep_busy(&rt, 2);
   let threads = Arc::new(Mutex::new(HashSet::new()));
   let t = threads.clone();
   rt.block_on(async move {
@@ -457,7 +458,10 @@ fn block_on_can_yield_and_be_woken_by_its_own_poll() {
   rt.block_on(async {
     drop(spawn(async move { tx.send(5) }));
     assert_eq!(rx.await.ok(), Some(5));
-    assert_eq!(spawn_blocking(|| 6).await.unwrap(), 6);
+    // Its threads never end, which Miri reports.
+    if !cfg!(miri) {
+      assert_eq!(spawn_blocking(|| 6).await.unwrap(), 6);
+    }
   });
 }
 
