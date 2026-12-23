@@ -125,7 +125,8 @@ impl Registrations {
   }
 
   pub(crate) fn poll(&mut self, timeout: Option<Duration>) -> IoResult<Vec<IoEvent>> {
-    let mut timeout = timeout.map(|d| std::time::Duration::from_millis(d.as_millis()));
+    // Older versions of mio cut off what is more than this, 24.8 days. Ending early does no harm.
+    let mut timeout = timeout.map(|d| std::time::Duration::from_millis(d.as_millis().min(i32::MAX as u64)));
     // Last thing before the poll: other code in the park, as wakers' destructors, may interrupt.
     let sleeps = timeout.is_none_or(|t| !t.is_zero()) && self.interrupt.try_sleep();
     if !sleeps {
@@ -174,10 +175,11 @@ impl Registrations {
     let mut registered = lock(&self.driver.registered);
     registered.closed = true;
     let released = std::mem::take(&mut registered.released);
-    let abandoned: Vec<_> = registered.resources.values().cloned().collect();
+    // Also those that the OS may still know, as their deregistration failed: nobody will look at an event.
+    let abandoned = std::mem::take(&mut registered.resources);
     drop(registered);
     drop(released);
-    abandoned.iter().for_each(|resource| resource.abandon());
+    abandoned.values().for_each(|resource| resource.abandon());
   }
 }
 
@@ -306,7 +308,7 @@ impl IoDriver {
     source: &mut Source,
   ) -> IoResult<()> {
     if let Err(e) = self.registry.deregister(&mut SourceFd(&source.fd)) {
-      // The OS may still know the address, so the resource stays for good.
+      // The OS may still know the address, so the resource stays as long as the reactor.
       return IoResult::Err(IoError { inner: e });
     }
     let mut registered = lock(&self.registered);

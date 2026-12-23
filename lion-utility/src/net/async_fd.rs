@@ -68,7 +68,7 @@ impl<T: AsRawFd> AsyncFd<T> {
   }
 
   pub fn into_inner(self) -> T {
-    self.io.into_source().inner
+    self.io.into_source().0.inner
   }
 
   /// Waits for one direction of `interest`. Stays ready until the guard clears it.

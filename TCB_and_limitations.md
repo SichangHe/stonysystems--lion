@@ -130,6 +130,11 @@ theorems:
   on another thread, or in the same poll: a waker's clone or destructor may call `Handle::block_on`,
   which parks the reactor. `lion/tests/nested_block_on_review.rs` checks that. Also
   not covered: `reactor/enter.rs`, which holds the current reactor.
+- **If the OS refuses to forget a socket**, `into_std` and the like give the error, as Tokio's. A drop can
+  only ignore it: it returns nothing, and a second try would fail as the first. It means that somebody
+  else closed the descriptor. If a copy of it is open, the OS goes on sending events, so the memory they
+  name, less than 200 bytes, stays until the reactor ends; the events have no other effect. Plain Rust;
+  `lion-reactor/src/io_resource.rs` has a test.
 - **What nothing proves about a `park`**: that it handles every event it polled, waits no longer
   than asked, or frees what was released. A `park` that skips its events verifies. The proofs
   say what a handled event does.
@@ -211,8 +216,6 @@ theorems:
   program removes that handler.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
-  - *Only reasoned*: sockets ignore a failed deregistration when they are dropped, and then
-    their memory is never freed.
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
     the next deadline. `park` also looks for due timers with the time from before its poll, so a
     timer that became due during the poll needs one more `park`.
@@ -396,11 +399,10 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/io_result.rs:6 | `struct IoError` | view | opaque wrapper of `std::io::Error` |
 | src/types/io_result.rs:14 | `IoError::view` | view | uninterpreted spec view (`int`) |
 | src/types/io_result.rs:48 | `IoError::resource_id_overflow` | raw | no ensures (opaque effect) |
-| src/types/time.rs:67 | `Duration::from_std` | raw | no ensures (opaque effect) |
-| src/types/time.rs:74 | `Instant::now` | raw | no ensures (opaque effect) — millis since process-start baseline, on the runtime's clock (`clock.rs`) |
-| src/types/time.rs:79 | `Instant::elapsed` | raw | no ensures (opaque effect) — saturating sub against now() |
-| src/types/time.rs:89 | `Instant::add` | raw | no ensures (opaque effect) — saturating add |
-| src/types/time.rs:98 | `Instant::sub` | raw | no ensures (opaque effect) — saturating sub |
+| src/types/time.rs:69 | `Instant::now` | raw | no ensures (opaque effect) — millis since process-start baseline, on the runtime's clock (`clock.rs`) |
+| src/types/time.rs:74 | `Instant::elapsed` | raw | no ensures (opaque effect) — saturating sub against now() |
+| src/types/time.rs:84 | `Instant::add` | raw | no ensures (opaque effect) — saturating add |
+| src/types/time.rs:93 | `Instant::sub` | raw | no ensures (opaque effect) — saturating sub |
 
 Not an `external_body`, so not in the count: `IoResource::set_waker_elsewhere`
 (src/io_resource.rs:286, plain Rust) calls `set_waker` with `Tracked::assume_new()`, a made-up

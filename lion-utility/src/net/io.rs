@@ -108,17 +108,23 @@ impl<S: OsSource> Io<S> {
     self.source.as_mut().expect("the source is there until `into_source`")
   }
 
-  pub(crate) fn into_source(mut self) -> S {
-    self.deregister();
-    self.source.take().expect("the source is there until `into_source`")
+  /// Also gives the error if the OS refused to forget the source: then it may still send events for it,
+  /// which are ignored.
+  pub(crate) fn into_source(mut self) -> (S, Result<()>) {
+    let source = self.source.take().expect("the source is there until `into_source`");
+    let result = self.deregister(&source);
+    (source, result)
   }
 
-  fn deregister(&mut self) {
-    if let Some(source) = &self.source {
-      // SAFETY: `source` is registered with the current resource, and is gone right after this.
-      // `&mut self`: no poll and no move runs now or later.
-      let _ = unsafe { ReactorHandle::new().deregister_io_resource(self.current(), &mut Source::new(source)) };
-      self.kernel.get_mut().unwrap_or_else(PoisonError::into_inner).drop_step();
+  /// To be called once, with what was in `self.source`.
+  fn deregister(&mut self, source: &S) -> Result<()> {
+    // SAFETY: `source` is registered with the current resource. `&mut self`, and `self.source` is empty:
+    // no poll and no move runs now or later, and nothing calls this again.
+    let result = unsafe { ReactorHandle::new().deregister_io_resource(self.current(), &mut Source::new(source)) };
+    self.kernel.get_mut().unwrap_or_else(PoisonError::into_inner).drop_step();
+    match result {
+      IoResult::Ok(()) => Ok(()),
+      IoResult::Err(e) => Err(e.into()),
     }
   }
 
@@ -297,7 +303,10 @@ impl<S: OsSource> Io<S> {
 
 impl<S: OsSource> Drop for Io<S> {
   fn drop(&mut self) {
-    self.deregister();
+    if let Some(source) = self.source.take() {
+      // A destructor has nobody to give an error to. It means that somebody else closed the descriptor.
+      let _ = self.deregister(&source);
+    }
   }
 }
 
@@ -318,7 +327,9 @@ macro_rules! socket_methods {
 
       /// The socket stays non-blocking.
       pub fn into_std(self) -> std::io::Result<$Std> {
-        Ok(std::os::fd::OwnedFd::from(self.io.into_source()).into())
+        let (socket, result) = self.io.into_source();
+        result?;
+        Ok(std::os::fd::OwnedFd::from(socket).into())
       }
 
       pub fn local_addr(&self) -> std::io::Result<$Addr> {

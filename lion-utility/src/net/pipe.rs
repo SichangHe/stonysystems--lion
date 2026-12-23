@@ -167,7 +167,8 @@ impl Sender {
   }
 
   fn into_system(self) -> Result<system::Sender> {
-    Ok(self.io.ok_or_else(closed)?.into_source())
+    let (pipe, result) = self.io.ok_or_else(closed)?.into_source();
+    result.map(|()| pipe)
   }
 
   fn io(&self) -> Result<&Io<system::Sender>> {
@@ -231,7 +232,8 @@ impl Receiver {
   }
 
   fn into_system(self) -> Result<system::Receiver> {
-    Ok(self.io.into_source())
+    let (pipe, result) = self.io.into_source();
+    result.map(|()| pipe)
   }
 
   fn io(&self) -> Result<&Io<system::Receiver>> {
