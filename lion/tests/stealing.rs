@@ -8,7 +8,7 @@ use lion::time::{sleep, timeout, Duration};
 use lion::{spawn, spawn_blocking, StealingRuntime};
 use std::collections::HashSet;
 use std::future::{poll_fn, Future};
-use std::pin::Pin;
+use std::pin::{pin, Pin};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
@@ -208,11 +208,60 @@ fn panics_reach_the_join_handle_and_spare_the_workers() {
         yield_now().await;
       })
       .await;
-      assert!(spawn(async { std::panic::panic_any(PanicsOnDrop) }).await.is_err());
+      // Leaks the second panic on purpose, which Miri reports.
+      if !cfg!(miri) {
+        assert!(spawn(async { std::panic::panic_any(PanicsOnDrop) }).await.is_err());
+      }
     }
     let tasks: Vec<_> = (0..100).map(|i| spawn(async move { i })).collect();
     for (i, task) in tasks.into_iter().enumerate() {
       assert_eq!(task.await.unwrap(), i);
+    }
+  });
+}
+
+/// Every task holds its worker until all workers have one, so no worker may sleep while a task
+/// is queued behind another.
+#[test]
+fn no_worker_sleeps_while_a_task_waits() {
+  const N: usize = 4;
+  let rt = runtime(N);
+  for round in 0..if cfg!(miri) { 10 } else { 10_000 } {
+    let all_run = Arc::new(std::sync::Barrier::new(N + 1));
+    let hold = |all_run: &Arc<std::sync::Barrier>| {
+      let all_run = all_run.clone();
+      async move {
+        all_run.wait();
+      }
+    };
+    if round % 2 == 0 {
+      (0..N).for_each(|_| drop(rt.handle().spawn(hold(&all_run))));
+    } else {
+      let holds: Vec<_> = (0..N).map(|_| hold(&all_run)).collect();
+      drop(rt.handle().spawn(async move { holds.into_iter().for_each(|hold| drop(spawn(hold))) }));
+    }
+    all_run.wait();
+  }
+}
+
+#[test]
+fn busy_workers_run_tasks_from_outside() {
+  let rt = runtime(2);
+  let stop = Arc::new(AtomicBool::new(false));
+  let busy: Vec<_> = (0..6)
+    .map(|_| {
+      let stop = stop.clone();
+      rt.handle().spawn(async move {
+        while !stop.load(SeqCst) {
+          yield_now().await;
+        }
+      })
+    })
+    .collect();
+  rt.block_on(rt.handle().spawn(async move { stop.store(true, SeqCst) })).unwrap();
+  rt.block_on(async {
+    for task in busy {
+      task.await.unwrap();
     }
   });
 }
@@ -409,6 +458,52 @@ fn sockets_wake_tasks_that_move() {
 }
 
 /// The reactor of `block_on`'s thread has the socket, and must work also after it returned.
+/// The reactor's thread notes events while a worker polls the socket over and over.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn no_socket_event_is_lost_during_a_poll_on_another_thread() {
+  use std::io::{Read, Write};
+  const N_ROUNDS: usize = 20_000;
+  let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+  let addr = listener.local_addr().unwrap();
+  let peer = thread::spawn(move || {
+    let (mut stream, _) = listener.accept().unwrap();
+    stream.set_nodelay(true).unwrap();
+    let mut byte = [0];
+    for _ in 0..N_ROUNDS {
+      stream.read_exact(&mut byte).unwrap();
+      stream.write_all(&byte).unwrap();
+    }
+  });
+  let rt = runtime(1);
+  rt.block_on(async {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.set_nodelay(true).unwrap();
+    spawn(async move {
+      let mut byte = [0];
+      for round in 0..N_ROUNDS {
+        stream.write_all(&[round as u8]).await.unwrap();
+        // Then waits in earnest, now and then just when the answer comes.
+        let mut n_tries = round % 100;
+        let mut read = pin!(stream.read_exact(&mut byte));
+        poll_fn(|cx| loop {
+          let result = read.as_mut().poll(cx);
+          if result.is_ready() || n_tries == 0 {
+            return result;
+          }
+          n_tries -= 1;
+        })
+        .await
+        .unwrap();
+        assert_eq!(byte, [round as u8]);
+      }
+    })
+    .await
+    .unwrap();
+  });
+  peer.join().unwrap();
+}
+
 #[test]
 #[cfg_attr(miri, ignore)]
 fn a_socket_made_in_block_on_works_afterwards() {

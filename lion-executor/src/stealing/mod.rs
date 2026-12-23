@@ -192,6 +192,9 @@ impl Shared {
     our_tasks.tasks.extend(batch);
     theirs.len.store(their_tasks.tasks.len(), SeqCst);
     ours.len.store(our_tasks.tasks.len(), SeqCst);
+    drop((their_tasks, our_tasks));
+    // Whoever looked at the queues in the meantime may have seen the batch in neither.
+    self.wake_a_worker();
     first
   }
 
@@ -207,12 +210,12 @@ impl Shared {
     result
   }
 
-  /// To be called after a task was queued. No task is left while all workers sleep:
+  /// To be called after a task was queued or moved. No task is left while a worker sleeps:
   ///
-  /// A caller queues, then reads `wants_wake`. A worker that goes to sleep, or stops searching
+  /// A caller stores the queue's new `len`, then reads `wants_wake`. A worker that goes to sleep, or stops searching
   /// because it found a task, updates `wants_wake`, then looks at all queues. All of these are
   /// `SeqCst`, so in their one order either the caller's read comes after the update, or the
-  /// worker's look comes after the push. In the first case the caller wakes a worker, unless
+  /// worker's look comes after the store. In the first case the caller wakes a worker, unless
   /// another one searches: that one will stop in one of these two ways, and look. In the second
   /// case the worker sees the task: it does not sleep, or wakes another worker.
   ///
