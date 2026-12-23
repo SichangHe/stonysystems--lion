@@ -23,6 +23,7 @@ impl IntervalKernel {
   pub fn new(start: u64, period: u64) -> (k: IntervalKernel)
     ensures
       iv_wf(k),
+      k.first@ == start,
       k.deadline == start,
       k.period == period,
       k.fires@ == 0,
@@ -41,7 +42,7 @@ impl IntervalKernel {
       final(self).deadline == old(self).deadline + old(self).period,
       final(self).deadline > old(self).deadline,
       final(self).period == old(self).period,
-      final(self).fires@ == old(self).fires@ + 1,
+      final(self).fires@ == old(self).fires@ + 1 && final(self).first == old(self).first,
       d == final(self).deadline,
   {
     let ghost f = self.fires@;

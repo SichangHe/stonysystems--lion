@@ -57,10 +57,13 @@ impl ChannelKernel {
       ch_wf(*old(self)),
     ensures
       ch_wf(*final(self)),
+      final(self).capacity == old(self).capacity,
+      final(self).reserved == old(self).reserved,
       ok == (old(self).buffered + old(self).reserved < old(self).capacity),
       ok ==> final(self).buffered == old(self).buffered + 1 && final(self).sent@ == old(self).sent@ + 1
         && final(self).recvd@ == old(self).recvd@,
-      !ok ==> final(self).buffered == old(self).buffered && final(self).sent@ == old(self).sent@,
+      !ok ==> final(self).buffered == old(self).buffered && final(self).sent@ == old(self).sent@
+        && final(self).recvd@ == old(self).recvd@,
   {
     if self.buffered + self.reserved < self.capacity {
       let ghost s = self.sent@;
@@ -83,6 +86,8 @@ impl ChannelKernel {
       ch_wf(*old(self)),
     ensures
       ch_wf(*final(self)),
+      final(self).capacity == old(self).capacity,
+      final(self).reserved == old(self).reserved && final(self).sent@ == old(self).sent@,
       ok == (old(self).buffered > 0),
       ok ==> old(self).buf@[0] == old(self).recvd@
         && final(self).recvd@ == old(self).recvd@ + 1
@@ -118,10 +123,12 @@ impl ChannelKernel {
       ch_wf(*old(self)),
     ensures
       ch_wf(*final(self)),
+      final(self).capacity == old(self).capacity,
       ok == (old(self).buffered + old(self).reserved + n <= old(self).capacity),
       ok ==> final(self).reserved == old(self).reserved + n,
       !ok ==> final(self).reserved == old(self).reserved,
       final(self).buffered == old(self).buffered && final(self).sent@ == old(self).sent@,
+      final(self).recvd@ == old(self).recvd@,
   {
     if n <= self.n_free() {
       self.reserved = self.reserved + n;
@@ -138,9 +145,10 @@ impl ChannelKernel {
       old(self).reserved > 0,
     ensures
       ch_wf(*final(self)),
+      final(self).capacity == old(self).capacity,
       final(self).buffered == old(self).buffered + 1,
       final(self).reserved == old(self).reserved - 1,
-      final(self).sent@ == old(self).sent@ + 1,
+      final(self).sent@ == old(self).sent@ + 1 && final(self).recvd@ == old(self).recvd@,
   {
     let ghost s = self.sent@;
     self.buffered = self.buffered + 1;
@@ -159,8 +167,10 @@ impl ChannelKernel {
       old(self).reserved >= n,
     ensures
       ch_wf(*final(self)),
+      final(self).capacity == old(self).capacity,
       final(self).reserved == old(self).reserved - n,
       final(self).buffered == old(self).buffered && final(self).sent@ == old(self).sent@,
+      final(self).recvd@ == old(self).recvd@,
   {
     self.reserved = self.reserved - n;
   }

@@ -39,10 +39,17 @@ pub enum SleepAction {
   Fail,
 }
 
+/// `after` is `before` and one poll, by some waker.
+pub open spec fn logs_poll(before: SleepLog, after: SleepLog, deadline: int, rid: Option<ResourceIdView>, out: PollOutcome) -> bool {
+  exists |w: WakerView| after == before + #[trigger] step_segment(w, deadline, rid, out)
+}
+
 impl SleepKernel {
   // A fresh sleep with empty history is well-formed.
   pub fn new(deadline: u64) -> (s: SleepKernel)
-    ensures well_formed(s),
+    ensures
+      well_formed(s),
+      s.deadline == deadline && s.rid is None && s.log@.len() == 0,
   {
     let s = SleepKernel { deadline, rid: None, log: Ghost(Seq::empty()) };
     proof {
@@ -71,6 +78,13 @@ impl SleepKernel {
       (a is Complete) <==> (now >= old(self).deadline),
       (a is Suspend) <==> (now < old(self).deadline && reg is Some),
       (a is Fail) <==> (now < old(self).deadline && reg is None),
+      final(self).deadline == old(self).deadline,
+      final(self).rid == if a is Suspend { reg } else { None },
+      logs_poll(old(self).log@, final(self).log@, old(self).deadline as int, opt_rid_view(old(self).rid), match a {
+        SleepAction::Complete => PollOutcome::Expired,
+        SleepAction::Suspend => PollOutcome::ArmedOk(reg.unwrap() as nat),
+        SleepAction::Fail => PollOutcome::RegisterErr,
+      }),
   {
     let ghost w: WakerView = arbitrary();
     let ghost old_log = self.log@;
@@ -111,7 +125,10 @@ impl SleepKernel {
   // exec field, not mentioned by the invariant.
   pub fn reset_step(&mut self, new_deadline: u64)
     requires well_formed(*old(self)),
-    ensures well_formed(*final(self)),
+    ensures
+      well_formed(*final(self)),
+      final(self).deadline == new_deadline && final(self).rid is None,
+      final(self).log@ == old(self).log@ + drop_segment(opt_rid_view(old(self).rid)),
   {
     let ghost old_log = self.log@;
     let ghost old_rid_view = opt_rid_view(self.rid);
@@ -126,7 +143,10 @@ impl SleepKernel {
   // Record dropping the sleep (deregister the held token), preserving invariant.
   pub fn drop_step(&mut self)
     requires well_formed(*old(self)),
-    ensures well_formed(*final(self)),
+    ensures
+      well_formed(*final(self)),
+      final(self).rid is None,
+      final(self).log@ == old(self).log@ + drop_segment(opt_rid_view(old(self).rid)),
   {
     let ghost old_log = self.log@;
     let ghost old_rid_view = opt_rid_view(self.rid);

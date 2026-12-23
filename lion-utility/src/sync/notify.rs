@@ -20,10 +20,10 @@ enum End {
   Last,
 }
 
-const fn any_end() -> (r: Ghost<spec_fn(End) -> bool>)
-  ensures forall |end: End| #[trigger] r@(end),
+const fn any_end() -> (r: Ghost<spec_fn(u64, End) -> bool>)
+  ensures forall |n: u64, end: End| #[trigger] r@(n, end),
 {
-  Ghost(|end: End| true)
+  Ghost(|n: u64, end: End| true)
 }
 
 /// Gives a notification to anyone.
@@ -40,8 +40,12 @@ impl Gives<End> for Always {
     true
   }
 
-  open spec fn gives(self) -> spec_fn(End) -> bool {
-    |end: End| true
+  open spec fn gives(self) -> spec_fn(u64, End) -> bool {
+    |n: u64, end: End| true
+  }
+
+  open spec fn gave(self, after: Self, n: u64, is_given: bool) -> bool {
+    is_given
   }
 
   #[inline(always)]

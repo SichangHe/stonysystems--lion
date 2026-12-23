@@ -49,6 +49,8 @@ impl BroadcastKernel {
       seq == old(self).next_seq,
       final(self).next_seq == old(self).next_seq + 1,
       final(self).next_seq > old(self).next_seq,
+      final(self).buffered == if old(self).buffered < old(self).capacity { old(self).buffered + 1 } else { old(self).buffered as int },
+      final(self).capacity == old(self).capacity,
   {
     let seq = self.next_seq;
     self.next_seq = self.next_seq + 1;

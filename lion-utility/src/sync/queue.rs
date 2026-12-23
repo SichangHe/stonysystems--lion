@@ -20,8 +20,11 @@ pub(crate) trait Gives<G>: Sized {
 
   spec fn is_whole(self) -> bool;
 
-  /// What it can give.
-  spec fn gives(self) -> spec_fn(G) -> bool;
+  /// What it can give for `n` permits.
+  spec fn gives(self) -> spec_fn(u64, G) -> bool;
+
+  /// What `give` does to it: takes exactly `n` permits, or changes nothing if there are fewer.
+  spec fn gave(self, after: Self, n: u64, is_given: bool) -> bool;
 
   /// `n` permits, or none if there are fewer.
   fn give(&mut self, n: u64) -> (r: Option<G>)
@@ -29,15 +32,16 @@ pub(crate) trait Gives<G>: Sized {
     ensures
       final(self).is_whole(),
       final(self).source() == old(self).source() && final(self).gives() == old(self).gives(),
-      r matches Some(given) ==> old(self).gives()(given),
+      r matches Some(given) ==> old(self).gives()(n, given),
+      old(self).gave(*final(self), n, r is Some),
   ;
 }
 
 /// For a queue without data.
-pub(crate) const fn any_unit() -> (r: Ghost<spec_fn(()) -> bool>)
-  ensures forall |unit: ()| #[trigger] r@(unit),
+pub(crate) const fn any_unit() -> (r: Ghost<spec_fn(u64, ()) -> bool>)
+  ensures forall |n: u64, unit: ()| #[trigger] r@(n, unit),
 {
-  Ghost(|unit: ()| true)
+  Ghost(|n: u64, unit: ()| true)
 }
 
 /// Reserves places in a channel.
@@ -52,8 +56,14 @@ impl Gives<()> for ChannelKernel {
     ch_wf(self)
   }
 
-  open spec fn gives(self) -> spec_fn(()) -> bool {
-    |unit: ()| true
+  open spec fn gives(self) -> spec_fn(u64, ()) -> bool {
+    |n: u64, unit: ()| true
+  }
+
+  open spec fn gave(self, after: Self, n: u64, is_given: bool) -> bool {
+    &&& is_given == (self.buffered + self.reserved + n <= self.capacity)
+    &&& after.reserved == self.reserved + if is_given { n as int } else { 0 }
+    &&& after.buffered == self.buffered && after.capacity == self.capacity
   }
 
   #[inline(always)]
@@ -83,6 +93,11 @@ struct Waiter<G> {
   turn: Turn<G>,
 }
 
+/// Not proven: for the number that the waiter with `given` asked for.
+pub(crate) open spec fn gives_for_some<G>(gives: spec_fn(u64, G) -> bool, given: G) -> bool {
+  exists |n: u64| #[trigger] gives(n, given)
+}
+
 /// First come, first served. Proven: a waiter gets only what was given to this queue, so that a
 /// `Grant` stays with its semaphore; not proven: that it gets its own.
 #[verifier::reject_recursive_types(G)]
@@ -92,7 +107,7 @@ pub(crate) struct Queue<G> {
   /// By `id`. Also the ones that have not seen yet that they were served.
   waiters: VecDeque<Waiter<G>>,
   next_id: u64,
-  gives: Ghost<spec_fn(G) -> bool>,
+  gives: Ghost<spec_fn(u64, G) -> bool>,
 }
 
 /// Verus knows no code of `Waker`. Runs the user's code.
@@ -123,19 +138,24 @@ impl<G> Queue<G> {
     &&& well_formed(self.kernel)
     &&& self.kernel.permit <= 1
     &&& forall |i: int| 0 <= i < self.waiters@.len() ==>
-          (#[trigger] self.waiters@[i].turn matches Turn::Served(given) ==> self.gives@(given))
+          (#[trigger] self.waiters@[i].turn matches Turn::Served(given) ==> gives_for_some(self.gives@, given))
   }
 
-  pub(crate) closed spec fn gives(self) -> spec_fn(G) -> bool {
+  pub(crate) closed spec fn gives(self) -> spec_fn(u64, G) -> bool {
     self.gives@
+  }
+
+  /// Whether `store_permit` left one.
+  pub(crate) closed spec fn has_permit(self) -> bool {
+    self.kernel.permit > 0
   }
 
   pub(crate) closed spec fn n_waiting(self) -> nat {
     self.kernel.queue@.len()
   }
 
-  pub(crate) const fn new(gives: Ghost<spec_fn(G) -> bool>) -> (r: Self)
-    ensures r.wf() && r.gives() == gives@,
+  pub(crate) const fn new(gives: Ghost<spec_fn(u64, G) -> bool>) -> (r: Self)
+    ensures r.wf() && r.gives() == gives@ && !r.has_permit() && r.n_waiting() == 0,
   {
     Queue { kernel: WaiterKernel::new(), waiters: VecDeque::new(), next_id: 0, gives }
   }
@@ -147,10 +167,12 @@ impl<G> Queue<G> {
     self.kernel.queue.len() == 0
   }
 
-  /// Gives the waiter's ID. There must be no stored permit.
+  /// Gives the waiter's ID.
   pub(crate) fn park(&mut self, n: u64, waker: Waker) -> u64
-    requires old(self).wf(),
-    ensures final(self).wf() && final(self).gives() == old(self).gives(),
+    requires old(self).wf() && !old(self).has_permit(),
+    ensures
+      final(self).wf() && final(self).gives() == old(self).gives() && !final(self).has_permit(),
+      final(self).n_waiting() == old(self).n_waiting() + 1,
   {
     let id = self.next_id;
     self.next_id = id.wrapping_add(1);
@@ -165,7 +187,8 @@ impl<G> Queue<G> {
     requires old(self).wf(),
     ensures
       final(self).wf() && final(self).gives() == old(self).gives(),
-      r matches Look::Ready(Some(given)) ==> old(self).gives()(given),
+      final(self).has_permit() == old(self).has_permit(),
+      r matches Look::Ready(Some(given)) ==> gives_for_some(old(self).gives(), given),
       (*old(own)) is Some ==> !(r is NeedsWaker),
   {
     let Some(position) = position(&self.waiters, id) else {
@@ -192,7 +215,8 @@ impl<G> Queue<G> {
     requires old(self).wf(),
     ensures
       final(self).wf() && final(self).gives() == old(self).gives(),
-      r.0 matches Some(given) ==> old(self).gives()(given),
+      final(self).has_permit() == old(self).has_permit(),
+      r.0 matches Some(given) ==> gives_for_some(old(self).gives(), given),
   {
     let Some(position) = position(&self.waiters, id) else {
       return (None, None);
@@ -208,9 +232,10 @@ impl<G> Queue<G> {
   }
 
   fn served(&mut self, id: u64, given: G) -> Option<Waker>
-    requires old(self).wf() && old(self).gives()(given),
+    requires old(self).wf() && gives_for_some(old(self).gives(), given),
     ensures
       final(self).wf() && final(self).gives() == old(self).gives(),
+      final(self).has_permit() == old(self).has_permit(),
       final(self).n_waiting() == old(self).n_waiting(),
   {
     let position = position(&self.waiters, id)?;
@@ -229,6 +254,7 @@ impl<G> Queue<G> {
       final(self).wf() && final(self).gives() == old(self).gives(),
       final(source).is_whole() && final(source).gives() == old(source).gives(),
       final(source).source() == old(source).source(),
+      final(self).has_permit() == old(self).has_permit(),
       r is Some ==> final(self).n_waiting() < old(self).n_waiting(),
   {
     if self.is_empty() {
@@ -250,6 +276,7 @@ impl<G> Queue<G> {
       final(self).wf() && final(self).gives() == old(self).gives(),
       final(source).is_whole() && final(source).gives() == old(source).gives(),
       final(source).source() == old(source).source(),
+      final(self).has_permit() == old(self).has_permit(),
   {
     if self.is_empty() { None } else { self.serve_waiting(source) }
   }
@@ -261,12 +288,13 @@ impl<G> Queue<G> {
       final(self).wf() && final(self).gives() == old(self).gives(),
       final(source).is_whole() && final(source).gives() == old(source).gives(),
       final(source).source() == old(source).source(),
+      final(self).has_permit() == old(self).has_permit(),
   {
     let first = self.serve(source)?;
     let mut rest = Vec::new();
     while let Some(waker) = self.serve(source)
       invariant
-        self.wf() && self.gives() == old(self).gives(),
+        self.wf() && self.gives() == old(self).gives() && self.has_permit() == old(self).has_permit(),
         source.is_whole() && source.gives() == old(source).gives(),
         source.gives() == self.gives() && source.source() == old(source).source(),
       decreases self.n_waiting(),
@@ -278,8 +306,10 @@ impl<G> Queue<G> {
 
   /// Serves the one that came last.
   pub(crate) fn serve_last(&mut self, given: G) -> Option<Waker>
-    requires old(self).wf() && old(self).gives()(given),
-    ensures final(self).wf() && final(self).gives() == old(self).gives(),
+    requires old(self).wf() && forall |n: u64| #[trigger] old(self).gives()(n, given),
+    ensures
+      final(self).wf() && final(self).gives() == old(self).gives(),
+      final(self).has_permit() == old(self).has_permit(),
   {
     let n = self.kernel.queue.len();
     if n == 0 {
@@ -287,17 +317,20 @@ impl<G> Queue<G> {
     }
     let id = self.kernel.queue[n - 1];
     self.kernel.remove_step(id);
+    assert(old(self).gives()(0, given));
     self.served(id, given)
   }
 
   /// All that wait now get nothing.
   pub(crate) fn send_away(&mut self) -> Wakers
     requires old(self).wf(),
-    ensures final(self).wf() && final(self).gives() == old(self).gives(),
+    ensures
+      final(self).wf() && final(self).gives() == old(self).gives(),
+      final(self).has_permit() == old(self).has_permit() && final(self).n_waiting() == 0,
   {
     let mut rest = Vec::new();
     while !self.is_empty()
-      invariant self.wf() && self.gives() == old(self).gives(),
+      invariant self.wf() && self.gives() == old(self).gives() && self.has_permit() == old(self).has_permit(),
       decreases self.n_waiting(),
     {
       if let SignalAction::Woke(id) = self.kernel.signal_step(0) {
@@ -314,16 +347,20 @@ impl<G> Queue<G> {
   /// For the next that comes, if nobody waits. At most one is kept.
   pub(crate) fn store_permit(&mut self)
     requires old(self).wf(),
-    ensures final(self).wf() && final(self).gives() == old(self).gives(),
+    ensures
+      final(self).wf() && final(self).gives() == old(self).gives(),
+      final(self).has_permit() == (old(self).has_permit() || old(self).n_waiting() == 0),
   {
     if self.is_empty() && self.kernel.permit == 0 {
       let _ = self.kernel.signal_step(0);
     }
   }
 
-  pub(crate) fn take_permit(&mut self) -> bool
+  pub(crate) fn take_permit(&mut self) -> (r: bool)
     requires old(self).wf(),
-    ensures final(self).wf() && final(self).gives() == old(self).gives(),
+    ensures
+      final(self).wf() && final(self).gives() == old(self).gives(),
+      r == old(self).has_permit() && !final(self).has_permit(),
   {
     self.kernel.try_acquire_step()
   }

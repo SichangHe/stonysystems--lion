@@ -525,11 +525,11 @@ so its behavior is still invisible to verification.
 | src/sync/guarded.rs:108 | `Part::get` | raw | no ensures; requires the only permit of the part's semaphore |
 | src/sync/guarded.rs:117 | `Part::get_mut` | semantic | the same, borrowed exclusively; leaves the permit as it is |
 | src/sync/guarded.rs:130 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
-| src/sync/queue.rs:99 | `clone_waker` | raw | no ensures |
-| src/sync/queue.rs:106 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
-| src/sync/queue.rs:113 | `position` | semantic | an index within bounds, found by the standard binary search; not that it is the right one |
-| src/sync/queue.rs:340 | `Wakers::wake` | raw | no ensures |
-| src/sync/semaphore.rs:368 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
+| src/sync/queue.rs:114 | `clone_waker` | raw | no ensures |
+| src/sync/queue.rs:121 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
+| src/sync/queue.rs:128 | `position` | semantic | an index within bounds, found by the standard binary search; not that it is the right one |
+| src/sync/queue.rs:377 | `Wakers::wake` | raw | no ensures |
+| src/sync/semaphore.rs:378 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
 
 Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
 trust-free: most of the crate is whole-module trusted glue. See the
@@ -627,6 +627,24 @@ mutex guard has permits of its own semaphore, and who reaches a mutex's data has
 Not proven: that a permit is ever given back, that a waiter gets its own grant and not another's,
 and what plain Rust promises: `add_permits` needs a semaphore that may grow, so a mutex's semaphore
 must not be reachable from outside (`sync/owner.rs`); `Notify` and `mpsc` call the queue unchecked.
+
+**What the kernels do not say**, though a comment might suggest it. 32 bugs were planted in the kernels,
+the queue and the semaphore: f92d440 accepted 25 of them, and since the statements were
+strengthened 4 are accepted. All 4 are in `Queue`, where nothing ties the list of wakers to the
+kernel's queue, as the search by ID (`position`) promises only an index within bounds:
+
+- `poll` tells a waiter that it was sent away, though it was not;
+- `serve` serves nobody, though someone waits and there are permits;
+- `leave` does nothing, so that the waiter stays;
+- `serve` looks at the number that another waiter asked for.
+
+So a lost wake in `Queue` is found by tests, not by the proof. To prove it, `Queue::wf` would have to say
+that the IDs are distinct and in order (they wrap around after 2^64), and `position` that it finds
+the ID if it is there, which would be more trust or a verified search.
+
+Also not stated or weak: `lemma_waiter_bounded_liveness_env` concludes that a parked waiter is woken from the
+assumption that it is; `PermitKernel::give_back` promises the count only if it does not overflow;
+`State::give_back`, `leave` and `add` do not say how many permits are free after, as some go to waiters.
 
 **What the glue is trusted for:** the identity binding between the real
 `std::task::Waker` and the kernel's `WakerView = int` id; the call protocol (right

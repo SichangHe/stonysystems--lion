@@ -55,8 +55,8 @@ struct State {
   is_closed: bool,
 }
 
-spec fn grants_of(id: PermitsId) -> spec_fn(Grant) -> bool {
-  |grant: Grant| grant.id() == id
+spec fn grants_of(id: PermitsId) -> spec_fn(u64, Grant) -> bool {
+  |n: u64, grant: Grant| grant.id() == id && grant.n() == n
 }
 
 impl Invariant for State {
@@ -64,7 +64,7 @@ impl Invariant for State {
 
   closed spec fn inv(self, id: PermitsId) -> bool {
     &&& self.permits.wf() && self.permits.id() == id
-    &&& self.queue.wf() && self.queue.gives() == grants_of(id)
+    &&& self.queue.wf() && self.queue.gives() == grants_of(id) && !self.queue.has_permit()
   }
 }
 
@@ -79,8 +79,14 @@ impl Gives<Grant> for PermitKernel {
     self.wf()
   }
 
-  closed spec fn gives(self) -> spec_fn(Grant) -> bool {
+  closed spec fn gives(self) -> spec_fn(u64, Grant) -> bool {
     grants_of(self.id())
+  }
+
+  open spec fn gave(self, after: Self, n: u64, is_given: bool) -> bool {
+    &&& is_given == (n <= self.free() && n <= u32::MAX)
+    &&& after.free() == self.free() - if is_given { n as int } else { 0 }
+    &&& after.total() == self.total()
   }
 
   #[inline(always)]
@@ -106,6 +112,10 @@ impl State {
     ensures
       final(self).permits.id() == old(self).permits.id() && final(self).inv(old(self).permits.id()),
       r matches Ok(grant) ==> grant.id() == old(self).permits.id() && grant.n() == n,
+      final(self).permits.free() == old(self).permits.free() - if r is Ok { n as int } else { 0 },
+      (r matches Err(TryAcquireError::Closed)) == old(self).is_closed,
+      r matches Err(TryAcquireError::NoPermits) ==>
+        n > old(self).permits.free() || n > 0 && old(self).queue.n_waiting() > 0,
   {
     if self.is_closed {
       return Err(TryAcquireError::Closed);
@@ -526,7 +536,13 @@ impl<S: HasSemaphore> Permit<S> {
     self.grant.id() == self.owner.permits_id()
   }
 
-  pub(crate) fn try_new(owner: S, n: u32) -> Result<Self, TryAcquireError> {
+  pub closed spec fn n(self) -> u32 {
+    self.grant.n()
+  }
+
+  pub(crate) fn try_new(owner: S, n: u32) -> (r: Result<Self, TryAcquireError>)
+    ensures r matches Ok(permit) ==> permit.n() == n,
+  {
     let grant = owner.semaphore().try_take(n)?;
     Ok(Permit { owner, grant })
   }
