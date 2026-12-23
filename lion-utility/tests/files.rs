@@ -10,7 +10,7 @@ use std::task::Poll;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 
 fn run(test: impl Future<Output = ()>) {
-  let bound = Duration::from_secs(20);
+  let bound = Duration::from_secs(if cfg!(miri) { 300 } else { 20 });
   Runtime::new().unwrap().block_on(timeout(bound, test)).expect("the test hangs");
 }
 
@@ -104,7 +104,8 @@ fn large_files_go_through() {
   run(async {
     let dir = Dir::new("large");
     let path = dir.0.join("f");
-    let lines: String = (0..500_000).map(|i| format!("{i}\n")).collect();
+    let n_lines = if cfg!(miri) { 500 } else { 500_000 };
+    let lines: String = (0..n_lines).map(|i| format!("{i}\n")).collect();
     let mut file = File::create(&path).await.unwrap();
     file.write_all(lines.as_bytes()).await.unwrap();
     file.shutdown().await.unwrap();
@@ -115,7 +116,7 @@ fn large_files_go_through() {
       assert_eq!(line.parse::<u32>().unwrap(), n);
       n += 1;
     }
-    assert_eq!(n, 500_000);
+    assert_eq!(n, n_lines);
   });
 }
 
@@ -155,7 +156,9 @@ fn blocking_closures_may_wait_for_later_ones() {
       let wakes = previous.replace(tx);
       tasks.push(spawn_blocking(move || {
         rx.recv().unwrap();
-        drop(wakes.map(|w| w.send(()).unwrap()));
+        if let Some(wakes) = wakes {
+          wakes.send(()).unwrap();
+        }
       }));
     }
     spawn_blocking(move || previous.unwrap().send(()).unwrap()).await.unwrap();
