@@ -234,13 +234,15 @@ pub fn count_new_ref(n_refs: &PAtomicUsize, perm: Tracked<&mut PermissionUsize>)
   }
 }
 
+// Trusted, though each only returns the value's own fields: Rust moves no field, not even a proof,
+// out of a type with a `Drop`, and the `Drop`s below are what makes the count right. That the
+// token fits the pointer is not claimed here; it is what the types' invariants say.
 impl TaskRef {
   /// Takes the reference out without dropping it.
   #[verifier::external_body]
   #[inline(always)]
   pub(super) fn into_parts(self) -> (r: (*mut TaskHeader, Tracked<RefToken>))
     ensures
-      r.1@.wf(r.0),
       r.0 == self.ptr(),
       r.1@ == self.ref_token(),
   {
@@ -253,9 +255,8 @@ impl LiveTask {
   #[verifier::external_body]
   pub(super) fn into_parts(self) -> (r: (*mut TaskHeader, Tracked<OwnerToken>))
     ensures
-      r.1@.wf(r.0),
-      r.1@.sm_id() == self.sm_id(),
-      r.1@.future.pollable(),
+      r.0 == self.ptr,
+      r.1@ == self.token@,
   {
     (ManuallyDrop::new(self).ptr, Tracked::assume_new())
   }
@@ -276,8 +277,8 @@ unsafe impl Sync for WokenQueue {}
 unsafe impl Send for SharedQueue {}
 unsafe impl Sync for SharedQueue {}
 
-// Verus does not let a `drop` open invariants, so these hand over to verified functions,
-// each with the token of the value that is going away.
+// Verus does not let a `drop` open invariants or panic, so these hand over to verified functions,
+// each with the token of the value that is going away. The type's invariant is what they require.
 impl Drop for TaskRef {
   fn drop(&mut self) {
     drop_ref(self.raw(), Tracked::assume_new())

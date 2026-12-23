@@ -397,8 +397,8 @@ invariants, which every function of `Reactor` keeps:
 | src/types/task_raw.rs:199 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
 | src/executor/ext.rs:158 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
 | src/types/task_raw.rs:220 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
-| src/types/task_raw.rs:239 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/task_raw.rs:253 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:242 | `TaskRef::into_parts` | semantic | returns the value's own pointer and token, nothing more. Rust moves no field out of a type that has a `Drop`, not even in proofs |
+| src/types/task_raw.rs:255 | `LiveTask::into_parts` | semantic | returns the value's own pointer and token, nothing more. Rust moves no field out of a type that has a `Drop`, not even in proofs |
 | src/types/waker.rs:233 | `struct TaskContext` | view | the waker of the task being polled; its `Drop` restores the task that was current before |
 | src/types/waker.rs:241 | `TaskContext::enter` | raw | no ensures; makes the task current |
 | src/types/waker.rs:253 | `TaskContext::context` | raw | no ensures; the `Context` for the poll |

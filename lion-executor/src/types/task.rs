@@ -186,6 +186,7 @@ impl TaskRef {
     ensures
       r@.sm_id() == self.sm_id(),
   {
+    proof { use_type_invariant(&self); }
     let (ptr, Tracked(token)) = self.into_parts();
     let Tracked(contents) = WokenQueue::contents_of(ptr, Tracked(&token), to);
     let step;
@@ -242,7 +243,9 @@ impl TaskRef {
         return Tracked(noted.tracked_unwrap());
       }
     }
-    let (ptr, token) = self.clone().into_parts();
+    let task = self.clone();
+    proof { use_type_invariant(&task); }
+    let (ptr, token) = task.into_parts();
     let (queued, noted) = header.ctx.remote().wake(ptr, token);
     if queued {
       // Only after the push: else a park could use up the interrupt and miss the task.
