@@ -2,7 +2,7 @@ use vstd::prelude::*;
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;
-use crate::proof::fifo_helpers::fifo_queue_prefix_preserved;
+use crate::proof::fifo_helpers::*;
 use crate::types::PollResult;
 
 verus! {

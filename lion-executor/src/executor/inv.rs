@@ -1,4 +1,4 @@
-use crate::proof::fifo_helpers::fifo_queue_prefix_preserved;
+use crate::proof::fifo_helpers::*;
 use crate::proof::helpers::*;
 use crate::proof::invariants::*;
 use crate::spec::fifo_queue::*;
