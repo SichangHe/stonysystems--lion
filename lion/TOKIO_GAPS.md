@@ -132,10 +132,9 @@ What still differs from Tokio:
 
 What still differs from Tokio:
 
-- missing: `peek_sender`; `AsyncFd`'s `*_mut` methods
 - `Interest::PRIORITY` and `ERROR`, alone or with others, give an error of kind `Unsupported`: the
   reactor waits only for reading and writing
-- missing options: `quickack`, `tos`, `tclass_v6`, `bind_device`
+  - an error of a socket counts as ready for reading, so that the next read gives it
 - `net::unix::SocketAddr` is std's
 - `is_write_vectored` says `false` for streams, though vectored writes work: `false` alone made
   axum on 4 cores send 13% more files of 4 KiB, and 3% fewer of 64 KiB
@@ -157,7 +156,6 @@ What still differs from Tokio:
 
 What still differs from Tokio:
 
-- missing: `File::set_max_buf_size`; `Command::spawn_with`
 - `fs::read_dir` was `std`'s blocking iterator; programs that looped over it must now `.await`
 - the blocking pool starts one thread per core at once, and more only when none became free for
   0.2 ms, as a spare thread sees; Tokio starts one whenever none is idle
@@ -202,10 +200,7 @@ What still differs from Tokio:
 - waiting for many permits takes none until all are there; Tokio's collects them one by one
   - seen only in `available_permits`
 - the futures of `Semaphore` and guards of `Mutex` are aliases of generic types
-- a `broadcast` value lives until it is overwritten or the last receiver goes; Tokio's until all
-  receivers have seen it
 - `broadcast` keeps exactly the asked capacity; Tokio's rounds up to a power of two
-- missing: `broadcast::Sender::{len, is_empty}`
 - paused time jumps to the next timer also if that is one of a task outside, while `Handle::block_on` in a task
   waits for another thread; Tokio does not allow that call
 - paused time jumps to the next timer only if no socket is ready either; Tokio does not look
@@ -241,23 +236,26 @@ What still differs from Tokio:
   busy workers 313 against 809
 - runtimes share one pool for blocking closures, unless an option about threads is set
 - a blocking closure that waits when its runtime goes, or comes later, still runs; Tokio cancels it
-- `Handle` has no `metrics`; `RuntimeMetrics` has only `num_workers` and `num_alive_tasks`
-- missing: `global_queue_interval`, `on_thread_park`, `on_thread_unpark`, and all that Tokio
-  calls unstable
+- `RuntimeMetrics` has only `num_workers` and `num_alive_tasks`; Tokio's stable ones also have
+  `global_queue_depth`, `worker_park_count`, `worker_park_unpark_count` and `worker_total_busy_duration`
+- missing: `global_queue_interval`, `max_io_events_per_tick`, `on_thread_park`, `on_thread_unpark`, and all
+  that Tokio calls unstable, but for `Command::spawn_with`
+- `time::error::Error` is missing: nothing in Lion or in Tokio's stable functions gives one
+  - they and the missing counts belong to how a thread parks and takes tasks, which is changing now
 
 ## What popular crates use
 
 Counted on 2026-12-23 in the sources of the 400 most downloaded crates on crates.io that depend on Tokio:
 
-- they import 216 names that Tokio has; Lion had 203 of them, and now has all but `LocalRuntime`,
-  `LocalOptions` and one that only Tokio's macros should use; 1 crate each imports these
+- they import 216 names that Tokio has; Lion had 203 of them, and now has all but one that only
+  Tokio's macros should use
 - added since then, with the number of crates: `time::error::Elapsed` 4, `RuntimeFlavor` 4,
   `coop::poll_proceed` 4, `runtime::Id` 2, `fs::DirBuilder` 2, `AsyncFd::poll_read_ready` and
   `poll_write_ready` 4, `try_read_buf` 2, `set_zero_linger` 2, `File::set_times` 2, `net::unix::pipe` 1,
-  `peer_cred` 1
-- still missing, rarely used: `Handle::metrics` 1, `bind_device` 1, `AsyncFd`'s `poll_*_ready_mut` 1,
-  `Command::spawn_with` 1;
-  none uses `quickack`, `tos`, `peek_sender`, `set_max_buf_size`, or `AsyncFd`'s other `*_mut` methods
+  `peer_cred` 1, `LocalRuntime` 1, `LocalOptions` 1, `Handle::metrics` 1, `bind_device` 1,
+  `poll_read_ready_mut` or `poll_write_ready_mut` 1, `Command::spawn_with` 1
+- also added, though none uses them: `quickack`, `tos`, `peek_sender`, `set_max_buf_size`, `AsyncFd`'s other
+  `*_mut` methods; `UnixSocket` and `Builder::name` were not counted
 - a search in the text, not a build: macros and re-exports can hide uses
 - with Tokio replaced by Lion, the tests of `inotify` and `netlink-sys` pass, and `futures-buffered` and
   `tokio-vsock` compile

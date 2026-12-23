@@ -10,7 +10,7 @@ use std::task::{ready, Context, Poll};
 use tokio::io::ReadBuf;
 
 /// As Tokio's.
-const MAX_BUFFER: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_BUFFER: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operation {
@@ -25,6 +25,8 @@ pub(crate) struct Blocking<T> {
   /// What was read. Used up to `n_used`.
   buffer: Vec<u8>,
   n_used: usize,
+  /// Of one read or write.
+  pub(crate) max_buffer: usize,
   /// Where the last seek ended.
   pub(crate) position: u64,
   running: Option<(Operation, JoinHandle<(Vec<u8>, Result<u64>)>)>,
@@ -34,7 +36,7 @@ pub(crate) struct Blocking<T> {
 
 impl<T: Send + Sync + 'static> Blocking<T> {
   pub(crate) fn new(inner: Arc<T>) -> Self {
-    Blocking { inner, buffer: Vec::new(), n_used: 0, position: 0, running: None, write_error: None }
+    Blocking { inner, buffer: Vec::new(), n_used: 0, max_buffer: MAX_BUFFER, position: 0, running: None, write_error: None }
   }
 
   /// How many bytes were read that nobody took yet: so far the file's own position is ahead.
@@ -111,7 +113,7 @@ impl<T: Send + Sync + 'static> Blocking<T> {
         Some((Operation::Read, Err(e))) => return Poll::Ready(Err(e)),
         Some(_) => {}
         None => {
-          let len = buf.remaining().min(MAX_BUFFER);
+          let len = buf.remaining().min(self.max_buffer);
           self.start(Operation::Read, move |mut inner, buffer| {
             buffer.resize(len, 0);
             let result = loop {
@@ -139,7 +141,7 @@ impl<T: Send + Sync + 'static> Blocking<T> {
     if let Some(e) = self.write_error.take() {
       return Poll::Ready(Err(e));
     }
-    let n = data.len().min(MAX_BUFFER);
+    let n = data.len().min(self.max_buffer);
     self.buffer.clear();
     self.buffer.extend_from_slice(&data[..n]);
     self.start(Operation::Write, move |inner, buffer| {

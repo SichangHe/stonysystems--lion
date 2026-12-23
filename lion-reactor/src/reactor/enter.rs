@@ -2,43 +2,43 @@
 //! Which reactor the timers and sockets of this thread use. A thread may have several.
 
 use crate::reactor::Reactor;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::mem::ManuallyDrop;
-use std::ptr::null;
 use std::rc::Rc;
 
+type Shared = Option<Rc<RefCell<Reactor>>>;
+
 thread_local! {
-  /// Null, or from the `Rc` in a `ReactorGuard` that was not dropped.
-  static CURRENT_REACTOR: Cell<*const RefCell<Reactor>> = const { Cell::new(null()) };
+  /// Without a destructor, so that it still works while the thread ends. The last guard empties it.
+  static CURRENT_REACTOR: ManuallyDrop<RefCell<Shared>> = const { ManuallyDrop::new(RefCell::new(None)) };
 }
 
 /// While it lives, its reactor is the current one. Must be dropped before those made earlier.
 pub struct ReactorGuard {
-  reactor: Option<Rc<RefCell<Reactor>>>,
-  previous: *const RefCell<Reactor>,
+  reactor: Shared,
+  previous: Shared,
 }
 
 impl ReactorGuard {
   /// With `None`, there is no current reactor.
-  pub fn new(reactor: Option<Rc<RefCell<Reactor>>>) -> Self {
-    let previous = CURRENT_REACTOR.replace(as_ptr(&reactor));
+  pub fn new(reactor: Shared) -> Self {
+    let previous = CURRENT_REACTOR.with(|current| current.replace(reactor.clone()));
     ReactorGuard { reactor, previous }
   }
 }
 
-fn as_ptr(reactor: &Option<Rc<RefCell<Reactor>>>) -> *const RefCell<Reactor> {
-  reactor.as_ref().map_or(null(), Rc::as_ptr)
+fn is_same(a: &Shared, b: &Shared) -> bool {
+  a.as_ref().map(Rc::as_ptr) == b.as_ref().map(Rc::as_ptr)
 }
 
 impl Drop for ReactorGuard {
   fn drop(&mut self) {
-    if CURRENT_REACTOR.get() == as_ptr(&self.reactor) {
-      CURRENT_REACTOR.set(self.previous);
-      return;
-    }
-    // A later guard will make this reactor the current one again: it must never go away.
-    std::mem::forget(self.reactor.take());
-    if !std::thread::panicking() {
+    let is_last = CURRENT_REACTOR.with(|current| is_same(&current.borrow(), &self.reactor));
+    if is_last {
+      // Dropped after the borrow: a reactor drops wakers, which may run any code.
+      let _own = CURRENT_REACTOR.with(|current| current.replace(self.previous.take()));
+    } else if !std::thread::panicking() {
+      // A later guard will make this reactor the current one again.
       panic!("guards of entered runtimes must be dropped in the reverse order");
     }
   }
@@ -50,12 +50,8 @@ pub(crate) fn with_current_reactor<F, R>(f: F) -> Option<R>
 where
   F: FnOnce(&mut Reactor) -> R,
 {
-  let ptr = CURRENT_REACTOR.get();
-  if ptr.is_null() {
-    return None;
-  }
-  // SAFETY: a guard has an `Rc` with this address. This one stays, whatever `f` does to guards.
-  let reactor = Rc::clone(&ManuallyDrop::new(unsafe { Rc::from_raw(ptr) }));
+  // A clone, so that it stays, whatever `f` does to guards.
+  let reactor = CURRENT_REACTOR.with(|current| current.borrow().clone())?;
   let mut reactor = reactor.try_borrow_mut().ok()?;
   Some(f(&mut reactor))
 }

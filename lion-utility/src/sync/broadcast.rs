@@ -6,6 +6,7 @@ use crate::sync::block_on;
 use crate::sync::broadcast_kernel::{BRecv, BroadcastKernel};
 use crate::sync::notify::Notify;
 use std::collections::VecDeque;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub mod error {
@@ -66,10 +67,33 @@ pub use error::{RecvError, SendError, TryRecvError};
 struct State<T> {
   kernel: BroadcastKernel,
   /// The last ones, up to the capacity.
-  values: VecDeque<Arc<Value<T>>>,
+  values: VecDeque<Slot<T>>,
   n_senders: usize,
   n_weak: usize,
   n_receivers: usize,
+}
+
+struct Slot<T> {
+  /// `None` once all have seen it.
+  value: Option<Arc<Value<T>>>,
+  /// How many receivers have not seen it yet. Never more than of a later value: they all see values
+  /// in order.
+  n_waiting: usize,
+}
+
+impl<T> Slot<T> {
+  /// For one receiver.
+  fn see(&mut self) -> Option<Arc<Value<T>>> {
+    self.n_waiting -= 1;
+    if self.n_waiting == 0 { self.value.take() } else { self.value.clone() }
+  }
+}
+
+impl<T> State<T> {
+  /// Where in `values` the value `seq` is, or the oldest one if that is gone.
+  fn index_of(&self, seq: u64) -> usize {
+    self.values.len().saturating_sub((self.kernel.next_seq - seq) as usize)
+  }
 }
 
 /// `T::clone` runs under a lock, as `T` need not be `Sync`. But under one of the value's own: it may
@@ -99,7 +123,7 @@ impl<T> Channel<T> {
 
 impl<T: Clone> Channel<T> {
   fn try_recv(&self, next_seq: &mut u64) -> Result<T, TryRecvError> {
-    let state = self.lock();
+    let mut state = self.lock();
     let value = match state.kernel.recv_step(*next_seq) {
       BRecv::Lagged { skipped, new_cursor } => {
         *next_seq = new_cursor;
@@ -107,8 +131,8 @@ impl<T: Clone> Channel<T> {
       }
       BRecv::Ready { seq } => {
         *next_seq = seq + 1;
-        let n_from_end = (state.kernel.next_seq - seq) as usize;
-        state.values[state.values.len() - n_from_end].clone()
+        let index = state.index_of(seq);
+        state.values[index].see().expect("this receiver has not seen it")
       }
       BRecv::Park if state.n_senders == 0 => return Err(TryRecvError::Closed),
       BRecv::Park => return Err(TryRecvError::Empty),
@@ -156,12 +180,12 @@ impl<T> Sender<T> {
     state.kernel.send_step();
     let is_full = state.values.len() as u64 == state.kernel.capacity;
     let oldest = is_full.then(|| state.values.pop_front());
-    state.values.push_back(Arc::new(Value(Mutex::new(value))));
     let n_receivers = state.n_receivers;
+    state.values.push_back(Slot { value: Some(Arc::new(Value(Mutex::new(value)))), n_waiting: n_receivers });
     drop(state);
-    // Not under the lock: its `drop` may run any code.
-    drop(oldest);
     self.channel.changed.notify_waiters();
+    // Not under the lock: its `drop` may run any code. Last, as that may panic.
+    drop(oldest);
     Ok(n_receivers)
   }
 
@@ -177,6 +201,16 @@ impl<T> Sender<T> {
   /// Until there is no receiver.
   pub async fn closed(&self) {
     self.channel.receivers_gone.wait_until(|| (self.receiver_count() == 0).then_some(())).await
+  }
+
+  /// How many values some receiver has not seen yet.
+  pub fn len(&self) -> usize {
+    let state = self.channel.lock();
+    state.values.len() - state.values.partition_point(|slot| slot.n_waiting == 0)
+  }
+
+  pub fn is_empty(&self) -> bool {
+    self.channel.lock().values.back().is_none_or(|last| last.n_waiting == 0)
   }
 
   pub fn receiver_count(&self) -> usize {
@@ -307,14 +341,21 @@ impl<T> Drop for Receiver<T> {
   fn drop(&mut self) {
     let mut state = self.channel.lock();
     state.n_receivers -= 1;
-    if state.n_receivers > 0 {
-      return;
-    }
-    // Nobody can get them any more: later receivers get only what comes later.
-    let values = std::mem::take(&mut state.values);
+    let is_last = state.n_receivers == 0;
+    let first_unseen = state.index_of(self.next_seq);
+    let unseen: Vec<_> = state.values.range_mut(first_unseen..).map(Slot::see).collect();
     drop(state);
-    drop(values);
-    self.channel.receivers_gone.notify_waiters();
+    if is_last {
+      self.channel.receivers_gone.notify_waiters();
+    }
+    // Not under the lock, as in `send`. One by one: two panics at once would abort the process.
+    let mut panics = unseen.into_iter().filter_map(|value| catch_unwind(AssertUnwindSafe(|| drop(value))).err());
+    let first = panics.next();
+    // Dropping a panic could panic too.
+    panics.for_each(std::mem::forget);
+    if let Some(panic) = first.filter(|_| !std::thread::panicking()) {
+      resume_unwind(panic);
+    }
   }
 }
 

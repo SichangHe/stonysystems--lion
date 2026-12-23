@@ -5,7 +5,7 @@ use crate::io_driver::IoDriver;
 use crate::lock::{Invariant, Lock};
 use crate::spec::types::{ResourceIdView, WakerView};
 use crate::types::{Interest, IoMode, ResourceId, Waker};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use vstd::open_local_invariant;
 use vstd::prelude::*;
@@ -96,6 +96,8 @@ pub struct IoResource {
   /// Locked because the socket can be dropped or used on another thread.
   wakers: Lock<Held>,
   driver: Arc<IoDriver>,
+  /// Set when it is registered: what the OS returns with its events. For `IoDriver` only.
+  pub(crate) key: AtomicUsize,
 }
 
 impl View for IoResource {
@@ -126,6 +128,7 @@ impl IoResource {
       readiness: AtomicU32::new(READABLE | WRITABLE),
       wakers: Lock::new(held, Ghost(auth.id())),
       driver,
+      key: AtomicUsize::new(0),
     };
     (Arc::new(resource), Tracked(auth))
   }
@@ -280,6 +283,24 @@ impl Seen<'_> {
   }
 }
 
+/// As `Seen`, but it keeps the resource.
+pub struct Kept {
+  resource: Arc<IoResource>,
+  word: u32,
+}
+
+impl Kept {
+  /// Panics if `seen` is of another resource.
+  pub fn new(resource: Arc<IoResource>, seen: Seen<'_>) -> Self {
+    assert!(std::ptr::eq(resource.as_ref(), seen.resource), "a look at another resource");
+    Kept { resource, word: seen.word }
+  }
+
+  pub fn seen(&self) -> Seen<'_> {
+    Seen { resource: &self.resource, word: self.word }
+  }
+}
+
 impl IoResource {
   /// The reactor is gone: wakes who waits, for good.
   pub(crate) fn abandon(&self) {
@@ -315,7 +336,7 @@ mod tests {
   use std::cell::RefCell;
   use std::rc::Rc;
   use crate::types::{Duration, IoResult, Source};
-  use crate::{Reactor, ReactorHandle};
+  use crate::{Reactor, ReactorHandle, Registration};
   use mio::net::UnixStream;
   use std::io::Write;
   use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -336,18 +357,15 @@ mod tests {
     }
   }
 
-  fn register(socket: &mut UnixStream) -> Arc<IoResource> {
-    match ReactorHandle::new().register_io_resource(&mut Source::new(socket), Interest::READABLE) {
+  fn register(socket: &UnixStream) -> Registration {
+    match ReactorHandle::new().register_io_resource(socket, Interest::READABLE) {
       IoResult::Ok(resource) => resource,
       IoResult::Err(e) => panic!("{e:?}"),
     }
   }
 
-  fn deregister(resource: &Arc<IoResource>, socket: &mut UnixStream) {
-    let result = unsafe {
-      ReactorHandle::new().deregister_io_resource(resource, &mut Source::new(socket))
-    };
-    assert!(matches!(result, IoResult::Ok(())));
+  fn deregister(resource: Registration, socket: &UnixStream) {
+    assert!(matches!(resource.deregister(socket), IoResult::Ok(())));
   }
 
   /// `mark_ready` on another thread is between the count and the bits when the poll looks, and is over
@@ -356,8 +374,8 @@ mod tests {
   fn a_look_at_half_an_event_loses_nothing() {
     let reactor = reactor();
     let _guard = ReactorGuard::new(Some(reactor.clone()));
-    let (mut a, _b) = UnixStream::pair().unwrap();
-    let resource = register(&mut a);
+    let (a, _b) = UnixStream::pair().unwrap();
+    let resource = register(&a);
     resource.look().clear_readable();
     resource.readiness.fetch_add(ONE_EVENT, Ordering::AcqRel);
     let seen = resource.look();
@@ -366,15 +384,15 @@ mod tests {
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     ReactorHandle::new().set_waker(seen, Interest::READABLE, Waker::from_std(wakes.clone().into()));
     assert_eq!(wakes.0.load(SeqCst), 1);
-    deregister(&resource, &mut a);
+    deregister(resource, &a);
   }
 
   #[test]
   fn an_event_wakes_and_marks_ready() {
     let reactor = reactor();
     let _guard = ReactorGuard::new(Some(reactor.clone()));
-    let (mut a, mut b) = UnixStream::pair().unwrap();
-    let resource = register(&mut a);
+    let (a, mut b) = UnixStream::pair().unwrap();
+    let resource = register(&a);
     resource.look().clear_readable();
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
@@ -383,7 +401,7 @@ mod tests {
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     assert_eq!(wakes.0.load(SeqCst), 1);
     assert!(resource.look().is_readable());
-    deregister(&resource, &mut a);
+    deregister(resource, &a);
     assert_eq!(Arc::strong_count(&wakes), 1);
   }
 
@@ -392,8 +410,8 @@ mod tests {
   fn an_event_since_the_last_look_is_not_cleared() {
     let reactor = reactor();
     let _guard = ReactorGuard::new(Some(reactor.clone()));
-    let (mut a, mut b) = UnixStream::pair().unwrap();
-    let resource = register(&mut a);
+    let (a, mut b) = UnixStream::pair().unwrap();
+    let resource = register(&a);
     let seen = resource.look();
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
@@ -404,7 +422,7 @@ mod tests {
     seen.clear_writable();
     seen.clear_readable();
     assert!(!resource.look().is_readable() && !resource.look().is_writable());
-    deregister(&resource, &mut a);
+    deregister(resource, &a);
   }
 
   /// The event comes after the other thread found nothing to read, and before its waker is there.
@@ -412,8 +430,8 @@ mod tests {
   fn a_waker_set_on_another_thread_after_the_event_is_woken() {
     let reactor = reactor();
     let guard = ReactorGuard::new(Some(reactor.clone()));
-    let (mut a, mut b) = UnixStream::pair().unwrap();
-    let resource = register(&mut a);
+    let (a, mut b) = UnixStream::pair().unwrap();
+    let resource = register(&a);
     resource.look().clear_readable();
     drop(guard);
     let seen = resource.look();
@@ -426,21 +444,18 @@ mod tests {
     });
     assert_eq!(wakes.0.load(SeqCst), 1);
     let _guard = ReactorGuard::new(Some(reactor.clone()));
-    deregister(&resource, &mut a);
+    deregister(resource, &a);
   }
 
   /// Both sockets are ready in one poll, and the first wake deregisters both.
   #[test]
   fn an_event_may_come_after_deregistering() {
-    struct DeregisterAll(Mutex<Vec<(Arc<IoResource>, UnixStream)>>);
+    struct DeregisterAll(Mutex<Vec<(Registration, UnixStream)>>);
 
     impl std::task::Wake for DeregisterAll {
       fn wake(self: Arc<Self>) {
-        for (resource, mut socket) in std::mem::take(&mut *self.0.lock().unwrap()) {
-          let result = unsafe {
-            resource.driver().deregister(&resource, &mut Source::new(&socket))
-          };
-          assert!(matches!(result, IoResult::Ok(())));
+        for (resource, socket) in std::mem::take(&mut *self.0.lock().unwrap()) {
+          deregister(resource, &socket);
         }
       }
     }
@@ -450,8 +465,8 @@ mod tests {
     let all = Arc::new(DeregisterAll(Mutex::default()));
     let mut resources = Vec::new();
     for _ in 0..2 {
-      let (mut a, mut b) = UnixStream::pair().unwrap();
-      let resource = register(&mut a);
+      let (a, mut b) = UnixStream::pair().unwrap();
+      let resource = register(&a);
       ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, Waker::from_std(all.clone().into()));
       b.write_all(b"x").unwrap();
       resources.push((Arc::downgrade(&resource), b));
@@ -469,13 +484,12 @@ mod tests {
   fn deregistering_after_the_reactor_is_gone_frees() {
     let reactor = reactor();
     let guard = ReactorGuard::new(Some(reactor.clone()));
-    let (mut a, _b) = UnixStream::pair().unwrap();
-    let resource = register(&mut a);
+    let (a, _b) = UnixStream::pair().unwrap();
+    let resource = register(&a);
     let weak = Arc::downgrade(&resource);
     drop(guard);
     drop(reactor);
-    deregister(&resource, &mut a);
-    drop(resource);
+    deregister(resource, &a);
     assert_eq!(weak.strong_count(), 0);
   }
 
@@ -483,15 +497,15 @@ mod tests {
   fn deregistering_on_another_thread_frees_at_the_next_poll() {
     let reactor = reactor();
     let guard = ReactorGuard::new(Some(reactor.clone()));
-    let (mut a, mut b) = UnixStream::pair().unwrap();
-    let resource = register(&mut a);
+    let (a, mut b) = UnixStream::pair().unwrap();
+    let resource = register(&a);
     b.write_all(b"x").unwrap();
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
     ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, waker);
     let weak = Arc::downgrade(&resource);
     drop(guard);
-    std::thread::spawn(move || deregister(&resource, &mut a)).join().unwrap();
+    std::thread::spawn(move || deregister(resource, &a)).join().unwrap();
     assert_eq!(weak.strong_count(), 1);
     assert_eq!(Arc::strong_count(&wakes), 2);
     reactor.borrow_mut().park(Some(Duration::from_millis(0)));
@@ -504,8 +518,8 @@ mod tests {
   fn a_closed_side_stays_ready() {
     let reactor = reactor();
     let _guard = ReactorGuard::new(Some(reactor.clone()));
-    let (mut a, mut b) = UnixStream::pair().unwrap();
-    let resource = register(&mut a);
+    let (a, mut b) = UnixStream::pair().unwrap();
+    let resource = register(&a);
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     resource.look().clear_readable();
@@ -515,25 +529,86 @@ mod tests {
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     resource.look().clear_readable();
     assert!(resource.look().is_readable());
-    deregister(&resource, &mut a);
+    deregister(resource, &a);
+  }
+
+  /// As if a program closed the descriptor of `a` too early, `b` got its number, and a copy kept `a` open.
+  #[test]
+  fn an_event_of_a_freed_resource_is_ignored() {
+    let reactor = reactor();
+    let _guard = ReactorGuard::new(Some(reactor.clone()));
+    let ((a, mut a_peer), (b, _b_peer)) = (UnixStream::pair().unwrap(), UnixStream::pair().unwrap());
+    let (resource, _other) = (register(&a), register(&b));
+    let weak = Arc::downgrade(&resource);
+    assert!(matches!(resource.driver().deregister(&resource, &mut Source::new(&b)), IoResult::Ok(())));
+    drop(resource);
+    reactor.borrow_mut().park(Some(Duration::from_millis(0)));
+    assert_eq!(weak.strong_count(), 0);
+    // It would keep the memory.
+    drop(weak);
+    a_peer.write_all(b"x").unwrap();
+    reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
+    assert!(reactor.borrow().saw_events());
+  }
+
+  /// The same mistake, and then new sockets get the freed memory.
+  #[test]
+  fn an_event_of_a_freed_resource_reaches_no_new_one() {
+    let reactor = reactor();
+    let _guard = ReactorGuard::new(Some(reactor.clone()));
+    let ((a, a_peer), (b, _b_peer)) = (UnixStream::pair().unwrap(), UnixStream::pair().unwrap());
+    let (resource, _other) = (register(&a), register(&b));
+    let freed = Arc::as_ptr(&resource).addr();
+    assert!(matches!(resource.driver().deregister(&resource, &mut Source::new(&b)), IoResult::Ok(())));
+    drop(resource);
+    reactor.borrow_mut().park(Some(Duration::from_millis(0)));
+    let new: Vec<_> = (0..64)
+      .map(|_| {
+        let pair = UnixStream::pair().unwrap();
+        (register(&pair.0), pair)
+      })
+      .collect();
+    // The allocator decides whether one gets the freed address. Miri's often does not.
+    if !cfg!(miri) {
+      assert!(new.iter().any(|(resource, _)| Arc::as_ptr(resource).addr() == freed), "tests nothing");
+    }
+    // The first events of the new sockets: they can be written to.
+    reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
+    new.iter().for_each(|(resource, _)| resource.look().clear_readable());
+    drop(a_peer);
+    reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
+    assert!(reactor.borrow().saw_events());
+    assert!(new.iter().all(|(resource, _)| !resource.look().is_readable()));
+  }
+
+  #[test]
+  fn another_source_deregisters_nothing() {
+    let reactor = reactor();
+    let _guard = ReactorGuard::new(Some(reactor.clone()));
+    let (a, mut b) = UnixStream::pair().unwrap();
+    let registration = register(&a);
+    let resource = registration.clone();
+    assert!(matches!(registration.deregister(&b), IoResult::Err(_)));
+    resource.look().clear_readable();
+    b.write_all(b"x").unwrap();
+    let _ = reactor.borrow_mut().park(Some(Duration::from_millis(0)));
+    assert!(resource.look().is_readable());
   }
 
   /// The program closed the descriptor too early, but a copy keeps the socket open, and the OS goes on
-  /// sending events with the resource's address.
+  /// sending events for the resource.
   #[test]
   fn after_a_failed_deregistration_the_memory_stays_as_long_as_the_reactor() {
     let reactor = reactor();
     let guard = ReactorGuard::new(Some(reactor.clone()));
-    let (mut a, mut b) = UnixStream::pair().unwrap();
+    let (a, mut b) = UnixStream::pair().unwrap();
     let _copy = std::os::fd::AsFd::as_fd(&a).try_clone_to_owned().unwrap();
-    let resource = register(&mut a);
+    let registration = register(&a);
+    let resource = registration.clone();
     let a = std::mem::ManuallyDrop::new(a);
-    let mut source = Source::new(&*a);
     // SAFETY: `a` closes nothing any more.
     drop(unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(std::os::fd::AsRawFd::as_raw_fd(&*a)) });
-    // SAFETY: once, and for the same source. That its descriptor is closed is what this tests.
-    let result = unsafe { ReactorHandle::new().deregister_io_resource(&resource, &mut source) };
-    assert!(matches!(result, IoResult::Err(_)));
+    assert!(matches!(registration.deregister(&*a), IoResult::Err(_)));
     resource.look().clear_readable();
     let (resource, last_of_ours) = (Arc::downgrade(&resource), resource);
     drop(last_of_ours);
@@ -548,11 +623,11 @@ mod tests {
   fn a_failed_registration_frees() {
     let reactor = reactor();
     let _guard = ReactorGuard::new(Some(reactor.clone()));
-    let (mut a, _b) = UnixStream::pair().unwrap();
-    let resource = register(&mut a);
+    let (a, _b) = UnixStream::pair().unwrap();
+    let resource = register(&a);
     let again = ReactorHandle::new()
-      .register_io_resource(&mut Source::new(&a), Interest::READABLE);
+      .register_io_resource(&a, Interest::READABLE);
     assert!(matches!(again, IoResult::Err(_)));
-    deregister(&resource, &mut a);
+    deregister(resource, &a);
   }
 }

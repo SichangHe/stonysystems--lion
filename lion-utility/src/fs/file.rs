@@ -1,6 +1,6 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use crate::io::blocking::{Blocking, Operation};
+use crate::io::blocking::{Blocking, Operation, MAX_BUFFER};
 use crate::sync::Mutex;
 use lion_executor::spawn_blocking;
 use std::fs::{FileTimes, Metadata, Permissions};
@@ -12,6 +12,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{ready, Context, Poll};
+use std::time::SystemTime;
 use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
 
 /// A write goes on after it said that it is done, also if this is dropped. `flush` waits for it
@@ -21,6 +22,8 @@ pub struct File {
   inner: Arc<std::fs::File>,
   /// Locked so that methods with `&self` can wait for what runs.
   io: Mutex<Blocking<std::fs::File>>,
+  /// As in `io`, to look at without its lock.
+  max_buf_size: usize,
 }
 
 impl File {
@@ -43,7 +46,7 @@ impl File {
 
   pub fn from_std(file: std::fs::File) -> File {
     let inner = Arc::new(file);
-    File { io: Mutex::new(Blocking::new(inner.clone())), inner }
+    File { io: Mutex::new(Blocking::new(inner.clone())), inner, max_buf_size: MAX_BUFFER }
   }
 
   /// Runs `f` once all that ran is done.
@@ -94,9 +97,27 @@ impl File {
     self.run(move |file| file.set_times(times)).await
   }
 
+  pub async fn set_modified(&self, time: SystemTime) -> Result<()> {
+    self.set_times(FileTimes::new().set_modified(time)).await
+  }
+
+  /// How much one read or write may do at once. Panics if it is 0.
+  #[track_caller]
+  pub fn set_max_buf_size(&mut self, max_buf_size: usize) {
+    assert!(max_buf_size > 0, "`max_buf_size` must be greater than 0");
+    self.max_buf_size = max_buf_size;
+    self.io.get_mut().max_buffer = max_buf_size;
+  }
+
+  pub fn max_buf_size(&self) -> usize {
+    self.max_buf_size
+  }
+
   /// Both share one position in the file.
   pub async fn try_clone(&self) -> Result<File> {
-    self.run(|file| file.try_clone()).await.map(File::from_std)
+    let mut file = File::from_std(self.run(|file| file.try_clone()).await?);
+    file.set_max_buf_size(self.max_buf_size);
+    Ok(file)
   }
 
   pub async fn into_std(mut self) -> std::fs::File {
@@ -110,11 +131,14 @@ impl File {
     if self.io.get_mut().is_running() || Arc::strong_count(&self.inner) > 2 {
       return Err(self);
     }
-    let File { inner, io } = self;
+    let File { inner, io, .. } = self;
     drop(io);
     Ok(Arc::try_unwrap(inner).expect("nothing else has it"))
   }
 }
+
+impl std::panic::UnwindSafe for File {}
+impl std::panic::RefUnwindSafe for File {}
 
 impl AsyncRead for File {
   fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {

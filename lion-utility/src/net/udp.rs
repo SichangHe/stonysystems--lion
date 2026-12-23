@@ -3,6 +3,7 @@
 
 use crate::net::addr::{first_ok, resolve, ToSocketAddrs};
 use crate::net::datagram::datagram_methods;
+use crate::net::options::packet_options;
 use crate::net::io::{read_into, readiness_methods, socket_methods, Io, POLLER};
 use crate::net::tcp::method::IoMethod;
 use bytes::BufMut;
@@ -18,6 +19,12 @@ pub struct UdpSocket {
 socket_methods!(UdpSocket, mio::net::UdpSocket, std::net::UdpSocket, SocketAddr);
 readiness_methods!(UdpSocket);
 datagram_methods!(UdpSocket, mio::net::UdpSocket, SocketAddr);
+packet_options!(UdpSocket);
+
+fn sender_of_next(socket: &mio::net::UdpSocket) -> Result<SocketAddr> {
+  let sender = socket2::SockRef::from(socket).peek_sender()?;
+  sender.as_socket().ok_or_else(|| std::io::Error::other("the sender has no IP address"))
+}
 
 macro_rules! options {
   ($($get:ident, $set:ident: $T:ty;)*) => {
@@ -73,8 +80,47 @@ impl UdpSocket {
     self.io.run(IoMethod::Read, |socket| socket.peek(buf)).await
   }
 
+  pub fn poll_peek(&self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
+    self.io.poll(cx, POLLER, IoMethod::Read, |socket, _| {
+      let n = socket.peek(buf.initialize_unfilled())?;
+      buf.advance(n);
+      Ok(())
+    })
+  }
+
   pub async fn peek_from(&self, buf: &mut [u8]) -> Result<(usize, SocketAddr)> {
     self.io.run(IoMethod::Read, |socket| socket.peek_from(buf)).await
+  }
+
+  /// Only the last task that called this or another `poll_recv*` or `poll_peek*` method is woken.
+  pub fn poll_peek_from(&self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<SocketAddr>> {
+    self.io.poll(cx, POLLER, IoMethod::Read, |socket, _| {
+      let (n, addr) = socket.peek_from(buf.initialize_unfilled())?;
+      buf.advance(n);
+      Ok(addr)
+    })
+  }
+
+  pub fn try_peek(&self, buf: &mut [u8]) -> Result<usize> {
+    self.io.try_io(Interest::READABLE, |socket| socket.peek(buf))
+  }
+
+  pub fn try_peek_from(&self, buf: &mut [u8]) -> Result<(usize, SocketAddr)> {
+    self.io.try_io(Interest::READABLE, |socket| socket.peek_from(buf))
+  }
+
+  /// Who sent the next message, which stays there. Others may take it before the caller does.
+  pub async fn peek_sender(&self) -> Result<SocketAddr> {
+    self.io.run(IoMethod::Read, sender_of_next).await
+  }
+
+  /// As `poll_peek_from`.
+  pub fn poll_peek_sender(&self, cx: &mut Context<'_>) -> Poll<Result<SocketAddr>> {
+    self.io.poll(cx, POLLER, IoMethod::Read, |socket, _| sender_of_next(socket))
+  }
+
+  pub fn try_peek_sender(&self) -> Result<SocketAddr> {
+    self.io.try_io(Interest::READABLE, sender_of_next)
   }
 
   pub fn join_multicast_v4(&self, group: Ipv4Addr, interface: Ipv4Addr) -> Result<()> {

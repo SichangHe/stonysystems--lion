@@ -4,7 +4,7 @@
 
 use crate::net::io::{clear, Io, POLLER};
 use crate::net::tcp::method::IoMethod;
-use lion_reactor::{FdSource, Seen};
+use lion_reactor::{FdSource, Kept, Seen};
 use std::fmt;
 use std::io::{ErrorKind, Result};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
@@ -97,6 +97,34 @@ impl<T: AsRawFd> AsyncFd<T> {
     Poll::Ready(Ok(AsyncFdReadyGuard { fd: self, ready: Io::<FdSource<T>>::ready_in(seen, Interest::WRITABLE), seen }))
   }
 
+  /// As `ready`, but the guard also gives the descriptor out as `&mut`.
+  pub async fn ready_mut(&mut self, interest: Interest) -> Result<AsyncFdReadyMutGuard<'_, T>> {
+    let (ready, seen) = self.io.ready_mut(interest).await?;
+    Ok(AsyncFdReadyMutGuard { fd: self, ready, seen })
+  }
+
+  pub async fn readable_mut(&mut self) -> Result<AsyncFdReadyMutGuard<'_, T>> {
+    self.ready_mut(Interest::READABLE).await
+  }
+
+  pub async fn writable_mut(&mut self) -> Result<AsyncFdReadyMutGuard<'_, T>> {
+    self.ready_mut(Interest::WRITABLE).await
+  }
+
+  /// As `poll_read_ready`.
+  pub fn poll_read_ready_mut<'a>(&'a mut self, cx: &mut Context<'_>) -> Poll<Result<AsyncFdReadyMutGuard<'a, T>>> {
+    let AsyncFdReadyGuard { ready, seen, .. } = ready!(self.poll_read_ready(cx))?;
+    let seen = self.io.keep(seen);
+    Poll::Ready(Ok(AsyncFdReadyMutGuard { fd: self, ready, seen }))
+  }
+
+  /// As `poll_write_ready`.
+  pub fn poll_write_ready_mut<'a>(&'a mut self, cx: &mut Context<'_>) -> Poll<Result<AsyncFdReadyMutGuard<'a, T>>> {
+    let AsyncFdReadyGuard { ready, seen, .. } = ready!(self.poll_write_ready(cx))?;
+    let seen = self.io.keep(seen);
+    Poll::Ready(Ok(AsyncFdReadyMutGuard { fd: self, ready, seen }))
+  }
+
   /// Runs `f` when the descriptor is ready, until it does not say `WouldBlock`.
   pub async fn async_io<R>(&self, interest: Interest, mut f: impl FnMut(&T) -> Result<R>) -> Result<R> {
     self.io.async_io(interest, |source| f(&source.inner)).await
@@ -104,6 +132,15 @@ impl<T: AsRawFd> AsyncFd<T> {
 
   pub fn try_io<R>(&self, interest: Interest, f: impl FnOnce(&T) -> Result<R>) -> Result<R> {
     self.io.try_io(interest, |source| f(&source.inner))
+  }
+
+  /// As `async_io`.
+  pub async fn async_io_mut<R>(&mut self, interest: Interest, mut f: impl FnMut(&mut T) -> Result<R>) -> Result<R> {
+    self.io.async_io_mut(interest, |source| f(&mut source.inner)).await
+  }
+
+  pub fn try_io_mut<R>(&mut self, interest: Interest, f: impl FnOnce(&mut T) -> Result<R>) -> Result<R> {
+    self.io.try_io_mut(interest, |source| f(&mut source.inner))
   }
 }
 
@@ -126,6 +163,47 @@ impl<T: AsRawFd + fmt::Debug> fmt::Debug for AsyncFd<T> {
   }
 }
 
+/// Notes that what is in both is not ready any more, and returns what still is.
+fn clear_matching(ready: Ready, only: Ready, seen: Seen<'_>) -> Ready {
+  let cleared = ready & only;
+  if cleared.is_readable() {
+    clear(IoMethod::Read, seen);
+  }
+  if cleared.is_writable() {
+    clear(IoMethod::Write, seen);
+  }
+  ready - cleared
+}
+
+macro_rules! guard_methods {
+  ($Guard:ident) => {
+    impl<'a, T: AsRawFd> $Guard<'a, T> {
+      /// To be called only after an operation said `WouldBlock`: only then another event comes. Does
+      /// nothing if one came since this guard was made.
+      pub fn clear_ready(&mut self) {
+        self.clear_ready_matching(self.ready);
+      }
+
+      /// As `clear_ready`, but only what is in `ready` too.
+      pub fn clear_ready_matching(&mut self, ready: Ready) {
+        self.ready = clear_matching(self.ready, ready, self.seen());
+      }
+
+      pub fn retain_ready(&mut self) {}
+
+      pub fn ready(&self) -> Ready {
+        self.ready
+      }
+    }
+
+    impl<T: AsRawFd + fmt::Debug> fmt::Debug for $Guard<'_, T> {
+      fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(stringify!($Guard)).field("async_fd", &self.fd).finish()
+      }
+    }
+  };
+}
+
 #[must_use = "You must explicitly choose whether to clear the readiness state by calling a method on ReadyGuard"]
 pub struct AsyncFdReadyGuard<'a, T: AsRawFd> {
   fd: &'a AsyncFd<T>,
@@ -134,29 +212,11 @@ pub struct AsyncFdReadyGuard<'a, T: AsRawFd> {
   seen: Seen<'a>,
 }
 
+guard_methods!(AsyncFdReadyGuard);
+
 impl<'a, T: AsRawFd> AsyncFdReadyGuard<'a, T> {
-  /// To be called only after an operation said `WouldBlock`: only then another event comes. Does
-  /// nothing if one came since this guard was made.
-  pub fn clear_ready(&mut self) {
-    self.clear_ready_matching(self.ready);
-  }
-
-  /// As `clear_ready`, but only what is in `ready` too.
-  pub fn clear_ready_matching(&mut self, ready: Ready) {
-    let cleared = self.ready & ready;
-    if cleared.is_readable() {
-      clear(IoMethod::Read, self.seen);
-    }
-    if cleared.is_writable() {
-      clear(IoMethod::Write, self.seen);
-    }
-    self.ready = self.ready - cleared;
-  }
-
-  pub fn retain_ready(&mut self) {}
-
-  pub fn ready(&self) -> Ready {
-    self.ready
+  fn seen(&self) -> Seen<'a> {
+    self.seen
   }
 
   /// Clears the readiness if `f` says `WouldBlock`.
@@ -182,11 +242,60 @@ impl<'a, T: AsRawFd> AsyncFdReadyGuard<'a, T> {
   }
 }
 
+/// As `AsyncFdReadyGuard`, but it has the descriptor alone.
+#[must_use = "You must explicitly choose whether to clear the readiness state by calling a method on ReadyGuard"]
+pub struct AsyncFdReadyMutGuard<'a, T: AsRawFd> {
+  fd: &'a mut AsyncFd<T>,
+  ready: Ready,
+  seen: Kept,
+}
+
+guard_methods!(AsyncFdReadyMutGuard);
+
+impl<T: AsRawFd> AsyncFdReadyMutGuard<'_, T> {
+  fn seen(&self) -> Seen<'_> {
+    self.seen.seen()
+  }
+
+  /// Clears the readiness if `f` says `WouldBlock`.
+  pub fn try_io<R>(
+    &mut self,
+    f: impl FnOnce(&mut AsyncFd<T>) -> Result<R>,
+  ) -> std::result::Result<Result<R>, TryIoError> {
+    match f(self.fd) {
+      Err(e) if e.kind() == ErrorKind::WouldBlock => {
+        self.clear_ready();
+        Err(TryIoError(()))
+      }
+      result => Ok(result),
+    }
+  }
+
+  pub fn get_ref(&self) -> &AsyncFd<T> {
+    self.fd
+  }
+
+  pub fn get_mut(&mut self) -> &mut AsyncFd<T> {
+    self.fd
+  }
+
+  pub fn get_inner(&self) -> &T {
+    self.fd.get_ref()
+  }
+
+  pub fn get_inner_mut(&mut self) -> &mut T {
+    self.fd.get_mut()
+  }
+}
+
 /// The descriptor and why it cannot be waited for.
 pub struct AsyncFdRegisterError<T> {
   inner: T,
   cause: std::io::Error,
 }
+
+/// An older name.
+pub type AsyncFdTryNewError<T> = AsyncFdRegisterError<T>;
 
 impl<T> AsyncFdRegisterError<T> {
   pub fn into_parts(self) -> (T, std::io::Error) {

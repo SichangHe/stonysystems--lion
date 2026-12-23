@@ -3,9 +3,11 @@
 use crate::reactor::Reactor;
 use crate::reactor::enter::with_current_reactor;
 use crate::io_resource::{IoResource, Seen};
-use crate::types::{Instant, Interest, IoResult, ResourceId, Source, Waker};
+use crate::types::{Instant, Interest, IoError, IoResult, OsSource, ResourceId, Source, Waker};
 use lion_timer_wheel::{Entry, Timer};
 use std::cell::Cell;
+use std::ops::Deref;
+use std::os::fd::RawFd;
 use std::sync::{Arc, Mutex, PoisonError};
 
 // Park-cycle clock cache. `get_current_time_action` (the reactor's one real
@@ -68,6 +70,46 @@ pub(crate) fn forget_cached_now() {
 
 const NO_REACTOR: &str = "no Lion runtime is running here, or a waker used its reactor during a park";
 
+/// A resource that the OS knows. Neither `Clone` nor made elsewhere, and used up by `deregister`: so
+/// it is deregistered at most once. Without that it stays registered.
+pub struct Registration {
+  resource: Arc<IoResource>,
+  /// What the source gave then.
+  fd: RawFd,
+}
+
+impl Deref for Registration {
+  type Target = Arc<IoResource>;
+
+  fn deref(&self) -> &Arc<IoResource> {
+    &self.resource
+  }
+}
+
+impl Registration {
+  /// Must be called while the source that was registered still lives. Also works where the resource's reactor
+  /// is not the current one, or is gone.
+  ///
+  /// If `source` has another number, it is not the one that was registered. Then the OS may still
+  /// know the resource, so that stays as long as the reactor.
+  pub fn deregister(self, source: &impl OsSource) -> IoResult<()> {
+    let Registration { resource, fd } = self;
+    let source = &mut Source::new(source);
+    if source.fd != fd {
+      return IoResult::Err(IoError { inner: std::io::ErrorKind::InvalidInput.into() });
+    }
+    let result = with_current_reactor(|reactor| {
+      let ours = Arc::ptr_eq(reactor.registrations.driver(), resource.driver());
+      ours.then(|| reactor.deregister_io_resource(&resource, source))
+    });
+    match result.flatten() {
+      Some((result, _wakers)) => result,
+      // Its wakers stay until the resource is freed.
+      None => resource.driver().deregister(&resource, source),
+    }
+  }
+}
+
 #[derive(Copy, Clone)]
 pub struct ReactorHandle;
 
@@ -85,35 +127,12 @@ impl ReactorHandle {
     CACHED_NOW.with(|c| c.get()).map(|ms| Instant { inner: ms })
   }
 
-  pub fn register_io_resource(
-    &self,
-    source: &mut Source,
-    interest: Interest,
-  ) -> IoResult<Arc<IoResource>> {
-    with_current_reactor(|reactor| reactor.register_io_resource(source, interest))
-      .expect(NO_REACTOR)
-  }
-
-  /// Also works where the resource's reactor is not the current one, or is gone.
-  ///
-  /// # Safety
-  ///
-  /// `source` must be what `resource` was registered with, and a resource can be deregistered
-  /// only once.
-  pub unsafe fn deregister_io_resource(
-    &self,
-    resource: &Arc<IoResource>,
-    source: &mut Source,
-  ) -> IoResult<()> {
-    let result = with_current_reactor(|reactor| {
-      let ours = Arc::ptr_eq(reactor.registrations.driver(), resource.driver());
-      ours.then(|| reactor.deregister_io_resource(resource, source))
-    });
-    match result.flatten() {
-      Some((result, _wakers)) => result,
-      // Its wakers stay until the resource is freed.
-      // SAFETY: as this function's.
-      None => unsafe { resource.driver().deregister(resource, source) },
+  pub fn register_io_resource(&self, source: &impl OsSource, interest: Interest) -> IoResult<Registration> {
+    let source = &mut Source::new(source);
+    let result = with_current_reactor(|reactor| reactor.register_io_resource(source, interest));
+    match result.expect(NO_REACTOR) {
+      IoResult::Ok(resource) => IoResult::Ok(Registration { resource, fd: source.fd }),
+      IoResult::Err(e) => IoResult::Err(e),
     }
   }
 

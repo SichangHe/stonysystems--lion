@@ -3,7 +3,7 @@ use quote::quote;
 use syn::{parse_macro_input, Error, ItemFn, LitBool, LitInt, LitStr, Token};
 use syn::parse::{Parse, ParseStream};
 
-/// `flavor`, `worker_threads` and `start_paused`, as the expression that makes the builder.
+/// `flavor`, `worker_threads`, `start_paused` and `name`, as the expression that makes the builder.
 struct Builder(proc_macro2::TokenStream);
 
 impl Parse for Builder {
@@ -12,6 +12,7 @@ impl Parse for Builder {
     let mut multi_thread = None;
     let mut worker_threads = None;
     let mut start_paused: Option<LitBool> = None;
+    let mut name: Option<LitStr> = None;
     while !input.is_empty() {
       let ident: syn::Ident = input.parse()?;
       input.parse::<Token![=]>()?;
@@ -30,6 +31,8 @@ impl Parse for Builder {
         worker_threads = Some(n_threads);
       } else if ident == "start_paused" {
         start_paused = Some(input.parse()?);
+      } else if ident == "name" {
+        name = Some(input.parse()?);
       } else {
         return Err(Error::new_spanned(&ident, format!("unknown attribute `{ident}`")));
       }
@@ -49,8 +52,12 @@ impl Parse for Builder {
       (Some(true), None) => quote!(::lion::runtime::Builder::new_multi_thread()),
       (_, None) => quote!(::lion::runtime::Builder::new_current_thread()),
     };
-    Ok(Builder(match start_paused {
+    let builder = match start_paused {
       Some(paused) => quote!(#builder.start_paused(#paused)),
+      None => builder,
+    };
+    Ok(Builder(match name {
+      Some(name) => quote!(#builder.name(#name)),
       None => builder,
     }))
   }
@@ -99,6 +106,7 @@ mod tests {
       assert_eq!(built(args).unwrap(), format!("{multi}.worker_threads(3)"));
     }
     assert_eq!(built("start_paused = true").unwrap(), format!("{single}.start_paused(true)"));
+    assert_eq!(built("name = \"a\"").unwrap(), format!("{single}.name(\"a\")"));
     assert!(built("start_paused = true, worker_threads = 1").is_err());
     for args in ["flavor = \"other\"", "worker_threads = 0", "flavor = \"current_thread\", worker_threads = 3", "other = 1"] {
       assert!(built(args).is_err(), "{args}");

@@ -48,7 +48,7 @@ impl Runtime {
   RuntimeBuilder::new().build()
   }
 
-  fn with_config(config: RuntimeConfig, clock: Arc<Clock>, pool: BlockingPool, group: Option<(Group, bool)>) -> std::io::Result<Self> {
+  fn with_config(config: RuntimeConfig, clock: Arc<Clock>, pool: BlockingPool, group: Option<(Group, bool)>, whole: Arc<Whole>) -> std::io::Result<Self> {
   let (reactor, interrupt_handle) = match Reactor::new() {
     lion_reactor::IoResult::Ok(r) => r,
     lion_reactor::IoResult::Err(_) => {
@@ -72,7 +72,7 @@ impl Runtime {
   ));
   let reactor = executor.reactor.shared().clone();
   let ctx = executor.wake_ctx.clone();
-  let handle = ExecutorHandle::new(injection_sender, ctx.clone(), &reactor, clock, pool.pool().clone(), group.map(|(group, _)| group));
+  let handle = ExecutorHandle::new(injection_sender, ctx.clone(), &reactor, clock, pool.pool().clone(), group.map(|(group, _)| group), whole);
 
   Ok(Runtime {
     executor: RefCell::new(executor),
@@ -137,6 +137,10 @@ impl Runtime {
   }
 }
 
+// A panic in `block_on` leaves the executor as after a turn, and it can go on.
+impl std::panic::UnwindSafe for Runtime {}
+impl std::panic::RefUnwindSafe for Runtime {}
+
 impl Drop for Runtime {
   fn drop(&mut self) {
     // Destructors of futures may spawn, and drop timers.
@@ -185,7 +189,7 @@ pub use stealing::StealingRuntime;
 pub use types::JoinHandle;
 pub use types::join_handle::{contain, AbortHandle, Id, JoinError};
 pub use types::waker::reactor_waker;
-pub use handle::{EnterGuard, ExecutorHandle, RuntimeFlavor, RuntimeId, TryCurrentError};
+pub use handle::{EnterGuard, ExecutorHandle, RuntimeFlavor, RuntimeId, RuntimeMetrics, TryCurrentError, Whole};
 
 pub struct RuntimeBuilder {
   config: RuntimeConfig,
@@ -193,6 +197,7 @@ pub struct RuntimeBuilder {
   start_paused: bool,
   pool: Option<BlockingPool>,
   group: Option<(Group, bool)>,
+  whole: Option<Arc<Whole>>,
 }
 
 impl RuntimeBuilder {
@@ -203,6 +208,7 @@ impl RuntimeBuilder {
     start_paused: false,
     pool: None,
     group: None,
+    whole: None,
   }
   }
 
@@ -237,9 +243,16 @@ impl RuntimeBuilder {
     self
   }
 
+  /// Else this is one runtime alone, without a name.
+  pub fn part_of(mut self, whole: Arc<Whole>) -> Self {
+    self.whole = Some(whole);
+    self
+  }
+
   pub fn build(self) -> std::io::Result<Runtime> {
+    let whole = self.whole.unwrap_or_else(|| Whole::new(1, None));
     let clock = Clock::new(self.can_pause, self.start_paused);
-    Runtime::with_config(self.config, clock, self.pool.unwrap_or_else(BlockingPool::shared), self.group)
+    Runtime::with_config(self.config, clock, self.pool.unwrap_or_else(BlockingPool::shared), self.group, whole)
   }
 }
 

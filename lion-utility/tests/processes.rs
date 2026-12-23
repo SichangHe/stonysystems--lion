@@ -172,3 +172,22 @@ fn status_does_not_wait_for_a_reader() {
     }
   });
 }
+
+#[test]
+fn a_child_can_be_started_by_the_caller() {
+  Runtime::new().unwrap().block_on(async {
+    let mut is_called = false;
+    let mut command = Command::new("sh");
+    command.args(["-c", "cat; exit 3"]).stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = command.spawn_with(|command| {
+      is_called = true;
+      command.spawn()
+    }).unwrap();
+    assert!(is_called);
+    child.stdin.take().unwrap().write_all(b"abc").await.unwrap();
+    let output = child.wait_with_output().await.unwrap();
+    assert_eq!((output.stdout.as_slice(), output.status.code()), (&b"abc"[..], Some(3)));
+    let error = command.spawn_with(|_| Err(std::io::ErrorKind::Other.into())).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::Other);
+  });
+}
