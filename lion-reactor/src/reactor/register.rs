@@ -1,5 +1,5 @@
 use crate::reactor::Reactor;
-use crate::io_resource::{IoResource, Registration, Wakers};
+use crate::io_resource::{IoResource, Wakers};
 use crate::types::{Interest, IoResult, Source};
 use std::sync::Arc;
 use crate::invariants::*;
@@ -50,7 +50,10 @@ impl Reactor {
       ),
       wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
       final(self).wakers_held(),
-      result matches IoResult::Ok(r) ==> final(self).is_registered(*r),
+      result matches IoResult::Ok(r) ==> {
+        &&& final(self).is_registered(*r)
+        &&& final(self).registrations.sources()[r@] == old(source)@
+      },
   {
     let ghost old_log = self.log@;
     let ghost old_ts = self.resources.timer_set_view();
@@ -81,8 +84,8 @@ impl Reactor {
       IoResult::Ok(resource_id) => {
         let ghost rid = resource_id@;
 
-        let (resource, Tracked(wakers)) = IoResource::new(resource_id, self.io.clone());
-        let (os_result, Tracked(held)) = self.register_io_source_action(source, &resource, interest);
+        let (resource, Tracked(wakers)) = IoResource::new(resource_id, self.registrations.driver().clone());
+        let os_result = self.register_io_source_action(source, &resource, interest);
 
         let ghost log2 = self.log@;
 
@@ -105,10 +108,7 @@ impl Reactor {
             proof {
               assert(!self.resources@.contains_key(rid));
               self.resources.no_wakers(rid);
-              let tracked (reference, key) = held.tracked_unwrap();
-              let tracked registrations = self.registrations.borrow_mut();
-              registrations.refs.tracked_insert(rid, Registration { reference, wakers });
-              registrations.keys.tracked_insert(rid, key);
+              self.io_wakers.borrow_mut().tracked_insert(rid, wakers);
             }
             self.resources.v_insert_io_slot(Ghost(resource_id.0));
             proof {
@@ -216,7 +216,7 @@ impl Reactor {
   }
 
   /// Drop the returned wakers when nothing borrows the reactor: that can run any code.
-  pub fn deregister_io_resource(
+  pub(crate) fn deregister_io_resource(
     &mut self,
     resource: &Arc<IoResource>,
     source: &mut Source,
@@ -235,6 +235,7 @@ impl Reactor {
       old(self).resources@.contains_key(resource@),
       old(self).resources@[resource@].is_io(),
       old(self).is_registered(**resource),
+      old(self).registrations.sources()[resource@] == old(source)@,
       wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
       old(self).wakers_held(),
     ensures
@@ -277,10 +278,7 @@ impl Reactor {
     let ghost pre_dereg_resources = self.resources@;
 
     self.resources.v_remove_io_slot(Ghost(resource_id.0));
-    let wakers = {
-      let tracked registration = self.registrations.borrow_mut().refs.tracked_borrow_mut(rid);
-      resource.clear_wakers(Tracked(&mut registration.wakers))
-    };
+    let wakers = resource.clear_wakers(Tracked(self.io_wakers.borrow_mut().tracked_borrow_mut(rid)));
     // [RID-REUSE DISABLED — restore when generational ids are added]
     // self.free_rids.push(resource_id.0);
 
@@ -348,8 +346,7 @@ impl Reactor {
       }
     }
 
-    let tracked key = self.registrations.borrow_mut().keys.tracked_remove(rid);
-    let result = self.deregister_io_source_action(source, resource, Tracked(key));
+    let result = self.deregister_io_source_action(source, resource);
 
     let ghost log2 = self.log@;
 

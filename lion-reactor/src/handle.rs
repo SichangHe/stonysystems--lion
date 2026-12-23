@@ -63,7 +63,7 @@ impl ReactorHandle {
     source: &mut Source,
   ) -> IoResult<()> {
     let result = with_current_reactor(|reactor| {
-      let ours = Arc::ptr_eq(&reactor.io, resource.driver());
+      let ours = Arc::ptr_eq(reactor.registrations.driver(), resource.driver());
       ours.then(|| reactor.deregister_io_resource(resource, source))
     });
     match result.flatten() {
