@@ -11,9 +11,11 @@ use std::sync::{mpsc, Arc};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-const LONG: Duration = Duration::from_secs(3);
+/// Miri's own clock runs with the steps that a program makes, many per operation, and jumps ahead
+/// when all wait. So long waits cost it nothing, but only without `-Zmiri-disable-isolation`.
+const LONG: Duration = Duration::from_secs(if cfg!(miri) { 900 } else { 3 });
 /// Enough for any task that does not hang.
-const SHORT: Duration = Duration::from_millis(500);
+const SHORT: Duration = Duration::from_millis(if cfg!(miri) { 300_000 } else { 500 });
 
 /// Runs `first` in a task, then `second` in another task of the same, only worker.
 fn second_task_works(
@@ -130,7 +132,7 @@ fn sleepers_beside_a_foreign_timer() -> usize {
   let (to_here, from_task) = mpsc::channel::<Pin<Box<Sleep>>>();
   let n = n_done.clone();
   rt.handle().spawn(async move {
-    let deadline = Instant::now() + Duration::from_millis(1000);
+    let deadline = Instant::now() + 2 * SHORT;
     for _ in 0..4 {
       let n = n.clone();
       lion::spawn(async move {
@@ -242,12 +244,14 @@ fn receivers_beside(waker: Waker) -> usize {
 
 /// The OS does not send the other events of that batch again.
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no UDP")]
 fn a_panicking_waker_loses_no_other_socket_event() {
   assert_eq!(receivers_beside(Waker::noop().clone()), 20);
   assert_eq!(receivers_beside(Arc::new(PanickingWaker::default()).into()), 20);
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no UDP")]
 fn a_panicking_waker_loses_no_other_wake_of_its_socket() {
   let waker = Arc::new(PanickingWaker::default());
   let panicking: Waker = waker.clone().into();
@@ -291,6 +295,7 @@ impl Drop for NoteDrop {
 
 /// It panics in that task, as with Tokio, and the other tasks are dropped nevertheless.
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no UDP")]
 fn a_runtime_dropped_in_its_own_task_drops_the_others() {
   for n_workers in [1, 3] {
     let (tx, dropped) = mpsc::channel();
