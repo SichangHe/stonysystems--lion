@@ -2,13 +2,15 @@
 //! Runs closures that block on threads of a pool. Runtimes share one, unless given another.
 //!
 //! More threads than cores mostly get in each other's way, but a closure may wait for a later one,
-//! so each must start at some time, whatever the others do. So up to one worker per core starts at
-//! once. Beyond that, a spare thread runs nothing and watches the queue: if no thread became free
-//! for `PATIENCE`, it starts its successor and becomes a worker itself.
+//! so each must start at some time, whatever the others do. So a closure gets a thread at once, an idle or
+//! a new one, only if fewer than one per core are active. Beyond that, a spare thread runs nothing and
+//! watches the queue: if no thread became free for `PATIENCE`, those that run closures count as blocked
+//! until they end them, not as active. The spare then wakes idle threads, or starts its successor
+//! and becomes a worker itself.
 //!
-//! Invariant, whenever the lock is free: for each waiting closure there is an idle or starting
-//! worker, or the spare watches, or no thread could be started. In the last case, each thread
-//! that becomes free tries again.
+//! Invariant, whenever the lock is free: for each waiting closure there is a worker that was started or
+//! woken and is not here yet, or the spare watches, or no thread is idle and none could be started. In the
+//! last case, each thread that becomes free tries again.
 
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -76,7 +78,7 @@ pub struct PoolConfig {
   pub max_threads: usize,
   /// How long a thread waits for work before it ends.
   pub keep_alive: Duration,
-  /// How many workers start without waiting for the spare.
+  /// How many workers are active without waiting for the spare.
   pub n_eager: usize,
 }
 
@@ -96,15 +98,18 @@ struct Owner(Arc<Pool>);
 
 impl Drop for Owner {
   fn drop(&mut self) {
-    self.0.lock().is_closed = true;
-    self.0.work.notify_all();
+    let mut state = self.0.lock();
+    state.is_closed = true;
+    let idle = std::mem::take(&mut state.idle);
+    state.n_coming += idle.len();
+    drop(state);
+    idle.iter().for_each(|worker| worker.notify_one());
     self.0.watch.notify_all();
   }
 }
 
 pub(crate) struct Pool {
   state: Mutex<State>,
-  work: Condvar,
   /// For the spare while it is `Resting`.
   watch: Condvar,
   config: PoolConfig,
@@ -118,10 +123,17 @@ struct State {
   tasks: VecDeque<Task>,
   /// With the spare and those that start.
   n_threads: usize,
-  /// Waiting. Each of them can take one of `tasks`.
-  n_idle: usize,
-  /// Started, but not here yet. As `n_idle`.
-  n_starting: usize,
+  /// The idle workers. The last one is woken first: its cache is warm, and those that are too many
+  /// wait long enough to end. Whoever takes one out counts it in `n_coming`.
+  idle: Vec<Arc<Condvar>>,
+  /// Started or woken, but not here yet. Each of them can take one of `tasks`.
+  n_coming: usize,
+  /// Workers inside a closure.
+  n_running: usize,
+  /// Those that were so already when the queue last stood still.
+  n_blocked: usize,
+  /// How often the queue stood still.
+  n_stops: u64,
   spare: Spare,
   /// How often a worker took a task after another one, or after it was idle.
   n_moves: u64,
@@ -142,6 +154,13 @@ enum Spare {
   Watching,
 }
 
+/// To be done without the lock.
+enum Step {
+  Start(Role),
+  /// It is not in `idle` any more.
+  Wake(Arc<Condvar>),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
   Worker,
@@ -150,11 +169,19 @@ enum Role {
 
 static SHARED: OnceLock<BlockingPool> = OnceLock::new();
 
+impl State {
+  /// The caller has to notify it.
+  fn wake_one(&mut self) -> Option<Arc<Condvar>> {
+    let worker = self.idle.pop()?;
+    self.n_coming += 1;
+    Some(worker)
+  }
+}
+
 impl BlockingPool {
   pub fn new(config: PoolConfig) -> Self {
     BlockingPool(Arc::new(Owner(Arc::new(Pool {
       state: Mutex::default(),
-      work: Condvar::new(),
       watch: Condvar::new(),
       config,
       #[cfg(test)]
@@ -200,53 +227,66 @@ impl Pool {
   fn push(self: &Arc<Self>, task: Task) {
     let mut state = self.lock();
     state.tasks.push_back(task);
-    if state.tasks.len() <= state.n_idle {
-      drop(state);
-      self.work.notify_one();
-      return;
-    }
-    let role = self.missing(&mut state);
+    let step = self.missing(&mut state);
     drop(state);
-    self.start(role);
+    self.take(step);
   }
 
-  /// Which thread to start so that the invariant holds. Counts it already.
-  fn missing(&self, state: &mut State) -> Option<Role> {
-    if state.tasks.len() <= state.n_idle + state.n_starting || state.spare == Spare::Watching {
+  /// What to do so that the invariant holds. Counts it already.
+  fn missing(&self, state: &mut State) -> Option<Step> {
+    if state.tasks.len() <= state.n_coming {
       return None;
     }
-    let n_workers = state.n_threads - usize::from(state.spare == Spare::Resting);
     let has_room = state.n_threads < self.config.max_threads;
-    if has_room && n_workers < self.config.n_eager {
-      state.n_threads += 1;
-      state.n_starting += 1;
-      return Some(Role::Worker);
+    let n_active = state.n_running - state.n_blocked + state.n_coming;
+    if n_active < self.config.n_eager {
+      if let Some(worker) = state.wake_one() {
+        return Some(Step::Wake(worker));
+      }
+      if has_room {
+        state.n_threads += 1;
+        state.n_coming += 1;
+        return Some(Step::Start(Role::Worker));
+      }
     }
-    if state.spare == Spare::Resting {
-      state.spare = Spare::Watching;
-      self.watch.notify_one();
-      return None;
+    match state.spare {
+      Spare::Watching => None,
+      Spare::Resting => {
+        state.spare = Spare::Watching;
+        self.watch.notify_one();
+        None
+      }
+      Spare::Gone if has_room => {
+        state.n_threads += 1;
+        state.spare = Spare::Watching;
+        state.n_grow = 1;
+        Some(Step::Start(Role::Spare))
+      }
+      Spare::Gone => state.wake_one().map(Step::Wake),
     }
-    has_room.then(|| {
-      state.n_threads += 1;
-      state.spare = Spare::Watching;
-      state.n_grow = 1;
-      Role::Spare
-    })
   }
 
-  /// Not under the lock. If it fails, the threads that there are go on without.
-  fn start(self: &Arc<Self>, role: Option<Role>) {
-    let Some(role) = role else { return };
+  /// Not under the lock. If no thread starts, an idle one or those that are busy go on without.
+  fn take(self: &Arc<Self>, step: Option<Step>) {
+    let role = match step {
+      None => return,
+      Some(Step::Wake(worker)) => return worker.notify_one(),
+      Some(Step::Start(role)) => role,
+    };
     let pool = self.clone();
     let Err(e) = self.spawn_thread(move || pool.run(role)) else { return };
     let mut state = self.lock();
     state.n_threads -= 1;
     match role {
-      Role::Worker => state.n_starting -= 1,
+      Role::Worker => state.n_coming -= 1,
       Role::Spare => state.spare = Spare::Gone,
     }
     assert!(state.n_threads > 0, "cannot start a thread for blocking closures: {e}");
+    let idle = state.wake_one();
+    drop(state);
+    if let Some(idle) = idle {
+      idle.notify_one();
+    }
   }
 
   fn spawn_thread(&self, f: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
@@ -262,6 +302,7 @@ impl Pool {
 
   /// One thread. The closures do not panic: `Shared::run` catches it.
   fn run(self: &Arc<Self>, role: Role) {
+    let work = Arc::new(Condvar::new());
     let mut state = self.lock();
     if role == Role::Spare {
       match self.watch(state) {
@@ -269,30 +310,42 @@ impl Pool {
         None => return,
       }
     } else {
-      state.n_starting -= 1;
+      state.n_coming -= 1;
     }
     let mut is_first = true;
     loop {
       while let Some(task) = state.tasks.pop_front() {
         state.n_moves += u64::from(!is_first);
         is_first = false;
-        let role = self.missing(&mut state);
+        state.n_running += 1;
+        let n_stops = state.n_stops;
+        let step = self.missing(&mut state);
         drop(state);
-        self.start(role);
+        self.take(step);
         task();
         state = self.lock();
+        state.n_running -= 1;
+        state.n_blocked -= usize::from(n_stops != state.n_stops);
       }
       is_first = false;
-      state.n_idle += 1;
-      let (woken, _) = self
-        .work
-        .wait_timeout_while(state, self.config.keep_alive, |state| state.tasks.is_empty() && !state.is_closed)
-        .unwrap_or_else(PoisonError::into_inner);
-      state = woken;
-      state.n_idle -= 1;
-      if state.tasks.is_empty() {
+      if state.is_closed {
         state.n_threads -= 1;
         return;
+      }
+      let is_idle = |state: &State| state.idle.iter().rposition(|worker| Arc::ptr_eq(worker, &work));
+      state.idle.push(work.clone());
+      (state, _) = work
+        .wait_timeout_while(state, self.config.keep_alive, |state| is_idle(state).is_some())
+        .unwrap_or_else(PoisonError::into_inner);
+      match is_idle(&state) {
+        None => state.n_coming -= 1,
+        Some(i) => {
+          state.idle.remove(i);
+          if state.tasks.is_empty() {
+            state.n_threads -= 1;
+            return;
+          }
+        }
       }
     }
   }
@@ -324,20 +377,29 @@ impl Pool {
         state.n_grow = 1;
         continue;
       }
+      state.n_stops += 1;
+      state.n_blocked = state.n_running;
+      let n_wanted = state.tasks.len().saturating_sub(state.n_coming).min(state.n_grow);
+      if n_wanted == 0 || !state.idle.is_empty() {
+        let n_kept = state.idle.len().saturating_sub(n_wanted);
+        let woken = state.idle.split_off(n_kept);
+        state.n_coming += woken.len();
+        state.n_grow = (2 * state.n_grow).min(self.config.max_threads);
+        woken.iter().for_each(|worker| worker.notify_one());
+        continue;
+      }
       // One task is for this thread, and one of the new ones is the next spare.
       let n_room = self.config.max_threads - state.n_threads;
       let has_spare = n_room > 0;
-      let n_covered = 1 + state.n_idle + state.n_starting;
-      let n_wanted = state.tasks.len().saturating_sub(n_covered).min(state.n_grow - 1);
-      let n_workers = n_wanted.min(n_room.saturating_sub(1));
+      let n_workers = (n_wanted - 1).min(n_room.saturating_sub(1));
       state.n_grow = (2 * state.n_grow).min(self.config.max_threads);
       state.n_threads += usize::from(has_spare) + n_workers;
-      state.n_starting += n_workers;
+      state.n_coming += n_workers;
       state.spare = if has_spare { Spare::Watching } else { Spare::Gone };
       drop(state);
-      self.start(has_spare.then_some(Role::Spare));
+      self.take(has_spare.then_some(Step::Start(Role::Spare)));
       for _ in 0..n_workers {
-        self.start(Some(Role::Worker));
+        self.take(Some(Step::Start(Role::Worker)));
       }
       return Some(self.lock());
     }
@@ -483,7 +545,7 @@ mod tests {
     // Once each failed start is counted back.
     until(|| {
       let state = pool.lock();
-      (state.tasks.len(), state.n_threads, state.n_starting) == (1, 1, 0)
+      (state.tasks.len(), state.n_threads, state.n_coming) == (1, 1, 0)
     });
     first.send(()).unwrap();
     first_ended.recv_timeout(LONG).unwrap();
@@ -522,6 +584,57 @@ mod tests {
       rx.recv_timeout(LONG).unwrap();
       until(|| pool.lock().n_threads == 0);
     }
+  }
+
+  fn nop() -> Task {
+    Box::new(|| ())
+  }
+
+  /// Else the threads of one burst would take turns for ever, and slow each other down.
+  #[test]
+  fn a_burst_wakes_no_more_idle_threads_than_may_be_active() {
+    let pool = pool(3, 100, IDLE);
+    let (last, ended) = push_chain(&pool, 40);
+    until(|| pool.lock().tasks.is_empty());
+    last.send(()).unwrap();
+    ended.recv_timeout(LONG).unwrap();
+    until(|| pool.lock().idle.len() >= 40);
+    let mut state = pool.lock();
+    state.tasks.extend((0..20).map(|_| nop()));
+    let mut steps = Vec::new();
+    while let Some(step) = pool.missing(&mut state) {
+      steps.push(step);
+    }
+    assert!(state.spare == Spare::Watching);
+    drop(state);
+    assert!(steps.len() == 3 && steps.iter().all(|step| matches!(step, Step::Wake(_))));
+    steps.into_iter().for_each(|step| pool.take(Some(step)));
+    until(|| pool.lock().tasks.is_empty());
+  }
+
+  #[test]
+  fn blocked_threads_do_not_count_as_active() {
+    let pool = pool(2, 100, IDLE);
+    let (last, ended) = push_chain(&pool, 2);
+    until(|| pool.lock().tasks.is_empty());
+    // This one waits for the spare, which finds the two.
+    let (tx, rx) = channel();
+    pool.push(Box::new(move || tx.send(()).unwrap()));
+    rx.recv_timeout(LONG).unwrap();
+    until(|| !pool.lock().idle.is_empty());
+    let mut state = pool.lock();
+    assert_eq!((state.n_running, state.n_blocked), (2, 2));
+    state.tasks.push_back(nop());
+    let step = pool.missing(&mut state);
+    drop(state);
+    assert!(matches!(step, Some(Step::Wake(_))));
+    pool.take(step);
+    last.send(()).unwrap();
+    ended.recv_timeout(LONG).unwrap();
+    until(|| {
+      let state = pool.lock();
+      (state.n_running, state.n_blocked, state.n_coming) == (0, 0, 0)
+    });
   }
 
   /// Many short closures from many threads, with some that wait for later ones in between.
