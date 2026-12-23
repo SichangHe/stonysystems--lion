@@ -2,7 +2,7 @@
 
 use crate::reactor::Reactor;
 use crate::reactor::enter::with_current_reactor;
-use crate::io_resource::IoResource;
+use crate::io_resource::{IoResource, Seen};
 use crate::types::{Instant, Interest, IoResult, ResourceId, Source, Waker};
 use lion_timer_wheel::Timer;
 use std::cell::Cell;
@@ -81,14 +81,17 @@ impl ReactorHandle {
     }
   }
 
-  /// Also works where the resource's reactor is not the current one. Wakes at once if an event
-  /// came on that reactor's thread since the resource was found not ready.
+  /// `seen` is the look that found the resource not ready. Also works where the resource's reactor is
+  /// not the current one.
+  ///
+  /// Wakes at once if an event came since `seen`, which found the waker before or none: on that
+  /// reactor's thread, or here, if code that the caller ran since then parked the reactor.
   ///
   /// Returns whether the current reactor should take the socket over: it is a worker's, and the
   /// socket's own is another one of the same runtime, but no worker's.
-  pub fn set_waker(&self, resource: &IoResource, interest: Interest, waker: Waker) -> bool {
+  pub fn set_waker(&self, seen: Seen<'_>, interest: Interest, waker: Waker) -> bool {
+    let resource = seen.resource();
     let (mut waker, mut is_better) = (Some(waker), false);
-    // The old wakers are dropped when nothing borrows the reactor: that can run any code.
     let old_wakers = with_current_reactor(|reactor| {
       let ours = Arc::ptr_eq(reactor.registrations.driver(), resource.driver());
       if ours {
@@ -97,10 +100,13 @@ impl ReactorHandle {
       is_better = reactor.registrations.driver().takes_over_from(resource.driver());
       None
     });
-    // On its own reactor's thread no event can have come since.
-    if old_wakers.flatten().is_none() {
-      resource.set_waker_elsewhere(interest, waker.take().unwrap());
-    }
+    let old_wakers = old_wakers.flatten().unwrap_or_else(|| {
+      resource.set_waker_elsewhere(interest, waker.take().unwrap())
+    });
+    // When nothing borrows the reactor: this can run any code. If that parks, an event from then finds
+    // the new waker.
+    drop(old_wakers);
+    seen.wake_if_event_since(interest);
     is_better
   }
 

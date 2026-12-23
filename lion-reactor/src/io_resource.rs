@@ -254,26 +254,37 @@ impl Seen<'_> {
       word = now;
     }
   }
+
+  /// To be called after a waker was stored: wakes it if an event came since this look.
+  ///
+  /// Such an event may have found no waker, or an earlier one. But `mark_ready` sets the readiness
+  /// before it takes the lock. So if it had the lock before the new waker was stored, this sees the
+  /// event. A side that is closed for good is ready without an event, and does not count.
+  pub(crate) fn wake_if_event_since(self, interest: Interest) {
+    let now = self.resource.look();
+    if now.word / ONE_EVENT == self.word / ONE_EVENT {
+      return;
+    }
+    let locked = self.resource.wakers.lock();
+    let wakers = &locked.get().wakers;
+    let ready = [
+      (interest.readable && now.is_readable()).then(|| wakers.read.clone()),
+      (interest.writable && now.is_writable()).then(|| wakers.write.clone()),
+    ];
+    drop(locked);
+    ready.into_iter().flatten().flatten().for_each(|waker| waker.inner.wake());
+  }
 }
 
 impl IoResource {
   /// `Reactor::set_waker` where the resource's reactor is not at hand: on another thread, inside
   /// another runtime, or during a park. Returns the wakers that this one replaces.
   ///
-  /// An event may come before the waker is there and find the old one or none. But `mark_ready`
-  /// sets the readiness before it takes the lock. So if it had the lock first, this sees the
-  /// readiness, and wakes.
-  ///
   /// Trusted: the permission to change the wakers is the reactor's, and is made up here. Its log
   /// does not hear of this waker, so its proof that an event wakes the waker set last does not hold
   /// for such a socket. `mark_ready` still returns the waker that is stored.
   pub(crate) fn set_waker_elsewhere(&self, interest: Interest, waker: Waker) -> Wakers {
-    let old_wakers = self.set_waker(interest, waker.clone(), Tracked::assume_new());
-    let now = self.look();
-    if interest.readable && now.is_readable() || interest.writable && now.is_writable() {
-      waker.inner.wake();
-    }
-    old_wakers
+    self.set_waker(interest, waker, Tracked::assume_new())
   }
 }
 
@@ -328,7 +339,7 @@ mod tests {
     resource.look().clear_readable();
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
-    ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker);
+    ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, waker);
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     assert_eq!(wakes.0.load(SeqCst), 1);
@@ -366,12 +377,13 @@ mod tests {
     let resource = register(&mut a);
     resource.look().clear_readable();
     drop(guard);
+    let seen = resource.look();
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
     std::thread::scope(|s| {
-      s.spawn(|| ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker));
+      s.spawn(|| ReactorHandle::new().set_waker(seen, Interest::READABLE, waker));
     });
     assert_eq!(wakes.0.load(SeqCst), 1);
     let _guard = ReactorGuard::new(Some(reactor.clone()));
@@ -401,7 +413,7 @@ mod tests {
     for _ in 0..2 {
       let (mut a, mut b) = UnixStream::pair().unwrap();
       let resource = register(&mut a);
-      ReactorHandle::new().set_waker(&resource, Interest::READABLE, Waker::from_std(all.clone().into()));
+      ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, Waker::from_std(all.clone().into()));
       b.write_all(b"x").unwrap();
       resources.push((Arc::downgrade(&resource), b));
       all.0.lock().unwrap().push((resource, a));
@@ -437,7 +449,7 @@ mod tests {
     b.write_all(b"x").unwrap();
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
-    ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker);
+    ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, waker);
     let weak = Arc::downgrade(&resource);
     drop(guard);
     std::thread::spawn(move || deregister(&resource, &mut a)).join().unwrap();
