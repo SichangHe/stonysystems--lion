@@ -7,7 +7,7 @@
 
 use vstd::cell::pcell::{self, PCell};
 use vstd::cell::CellId;
-use lion_reactor::lock::{Invariant, Lock};
+use lion_reactor::lock::{Invariant, Lock, Locked};
 use vstd::invariant::InvariantPredicate;
 use vstd::{open_atomic_invariant, open_local_invariant};
 use vstd::prelude::*;
@@ -362,25 +362,31 @@ impl LocalQueue {
     proof { use_type_invariant(from); }
     let ghost k = from.key();
     let ghost mut taken: Seq<nat> = Seq::empty();
-    let (SharedWoken { woken: Tracked(mut woken) }, lock) = from.lock.lock().take();
-    for _ in 0..from.cell.borrow(Tracked(&woken.perm)).len()
+    let mut locked = from.lock.lock();
+    let n = from.n_locked(&locked);
+    let (cell, Tracked(inv)) = locked.open();
+    for _ in 0..n
       invariant
         live.wf(),
         self.wf(*live),
         self.no_turn(),
-        k == from.key() && from.wf() && k == lock.constant(),
-        WokenInv::inv(k, woken),
+        k == from.key() && from.wf(),
+        inv.constant() == (cell.id(), k) && inv.namespace() == 4,
         k.live == live.ids().live,
         self.holder() == Some(k.local),
         self.holder() == old(self).holder(),
         self@ =~= old(self)@ + taken,
         forall |i: int| 0 <= i < taken.len() ==> live@.contains(#[trigger] taken[i]),
     {
-      let Some((ptr, entry)) = self.take_first(&from.cell, Tracked(&mut woken), Ghost(k), live) else { break; };
+      let first;
+      open_local_invariant!(inv => perm => {
+        let shared = cell.borrow_mut(Tracked(&mut perm));
+        first = self.take_first(&from.cell, Tracked(shared.woken.borrow_mut()), Ghost(k), live);
+      });
+      let Some((ptr, entry)) = first else { break; };
       let Ghost(r) = self.accept(ptr, entry, live);
       proof { taken = taken.push(r); }
     }
-    lock.put(SharedWoken { woken: Tracked(woken) });
     Ghost(taken)
   }
 }
@@ -796,7 +802,14 @@ impl SharedQueue {
 
   fn len(&self) -> usize {
     proof { use_type_invariant(self); }
-    let locked = self.lock.lock();
+    self.n_locked(&self.lock.lock())
+  }
+
+  fn n_locked(&self, locked: &Locked<'_, SharedWoken>) -> usize
+    requires
+      self.wf(),
+      locked.constant() == self.key(),
+  {
     let woken = &locked.get().woken;
     self.cell.borrow(Tracked(&woken.borrow().perm)).len()
   }
@@ -812,9 +825,16 @@ impl SharedQueue {
       r.1@.sm_id() == task.token.instance_id(),
   {
     proof { use_type_invariant(self); }
-    let (SharedWoken { woken: Tracked(mut woken) }, lock) = self.lock.lock().take();
-    let (queued, Tracked(left), noted) = wake_into(ptr, Tracked(task), WakeQueue::Remote, Tracked(&mut woken));
-    lock.put(SharedWoken { woken: Tracked(woken) });
+    let step;
+    {
+      let mut locked = self.lock.lock();
+      let (cell, Tracked(inv)) = locked.open();
+      open_local_invariant!(inv => perm => {
+        let shared = cell.borrow_mut(Tracked(&mut perm));
+        step = wake_into(ptr, Tracked(task), WakeQueue::Remote, Tracked(shared.woken.borrow_mut()));
+      });
+    }
+    let (queued, Tracked(left), noted) = step;
     if !queued {
       drop_ref(ptr, Tracked(left.tracked_unwrap()));
     }
@@ -835,17 +855,27 @@ impl SharedQueue {
         live.id() == self.key().live,
         live.id() == old(live).id(),
     {
-      let (SharedWoken { woken: Tracked(mut woken) }, lock) = self.lock.lock().take();
-      let first = finish_first(&self.cell, Tracked(&mut woken), Ghost(self.key()), Tracked(live));
-      lock.put(SharedWoken { woken: Tracked(woken) });
+      let first;
+      {
+        let mut locked = self.lock.lock();
+        let (cell, Tracked(inv)) = locked.open();
+        open_local_invariant!(inv => perm => {
+          let shared = cell.borrow_mut(Tracked(&mut perm));
+          first = finish_first(&self.cell, Tracked(shared.woken.borrow_mut()), Ghost(self.key()), Tracked(live));
+        });
+      }
       if let Some((TaskPtr { ptr }, task)) = first {
         drop_ref(ptr, task);
       }
     }
     let empty = VecDeque::new();
-    let (SharedWoken { woken: Tracked(mut woken) }, lock) = self.lock.lock().take();
-    let _memory = free_if_empty(&self.cell, Tracked(&mut woken), Ghost(self.key()), empty);
-    lock.put(SharedWoken { woken: Tracked(woken) });
+    let _memory;
+    let mut locked = self.lock.lock();
+    let (cell, Tracked(inv)) = locked.open();
+    open_local_invariant!(inv => perm => {
+      let shared = cell.borrow_mut(Tracked(&mut perm));
+      _memory = free_if_empty(&self.cell, Tracked(shared.woken.borrow_mut()), Ghost(self.key()), empty);
+    });
   }
 }
 

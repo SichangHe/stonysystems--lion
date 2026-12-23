@@ -7,6 +7,7 @@ use crate::spec::types::{ResourceIdView, WakerView};
 use crate::types::{Interest, IoMode, ResourceId, Waker};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
+use vstd::open_local_invariant;
 use vstd::prelude::*;
 use vstd::resource::ghost_var::{GhostVar, GhostVarAuth};
 use vstd::resource::Loc;
@@ -137,16 +138,19 @@ impl IoResource {
   {
     let mut write = if interest.writable { Some(waker.clone()) } else { None };
     let mut read = if interest.readable { Some(waker) } else { None };
-    let (mut held, taken) = self.wakers.lock().take();
-    proof { auth.agree(held.half.borrow()); }
-    if interest.readable {
-      std::mem::swap(&mut held.wakers.read, &mut read);
-    }
-    if interest.writable {
-      std::mem::swap(&mut held.wakers.write, &mut write);
-    }
-    proof { auth.update(held.half.borrow_mut(), held.wakers@); }
-    taken.put(held);
+    let mut locked = self.wakers.lock();
+    let (cell, Tracked(inv)) = locked.open();
+    open_local_invariant!(inv => perm => {
+      let held = cell.borrow_mut(Tracked(&mut perm));
+      proof { auth.agree(held.half.borrow()); }
+      if interest.readable {
+        std::mem::swap(&mut held.wakers.read, &mut read);
+      }
+      if interest.writable {
+        std::mem::swap(&mut held.wakers.write, &mut write);
+      }
+      proof { auth.update(held.half.borrow_mut(), held.wakers@); }
+    });
     Wakers { read, write }
   }
 
@@ -157,11 +161,14 @@ impl IoResource {
       final(auth).id() == old(auth).id(),
       final(auth)@ == (WakersView { read: None, write: None }),
   {
-    let (mut held, taken) = self.wakers.lock().take();
     let mut wakers = Wakers { read: None, write: None };
-    std::mem::swap(&mut held.wakers, &mut wakers);
-    proof { auth.update(held.half.borrow_mut(), held.wakers@); }
-    taken.put(held);
+    let mut locked = self.wakers.lock();
+    let (cell, Tracked(inv)) = locked.open();
+    open_local_invariant!(inv => perm => {
+      let held = cell.borrow_mut(Tracked(&mut perm));
+      std::mem::swap(&mut held.wakers, &mut wakers);
+      proof { auth.update(held.half.borrow_mut(), held.wakers@); }
+    });
     wakers
   }
 

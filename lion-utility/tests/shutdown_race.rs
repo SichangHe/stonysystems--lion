@@ -6,7 +6,7 @@ use lion_executor::Runtime;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::future::poll_fn;
 use std::hint::spin_loop;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 
@@ -31,7 +31,21 @@ static ALLOCATOR: Counting = Counting;
 
 const N_TASKS: usize = if cfg!(miri) { 3 } else { 50 };
 
-fn wake_during_shutdown(round: usize) {
+/// Wakes what it is sent as soon as the round starts.
+#[derive(Default)]
+struct Sender {
+  wakers: Mutex<Vec<Waker>>,
+  started: AtomicUsize,
+  done: AtomicUsize,
+}
+
+fn wait_for(counter: &AtomicUsize, round: usize) {
+  while counter.load(SeqCst) != round {
+    if cfg!(miri) { std::thread::yield_now() } else { spin_loop() }
+  }
+}
+
+fn wake_during_shutdown(round: usize, sender: &Sender) {
   let wakers = Arc::new(Mutex::new(Vec::<Waker>::new()));
   let rt = Runtime::new().unwrap();
   for _ in 0..N_TASKS {
@@ -44,32 +58,36 @@ fn wake_during_shutdown(round: usize) {
   while wakers.lock().unwrap().len() < N_TASKS {
     rt.block_on(lion_utility::yield_now());
   }
-  let wakers = std::mem::take(&mut *wakers.lock().unwrap());
-  let go = Arc::new(AtomicBool::new(false));
-  let sender = std::thread::spawn({
-    let go = go.clone();
-    move || {
-      while !go.load(SeqCst) {
-        spin_loop();
-      }
-      // Half of the rounds delay this side, the others the shutdown.
-      (0..round / 2 % 100 * (round % 2)).for_each(|_| spin_loop());
-      // The last tasks are finished last.
-      wakers.into_iter().rev().for_each(Waker::wake);
-    }
-  });
-  go.store(true, SeqCst);
-  (0..round / 2 % 100 * (1 - round % 2)).for_each(|_| spin_loop());
+  *sender.wakers.lock().unwrap() = std::mem::take(&mut *wakers.lock().unwrap());
+  sender.started.store(round, SeqCst);
   drop(rt);
-  sender.join().unwrap();
+  wait_for(&sender.done, round);
 }
 
+/// With the wake queues emptied before the idle tasks are finished, this failed in 6 of 6 runs.
 #[test]
 fn wakes_during_shutdown_leak_nothing() {
-  let n_rounds = if cfg!(miri) { 10 } else { 2000 };
-  (0..n_rounds / 10).for_each(wake_during_shutdown);
-  let before = LIVE_BYTES.load(SeqCst);
-  (0..n_rounds).for_each(wake_during_shutdown);
+  let n_rounds = if cfg!(miri) { 10 } else { 10_000 };
+  let sender = Arc::new(Sender::default());
+  let there = sender.clone();
+  let thread = std::thread::spawn(move || {
+    for round in 1..=n_rounds {
+      wait_for(&there.started, round);
+      let wakers = std::mem::take(&mut *there.wakers.lock().unwrap());
+      (0..round % 200).for_each(|_| spin_loop());
+      // The last tasks are finished last.
+      wakers.into_iter().rev().for_each(Waker::wake);
+      there.done.store(round, SeqCst);
+    }
+  });
+  let mut before = 0;
+  for round in 1..=n_rounds {
+    wake_during_shutdown(round, &sender);
+    if round == n_rounds / 10 {
+      before = LIVE_BYTES.load(SeqCst);
+    }
+  }
   let leaked = LIVE_BYTES.load(SeqCst) - before;
+  thread.join().unwrap();
   assert!(leaked < 200, "{leaked} bytes leaked");
 }

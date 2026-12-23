@@ -8,10 +8,10 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
-**Count**: 124 trusted `external_body` items — lion-reactor 51, lion-executor 63,
-lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 37 `semantic`,
-25 `ghost-log`, 37 `raw`, 25 `view` (definitions in §3). The ghost-log families
-are macro-generated, so a raw grep undercounts (107 attribute lines for 124
+**Count**: 122 trusted `external_body` items — lion-reactor 49, lion-executor 63,
+lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 36 `semantic`,
+25 `ghost-log`, 37 `raw`, 24 `view` (definitions in §3). The ghost-log families
+are macro-generated, so a raw grep undercounts (105 attribute lines for 122
 items); the §3 tables plus the two macro-invocation lists are the authoritative
 inventory. Beyond these: one axiom and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
@@ -91,9 +91,7 @@ theorems:
   ends with the task unfinished takes a proof (`Polled`) that `poll_future` ran in this very
   turn, after the step that forgets earlier wakes. A task
   leaves the live set only after its future returned `Ready` or panicked. Not covered: a wake
-  that is never sent; that a wake from another thread ends the park (next point); code that takes
-  the contents out of the lock of a `SharedQueue` and never puts them back, tickets included
-  (its next use panics); a spawned task in the injection channel, or
+  that is never sent; that a wake from another thread ends the park (next point); a spawned task in the injection channel, or
   one that `LiveTasks::insert` refuses; wakes of `block_on`'s own future (a flag); which of
   the executor's queues a wake goes to; the memory ordering of the atomic state word (all its
   accesses are SeqCst, the only kind vstd has); whether a queue is drained in time, or at all; and
@@ -256,8 +254,8 @@ file:line is the `reactor_log_action!` / `executor_log_action!` invocation site 
 the single external_body attribute lives in the macro body (reactor ext.rs:26,
 executor ext.rs:32), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
-of this, `grep -rn "verifier::external_body"` is auxiliary only (107 attribute
-lines stand for the 124 items); the AUTHORITATIVE inventory is these tables plus
+of this, `grep -rn "verifier::external_body"` is auxiliary only (105 attribute
+lines stand for the 122 items); the AUTHORITATIVE inventory is these tables plus
 the two macro-invocation lists. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -274,7 +272,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 124 items = 37 semantic + 25 ghost-log + 37 raw + 25 view.
+Tally: 122 items = 36 semantic + 25 ghost-log + 37 raw + 24 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -282,7 +280,7 @@ the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
 the real body would wrap or panic. Reaching that state needs ~2^64 live
 registrations, so it is physically unreachable; noted here for completeness.
 
-### lion-reactor (51 items)
+### lion-reactor (49 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
@@ -311,14 +309,12 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/io_driver.rs:68 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it |
 | src/io_driver.rs:79 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
 | src/io_driver.rs:93 | `Registrations::driver` | raw | no ensures |
-| src/lock.rs:19 | `struct Lock` | view | `std::sync::Mutex` with an invariant. vstd has no mutex; its `RwLock` spins and never drops what is in it, which would leak wakers. A `PCell` does not do: a socket may be used or dropped on another thread |
-| src/lock.rs:23 | `struct Locked` | view | opaque guard |
-| src/lock.rs:27 | `struct Taken` | view | opaque guard, while the contents are out |
-| src/lock.rs:34 | `Lock::new` | semantic | requires the invariant |
-| src/lock.rs:42 | `Lock::lock` | semantic | the contents satisfy the invariant |
-| src/lock.rs:62 | `Locked::get` | semantic | a shared reference to the contents |
-| src/lock.rs:69 | `Locked::take` | semantic | moves the contents out. If they are never put back, later uses panic |
-| src/lock.rs:83 | `Taken::put` | semantic | requires the invariant; unlocks |
+| src/lock.rs:45 | `struct Lock` | view | `std::sync::Mutex` with an invariant. vstd has no mutex; its `RwLock` spins and never drops what is in it, which would leak wakers. A `PCell` does not do: a socket may be used or dropped on another thread |
+| src/lock.rs:50 | `struct Locked` | view | opaque guard |
+| src/lock.rs:57 | `Lock::new` | semantic | requires the invariant |
+| src/lock.rs:66 | `Lock::lock` | semantic | the guard is for this lock. A panic with the lock held leaves the contents whole |
+| src/lock.rs:77 | `Locked::get` | semantic | a shared reference to the contents, which satisfy the invariant |
+| src/lock.rs:86 | `Locked::open` | semantic | the cell with the contents, and its permission inside a vstd `LocalInvariant` that says the lock's invariant holds. So the contents can only change in place, and must be whole again at the end of the block |
 | src/types/waker.rs:23 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
 | src/reactor/timer.rs:564 | `Reactor::next_deadline` | raw | no ensures (opaque effect) — reads wheel's next deadline |
 | src/reactor/timer.rs:573 | `Reactor::flush_pending_deregister` | raw | no ensures (state havoced) — deregisters the timer that was deferred, if it is still in the wheel. A call site of `deregister_timer`, see below |
@@ -488,7 +484,7 @@ dedicated "lion-utility (glue layer)" section under §4 below.
 
 ## 4. Per-crate trust summaries
 
-**lion-reactor (51).** The OS boundary itself: mio epoll registration/polling
+**lion-reactor (49).** The OS boundary itself: mio epoll registration/polling
 and handle creation (`mio_setup`), the raw clock read (`Instant::now` — the
 monotonicity the timer proofs use is established by a verified clamp, not
 trusted), `std::task::Waker` cloning/waking, plus the macro-generated ghost-log
