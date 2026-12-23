@@ -62,12 +62,15 @@ fn keep_first(first: &mut Option<Panic>, next: Option<Panic>) {
 
 /// A panic waits until `resume_waker_panic`, so that `park` handles its other events first: the OS
 /// does not send them again.
+///
+/// The waker may run another `park` on this thread. That one must not find this one's panic, so it is
+/// set aside meanwhile. Nothing else that a `park` runs after its first wake is foreign code, so each
+/// `park` starts with an empty `WAKER_PANIC`, and leaves it empty however it ends.
 pub(crate) fn wake_in_park(waker: Waker) {
-  if let Err(panic) = catch_unwind(AssertUnwindSafe(|| waker.inner.wake())) {
-    let mut first = WAKER_PANIC.take();
-    keep_first(&mut first, Some(panic));
-    WAKER_PANIC.set(first);
-  }
+  let mut first = WAKER_PANIC.take();
+  let result = catch_unwind(AssertUnwindSafe(|| waker.inner.wake()));
+  keep_first(&mut first, result.err());
+  WAKER_PANIC.set(first);
 }
 
 verus! {
