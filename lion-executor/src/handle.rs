@@ -2,13 +2,12 @@
 
 use lion_reactor::clock::{Clock, ClockGuard};
 use lion_reactor::{Reactor, ReactorGuard};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::pin;
 use std::mem::ManuallyDrop;
-use std::ptr::null;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Poll, Waker};
@@ -85,7 +84,7 @@ enum Tasks {
 struct OneThread {
   injection_queue: MpscSender<NewTask>,
   ctx: Arc<WakeCtx>,
-  reactor: OwnReactor,
+  thread: ThreadId,
 }
 
 impl Inner {
@@ -97,28 +96,10 @@ impl Inner {
   }
 }
 
-/// The runtime's reactor, for its own thread only.
-struct OwnReactor {
-  thread: ThreadId,
-  /// Null once the runtime is gone. Until then, the runtime has an `Rc` with this address.
-  ptr: Cell<*const RefCell<Reactor>>,
-}
-
-/// `ptr` is only used on `thread`.
-unsafe impl Send for OwnReactor {}
-unsafe impl Sync for OwnReactor {}
-
-impl OwnReactor {
-  fn get(&self) -> Option<Rc<RefCell<Reactor>>> {
-    if tls::thread_id() != self.thread || self.ptr.get().is_null() {
-      return None;
-    }
-    // SAFETY: from `Rc::as_ptr`, and the runtime still has its `Rc`.
-    unsafe {
-      Rc::increment_strong_count(self.ptr.get());
-      Some(Rc::from_raw(self.ptr.get()))
-    }
-  }
+thread_local! {
+  /// Those of the runtimes that live on this thread, by their `ctx`. Without a destructor, so that it
+  /// still works while the thread ends. The last runtime empties it.
+  static OWN_HOSTS: ManuallyDrop<RefCell<Vec<Host>>> = const { ManuallyDrop::new(RefCell::new(Vec::new())) };
 }
 
 impl ExecutorHandle {
@@ -131,8 +112,8 @@ impl ExecutorHandle {
     pool: Arc<Pool>,
     group: Option<Group>,
   ) -> Self {
-    let reactor = OwnReactor { thread: tls::thread_id(), ptr: Cell::new(Rc::as_ptr(reactor)) };
-    Self::with_tasks(Tasks::OneThread(OneThread { injection_queue, ctx, reactor }), clock, pool, group)
+    OWN_HOSTS.with(|all| all.borrow_mut().push(Host { ctx: ctx.clone(), group, reactor: reactor.clone() }));
+    Self::with_tasks(Tasks::OneThread(OneThread { injection_queue, ctx, thread: tls::thread_id() }), clock, pool, group)
   }
 
   /// `clock` must not be one that can pause: nothing here sets it forward.
@@ -155,9 +136,14 @@ impl ExecutorHandle {
 
   /// On the runtime's thread.
   pub(crate) fn close(&self) {
-    if let Some(runtime) = self.inner.one_thread() {
-      runtime.reactor.ptr.set(null());
-    }
+    let Some(runtime) = self.inner.one_thread() else { return };
+    OWN_HOSTS.with(|all| {
+      let mut all = all.borrow_mut();
+      all.retain(|host| !Arc::ptr_eq(&host.ctx, &runtime.ctx));
+      if all.is_empty() {
+        *all = Vec::new();
+      }
+    });
   }
 
   /// The same for all handles of a runtime, also with several threads. No later runtime has it.
@@ -189,11 +175,10 @@ impl ExecutorHandle {
     self.enter_with(self.own_host())
   }
 
-  /// On the runtime's thread.
+  /// `None` on another thread than the runtime's, and once the runtime is gone.
   fn own_host(&self) -> Option<Host> {
     let runtime = self.inner.one_thread()?;
-    let reactor = runtime.reactor.get()?;
-    Some(Host { ctx: runtime.ctx.clone(), group: self.inner.group, reactor })
+    OWN_HOSTS.with(|all| all.borrow().iter().find(|host| Arc::ptr_eq(&host.ctx, &runtime.ctx)).cloned())
   }
 
   /// With the reactor of `runtime`, which is on this thread.
@@ -253,12 +238,12 @@ impl ExecutorHandle {
   #[track_caller]
   fn start_local(&self, future: impl Future<Output = ()> + 'static, note: impl FnOnce(&Waker)) -> Waker {
     assert!(self.is_here(), "`spawn_local` on another thread than the runtime's");
-    self.start(OnOwnThread(future), note)
+    self.start(OnOwnThread { future }, note)
   }
 
   /// Whether this is the thread of the runtime. A `StealingRuntime` has none.
   pub fn is_here(&self) -> bool {
-    self.inner.one_thread().is_some_and(|runtime| tls::thread_id() == runtime.reactor.thread)
+    self.inner.one_thread().is_some_and(|runtime| tls::thread_id() == runtime.thread)
   }
 
   /// As `spawn_local`, but the task starts when the closure is called.
