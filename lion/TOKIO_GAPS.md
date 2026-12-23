@@ -64,6 +64,9 @@ What still differs from Tokio:
 - a socket gets its events only while the thread that made it polls: one made in `block_on` and given
   to a worker waits for ever once `block_on` is over, where Tokio's workers go on
   - need high: `block_on(accept)`, then `spawn`; size M, core: reactor
+- a socket polled after its own runtime is gone waits for ever; Tokio's gives an error (only reasoned)
+- a FIFO whose writer closed stays ready: polled on another thread, it wakes itself again and again until
+  a new writer sends (only reasoned; not compared with Tokio)
 - without arguments `#[lion::main]` runs all on one thread; Tokio's has one per CPU
 - `spawn` on a runtime of many threads stays on its thread; only `Handle`s of `MultiRuntime` spread
 
