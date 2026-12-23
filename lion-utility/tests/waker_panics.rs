@@ -23,6 +23,11 @@ impl Wake for Panicking {
   }
 }
 
+/// Longer under Miri, which needs many milliseconds to come to a timer's first poll.
+fn millis(n: u64) -> Duration {
+  Duration::from_millis(if cfg!(miri) { 50 * n } else { n })
+}
+
 #[test]
 fn a_timers_panicking_waker_loses_no_socket_event_and_no_other_timer() {
   let waker = Arc::new(Panicking::default());
@@ -31,7 +36,7 @@ fn a_timers_panicking_waker_loses_no_socket_event_and_no_other_timer() {
   let mut stream = rt.block_on(TcpStream::connect(listener.local_addr().unwrap())).unwrap();
   let mut peer = listener.accept().unwrap().0;
   let panicking = waker.clone().into();
-  let mut timers = [(); 3].map(|_| Box::pin(sleep(Duration::from_millis(20))));
+  let mut timers = [(); 3].map(|_| Box::pin(sleep(millis(20))));
   let panic = catch_unwind(AssertUnwindSafe(|| {
     rt.block_on(async {
       std::future::poll_fn(|cx| {
@@ -43,7 +48,7 @@ fn a_timers_panicking_waker_loses_no_socket_event_and_no_other_timer() {
         }
         // One park finds the timers due and the event there.
         peer.write_all(b"x").unwrap();
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(millis(40));
         Poll::<()>::Pending
       })
       .await
@@ -83,12 +88,12 @@ fn message(result: std::thread::Result<()>) -> &'static str {
 /// All wakers are woken in one park.
 fn block_on_with_timers<const N: usize>(wakers: [Waker; N]) {
   Runtime::new().unwrap().block_on(async {
-    let mut timers = [(); N].map(|_| Box::pin(sleep(Duration::from_millis(5))));
+    let mut timers = [(); N].map(|_| Box::pin(sleep(millis(5))));
     for (timer, waker) in timers.iter_mut().zip(&wakers) {
       assert!(timer.as_mut().poll(&mut Context::from_waker(waker)).is_pending());
     }
-    std::thread::sleep(Duration::from_millis(10));
-    sleep(Duration::from_millis(20)).await;
+    std::thread::sleep(millis(10));
+    sleep(millis(20)).await;
   })
 }
 
