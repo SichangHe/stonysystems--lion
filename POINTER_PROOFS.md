@@ -38,8 +38,24 @@
 
 ## State
 
-A is done; its costs are to be measured before more is built on it. C is done, by a
-commit of the `tokio-parity` branch. Next: B, then D.
+Paused on Dec 22 for quota. A is done. C is done, by a commit of the `tokio-parity` branch.
+
+Next steps:
+
+1. Read the benchmark: 824c062 (branch `pointer-proofs-task-only`) against cc33534 is the trait
+   object alone, 176a527 against 824c062 the current reactor alone. If the trait object costs
+   time, look first at the two checks that abort in `cell_layout` and `allocate`: they should be
+   constant, but nobody looked at the machine code.
+2. B: take `live_idx` out of `TaskHeader` into a slot of its own between header and future, whose
+   `PointsTo` the owner holds exclusively. Then `is_disjoint` on two owners' slots proves that
+   their addresses differ. The hard part is the use in `Woken::list`, where neither side is an
+   owner; the task's invariant holds its membership in the live set, which must also name the
+   task's state machine, not only its address.
+3. D, in this order: `utility/mutex.rs`, `into_parts`, waker data, `lock.rs`.
+
+Check with every change: proofs of lion-executor (they build lion-reactor's too), tests of `lion`,
+lion-utility and lion-reactor, and Miri on `task_alloc`. Build the crate `lion`: only it needs a
+task to be `Send` as a whole, and 50f4195 to 98d62f8 did not build it.
 
 Bugs planted in A, each rejected by Verus where it was planted: freed twice; freed while others
 refer to it; freed with the future still in it; freed with a wrong size; the future dropped twice,
