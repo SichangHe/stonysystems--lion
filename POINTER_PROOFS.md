@@ -3,32 +3,79 @@
 
 🧑 "Have safety proofs of all the raw pointer stuff using the latest various mechanisms. Regarding pointers, using the ghost. Stuff, to attract them."
 
-## Every place that trusts a raw pointer or makes up a token
+## How many places, Dec 23 2026
 
-| where | what is trusted |
+Counted once each: a function, axiom, `unsafe impl` or `unsafe` access that relies on a raw pointer, on
+memory, or on a proof token that is made up. Tests are left out.
+
+| | n |
 |---|---|
-| executor `task_raw.rs`: `allocate`, `deallocate`, `TaskCell` | header and future are one allocation, header first; it is freed once, by the function for its type |
-| `task_raw.rs`: `poll_future`, `drop_future`, `TaskVTable` | the function pointers in the header are for the type of this future; the future is there, is not moved, and nobody else uses it |
-| `task_raw.rs`: axiom `same_address_same_task` | two live headers with one address are the same task. Gone since B |
-| `task_raw.rs`: `into_parts` (2), `Drop` for `TaskRef` and `LiveTask` | the token made up is the one in the value that goes away |
-| `waker.rs`, `tls.rs`: `from_waker_data`, `CURRENT_TASK` | a waker's data pointer stands for one counted reference |
-| `waker.rs`: `WakeCtx` (6 leaves) | no pointers; opaque because of a type cycle. `is_here` makes up `IsThread` |
-| `task_raw.rs`: `Send`/`Sync` for `TaskRef`, `LiveTask`, `WokenQueue`, `SharedQueue`; `handle.rs`: `Send` and `Sync` for `OwnReactor` | plain cells are used on the owner thread or under the lock |
-| reactor `io_driver.rs`, `handle.rs`, `ext.rs`: `register`, `get`, `deregister` | the address given to epoll is a counted `Arc<IoResource>`; it is given back once |
-| executor `handle.rs`: `OwnReactor` | the address of the runtime's reactor is used on the runtime's thread only, and cleared before the reactor goes. From `tokio-parity` |
-| reactor `lock.rs`: `get`, `open`, `Drop` | holding the mutex is holding the cell's permission. `open` is proven since D |
-| reactor `reactor/enter.rs`: `CURRENT_REACTOR` | the reactor is alive, not moved, and not borrowed elsewhere. **Was false**, Miri showed it; C fixes it |
-| utility `mutex.rs` (3 `unsafe`, `Send` and `Sync` of the mutex and of its guard) | a guard exists only while the semaphore's one permit is held. Proven now, see below |
-| utility `net/`: `UnsafeCell`, `Send` and `Sync` of sockets | gone. It was false for sockets shared between threads. `net/io.rs` has a lock around the kernel and calls the OS through `&`, so Rust itself decides who may share a socket |
-| utility `tcp/socket.rs`, `stream.rs`: file descriptors, `assume_init` | ownership of a descriptor; the kernel filled `n` bytes |
-| utility `notify.rs`, executor `coop.rs`, `join_handle.rs`: pinned futures | the future is not moved out of its pin |
-| executor `join_handle.rs`: `Send` for `OnOwnThread`, `Send` and `Sync` for `AbortHandle` | a future that is not `Send` stays on its runtime's thread; an `AbortHandle` reaches no output |
-| timer wheel | no raw pointers; its leaves are about `Vec` and a static |
+| proven by Verus | 10 |
+| trusted: Verus cannot check it, reason below | 52 |
+| only tested, all in the runtime whose workers take each other's tasks | 15 |
+
+Before, it was 9, 36 and 35. Of those 35: 25 have no `unsafe` any more (next section), 7 are the mutex, whose
+condition Verus checks now, and 3 have a reason below. The new places are mostly from what was merged since.
+
+To list them: `git grep -nE "\bunsafe\b|assume_new|axiom fn" -- '*/src/*.rs'`.
+
+### No raw pointer any more: Rust itself checks these
+
+| where | instead |
+|---|---|
+| sockets: `UnsafeCell`, `Send`, `Sync` (13) | a lock, and calls to the OS through `&` |
+| pinned futures in `coop.rs`, `join_handle.rs` (7) | `pin_project_lite`. Its macro has the `unsafe` code and refuses what would move the future. Most async crates use it, Tokio too, and Lion had it already |
+| `Notified` (2) | it may be moved, as nothing relies on its place |
+| `TcpSocket`: file descriptors (2) | conversions of `socket2` |
+| `enter.rs`: the current reactor (1) | the thread-local has a counted reference, not an address |
+| `handle.rs`: `OwnReactor`, with `Send` and `Sync` (3) | a list per thread of the runtimes that live there |
+| `net/io.rs`: `deregister` (2) | a `Registration` that cannot be copied and that `deregister` uses up: so at most once, and for the right resource. That the source has the number that was registered is compared at run time |
+
+### Proven by Verus
+
+| where | what |
+|---|---|
+| `task_memory.rs`, `task_raw.rs` | allocating, freeing, and where header and future lie in the allocation (3); poll, drop and free are those for the type of this future (3); no address names two tasks (1) |
+| `lock.rs` | `open`, and taking the value out of the cell (2) |
+| `mutex.rs`, `semaphore.rs` | whoever reaches the data has the only permit (1) |
+
+### Trusted, and why Verus cannot check it
+
+"Not supported" is what Verus 2026-12-20 answered when it was given such code on Dec 23.
+
+| where | n | what is trusted | why not proven |
+|---|---|---|---|
+| `task_raw.rs`: `poll_in_place`, `drop_in_place` | 2 | Rust's own poll and drop do what they say. Verified callers show that the future is there and not used elsewhere | using a raw pointer as `&mut` and `catch_unwind` are not supported |
+| `task_raw.rs`: `erase`, `into_typed`, `typed` | 3 | hiding the type of a future in its permission, and bringing it back | a permission names its type, and a task list has futures of many types |
+| `task_raw.rs`: `into_parts`, `Drop` of `TaskRef` and `LiveTask` | 4 | the token is that of the value that goes away | Rust moves nothing out of a type with a `Drop`; in a `Drop`, Verus lets nobody open an invariant or panic |
+| `waker.rs`, `task_raw.rs`, `tls.rs`: waker data | 9 | a waker's pointer stands for one counted reference | `RawWaker`, function pointers and thread-locals are not supported, and anyone may call a waker's functions |
+| `waker.rs`: `is_here` | 1 | the caller is on the owner thread | Verus has a thread's identity only from its own, slower call; this one compares a cached ID |
+| executor: `Send`, `Sync` | 9 | the type may go to another thread | "Verus does not currently support `unsafe impl` for `Send`" |
+| `guarded.rs`: `Send`, `Sync` | 4 | the same, for a mutex's data | the same |
+| `guarded.rs`: `get`, `get_mut`, `narrow` | 3 | the pointer is valid while the guard lives. Verus checks that the caller has the only permit | no permission in vstd for unsized data, nor for a part that a closure picks |
+| `lock.rs`: `get`, `Drop` | 2 | who holds the mutex has the cell's permission | vstd's invariants lend nothing past a block; `ManuallyDrop::take` is not supported |
+| `io_driver.rs`: `get`, `free_released`, `deregister` | 3 | an address that the OS gives back is that of a resource not yet freed | the OS keeps the address, not a token |
+| `ext.rs`, `handle.rs`: calls of `deregister` | 2 | once, and with the same source | in `ext.rs` Verus checks it at the caller. In `Registration::deregister` Rust does, see above, but not that the source was open all the time |
+| `io_resource.rs`: `set_waker_elsewhere` | 1 | made-up half of a token | the other half is the reactor's, which is on another thread. The memory is safe without it, as a lock guards the wakers |
+| `source.rs`: `OsSource` | 2 | a source gives the same open descriptor each time | a promise of mio's types and of the user's |
+| `async_fd.rs`: `as_fd` | 1 | the user's descriptor stays open | the same; `BorrowedFd` is not supported |
+| `net/io.rs`: `read_into` | 2 | the OS only writes to the buffer, and filled `n` bytes | what a system call does is outside the program; `bytes::BufMut` takes the caller's word |
+| `unix.rs`: `getsockopt`, `pipe.rs`: `fcntl` | 2 | the OS writes at most `size` bytes to a local value; reads flags | C functions |
+| `signal.rs`: `register` | 1 | what the handler does is allowed in a handler | a rule of the OS: an atomic store and one `write` |
+| `process.rs`: `pre_exec` | 1 | nothing here: the caller's promise goes on to `std` | the caller's code |
+
+### Only tested
+
+`lion-executor/src/stealing/`, 15 places: its own task type with waker functions (12), the reactor that moves
+to a worker (1), a reference to the shared state (1), the CPU's cycle counter (1). 🧑 "don't. Hurry and write the
+proofs yet, because we may throw all that away." Miri runs its tests.
 
 ## What the pinned Verus gives (read in its source, not from memory)
 
 - `vstd::raw_ptr::{allocate, deallocate}`: memory comes with `PointsToRaw`, which can be split and
   typed, and `Dealloc`. Freeing takes all of it back. So one allocation can hold a header and a future.
+- `Pin`: "The `!Unpin` operations are not specified: their correctness depends on the aliasing
+  discipline, which this model does not capture" (`vstd/std_specs/pin.rs`).
 - `PointsTo::is_disjoint` needs one of the two permissions exclusively, so it does not give
   `same_address_same_task`, which has only shared ones.
 - Trait objects are supported and checked. **Function pointer types are not.** So the vtable can be
@@ -40,31 +87,13 @@
 
 ## State
 
-A, B and C are done, C by a commit of the `tokio-parity` branch. Only proofs changed in B.
-D is done except for `utility/mutex.rs`.
-
-How many places, each function, axiom, `unsafe impl` or `unsafe` access counted once:
-
-| | n | which |
-|---|---|---|
-| proven, was trusted | 9 | allocating, freeing, and in the first the layout of header and future (3); that poll, drop and free are for the type of this future (3); that no address names two tasks (1); the lock's `open`, and taking the value out of the lock's cell (2) |
-| trusted, with the reason beside the code or in `TCB_and_limitations.md` | 36 | task memory: poll and drop in place, three axioms that hide the future's type (5); `into_parts` and `Drop` of the two task pointers (4); waker data (8); `is_here` (1); `Send` and `Sync` in the executor (7); the lock's `get` and `Drop` (2); what epoll is given: `get`, `free_released`, `deregister` (3); file descriptors behind mio's sockets, `OsSource` (4); passing on `deregister`'s contract (2) |
-| only tested, never seen by Verus | 35 | the current reactor's counted pointer (1); lion-utility: pinned futures (7), `mutex.rs` (7), access to sockets (7), their `Send` and `Sync` (6), file descriptors (2), buffers (2), `deregister` (3) |
-
-The three axioms are new: they came with the proofs of the task memory. The task and current reactor
-tests also run under Miri; those of lion-utility's sockets do not. `into_parts` now claims only that
-it returns its own fields.
+A to D are done; what is left is trusted for the reasons above. The three axioms came with the proofs of the
+task memory. `into_parts` claims only that it returns its own fields.
 
 Cost of A (824c062 against cc33534): spawn and memory per task the same, yield up to 0.5 ns more,
 about 4% more CPU per sleep. It is not extra work: with 50 sleeping tasks on a simulated clock,
 a sleep takes 948 instructions before and 955 after, as much more as a yield does. The rest is
 then how code or data lie in memory; nobody has looked further.
-
-These counts are from before the merge with `tokio-parity`, on branch `pointer-proofs`.
-
-Sockets shared between threads: one can still sleep forever there if an event comes between its
-failed read and `set_waker` (`TCB_and_limitations.md`, known problems). That is no longer a
-question of memory.
 
 ## The mutex and semaphore, on branch `parity-pointers`
 

@@ -153,7 +153,9 @@ theorems:
 - **Sockets** (`lion-utility/src/net/io.rs`, plain Rust): all of them wait in one function, which
   calls the verified `IoKernel` under a lock. What the kernel is told about the socket is trusted.
   Registrations go by descriptor number: a type that is `OsSource` promises (`unsafe`) that it
-  gives the same number each time.
+  gives the same number each time. A registration is a value that cannot be copied and that deregistering
+  uses up (`Registration` in lion-reactor), so Rust checks that it happens at most once; that the source is
+  the one that was registered is compared by its number.
   `lion::io` is Tokio's module, not verified.
 - **A socket can move to another reactor, and no proof covers that.** In a runtime of several threads,
   the reactor of `block_on` is polled only during `block_on`, a worker's always is. The reactors of one such
@@ -162,8 +164,7 @@ theorems:
   `Io::move_here`, plain Rust. Sockets of other runtimes never move, as their own may outlive this one. The
   new reactor and a fresh `IoKernel` start as for a new socket, and their proofs hold for it from there. The
   old reactor's log does not hear that it left, as for a socket dropped on another thread. Argued at
-  `move_here`, not proven: that the second call of the `unsafe` `deregister_io_resource` happens once and with
-  the right source, and that no waiter is left with the old reactor. Of a second registration that
+  `move_here`, not proven: that no waiter is left with the old reactor. Of a second registration that
   fails, nothing remains. `lion-utility/tests/socket_move_model.py` tries all orders of the steps for two
   waiters, but not weaker memory orders; `socket_moves.rs` there and the tests in `net/io.rs` check fixed
   orders, load, and Miri.
@@ -425,8 +426,8 @@ invariants, which every function of `Reactor` keeps:
 | `flush_pending_deregister` → `deregister_timer` | the same | the same |
 | `register_timer` → `renew_timer`, `register_timer` | the deadline is after `wheel.elapsed` | `register_timer` raises an earlier deadline to 1 ms after `wheel.elapsed` |
 | `set_waker` → `set_waker` | this reactor registered the resource and has not deregistered it (`is_registered`) | the resource's driver was just compared with the reactor's; the socket owns the resource, and deregisters it through this reactor only when dropped; a move away from this reactor runs on another thread and does not change its log |
-| `deregister_io_resource` → `deregister_io_resource` | `is_registered`, and with this source | the resource's driver was just compared with the reactor's; once, by the caller's `unsafe` promise: in `Io::deregister`, when the socket is dropped or taken apart, for the resource it has then, and in `Io::move_here` for the one it had |
-| `deregister_io_resource` → `IoDriver::deregister` | the resource was registered with this driver, and is deregistered once | the driver comes from the resource; the same promise |
+| `Registration::deregister` → `deregister_io_resource` | `is_registered`, and with this source | the resource's driver was just compared with the reactor's; once, as it uses up the `Registration`; the source's number was just compared |
+| `Registration::deregister` → `IoDriver::deregister` | the resource was registered with this driver, and is deregistered once | the driver comes from the resource; the same |
 
 ### lion-executor (61 items)
 
