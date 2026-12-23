@@ -59,9 +59,10 @@ theorems:
    drop, free); that they are called on live memory, by one owner, and free it once is
    proven. A waker's data pointer is trusted to stand for one counted reference, as the
    `RawWaker` contract demands.
-4. **Channels between threads** — `try_recv_raw` and `take_cross_thread_wakes` hand over
-   tasks and wakes with NO claims; wakes lost there remain covered by the model-side arrival
-   assumptions (`taskwake_arrival_within`, injection schedule). The wake queues are verified.
+4. **What arrives from other threads** — `try_recv_raw` hands over spawned tasks with NO
+   claims; a task lost there remains covered by the model-side injection schedule. The wake
+   queues are verified, also the one for wakes from other threads, with lion-reactor's
+   trusted lock. That such a wake ends the executor's park is trusted (`WakeCtx::interrupt`).
 5. **Trusted data-structure models** — vstd-style ensures on `VecDeque`
    (FIFO-as-sequence semantics that the local-queue liveness derivation rides on),
    the slot-mutation leaves of the timer wheel (including their exact
@@ -83,20 +84,28 @@ theorems:
   nothing today and is ready for the generational-id restoration.
 - **What the ticket proof covers** (task wakes): a live task that is woken or being polled
   has exactly one ticket, and one of its executor's queues must be able to show it
-  (`WordInv`, `WokenInv`, `LocalQueue::no_turn`). A wake or yield on the executor's thread
+  (`WordInv`, `WokenInv`, `LocalQueue::no_turn`). A wake from any thread, and a yield,
   returns a proof (`WakeNoted`) that the task was queued, due to be queued after the poll
   that is running, or finished; and a task that was woken or
   yielded during its poll cannot go idle. A turn that
   ends with the task unfinished takes a proof (`Polled`) that `poll_future` ran in this very
   turn, after the step that forgets earlier wakes. A task
   leaves the live set only after its future returned `Ready` or panicked. Not covered: a wake
-  that is never sent; a wake from another thread before `take_cross_thread_wakes` (a trusted
-  channel, for which `WakeCtx::send` vouches); a spawned task in the injection channel, or
+  that is never sent; that a wake from another thread ends the park (next point); code that takes
+  the contents out of the lock of a `SharedQueue` and never puts them back, tickets included
+  (its next use panics); a spawned task in the injection channel, or
   one that `LiveTasks::insert` refuses; wakes of `block_on`'s own future (a flag); which of
   the executor's queues a wake goes to; the memory ordering of the atomic state word (all its
   accesses are SeqCst, the only kind vstd has); whether a queue is drained in time, or at all; and
   that shutdown and the last reference free everything (tests under Miri check that). The
   model-side arrival assumptions remain.
+- **A wake from another thread must end the park, and no proof covers that.** The wake pushes
+  the task, then interrupts. The executor resets the interrupt, and sleeps only if there was
+  none since the last reset; after the park it drains the queue. If the interrupt came before
+  the push, or the result of the reset were ignored, the task would wait until the park times
+  out, after 100 ms; such changes verify. `lion-utility/tests/cross_thread_wakes.rs` checks it
+  under load. Spawned tasks, and wakes of `block_on`'s own future, which enter no queue, rely on
+  the same order.
 - **What the reactor proves about its storage**: a timer that fires is one that was
   registered, not before its deadline, and the waker woken is the one it was registered with.
   An event wakes the waker that was set last for its socket, and a socket's memory is not used
@@ -394,12 +403,13 @@ invariants, which every function of `Reactor` keeps:
 | src/types/task_raw.rs:205 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
 | src/types/task_raw.rs:224 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
 | src/types/task_raw.rs:238 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/waker.rs:59 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
-| src/types/waker.rs:136 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
-| src/types/waker.rs:77 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |
-| src/types/waker.rs:125 | `WakeCtx::queue` | semantic | returns the queue that the IDs name |
-| src/types/waker.rs:145 | `WakeCtx::is_same` | semantic | `Arc`s that point to the same context are equal |
-| src/types/waker.rs:154 | `WakeCtx::send` | semantic | the wake will take effect: sends it to the executor's thread and interrupts its park |
+| src/types/waker.rs:61 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
+| src/types/waker.rs:152 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
+| src/types/waker.rs:79 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |
+| src/types/waker.rs:130 | `WakeCtx::queue` | semantic | returns the queue that the IDs name |
+| src/types/waker.rs:141 | `WakeCtx::remote` | semantic | returns the queue for wakes from other threads that the IDs name |
+| src/types/waker.rs:161 | `WakeCtx::is_same` | semantic | `Arc`s that point to the same context are equal |
+| src/types/waker.rs:170 | `WakeCtx::interrupt` | raw | no ensures — ends the executor's park, or keeps the next one from sleeping |
 | src/tls.rs:27 | `tls::set_block_on_woken` | raw | no ensures — sets the TLS flag for a wake of `block_on`'s own future |
 | src/executor/ext.rs:38 | `Executor::tick_begin_action` | ghost-log | ghost log gains `Tick{result:None}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
 | src/executor/ext.rs:43 | `Executor::tick_end_action` | ghost-log | ghost log gains `Tick{result:Some(())}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
@@ -411,8 +421,7 @@ invariants, which every function of `Reactor` keeps:
 | src/executor/ext.rs:99 | `Executor::try_recv_raw` | raw | no ensures — plain mpsc `try_recv`, no executor access, no claims about what comes out; that an accepted task's address is not in use is proven |
 | src/executor/ext.rs:155 | `Executor::park_action` | ghost-log | log gains `Park`; local_queue and live tasks (`same_tasks`) unchanged (real effect: reactor flush + park) |
 | src/executor/ext.rs:173 | `Executor::reset_interrupt_action` | raw | no ensures (opaque effect) — resets the park interrupt, returns whether there was one |
-| src/executor/ext.rs:180 | `Executor::take_cross_thread_wakes` | raw | no ensures — wakes the tasks that other threads sent wakes for |
-| src/executor/ext.rs:188 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
+| src/executor/ext.rs:179 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
 | src/executor/enter.rs:8 | `Executor::enter` | raw | no ensures (opaque effect) — installs reactor TLS context |
 
 One axiom, `same_address_same_task` (`src/types/task_raw.rs`): two permissions to task headers
@@ -433,6 +442,8 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
   plain cells in them belong to the owner thread; verified code reaches them only with a
   proof of being on it. Plain Rust would not be asked for the proof, so `WakeCtx` and the
   queues are private to the crate, and its unverified code must not call the queues' methods.
+  Also `Send` and `Sync` for `SharedQueue`, whose cell is used only with its lock held; that is
+  verified, because the lock holds the cell's permission.
 - The `RawWaker` vtable and `CURRENT_TASK`: a data pointer stands for one `TaskRef`.
 - The vtable functions behind the leaves above, and `block_on`.
 
@@ -487,7 +498,7 @@ shared with other threads, a mutex with an invariant is trusted; what it protect
 use of the freed-or-not memory of sockets, is verified (`src/io_resource.rs`).
 
 **lion-executor (63).** Scheduling plumbing: claim-free raw access to the
-channels from other threads (`try_recv_raw`, `take_cross_thread_wakes`), the single point where arbitrary user code runs
+injection channel (`try_recv_raw`), the single point where arbitrary user code runs
 (`poll_future`, a free function with no executor access), the memory of
 a task and its `Drop` and waker glue, the
 macro-generated log-action family, and a semantic `VecDeque` FIFO model the

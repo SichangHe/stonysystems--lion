@@ -15,7 +15,7 @@ use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
 use vstd::tokens::InstanceId;
 use super::task::{drop_owner, drop_ref, LiveTask, OwnerToken, RefToken, TaskRef};
-use super::queues::WokenQueue;
+use super::queues::{SharedQueue, WokenQueue};
 use super::task_state::{HeaderPerm, TaskSm};
 use super::waker::{with_task_context, WakeQueue};
 use super::{PollResult, WakeCtx};
@@ -257,6 +257,9 @@ unsafe impl Send for LiveTask {}
 /// Likewise: `OwnerThreadOnly` guards its cell, and the pointers in it are `TaskRef`s.
 unsafe impl Send for WokenQueue {}
 unsafe impl Sync for WokenQueue {}
+/// Its cell is used only with the lock held. The pointers in it are `TaskRef`s.
+unsafe impl Send for SharedQueue {}
+unsafe impl Sync for SharedQueue {}
 
 // Verus does not let a `drop` open invariants, so these hand over to verified functions,
 // each with the token of the value that is going away.

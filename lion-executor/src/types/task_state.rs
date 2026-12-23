@@ -412,7 +412,7 @@ pub tracked struct Local {
 
 /// Shows that a wake of a task took effect: the task was seen queued, or due to be queued
 /// after the poll that is running, or finished. `block_on`'s stand-in is polled when its
-/// flag is set, which no proof covers. Only `Word` and `WakeCtx::send` make one.
+/// flag is set or its park interrupted, which no proof covers. Only `Word` makes one.
 pub tracked struct WakeNoted {
   ghost sm_id: InstanceId,
 }
@@ -461,6 +461,7 @@ impl InvariantPredicate<LocalKey, Local> for LocalInv {
     &&& v.ghost_again.instance_id() == k.sm_id
     &&& *v.live_idx.value() == v.ghost_live_idx.value()
     &&& v.again.value() is Some == v.ghost_again.value()
+    &&& v.again.value() != Some(WakeQueue::Remote)
   }
 }
 

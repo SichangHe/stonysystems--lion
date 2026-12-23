@@ -8,10 +8,9 @@ use vstd::cell::CellId;
 use vstd::prelude::*;
 use vstd::resource::Loc;
 use vstd::thread::{thread_id, IsThread, ThreadId};
-use super::queues::{WokenKey, WokenQueue};
+use super::queues::{SharedQueue, WokenKey, WokenQueue};
 use super::task::TaskRef;
-use super::task_state::{TaskSet, WakeNoted};
-use crate::collections::MpscSender;
+use super::task_state::TaskSet;
 use crate::tls;
 
 verus! {
@@ -23,6 +22,8 @@ pub enum WakeQueue {
   Reactor,
   /// Tasks that yielded, to run after the others.
   Deferred,
+  /// Wakes from other threads. The only `SharedQueue`.
+  Remote,
 }
 
 /// What the proofs know about a `WakeCtx`: the executor's thread and its `TaskSet`s.
@@ -35,6 +36,7 @@ pub ghost struct CtxIds {
   pub task: (Loc, CellId),
   pub reactor: (Loc, CellId),
   pub deferred: (Loc, CellId),
+  pub remote: (Loc, CellId),
 }
 
 impl CtxIds {
@@ -43,6 +45,7 @@ impl CtxIds {
       WakeQueue::Task => self.task,
       WakeQueue::Reactor => self.reactor,
       WakeQueue::Deferred => self.deferred,
+      WakeQueue::Remote => self.remote,
     };
     WokenKey { cell, set, live: self.live, local: self.local, thread: self.thread }
   }
@@ -53,17 +56,16 @@ impl CtxIds {
 }
 
 /// What waking a task needs to know about its executor. Shared by all tasks of
-/// one executor. The receiving end of `cross_thread_tx` belongs to the executor, not to
-/// this struct: otherwise a queued task would keep its own queue alive.
+/// one executor.
 /// Opaque because Verus rejects the cycle task -> context -> queue -> task.
 #[verifier::external_body]
 pub struct WakeCtx {
-  cross_thread_tx: MpscSender<TaskRef>,
   pub(crate) interrupt: InterruptHandle,
   thread_id: std::thread::ThreadId,
   /// By `WakeQueue`. Queued tasks keep this struct alive and it them, until
   /// `LiveTasks::shut_down` empties the queues.
   queues: [WokenQueue; 3],
+  remote: SharedQueue,
 }
 
 impl WakeCtx {
@@ -76,9 +78,9 @@ impl WakeCtx {
 
   #[verifier::external_body]
   fn from_parts(
-    cross_thread_tx: MpscSender<TaskRef>,
     interrupt: InterruptHandle,
     queues: [WokenQueue; 3],
+    remote: SharedQueue,
     ids: Ghost<CtxIds>,
     here: Tracked<&IsThread>,
   ) -> (r: Self)
@@ -87,16 +89,17 @@ impl WakeCtx {
       queues@[WakeQueue::Task as int].key() == ids@.woken(WakeQueue::Task),
       queues@[WakeQueue::Reactor as int].key() == ids@.woken(WakeQueue::Reactor),
       queues@[WakeQueue::Deferred as int].key() == ids@.woken(WakeQueue::Deferred),
+      remote.key() == ids@.woken(WakeQueue::Remote),
       ids@.thread == here@@,
     ensures
       r.ids() == ids@,
   {
-    WakeCtx { cross_thread_tx, interrupt, thread_id: tls::thread_id(), queues }
+    WakeCtx { interrupt, thread_id: tls::thread_id(), queues, remote }
   }
 
   /// The context of a new executor on this thread, and the empty sets for its local queue
   /// and its live tasks.
-  pub fn new(cross_thread_tx: MpscSender<TaskRef>, interrupt: InterruptHandle)
+  pub fn new(interrupt: InterruptHandle)
     -> (r: (Self, Tracked<IsThread>, Tracked<TaskSet>, Tracked<TaskSet>))
     ensures
       r.1@@ == r.0.thread(),
@@ -109,6 +112,7 @@ impl WakeCtx {
     let task = WokenQueue::new(Ghost(here@), Ghost(live.id()), Ghost(local.id()));
     let reactor = WokenQueue::new(Ghost(here@), Ghost(live.id()), Ghost(local.id()));
     let deferred = WokenQueue::new(Ghost(here@), Ghost(live.id()), Ghost(local.id()));
+    let remote = SharedQueue::new(Ghost(here@), Ghost(live.id()), Ghost(local.id()));
     let ghost ids = CtxIds {
       thread: here@,
       live: live.id(),
@@ -116,20 +120,32 @@ impl WakeCtx {
       task: (task.key().set, task.key().cell),
       reactor: (reactor.key().set, reactor.key().cell),
       deferred: (deferred.key().set, deferred.key().cell),
+      remote: (remote.key().set, remote.key().cell),
     };
     let queues = [task, reactor, deferred];
-    let ctx = Self::from_parts(cross_thread_tx, interrupt, queues, Ghost(ids), Tracked(&here));
+    let ctx = Self::from_parts(interrupt, queues, remote, Ghost(ids), Tracked(&here));
     (ctx, Tracked(here), Tracked(local), Tracked(live))
   }
 
   #[verifier::external_body]
   #[inline(always)]
   pub fn queue(&self, queue: WakeQueue) -> (r: &WokenQueue)
+    requires !(queue is Remote),
     ensures r.key() == self.ids().woken(queue),
     opens_invariants none
     no_unwind
   {
     &self.queues[queue as usize]
+  }
+
+  #[verifier::external_body]
+  #[inline(always)]
+  pub fn remote(&self) -> (r: &SharedQueue)
+    ensures r.key() == self.ids().woken(WakeQueue::Remote),
+    opens_invariants none
+    no_unwind
+  {
+    &self.remote
   }
 
   /// Whether the caller is on that thread. As `vstd::thread::thread_id`, with the ID cached.
@@ -150,14 +166,10 @@ impl WakeCtx {
     Arc::ptr_eq(self, other)
   }
 
-  /// Hands a wake over to the executor's thread and interrupts its park.
+  /// Ends the executor's park, or keeps the next one from sleeping.
   #[verifier::external_body]
-  pub fn send(&self, task: TaskRef) -> (r: Tracked<WakeNoted>)
-    ensures r@.sm_id() == task.sm_id(),
-  {
-    self.cross_thread_tx.send(task);
+  pub fn interrupt(&self) {
     self.interrupt.wake();
-    Tracked::assume_new()
   }
 }
 

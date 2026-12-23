@@ -18,7 +18,7 @@ impl InnerHandle {
     let (handle, sender) = JoinHandle::new();
     let future = async move { sender.complete(future.await) };
     self.injection_queue.send(NewTask::new(future, self.ctx.clone()));
-    self.ctx.interrupt.wake();
+    self.ctx.interrupt();
     handle
   }
 }

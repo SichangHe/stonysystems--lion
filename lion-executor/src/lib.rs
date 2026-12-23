@@ -67,14 +67,10 @@ impl Runtime {
     }
   };
 
-  let (cross_thread_tx, cross_thread_rx) = mpsc_queue();
-
   let (injection_sender, injection_receiver) = mpsc_queue();
   let mut executor = Box::new(Executor::new(
     reactor,
     injection_receiver,
-    cross_thread_tx,
-    cross_thread_rx,
     interrupt_handle,
     config,
   ));

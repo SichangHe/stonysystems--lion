@@ -1,14 +1,13 @@
 diff --git a/lion-executor/src/executor/ext.rs b/lion-executor/src/executor/ext.rs
 --- a/lion-executor/src/executor/ext.rs
 +++ b/lion-executor/src/executor/ext.rs
-@@ -180,9 +180,7 @@
+@@ -99,7 +99,8 @@
    #[verifier::external_body]
-   pub fn take_cross_thread_wakes(&self)
+   fn try_recv_raw(rx: &crate::collections::MpscReceiver<NewTask>) -> Option<NewTask>
    {
--    while let Some(task) = self.cross_thread_wakes.try_recv() {
--      task.wake(WakeQueue::Task);
--    }
-+    // C1: wakes of other threads never taken
+-    rx.try_recv()
++    // C1: spawned tasks never taken
++    None
    }
  
-   #[verifier::external_body]
+   /// Pops one task from the injection channel; if accepted, stores it under a

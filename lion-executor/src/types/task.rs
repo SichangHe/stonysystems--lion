@@ -20,7 +20,7 @@ use vstd::tokens::{InstanceId, UniqueValueToken, ValueToken, ElementToken};
 use vstd::{open_atomic_invariant, open_local_invariant};
 use super::task_raw::*;
 use super::task_state::*;
-use super::queues::{LocalQueue, WokenEntry, WokenQueue};
+use super::queues::{wake_into, LocalQueue, WokenEntry, WokenQueue};
 use super::waker::{CtxIds, WakeQueue};
 use super::{PollResult, WakeCtx};
 use crate::tls;
@@ -174,56 +174,82 @@ impl TaskRef {
   fn wake_here(self, to: WakeQueue, Tracked(here): Tracked<&IsThread>) -> (r: Tracked<WakeNoted>)
     requires
       here@ == self.spec_header().ctx.thread(),
+      !(to is Remote),
     ensures
       r@.sm_id() == self.sm_id(),
   {
     let (ptr, Tracked(token)) = self.into_parts();
-    let tracked shared = token.shared.dup();
-    assert(shared.wf(token.token.element()));
     let Tracked(contents) = WokenQueue::contents_of(ptr, Tracked(&token), to);
-    let ghost k = contents.constant();
-    let tracked mut token = Some(token);
+    let step;
+    open_local_invariant!(contents.borrow(here) => woken => {
+      step = wake_into(ptr, Tracked(token), to, Tracked(&mut woken));
+    });
+    let (queued, Tracked(left), noted) = step;
+    if !queued {
+      // Another thread was faster.
+      drop_ref(ptr, Tracked(left.tracked_unwrap()));
+    }
+    noted
+  }
+
+  /// Wakes the task from another thread. It is counted once more only if it was idle.
+  fn wake_remote(&self) -> (r: Tracked<WakeNoted>)
+    ensures r@.sm_id() == self.sm_id(),
+  {
+    proof { use_type_invariant(self); }
+    let header = self.header();
+    let tracked shared = &self.token.borrow().shared;
     let tracked mut noted = None;
     let old;
-    open_local_invariant!(contents.borrow(here) => woken => {
-      let tracked mut listed = None;
-      {
-        let header = ptr_ref(ptr, Tracked(token.tracked_borrow().header_perm()));
-        open_atomic_invariant!(shared.word.borrow() => word => {
-          old = header.state.fetch_or(Tracked(&mut word.perm), WOKEN);
-          proof {
+    open_atomic_invariant!(shared.word.borrow() => word => {
+      old = header.state.load(Tracked(&word.perm));
+      proof { if old != 0 && old != RUNNING { noted = Some(word.noted()); } }
+    });
+    if old == BLOCK_ON {
+      // No queue. After each park `block_on` polls its future, so ending the park is enough.
+      header.ctx.interrupt();
+      return Tracked(noted.tracked_unwrap());
+    }
+    if old == FINISHED {
+      return Tracked(noted.tracked_unwrap());
+    }
+    if old != 0 {
+      // Due to be polled. This writes even if `WOKEN` is set already: only then does that poll
+      // see what this thread wrote before the wake.
+      let step;
+      open_atomic_invariant!(shared.word.borrow() => word => {
+        step = header.state.compare_exchange(Tracked(&mut word.perm), old, old | WOKEN);
+        proof {
+          if step is Ok {
             TaskState::lemma_woken(old);
             shared.sm.no_holder_without_ticket(&word.state, &word.holder);
-            if old == 0 {
-              let tracked ticket = shared.sm.wake(&mut word.state, &mut word.holder);
-              listed = Some(woken.list(k, ptr, token.tracked_borrow(), ticket, &mut word));
-            } else if word.state.value().has_ticket() {
+            if word.state.value().has_ticket() {
               shared.sm.wake_again(&mut word.state);
             }
-            noted = Some(word.noted());
+            if !(word.state.value() is Idle) { noted = Some(word.noted()); }
           }
-        });
+        }
+      });
+      if step.is_ok() {
+        return Tracked(noted.tracked_unwrap());
       }
-      if old == 0 {
-        let tracked entry = WokenEntry { task: token.tracked_take(), ticket: listed.tracked_unwrap() };
-        WokenQueue::push_listed(ptr, Tracked(entry), to, Tracked(&mut woken));
-      }
-    });
-    if old != 0 {
-      if old & BLOCK_ON != 0 {
-        tls::set_block_on_woken(true);
-      }
-      drop_ref(ptr, Tracked(token.tracked_unwrap()));
     }
-    Tracked(noted.tracked_unwrap())
+    let (ptr, token) = self.clone().into_parts();
+    let (queued, noted) = header.ctx.remote().wake(ptr, token);
+    if queued {
+      // Only after the push: else a park could use up the interrupt and miss the task.
+      header.ctx.interrupt();
+    }
+    noted
   }
 
   pub fn wake(self, queue: WakeQueue) -> (r: Tracked<WakeNoted>)
+    requires !(queue is Remote),
     ensures r@.sm_id() == self.sm_id(),
   {
     let (is_here, Tracked(here)) = self.header().ctx.is_here();
     if !is_here {
-      return self.header().ctx.send(self.clone());
+      return self.wake_remote();
     }
     match self.note_wake(queue, Tracked(&here)) {
       Some(noted) => noted,
@@ -233,13 +259,14 @@ impl TaskRef {
 
   /// Counts a new reference only if the task was idle.
   pub fn wake_by_ref(&self, queue: WakeQueue) -> (r: Tracked<WakeNoted>)
+    requires !(queue is Remote),
     ensures r@.sm_id() == self.sm_id(),
   {
     proof { use_type_invariant(self); }
     let header = self.header();
     let (is_here, Tracked(here)) = header.ctx.is_here();
     if !is_here {
-      return header.ctx.send(self.clone());
+      return self.wake_remote();
     }
     match self.note_wake(queue, Tracked(&here)) {
       Some(noted) => noted,
@@ -256,7 +283,7 @@ impl TaskRef {
     let header = self.header();
     let (is_here, Tracked(here)) = header.ctx.is_here();
     if !is_here {
-      return header.ctx.send(self.clone());
+      return self.wake_remote();
     }
     match self.note_wake(WakeQueue::Deferred, Tracked(&here)) {
       Some(noted) => noted,
@@ -816,16 +843,13 @@ impl LiveTasks {
   }
 
   /// For an executor that goes away: takes out all tasks, in order, and empties the wake
-  /// queues. Nothing can queue one of the tasks from now on.
+  /// queues. Idle tasks come first: then no wake, from any thread, can queue one any more.
   pub(crate) fn shut_down(&mut self, ctx: &WakeCtx) -> (r: Vec<LiveTask>)
     requires
       old(self).wf(),
       old(self).ids() == ctx.ids(),
   {
     let tracked here = *self.here.borrow();
-    ctx.queue(WakeQueue::Task).shut_down(Tracked(&here), Tracked(self.set.borrow_mut()));
-    ctx.queue(WakeQueue::Reactor).shut_down(Tracked(&here), Tracked(self.set.borrow_mut()));
-    ctx.queue(WakeQueue::Deferred).shut_down(Tracked(&here), Tracked(self.set.borrow_mut()));
     let mut r = Vec::new();
     let n = self.tasks.len();
     assert forall |j: int| 0 <= j < n implies self.owner_ok(j) by { assert(old(self).owner_ok(j)); }
@@ -845,6 +869,10 @@ impl LiveTasks {
       r.push(LiveTask { ptr, token: Tracked(token) });
       assert forall |j: int| i + 1 <= j < n implies self.owner_ok(j) by { assert(before.owner_ok(j)); }
     }
+    ctx.queue(WakeQueue::Task).shut_down(Tracked(&here), Tracked(self.set.borrow_mut()));
+    ctx.queue(WakeQueue::Reactor).shut_down(Tracked(&here), Tracked(self.set.borrow_mut()));
+    ctx.queue(WakeQueue::Deferred).shut_down(Tracked(&here), Tracked(self.set.borrow_mut()));
+    ctx.remote().shut_down(Tracked(self.set.borrow_mut()));
     self.tasks.clear();
     r
   }

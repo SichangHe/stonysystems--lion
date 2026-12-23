@@ -22,14 +22,13 @@ impl Executor {
       is_drain_reactor_wake_at(final(self).log@, (old(self).log@.len() + 1) as int),
       is_drain_task_wake_at(final(self).log@, (old(self).log@.len() + 2) as int),
   {
-    let tracked here = self.task_slab.here();
-    let has_deferred = self.wake_ctx.queue(WakeQueue::Deferred).len(Tracked(here)) > 0;
-    let has_reactor_ready = self.wake_ctx.queue(WakeQueue::Reactor).len(Tracked(here)) > 0;
-    // Also true if a task was spawned since `pop_injection`: its `wake` interrupts no park if
-    // an earlier one set the flag already.
+    let has_deferred = self.n_woken(WakeQueue::Deferred) > 0;
+    let has_reactor_ready = self.n_woken(WakeQueue::Reactor) > 0;
+    // True if a task was spawned or woken by another thread since the last reset. Those push,
+    // then interrupt. An interrupt before this reset keeps us from sleeping, a later one ends
+    // the park. The drain after the park, or the next `pop_injection`, then finds the task.
     let was_interrupted = self.reset_interrupt_action();
-    self.take_cross_thread_wakes();
-    let has_task_ready = self.wake_ctx.queue(WakeQueue::Task).len(Tracked(here)) > 0;
+    let has_task_ready = self.n_woken(WakeQueue::Task) > 0;
     let has_local_tasks = self.local_queue.len() > 0;
 
     let block_on_woken = self.take_block_on_woken_action();

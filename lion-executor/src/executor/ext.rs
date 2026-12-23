@@ -176,25 +176,56 @@ impl Executor {
     self.wake_ctx.interrupt.reset()
   }
 
-  /// Turns the wakes that other threads sent into tickets.
-  #[verifier::external_body]
-  pub fn take_cross_thread_wakes(&self)
-  {
-    while let Some(task) = self.cross_thread_wakes.try_recv() {
-      task.wake(WakeQueue::Task);
-    }
-  }
-
   #[verifier::external_body]
   pub fn take_block_on_woken_action(&self) -> (ret: bool)
   {
     tls::take_block_on_woken()
   }
 
+  /// How many tasks wait in one of the wake queues of this thread.
+  pub(super) fn n_woken(&self, queue: WakeQueue) -> usize
+    requires
+      self.task_slab.wf(),
+      self.task_slab.ids() == self.wake_ctx.ids(),
+      !(queue is Remote),
+  {
+    let tracked here = self.task_slab.here();
+    self.wake_ctx.queue(queue).len(Tracked(here))
+  }
+
+  /// Moves the tasks that other threads woke into the local queue, which has `before` more than
+  /// the log says. Returns the ghost IDs that all these name now.
+  fn drain_remote(&mut self, Ghost(before): Ghost<Seq<TID>>) -> (kept: Ghost<Seq<TID>>)
+    requires
+      old(self).inv_with(old(self).queue() + before),
+      old(self).local_queue.no_turn(),
+    ensures
+      final(self).log == old(self).log,
+      final(self).same_tasks(*old(self)),
+      final(self).inv_with(old(self).queue() + kept@),
+      final(self).local_queue.no_turn(),
+      final(self).local_queue@.len() + before.len() == old(self).local_queue@.len() + kept@.len(),
+  {
+    let Ghost(taken) = self.local_queue.take_shared(self.wake_ctx.remote(), &self.task_slab);
+    let ghost ids = taken.map_values(|r: TID| self.live_map@[r]);
+    proof {
+      let queue = old(self).queue() + before;
+      assert forall |i: int| 0 <= i < taken.len() implies
+        tid_was_injected_before(self.log@, self.log@.len() as int, #[trigger] ids[i]) by {
+        assert(self.task_slab@.contains(taken[i]));
+        live_unfinished(*old(self), queue, taken[i]);
+      }
+      assert(self.queue_ok(queue + ids));
+      assert(old(self).queue() + (before + ids) =~= queue + ids);
+    }
+    Ghost(before + ids)
+  }
+
   /// Moves the woken tasks into the local queue. Returns the ghost IDs they name now.
   fn drain(&mut self, queue: WakeQueue) -> (kept: Ghost<Seq<TID>>)
     requires
       old(self).inv(),
+      !(queue is Remote),
     ensures
       final(self).log == old(self).log,
       final(self).same_tasks(*old(self)),
@@ -204,13 +235,11 @@ impl Executor {
   {
     let ghost mut kept: Seq<TID> = Seq::empty();
     proof { assert(old(self).queue() + kept =~= old(self).queue()); }
-    let n = {
-      let tracked here = self.task_slab.here();
-      self.wake_ctx.queue(queue).len(Tracked(here))
-    };
+    let n = self.n_woken(queue);
     for _ in 0..n
       invariant
         old(self).inv(),
+        !(queue is Remote),
         self.log == old(self).log,
         self.same_tasks(*old(self)),
         self.inv_with(old(self).queue() + kept),
@@ -236,8 +265,8 @@ impl Executor {
     ensures
       final(self).drained(*old(self), DrainSource::TaskWake),
   {
-    self.take_cross_thread_wakes();
     let kept = self.drain(WakeQueue::Task);
+    let kept = self.drain_remote(kept);
     let ghost pre = *self;
     self.log_drain_task_wake_action(kept);
     proof { inv_after_event(pre, *self, self.log@.last(), old(self).queue() + kept@); }

@@ -1,11 +1,13 @@
 //! The queues of one executor. `LocalQueue` is its own, in polling order. A `WokenQueue` is
-//! where wakes leave tasks until the executor looks.
+//! where wakes leave tasks until the executor looks, a `SharedQueue` where those from other
+//! threads do.
 //!
 //! Each owns a `TaskSet` and answers for every ticket in it: a `WokenQueue` until the local
 //! queue takes the ticket, the local queue until the task's poll has ended.
 
 use vstd::cell::pcell::{self, PCell};
 use vstd::cell::CellId;
+use lion_reactor::lock::{Invariant, Lock};
 use vstd::invariant::InvariantPredicate;
 use vstd::{open_atomic_invariant, open_local_invariant};
 use vstd::prelude::*;
@@ -216,7 +218,105 @@ impl LocalQueue {
     Some(Turn::new(task, Tracked(token)))
   }
 
-  /// Takes the next task from `from`. Every task there is live: its own invariant says so.
+  /// Takes the first task out of a queue whose contents the caller has opened. Every task there
+  /// is live: its own invariant says so. `accept` must follow.
+  #[inline(always)]
+  fn take_first(
+    &mut self,
+    cell: &PCell<VecDeque<TaskPtr>>,
+    Tracked(woken): Tracked<&mut Woken>,
+    Ghost(k): Ghost<WokenKey>,
+    live: &LiveTasks,
+  ) -> (r: Option<(TaskPtr, Tracked<(RefToken, TaskSm::ticket)>)>)
+    requires
+      live.wf(),
+      old(self).wf(*live),
+      old(self).no_turn(),
+      cell.id() == k.cell,
+      WokenInv::inv(k, *old(woken)),
+      k.live == live.ids().live,
+      old(self).holder() == Some(k.local),
+    ensures
+      WokenInv::inv(k, *final(woken)),
+      match r {
+        Some((TaskPtr { ptr }, entry)) => {
+          let (r, (task, ticket)) = (ptr@.addr as nat, entry@);
+          &&& *final(self) == (LocalQueue { set: final(self).set, ..*old(self) })
+          &&& final(self).set@.id() == old(self).set@.id()
+          &&& final(self).set@@ == old(self).set@@.insert(r)
+          &&& !old(self)@.contains(r) && live@.contains(r)
+          &&& task.wf(ptr) && task.token.instance_id() == live.sm_id(r)
+          &&& ticket.instance_id() == task.token.instance_id() && ticket.value() == old(self).holder()
+        },
+        None => *final(self) == *old(self),
+      },
+    opens_invariants [ 3int ]
+    no_unwind
+  {
+    let ghost old_woken = *woken;
+    let popped = cell.borrow_mut(Tracked(&mut woken.perm)).pop_front();
+    match popped {
+      None => {
+        proof { assert(woken.perm.value()@ == old_woken.perm.value()@); }
+        None
+      },
+      Some(TaskPtr { ptr }) => {
+        let ghost r = ptr@.addr as nat;
+        assert(old_woken.perm.value()@[0] == ptr);
+        let tracked WokenEntry { task, ticket } = woken.entries.tracked_remove(r);
+        let ghost key = TaskShared::word_key(task.token.element(), task.shared.sm.id());
+        let tracked shared = task.shared.dup();
+        assert(shared.wf(task.token.element()));
+        let tracked mut ticket = ticket;
+        let tracked mut moved = None;
+        open_atomic_invariant!(shared.word.borrow() => word => {
+          proof {
+            shared.sm.ticket_means_woken(ticket.value(), &word.state, &ticket, &word.holder);
+            live.lemma_is_live(word.live.tracked_borrow());
+            live.lemma_same_token(&task, ptr);
+            if self.set@@.contains(r) {
+              assert(self@.contains(r));
+              ticket.unique(self.tickets.borrow().tracked_borrow(r));
+            }
+            let tracked t = word.leave(key, &shared.sm, ticket, &mut woken.set);
+            moved = Some(word.enter(key, &shared.sm, t, self.set.borrow_mut()));
+          }
+        });
+        proof { WokenInv::lemma_popped(k, old_woken, *woken); }
+        Some((TaskPtr { ptr }, Tracked((task, moved.tracked_unwrap()))))
+      },
+    }
+  }
+
+  /// Queues what `take_first` took.
+  #[inline(always)]
+  fn accept(&mut self, ptr: TaskPtr, Tracked(entry): Tracked<(RefToken, TaskSm::ticket)>, live: &LiveTasks)
+    -> (r: Ghost<nat>)
+    requires
+      live.wf(),
+      old(self).wf(*live),
+      old(self).has_turn(ptr.ptr@.addr as nat),
+      !old(self)@.contains(ptr.ptr@.addr as nat),
+      live@.contains(ptr.ptr@.addr as nat),
+      entry.0.wf(ptr.ptr),
+      entry.0.token.instance_id() == live.sm_id(ptr.ptr@.addr as nat),
+      entry.1.instance_id() == entry.0.token.instance_id(),
+      entry.1.value() == old(self).holder(),
+    ensures
+      r@ == ptr.ptr@.addr,
+      final(self).wf(*live),
+      final(self).no_turn(),
+      final(self).holder() == old(self).holder(),
+      final(self)@ == old(self)@.push(r@),
+  {
+    let tracked (task, ticket) = entry;
+    let turn = Turn::new(TaskRef::from_raw(ptr.ptr, Tracked(task)), Tracked(ticket));
+    let ghost r = turn@;
+    self.push_back(turn, live);
+    Ghost(r)
+  }
+
+  /// Takes the next task from `from`.
   pub fn take_woken(&mut self, from: &WokenQueue, live: &LiveTasks) -> (r: Option<Ghost<nat>>)
     requires
       live.wf(),
@@ -235,47 +335,53 @@ impl LocalQueue {
       },
   {
     proof { use_type_invariant(from); }
-    let tracked here = live.here();
-    let tracked inv = from.inv.borrow().borrow(here);
-    let tracked mut entry = None;
-    let popped;
+    let tracked inv = from.inv.borrow().borrow(live.here());
+    let first;
     open_local_invariant!(inv => woken => {
-      let ghost old_woken = woken;
-      popped = from.cell.borrow_mut(Tracked(&mut woken.perm)).pop_front();
-      if let Some(TaskPtr { ptr }) = popped {
-        let ghost r = ptr@.addr as nat;
-        assert(old_woken.perm.value()@[0] == ptr);
-        let tracked WokenEntry { task, ticket } = woken.entries.tracked_remove(r);
-        let ghost k = TaskShared::word_key(task.token.element(), task.shared.sm.id());
-        let tracked shared = task.shared.dup();
-        assert(shared.wf(task.token.element()));
-        let tracked mut ticket = ticket;
-        let tracked mut moved = None;
-        open_atomic_invariant!(shared.word.borrow() => word => {
-          proof {
-            shared.sm.ticket_means_woken(ticket.value(), &word.state, &ticket, &word.holder);
-            live.lemma_is_live(word.live.tracked_borrow());
-            live.lemma_same_token(&task, ptr);
-            if self.set@@.contains(r) {
-              assert(self@.contains(r));
-              ticket.unique(self.tickets.borrow().tracked_borrow(r));
-            }
-            let tracked t = word.leave(k, &shared.sm, ticket, &mut woken.set);
-            moved = Some(word.enter(k, &shared.sm, t, self.set.borrow_mut()));
-          }
-        });
-        proof {
-          WokenInv::lemma_popped(inv.constant(), old_woken, woken);
-          entry = Some((task, moved.tracked_unwrap()));
-        }
-      }
+      first = self.take_first(&from.cell, Tracked(&mut woken), Ghost(inv.constant()), live);
     });
-    let TaskPtr { ptr } = popped?;
-    let tracked (task, ticket) = entry.tracked_unwrap();
-    let turn = Turn::new(TaskRef::from_raw(ptr, Tracked(task)), Tracked(ticket));
-    let ghost r = turn@;
-    self.push_back(turn, live);
-    Some(Ghost(r))
+    let (ptr, entry) = first?;
+    Some(self.accept(ptr, entry, live))
+  }
+
+  /// Takes all tasks from `from`, with the lock held only once: other threads want it too.
+  pub fn take_shared(&mut self, from: &SharedQueue, live: &LiveTasks) -> (r: Ghost<Seq<nat>>)
+    requires
+      live.wf(),
+      old(self).wf(*live),
+      old(self).no_turn(),
+      from.key().live == live.ids().live,
+      old(self).holder() == Some(from.key().local),
+    ensures
+      final(self).wf(*live),
+      final(self).no_turn(),
+      final(self).holder() == old(self).holder(),
+      final(self)@ == old(self)@ + r@,
+      forall |i: int| 0 <= i < r@.len() ==> live@.contains(#[trigger] r@[i]),
+  {
+    proof { use_type_invariant(from); }
+    let ghost k = from.key();
+    let ghost mut taken: Seq<nat> = Seq::empty();
+    let (SharedWoken { woken: Tracked(mut woken) }, lock) = from.lock.lock().take();
+    for _ in 0..from.cell.borrow(Tracked(&woken.perm)).len()
+      invariant
+        live.wf(),
+        self.wf(*live),
+        self.no_turn(),
+        k == from.key() && from.wf() && k == lock.constant(),
+        WokenInv::inv(k, woken),
+        k.live == live.ids().live,
+        self.holder() == Some(k.local),
+        self.holder() == old(self).holder(),
+        self@ =~= old(self)@ + taken,
+        forall |i: int| 0 <= i < taken.len() ==> live@.contains(#[trigger] taken[i]),
+    {
+      let Some((ptr, entry)) = self.take_first(&from.cell, Tracked(&mut woken), Ghost(k), live) else { break; };
+      let Ghost(r) = self.accept(ptr, entry, live);
+      proof { taken = taken.push(r); }
+    }
+    lock.put(SharedWoken { woken: Tracked(woken) });
+    Ghost(taken)
   }
 }
 
@@ -480,6 +586,7 @@ impl WokenQueue {
     to: WakeQueue,
   ) -> (r: Tracked<OwnerThreadOnly<WokenKey, Woken, WokenInv>>)
     requires
+      !(to is Remote),
       task.wf(ptr),
     ensures
       r@.constant() == task.header().ctx.ids().woken(to),
@@ -511,9 +618,16 @@ impl WokenQueue {
     let ghost old_queue = woken.perm.value()@;
     proof { woken.entries.tracked_insert(r, entry); }
     let header = ptr_ref(ptr, Tracked(woken.entries.tracked_borrow(r).task.header_perm()));
-    let queue = header.ctx.queue(to);
-    proof { use_type_invariant(queue); }
-    queue.cell.borrow_mut(Tracked(&mut woken.perm)).push_back(TaskPtr { ptr });
+    let cell = if let WakeQueue::Remote = to {
+      let queue = header.ctx.remote();
+      proof { use_type_invariant(queue); }
+      &queue.cell
+    } else {
+      let queue = header.ctx.queue(to);
+      proof { use_type_invariant(queue); }
+      &queue.cell
+    };
+    cell.borrow_mut(Tracked(&mut woken.perm)).push_back(TaskPtr { ptr });
     proof {
       let new_queue = woken.perm.value()@;
       assert(new_queue == old_queue.push(ptr));
@@ -538,56 +652,250 @@ impl WokenQueue {
       final(live).id() == old(live).id(),
   {
     proof { use_type_invariant(self); }
+    let tracked inv = self.inv.borrow().borrow(here);
     for _ in 0..self.len(Tracked(here))
       invariant
         self.wf(),
-        here@ == self.key().thread,
+        inv.constant() == self.key() && inv.namespace() == 2,
         live.id() == self.key().live,
         live.id() == old(live).id(),
     {
-      let tracked inv = self.inv.borrow().borrow(here);
-      let tracked mut dropped = None;
-      let popped;
+      let first;
       open_local_invariant!(inv => woken => {
-        let ghost old_woken = woken;
-        popped = self.cell.borrow_mut(Tracked(&mut woken.perm)).pop_front();
-        if let Some(TaskPtr { ptr }) = popped {
-          let ghost r = ptr@.addr as nat;
-          assert(old_woken.perm.value()@[0] == ptr);
-          let tracked WokenEntry { task, ticket } = woken.entries.tracked_remove(r);
-          let ghost k = TaskShared::word_key(task.token.element(), task.shared.sm.id());
-          let tracked shared = task.shared.dup();
-          assert(shared.wf(task.token.element()));
-          let header = ptr_ref(ptr, Tracked(task.header_perm()));
-          open_atomic_invariant!(shared.word.borrow() => word => {
-            proof {
-              shared.sm.ticket_means_woken(ticket.value(), &word.state, &ticket, &word.holder);
-              live.delete_singleton(word.live.tracked_take());
-              let tracked ticket = word.leave(k, &shared.sm, ticket, &mut woken.set);
-              shared.sm.use_up_ticket(TaskState::Finished, &mut word.state, ticket, &mut word.holder);
-            }
-            header.state.store(Tracked(&mut word.perm), FINISHED);
-          });
-          proof {
-            WokenInv::lemma_popped(inv.constant(), old_woken, woken);
-            dropped = Some(task);
-          }
-        }
+        first = finish_first(&self.cell, Tracked(&mut woken), Ghost(inv.constant()), Tracked(live));
       });
-      if let Some(TaskPtr { ptr }) = popped {
-        drop_ref(ptr, Tracked(dropped.tracked_unwrap()));
+      if let Some((TaskPtr { ptr }, task)) = first {
+        drop_ref(ptr, task);
       }
     }
     let empty = VecDeque::new();
-    let tracked inv = self.inv.borrow().borrow(here);
     let _memory;
-    open_local_invariant!(inv => woken => {
-      _memory = if self.cell.borrow(Tracked(&woken.perm)).len() == 0 {
-        self.cell.replace(Tracked(&mut woken.perm), empty)
-      } else {
-        empty
-      };
+    open_local_invariant!(inv => woken => { _memory = free_if_empty(&self.cell, Tracked(&mut woken), Ghost(inv.constant()), empty); });
+  }
+}
+
+/// Takes the first task out of a queue whose executor goes away. The task counts as finished
+/// and leaves `live`.
+fn finish_first(
+  cell: &PCell<VecDeque<TaskPtr>>,
+  Tracked(woken): Tracked<&mut Woken>,
+  Ghost(k): Ghost<WokenKey>,
+  Tracked(live): Tracked<&mut TaskSet>,
+) -> (r: Option<(TaskPtr, Tracked<RefToken>)>)
+  requires
+    cell.id() == k.cell,
+    WokenInv::inv(k, *old(woken)),
+    old(live).id() == k.live,
+  ensures
+    WokenInv::inv(k, *final(woken)),
+    final(live).id() == old(live).id(),
+    r matches Some((TaskPtr { ptr }, task)) ==> task@.wf(ptr),
+  opens_invariants [ 3int ]
+  no_unwind
+{
+  let ghost old_woken = *woken;
+  let popped = cell.borrow_mut(Tracked(&mut woken.perm)).pop_front();
+  match popped {
+    None => {
+      proof { assert(woken.perm.value()@ == old_woken.perm.value()@); }
+      None
+    },
+    Some(TaskPtr { ptr }) => {
+      let ghost r = ptr@.addr as nat;
+      assert(old_woken.perm.value()@[0] == ptr);
+      let tracked WokenEntry { task, ticket } = woken.entries.tracked_remove(r);
+      let ghost key = TaskShared::word_key(task.token.element(), task.shared.sm.id());
+      let tracked shared = task.shared.dup();
+      assert(shared.wf(task.token.element()));
+      {
+        let header = ptr_ref(ptr, Tracked(task.header_perm()));
+        open_atomic_invariant!(shared.word.borrow() => word => {
+          proof {
+            shared.sm.ticket_means_woken(ticket.value(), &word.state, &ticket, &word.holder);
+            live.delete_singleton(word.live.tracked_take());
+            let tracked ticket = word.leave(key, &shared.sm, ticket, &mut woken.set);
+            shared.sm.use_up_ticket(TaskState::Finished, &mut word.state, ticket, &mut word.holder);
+          }
+          header.state.store(Tracked(&mut word.perm), FINISHED);
+        });
+      }
+      proof { WokenInv::lemma_popped(k, old_woken, *woken); }
+      Some((TaskPtr { ptr }, Tracked(task)))
+    },
+  }
+}
+
+/// Swaps `empty` for the memory of an empty queue.
+fn free_if_empty(
+  cell: &PCell<VecDeque<TaskPtr>>,
+  Tracked(woken): Tracked<&mut Woken>,
+  Ghost(k): Ghost<WokenKey>,
+  empty: VecDeque<TaskPtr>,
+) -> VecDeque<TaskPtr>
+  requires
+    cell.id() == k.cell,
+    WokenInv::inv(k, *old(woken)),
+    empty@.len() == 0,
+  ensures
+    WokenInv::inv(k, *final(woken)),
+  opens_invariants none
+  no_unwind
+{
+  if cell.borrow(Tracked(&woken.perm)).len() == 0 {
+    cell.replace(Tracked(&mut woken.perm), empty)
+  } else {
+    empty
+  }
+}
+
+/// The proof half of what is in a `SharedQueue`.
+pub struct SharedWoken {
+  woken: Tracked<Woken>,
+}
+
+impl Invariant for SharedWoken {
+  type Constant = WokenKey;
+
+  closed spec fn inv(self, k: WokenKey) -> bool {
+    WokenInv::inv(k, self.woken@)
+  }
+}
+
+/// Where other threads leave the tasks they wake. As a `WokenQueue`, it answers for every ticket
+/// in it, but any thread may open it, with the lock. Whoever unlocks it must show that the
+/// tasks it lists are in it. An executor that goes away first finishes its idle tasks, then
+/// empties this: later wakes find no idle task, so nothing can be left behind here.
+pub struct SharedQueue {
+  /// Used only with the lock held, whose contents are the permission.
+  cell: PCell<VecDeque<TaskPtr>>,
+  lock: Lock<SharedWoken>,
+}
+
+impl SharedQueue {
+  #[verifier::type_invariant]
+  spec fn wf(self) -> bool {
+    self.cell.id() == self.key().cell
+  }
+
+  pub closed spec fn key(self) -> WokenKey {
+    self.lock.constant()
+  }
+
+  pub fn new(thread: Ghost<ThreadId>, live: Ghost<Loc>, local: Ghost<Loc>) -> (r: Self)
+    ensures
+      r.key().thread == thread@,
+      r.key().live == live@,
+      r.key().local == local@,
+  {
+    let (cell, Tracked(perm)) = PCell::new(VecDeque::new());
+    let tracked (set, _) = TaskSet::new(Set::empty());
+    let ghost k = WokenKey { cell: cell.id(), set: set.id(), live: live@, local: local@, thread: thread@ };
+    let tracked woken = Woken { perm, set, entries: Map::tracked_empty() };
+    SharedQueue { cell, lock: Lock::new(SharedWoken { woken: Tracked(woken) }, Ghost(k)) }
+  }
+
+  fn len(&self) -> usize {
+    proof { use_type_invariant(self); }
+    let locked = self.lock.lock();
+    let woken = &locked.get().woken;
+    self.cell.borrow(Tracked(&woken.borrow().perm)).len()
+  }
+
+  /// Wakes a task of this executor, which this reference is to, from any thread. Returns whether
+  /// it was idle and is in this queue now.
+  pub(super) fn wake(&self, ptr: *mut TaskHeader, Tracked(task): Tracked<RefToken>)
+    -> (r: (bool, Tracked<WakeNoted>))
+    requires
+      task.wf(ptr),
+      self.key() == task.header().ctx.ids().woken(WakeQueue::Remote),
+    ensures
+      r.1@.sm_id() == task.token.instance_id(),
+  {
+    proof { use_type_invariant(self); }
+    let (SharedWoken { woken: Tracked(mut woken) }, lock) = self.lock.lock().take();
+    let (queued, Tracked(left), noted) = wake_into(ptr, Tracked(task), WakeQueue::Remote, Tracked(&mut woken));
+    lock.put(SharedWoken { woken: Tracked(woken) });
+    if !queued {
+      drop_ref(ptr, Tracked(left.tracked_unwrap()));
+    }
+    (queued, noted)
+  }
+
+  /// As `WokenQueue::shut_down`. The executor's idle tasks must be finished already.
+  pub fn shut_down(&self, Tracked(live): Tracked<&mut TaskSet>)
+    requires
+      old(live).id() == self.key().live,
+    ensures
+      final(live).id() == old(live).id(),
+  {
+    proof { use_type_invariant(self); }
+    for _ in 0..self.len()
+      invariant
+        self.wf(),
+        live.id() == self.key().live,
+        live.id() == old(live).id(),
+    {
+      let (SharedWoken { woken: Tracked(mut woken) }, lock) = self.lock.lock().take();
+      let first = finish_first(&self.cell, Tracked(&mut woken), Ghost(self.key()), Tracked(live));
+      lock.put(SharedWoken { woken: Tracked(woken) });
+      if let Some((TaskPtr { ptr }, task)) = first {
+        drop_ref(ptr, task);
+      }
+    }
+    let empty = VecDeque::new();
+    let (SharedWoken { woken: Tracked(mut woken) }, lock) = self.lock.lock().take();
+    let _memory = free_if_empty(&self.cell, Tracked(&mut woken), Ghost(self.key()), empty);
+    lock.put(SharedWoken { woken: Tracked(woken) });
+  }
+}
+
+/// One wake, with the contents of queue `to` of the task's executor open. Returns whether the
+/// task was idle; then it is queued there with this reference. Otherwise gives that back.
+#[inline(always)]
+pub(super) fn wake_into(
+  ptr: *mut TaskHeader,
+  Tracked(task): Tracked<RefToken>,
+  to: WakeQueue,
+  Tracked(woken): Tracked<&mut Woken>,
+) -> (r: (bool, Tracked<Option<RefToken>>, Tracked<WakeNoted>))
+  requires
+    task.wf(ptr),
+    WokenInv::inv(task.header().ctx.ids().woken(to), *old(woken)),
+  ensures
+    WokenInv::inv(task.header().ctx.ids().woken(to), *final(woken)),
+    !r.0 ==> r.1@ == Some(task),
+    r.2@.sm_id() == task.token.instance_id(),
+  opens_invariants [ 3int ]
+  no_unwind
+{
+  let ghost k = task.header().ctx.ids().woken(to);
+  let tracked shared = task.shared.dup();
+  assert(shared.wf(task.token.element()));
+  let tracked mut noted = None;
+  let tracked mut listed = None;
+  let old;
+  {
+    let header = ptr_ref(ptr, Tracked(task.header_perm()));
+    open_atomic_invariant!(shared.word.borrow() => word => {
+      old = header.state.fetch_or(Tracked(&mut word.perm), WOKEN);
+      proof {
+        TaskState::lemma_woken(old);
+        shared.sm.no_holder_without_ticket(&word.state, &word.holder);
+        if old == 0 {
+          let tracked ticket = shared.sm.wake(&mut word.state, &mut word.holder);
+          listed = Some(woken.list(k, ptr, &task, ticket, &mut word));
+        } else if word.state.value().has_ticket() {
+          shared.sm.wake_again(&mut word.state);
+        }
+        noted = Some(word.noted());
+      }
     });
+  }
+  if old == 0 {
+    WokenQueue::push_listed(ptr, Tracked(WokenEntry { task, ticket: listed.tracked_unwrap() }), to, Tracked(woken));
+    (true, Tracked(None), Tracked(noted.tracked_unwrap()))
+  } else {
+    (false, Tracked(Some(task)), Tracked(noted.tracked_unwrap()))
   }
 }
 
