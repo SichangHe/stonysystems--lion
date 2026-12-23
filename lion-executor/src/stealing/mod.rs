@@ -23,7 +23,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Relaxed, SeqCst}};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Wake, Waker};
 use std::thread;
@@ -90,12 +90,17 @@ impl Queue {
   }
 }
 
-/// The unfinished tasks. Holds a reference to each, so that shutdown finds the idle ones.
+/// One part of the unfinished tasks. Holds a reference to each, so that shutdown finds the idle
+/// ones. A task stays in its part for life, also when it is stolen.
 #[derive(Default)]
 struct Live {
   tasks: Vec<TaskRef>,
   closed: bool,
 }
+
+#[derive(Default)]
+#[repr(align(128))]
+struct LivePart(Mutex<Live>);
 
 #[derive(Default)]
 struct Idle {
@@ -109,7 +114,9 @@ pub(crate) struct Shared {
   /// Each worker's, then the shared one. Two are locked at once only in this order.
   queues: Box<[Queue]>,
   interrupts: Box<[InterruptHandle]>,
-  live: Mutex<Live>,
+  /// As many parts as workers, each with its own lock: every spawn and every end of a task
+  /// changes one.
+  live: Box<[LivePart]>,
   idle: Mutex<Idle>,
   /// Someone sleeps and nobody searches. Changed only with `idle` locked.
   wants_wake: AtomicBool,
@@ -131,8 +138,13 @@ impl Shared {
   }
 
   pub(crate) fn spawn(self: &Arc<Self>, future: impl Future<Output = ()> + Send + 'static) {
-    let task = task::new(future, self.clone());
-    let mut live = lock(&self.live);
+    // The tasks that a worker spawns mostly end there, too. The others are spread.
+    static N_FROM_OUTSIDE: AtomicUsize = AtomicUsize::new(0);
+    let part = self
+      .current_worker()
+      .unwrap_or_else(|| N_FROM_OUTSIDE.fetch_add(1, Relaxed) % self.n_workers());
+    let task = task::new(future, self.clone(), part);
+    let mut live = lock(&self.live[part].0);
     if live.closed {
       drop(live);
       task.finish();
@@ -144,12 +156,17 @@ impl Shared {
     Self::queue(task);
   }
 
+  /// The index of the worker that this thread is, if it is one of this runtime.
+  fn current_worker(&self) -> Option<usize> {
+    WORKER.get().filter(|(shared, _)| std::ptr::eq(*shared, self)).map(|(_, idx)| idx)
+  }
+
   /// Queues a task whose ticket the caller has.
   fn queue(task: TaskRef) {
-    match WORKER.get() {
-      // The worker's thread keeps its `Shared`.
-      Some((shared, idx)) if shared == Arc::as_ptr(&task.shared) => {
-        let shared = unsafe { &*shared };
+    match task.shared.current_worker() {
+      Some(idx) => {
+        // SAFETY: the worker's thread keeps its `Shared`.
+        let shared = unsafe { &*Arc::as_ptr(&task.shared) };
         shared.queues[idx].push(task);
         shared.wake_a_worker();
       }
@@ -163,7 +180,7 @@ impl Shared {
   }
 
   fn remove_live(&self, task: &TaskRef) {
-    let mut live = lock(&self.live);
+    let mut live = lock(&self.live[task.live_part].0);
     let idx = task.live_idx.load(SeqCst);
     let ours = live.tasks.swap_remove(idx);
     if let Some(moved) = live.tasks.get(idx) {
@@ -493,7 +510,7 @@ impl StealingRuntime {
     let shared = Arc::new(Shared {
       queues: (0..=n_workers).map(|_| Queue::default()).collect(),
       interrupts: drivers.iter().map(|d| d.interrupt.clone()).collect(),
-      live: Mutex::default(),
+      live: (0..n_workers).map(|_| LivePart::default()).collect(),
       idle: Mutex::default(),
       wants_wake: AtomicBool::new(false),
       shuts_down: AtomicBool::new(false),
@@ -566,10 +583,13 @@ impl Drop for StealingRuntime {
       let _ = worker.join();
     }
     // Nothing polls any more. A spawn from now on, or from a destructor below, is refused.
-    let mut live = lock(&self.shared.live);
-    live.closed = true;
-    let tasks = std::mem::take(&mut live.tasks);
-    drop(live);
+    // All parts are closed before the first destructor.
+    let mut tasks = Vec::new();
+    for part in &self.shared.live {
+      let mut live = lock(&part.0);
+      live.closed = true;
+      tasks.append(&mut live.tasks);
+    }
     for task in &tasks {
       task.finish();
     }
@@ -593,7 +613,7 @@ mod tests {
   fn a_task_queued_after_shutdown_frees_everything() {
     let runtime = StealingRuntime::new(1).unwrap();
     runtime.shared.spawn(std::future::pending());
-    let task = lock(&runtime.shared.live).tasks[0].clone();
+    let task = lock(&runtime.shared.live[0].0).tasks[0].clone();
     // If the task was not idle, this has it polled once more.
     while !task.note_wake() {
       thread::yield_now();

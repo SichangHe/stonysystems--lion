@@ -23,7 +23,9 @@ pub(super) type TaskRef = Arc<Task<dyn Future<Output = ()> + Send>>;
 
 pub(super) struct Task<F: ?Sized> {
   state: AtomicU8,
-  /// The index in `Live::tasks`. Used only with its lock held.
+  /// The index in `Shared::live`.
+  pub(super) live_part: usize,
+  /// The index in that part's `tasks`. Used only with its lock held.
   pub(super) live_idx: AtomicUsize,
   pub(super) shared: Arc<Shared>,
   waker_vtable: &'static RawWakerVTable,
@@ -47,9 +49,14 @@ pub(super) enum AfterPoll {
 }
 
 /// A woken task: the caller has its ticket.
-pub(super) fn new<F: Future<Output = ()> + Send + 'static>(future: F, shared: Arc<Shared>) -> TaskRef {
+pub(super) fn new<F: Future<Output = ()> + Send + 'static>(
+  future: F,
+  shared: Arc<Shared>,
+  live_part: usize,
+) -> TaskRef {
   Arc::new(Task {
     state: AtomicU8::new(WOKEN),
+    live_part,
     live_idx: AtomicUsize::new(usize::MAX),
     shared,
     waker_vtable: Task::<F>::WAKER,
