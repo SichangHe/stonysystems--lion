@@ -150,7 +150,8 @@ impl TaskRef {
         }
       });
       if old == RUNNING {
-        // A wake goes before a yield: the task then runs before the others that yielded.
+        // A wake on this thread goes before a yield: the task then runs before the others that
+        // yielded. One from another thread does not change which queue a yield goes to.
         if let WakeQueue::Deferred = to {
           if let None = header.again.borrow(Tracked(&local.again)) {
             header.again.write(Tracked(&mut local.again), Some(WakeQueue::Deferred));
@@ -877,8 +878,8 @@ impl LiveTasks {
     r
   }
 
-  /// Finishes the task if it is idle. Otherwise it was in the local queue, and wakes do
-  /// nothing already.
+  /// Finishes the task if it is idle. Otherwise its ticket is in some queue, which goes away
+  /// too, and it never gets idle again: no wake can queue it any more.
   fn cancel(
     ptr: *mut TaskHeader,
     Tracked(token): Tracked<&OwnerToken>,

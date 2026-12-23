@@ -94,8 +94,11 @@ theorems:
   that is never sent; that a wake from another thread ends the park (next point); a spawned task in the injection channel, or
   one that `LiveTasks::insert` refuses; wakes of `block_on`'s own future (a flag); which of
   the executor's queues a wake goes to; the memory ordering of the atomic state word (all its
-  accesses are SeqCst, the only kind vstd has); whether a queue is drained in time, or at all; and
-  that shutdown and the last reference free everything (tests under Miri check that). The
+  accesses are SeqCst, the only kind vstd has), hence also that a poll sees what a thread wrote
+  before its wake. For that, the wake must write the word even if the task is woken already,
+  and the start of a poll must read it; without either the proofs still pass, and a Miri test
+  tried for it did not fail; whether a queue is drained in time, or at all; and that shutdown
+  and the last reference free everything (tests under Miri check that). The
   model-side arrival assumptions remain.
 - **A wake from another thread must end the park, and no proof covers that.** The wake pushes
   the task, then interrupts. The executor resets the interrupt, and sleeps only if there was
