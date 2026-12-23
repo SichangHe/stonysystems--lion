@@ -125,7 +125,10 @@ theorems:
   stores its waker with a made-up permission (`IoResource::set_waker_elsewhere`), so the log has no
   entry for it, and that an event wakes that waker is argued there and tested
   (`lion-utility/tests/socket_threads.rs`), not proven. Nor is it proven that a socket clears its
-  readiness only if no event came since it looked (`Seen::clear`, plain Rust). Also
+  readiness only if no event came since it looked (`Seen::clear`, plain Rust), nor that an event between
+  that look and the storing of the waker wakes it (`Seen::wake_if_event_since`, plain Rust). Such an event comes
+  on another thread, or in the same poll: a waker's clone or destructor may call `Handle::block_on`,
+  which parks the reactor. `lion/tests/nested_block_on_review.rs` checks that. Also
   not covered: `reactor/enter.rs`, which holds the current reactor.
 - **What nothing proves about a `park`**: that it handles every event it polled, waits no longer
   than asked, or frees what was released. A `park` that skips its events verifies. The proofs
@@ -384,7 +387,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/time.rs:98 | `Instant::sub` | raw | no ensures (opaque effect) — saturating sub |
 
 Not an `external_body`, so not in the count: `IoResource::set_waker_elsewhere`
-(src/io_resource.rs:270, plain Rust) calls `set_waker` with `Tracked::assume_new()`, a made-up
+(src/io_resource.rs:286, plain Rust) calls `set_waker` with `Tracked::assume_new()`, a made-up
 half of the ghost variable that ties the stored wakers to the reactor's log. It is for a socket that is
 polled where its reactor is not at hand.
 
@@ -607,9 +610,12 @@ its own, `block_on_inside`, and parks the thread's reactor, also in the middle o
   each function of `Reactor` keeps. The loop calls them only if nothing borrows the reactor (`host`, and the
   `RefCell` again), so no other call is under way: an earlier `park` has returned, with its events handled,
   or has unwound with a waker's panic, as before. A future that is polled can only call `ReactorHandle`,
-  whose own requirements are in the table for lion-reactor; they do not mention who parks. What was dropped
+  whose own requirements are in the table for lion-reactor; they do not mention who parks. A park can come
+  in the middle of a socket's or timer's poll, but not of a call of `ReactorHandle` that borrows the reactor. What was dropped
   inside is freed by the next park, inside or after. The timers of an outer task and of
-  the inner future are in one wheel, and both see one clock, or clocks that cannot pause.
+  the inner future are in one wheel, and both see one clock, or clocks that cannot pause. A paused clock goes to
+  an outer task's timer if that is next.
+- That it finds the right reactor: `CURRENT` has, beside the current handle, whose reactor the thread uses.
 - What the executor requires: nothing new. The loop does not touch it. Its tasks may be woken during a
   poll anyway, and stay in its queues.
 The executor's log has no entry for these parks. The composed theorem does not cover a poll that blocks.
