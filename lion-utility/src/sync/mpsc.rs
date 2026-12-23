@@ -122,17 +122,6 @@ struct Channel<T> {
 }
 
 impl<T> State<T> {
-  fn try_send(&mut self, value: T) -> Result<Option<Waker>, TrySendError<T>> {
-    if self.is_closed {
-      return Err(TrySendError::Closed(value));
-    }
-    if !self.queue.is_empty() || !self.kernel.try_push() {
-      return Err(TrySendError::Full(value));
-    }
-    self.values.push_back(value);
-    Ok(self.receiver.unpark())
-  }
-
   fn try_reserve(&mut self, n: u64) -> Result<(), TrySendError<()>> {
     if self.is_closed || n > self.kernel.capacity {
       Err(TrySendError::Closed(()))
@@ -178,9 +167,21 @@ impl<T> Channel<T> {
     self.state.lock().unwrap_or_else(PoisonError::into_inner)
   }
 
+  #[inline(always)]
   fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
-    let waker = self.lock().try_send(value)?;
-    waker.map(Waker::wake);
+    let mut state = self.lock();
+    if state.is_closed {
+      return Err(TrySendError::Closed(value));
+    }
+    if !state.queue.is_empty() || !state.kernel.try_push() {
+      return Err(TrySendError::Full(value));
+    }
+    state.values.push_back(value);
+    let waker = state.receiver.unpark();
+    drop(state);
+    if let Some(waker) = waker {
+      waker.wake();
+    }
     Ok(())
   }
 
@@ -209,13 +210,17 @@ impl<T> Channel<T> {
     receiver.map(Waker::wake);
   }
 
+  #[inline(always)]
   fn poll_recv(&self, cx: &mut Context<'_>) -> Poll<Option<T>> {
     coop::limited(cx, coop::CHEAP, |cx| {
       let mut state = self.lock();
       if let Some(value) = state.pop() {
-        let wakers = state.serve_senders();
-        drop(state);
-        wakers.map(Wakers::wake);
+        // `serve_senders` looks too, but its result is slow to pass on.
+        if !state.queue.is_empty() {
+          let wakers = state.serve_senders();
+          drop(state);
+          wakers.map(Wakers::wake);
+        }
         return Poll::Ready(Some(value));
       }
       if state.is_ended() {
