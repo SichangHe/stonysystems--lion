@@ -77,3 +77,10 @@ pub struct ReactorGuard {
 }
 
 }
+
+impl Drop for Reactor {
+  /// While the reactor is whole: a waker that is freed here may use it.
+  fn drop(&mut self) {
+    self.registrations.close();
+  }
+}
