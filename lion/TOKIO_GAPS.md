@@ -117,7 +117,7 @@ What still differs from Tokio:
 - `net::unix::SocketAddr` is std's
 - `net::unix::pipe` is missing
 - `is_write_vectored` says `false` for streams, though vectored writes work: with `true`, axum sent
-  6% fewer files of 4 KiB on one core, and only 3% more of 64 KiB
+  5 to 12% fewer files of 4 KiB, and only 2 to 3% more of 64 KiB
 
 ## 6. Files, signals, processes (done)
 
@@ -141,6 +141,10 @@ What still differs from Tokio:
 - the blocking pool starts one thread per core at once, and more only when none became free for
   0.2 ms, as a spare thread sees; Tokio starts one whenever none is idle
   - 50 tasks that read a file on 4 cores: about 15% more reads, with 7 threads instead of 77 to 472
+  - axum on 4 cores sends as many files as at cc33534, with 5 threads
+  - on one core it still starts 51 threads for 50 connections, and sends 16% fewer files of 4 KiB and
+    10% fewer of 64 KiB than at cc33534; still not behind Tokio
+    - likely, not tested: the queue stands still because no worker gets the core
   - 100 closures that block 10 ms at once take 14 to 16 ms instead of 13 to 14
 - `Command::spawn` listens to `SIGCHLD`; Tokio uses a pidfd where Linux has one
 - one thread, `lion-signal`, passes on the signals of all runtimes; Tokio's runtime does it
