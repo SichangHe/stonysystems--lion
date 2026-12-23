@@ -6,14 +6,15 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
+use std::pin::pin;
 use std::ptr::null;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::task::Waker;
+use std::task::{Poll, Waker};
 use std::thread::ThreadId;
 use crate::collections::MpscSender;
 use crate::types::join_handle::{Joined, LateWaker, Named, OnOwnThread, Shared};
-use crate::types::{waker_of, JoinHandle, NewTask, WakeCtx};
+use crate::types::{self, waker_of, Duration, JoinHandle, NewTask, TaskContext, WakeCtx};
 use crate::blocking::Pool;
 use crate::{tls, Group, RuntimeBuilder};
 
@@ -198,15 +199,82 @@ impl ExecutorHandle {
     })
   }
 
-  /// Runs `future` on this thread, which it blocks. What it spawns goes to this runtime, but its
-  /// timers and sockets go to a new reactor that ends with this call. If this is the runtime's
-  /// own thread, the runtime's tasks do not run meanwhile. The runtime's workers can take the sockets over.
+  /// Runs `future` on this thread, which it blocks. What it spawns goes to this runtime.
+  ///
+  /// On a thread of the runtime, also inside a task, its timers and sockets go to that thread's
+  /// reactor, and work on after this call. The thread's tasks do not run meanwhile. Elsewhere, and
+  /// in a waker that runs inside a park, they go to a new reactor that ends with this call; the
+  /// runtime's workers can take the sockets over.
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+    if let Some((host, reactor)) = self.host() {
+      return self.block_on_inside(&host, reactor, future);
+    }
     let mut builder = RuntimeBuilder::new();
     if let Some(group) = self.inner.group {
       builder = builder.group(group, false);
     }
     builder.build().expect("failed to create a reactor").block_on_as(self, future)
+  }
+}
+
+impl ExecutorHandle {
+  /// The runtime that has a reactor on this thread which `block_on` can use: this one, or the
+  /// current one if both are parts of one runtime. Not while a park borrows the reactor.
+  ///
+  /// The two have one clock, or clocks that cannot pause, so the reactor's timers agree.
+  fn host(&self) -> Option<(Self, Rc<RefCell<Reactor>>)> {
+    let host = if self.inner.reactor.get().is_some() {
+      self.clone()
+    } else {
+      let current = Self::try_current().ok()?;
+      let is_part = self.inner.group.is_some() && self.inner.group == current.inner.group;
+      is_part.then_some(current)?
+    };
+    let reactor = host.inner.reactor.get()?;
+    let is_free = reactor.try_borrow_mut().is_ok();
+    is_free.then_some((host, reactor))
+  }
+
+  /// As `Runtime::block_on`, but parks `reactor`, which is the one of `host` on this thread. The executor
+  /// of `host` may be polling the task that calls this, so its tasks have to wait.
+  ///
+  /// The order is `Executor::park`'s: reset the interrupt, look for wakes, park. A wake from another
+  /// thread interrupts `host`, so it comes before the reset, and the park does not sleep, or it
+  /// ends the park. A wake or yield on this thread sets the flag of `tls`. Wakes of the tasks of `host` stay
+  /// in its queues.
+  fn block_on_inside<F: Future>(&self, host: &Self, reactor: Rc<RefCell<Reactor>>, future: F) -> F::Output {
+    // Dropped last: the future's destructor may wake too.
+    let _flags = SetFlagsAgain(host.ctx());
+    let _guard = self.enter_with(Some(reactor.clone()));
+    let mut reactor = types::Reactor::from_shared(reactor);
+    let mut future = pin!(future);
+    let task = NewTask::new(std::future::ready(()), host.ctx().clone()).into_block_on();
+    loop {
+      tls::set_block_on_woken(false);
+      if let Poll::Ready(result) = future.as_mut().poll(&mut TaskContext::enter(&task).context()) {
+        return result;
+      }
+      let was_interrupted = host.ctx().interrupt.reset();
+      let may_sleep = !was_interrupted && !tls::take_block_on_woken();
+      reactor.flush_pending_deregister();
+      reactor.park(Some(Duration::from_millis(if may_sleep { 100 } else { 0 })));
+    }
+  }
+}
+
+/// `block_on_inside` takes two flags that may have been for whoever polls the task around it.
+/// When it ends, also by a panic, this sets both again, so that nobody sleeps on a lost one:
+/// - the interrupt: another thread woke a task of the runtime. While other tasks are ready, the
+///   executor looks at what other threads woke only after an interrupt;
+/// - `tls`'s: the future of an outer `block_on` was woken, which is in no queue.
+///
+/// One that was not set costs its owner one more turn, but no system call.
+struct SetFlagsAgain<'a>(&'a WakeCtx);
+
+impl Drop for SetFlagsAgain<'_> {
+  fn drop(&mut self) {
+    self.0.interrupt();
+    tls::set_block_on_woken(true);
   }
 }
 
@@ -253,3 +321,73 @@ impl fmt::Display for TryCurrentError {
 }
 
 impl std::error::Error for TryCurrentError {}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::Runtime;
+
+  fn runtime(group: Option<Group>) -> Runtime {
+    let builder = RuntimeBuilder::new().can_pause(false);
+    group.map_or(RuntimeBuilder::new(), |group| builder.group(group, false)).build().unwrap()
+  }
+
+  fn hosts(handle: &ExecutorHandle, host: &Runtime) -> bool {
+    handle.host().is_some_and(|(_, reactor)| Rc::ptr_eq(&reactor, &host.reactor))
+  }
+
+  fn on_another_thread<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| scope.spawn(f).join().unwrap())
+  }
+
+  #[test]
+  fn on_its_own_thread_a_handle_uses_its_reactor() {
+    let (runtime, other) = (runtime(None), runtime(None));
+    assert!(hosts(runtime.handle(), &runtime));
+    runtime.block_on(async { assert!(hosts(runtime.handle(), &runtime)) });
+    other.block_on(async { assert!(hosts(runtime.handle(), &runtime)) });
+  }
+
+  #[test]
+  fn on_a_thread_of_its_group_a_handle_uses_the_current_reactor() {
+    let group = Some(Group::new());
+    let main = runtime(group);
+    let handle = main.handle().clone();
+    on_another_thread(|| {
+      let worker = runtime(group);
+      assert!(handle.host().is_none(), "not entered");
+      worker.block_on(async { assert!(hosts(&handle, &worker)) });
+    });
+  }
+
+  #[test]
+  fn elsewhere_a_handle_needs_a_new_reactor() {
+    let handles = [None, Some(Group::new())].map(|group| {
+      let runtime = runtime(group);
+      let handle = runtime.handle().clone();
+      (runtime, handle)
+    });
+    for (_, handle) in &handles {
+      on_another_thread(|| {
+        assert!(handle.host().is_none(), "a plain thread");
+        let _guard = handle.enter();
+        assert!(handle.host().is_none(), "as on a thread for blocking closures");
+        for group in [None, Some(Group::new())] {
+          runtime(group).block_on(async { assert!(handle.host().is_none(), "inside another runtime") });
+        }
+      });
+    }
+  }
+
+  #[test]
+  fn a_borrowed_reactor_or_one_that_is_gone_is_not_used() {
+    let runtime = runtime(None);
+    let handle = runtime.handle().clone();
+    let borrow = runtime.reactor.borrow_mut();
+    assert!(handle.host().is_none());
+    drop(borrow);
+    assert!(handle.host().is_some());
+    drop(runtime);
+    assert!(handle.host().is_none());
+  }
+}

@@ -1,7 +1,7 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 //! The clock of each runtime, which tests can pause and set forward. It never goes back.
 
-use crate::handle::swap_cached_now;
+use crate::handle::forget_cached_now;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -113,20 +113,21 @@ impl<F: Fn()> Drop for Busy<F> {
 /// While it lives, its clock is the current one.
 pub struct ClockGuard {
   previous: Option<Arc<Clock>>,
-  previous_cached: Option<u64>,
 }
 
 impl ClockGuard {
   pub fn new(clock: Arc<Clock>) -> Self {
     // Another clock's time may be ahead of this one, and would end sleeps early.
-    ClockGuard { previous: swap(Some(clock)), previous_cached: swap_cached_now(None) }
+    forget_cached_now();
+    ClockGuard { previous: swap(Some(clock)) }
   }
 }
 
 impl Drop for ClockGuard {
   fn drop(&mut self) {
     drop(swap(self.previous.take()));
-    swap_cached_now(self.previous_cached);
+    // Nor put the earlier one back: the reactor may have parked since.
+    forget_cached_now();
   }
 }
 

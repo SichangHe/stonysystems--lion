@@ -364,7 +364,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/lock.rs:104 | `Locked::contents` | semantic | what the mutex holds is what `Lock::new` put there: the cell and the permission for it, inside a vstd `LocalInvariant`. That the contents change only in place and are whole again afterwards is verified on top of this (`open`) |
 | src/lock.rs:114 | `Locked::get` | semantic | a shared reference to the contents, which satisfy the invariant. A vstd invariant lends nothing beyond the block that opens it, and no panic may happen in the block, as it may when a waker is cloned |
 | src/types/waker.rs:26 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
-| src/types/waker.rs:79 | `resume_waker_panic` | raw | no ensures — at the end of a park, continues the first panic of a waker in it |
+| src/types/waker.rs:82 | `resume_waker_panic` | raw | no ensures — at the end of a park, continues the first panic of a waker in it |
 | src/reactor/timer.rs:564 | `Reactor::next_deadline` | raw | no ensures (opaque effect) — reads wheel's next deadline |
 | src/reactor/timer.rs:573 | `Reactor::flush_pending_deregister` | raw | no ensures (state havoced) — deregisters the timer that was deferred, if it is still in the wheel. A call site of `deregister_timer`, see below |
 | src/types/source.rs:8 | `struct Source` | view | opaque wrapper of `&mut dyn mio::event::Source` |
@@ -599,6 +599,21 @@ gets the task polled again rests on its wake, as for any other wake.
 `Executor::continue_panic` stays for `NewTask`s without a `Joined`; `spawn` makes none.
 `lion-utility/src/task/join_set.rs` has no `unsafe`; both are covered by tests only
 (`lion-utility/tests/{join,panic_abort}.rs`).
+Also `ExecutorHandle::block_on` (`src/handle.rs`). On a thread of the runtime it polls its future in a loop of
+its own, `block_on_inside`, and parks the thread's reactor, also in the middle of a task's poll. Not proven:
+- That no wake is lost. The loop has the order of `Executor::park`, and `SetFlagsAgain` sets the two
+  flags that it takes again however it ends; `lion/tests/nested_block_on.rs` fails without either.
+- What the reactor requires. `flush_pending_deregister` and `park` need only the invariants that
+  each function of `Reactor` keeps. The loop calls them only if nothing borrows the reactor (`host`, and the
+  `RefCell` again), so no other call is under way: an earlier `park` has returned, with its events handled,
+  or has unwound with a waker's panic, as before. A future that is polled can only call `ReactorHandle`,
+  whose own requirements are in the table for lion-reactor; they do not mention who parks. What was dropped
+  inside is freed by the next park, inside or after. The timers of an outer task and of
+  the inner future are in one wheel, and both see one clock, or clocks that cannot pause.
+- What the executor requires: nothing new. The loop does not touch it. Its tasks may be woken during a
+  poll anyway, and stay in its queues.
+The executor's log has no entry for these parks. The composed theorem does not cover a poll that blocks.
+
 Also `src/handle.rs`: which runtime is the current one. A handle has the address of the runtime's
 reactor and may go to any thread (`unsafe impl Send` and `Sync`); it uses the address only on the
 runtime's own thread, and `Runtime::drop` clears it (`tests/runtime_context.rs`).

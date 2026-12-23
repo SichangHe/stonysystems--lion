@@ -26,8 +26,8 @@ pub fn store_cached_now(now_ms: u64) {
 }
 
 /// For another clock. Without a value, callers read the clock itself.
-pub(crate) fn swap_cached_now(now_ms: Option<u64>) -> Option<u64> {
-  CACHED_NOW.with(|c| c.replace(now_ms))
+pub(crate) fn forget_cached_now() {
+  CACHED_NOW.with(|c| c.set(None));
 }
 
 const NO_REACTOR: &str = "no Lion runtime is running here, or a waker used its reactor during a park";

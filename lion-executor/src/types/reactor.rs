@@ -23,6 +23,10 @@ impl Reactor {
 } // end verus!
 
 impl Reactor {
+  pub(crate) fn from_shared(inner: Rc<RefCell<LionReactor>>) -> Self {
+    Reactor { inner }
+  }
+
   pub(crate) fn shared(&self) -> &Rc<RefCell<LionReactor>> {
     &self.inner
   }

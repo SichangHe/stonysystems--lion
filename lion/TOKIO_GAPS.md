@@ -33,10 +33,13 @@ sockets now panic, as in Tokio. Before, making a runtime was enough.
 
 What still differs from Tokio:
 
-- `Handle::block_on` gives timers and sockets a reactor of their own, gone when it returns
+- `Handle::block_on` on a thread that is not the runtime's gives timers and sockets a reactor of their
+  own, gone when it returns
   - a socket made there works afterwards only in tasks on the runtime's workers
 - `Handle::enter` on another thread than the runtime's lets only `spawn` work
 - `block_in_place` does not move the thread's other tasks away; branch `work-stealing`
+  - so `block_in_place(|| Handle::current().block_on(..))` waits for ever for a task of the same thread, e.g.
+    one of `lion::spawn`; Tokio's goes on
 - shutting down never waits for blocking closures, also not `shutdown_timeout`
 
 ## 3. Wrong behaviour under an existing name (done)
@@ -70,8 +73,8 @@ What still differs from Tokio:
   error (only reasoned)
   - so does one made in `Handle::block_on`, if a worker took it over and the runtime then ends before
     that call does
-- a socket that a worker made or took over gets no events while that worker is blocked; so
-  `block_in_place(|| Handle::block_on(..))` in a task there waits for it for ever, where Tokio's goes on
+- a socket that a worker made or took over gets no events while a task there blocks the worker, unless
+  in `Handle::block_on`
 - a FIFO whose writer closed stays ready: polled on another thread, it wakes itself again and again until
   a new writer sends (only reasoned; not compared with Tokio)
 - without arguments `#[lion::main]` runs all on one thread; Tokio's has one per CPU
