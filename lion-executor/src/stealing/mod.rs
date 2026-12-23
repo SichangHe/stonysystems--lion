@@ -6,6 +6,10 @@
 //! a batch from the front of the shared queue, else of another worker's, and starts its first
 //! task at once. So being moved never puts more tasks ahead of a task.
 //!
+//! A task that yields goes to the back of its worker's queue, too. If that was empty, the worker runs
+//! one task of the shared queue first, if there is one. A worker with tasks also takes one from there
+//! at its regular look at the reactor. But it never runs two of the shared queue in a row while its own has one.
+//!
 //! A socket or timer stays with the reactor of the worker that registered it. That worker's
 //! thread then wakes the task, wherever it is. A socket of `block_on`'s thread moves to the first worker that
 //! waits for it. While the worker is inside a long poll, its
@@ -443,14 +447,19 @@ impl Worker {
     let mut event_timer = EventTimer::new(ticks(), self.event_interval);
     // Whether `Idle::n_searching` counts this worker.
     let mut is_searching = false;
+    // Whether the last task yielded, or was woken in its poll, when the own queue was empty.
+    let mut yielded_alone = false;
+    // Whether the last task came from the shared queue.
+    let mut was_shared = false;
     while !self.shared.shuts_down.load(SeqCst) {
-      let mut next = None;
-      if event_timer.is_due(ticks) {
+      let is_due = event_timer.is_due(ticks);
+      if is_due {
         self.driver.park(false);
-        // One task then goes ahead of those in the own queue, so that none waits forever.
-        next = self.shared.injected().pop();
       }
-      let Some(task) = next.or_else(|| self.next_task()) else {
+      // One task then goes ahead of those in the own queue, so that none waits forever.
+      let shared_first = (is_due || yielded_alone) && !(was_shared && self.has_own());
+      yielded_alone = false;
+      let Some((task, is_shared)) = self.next_task(shared_first) else {
         is_searching = self.sleep(is_searching);
         event_timer.restart(ticks());
         continue;
@@ -459,9 +468,13 @@ impl Worker {
         is_searching = false;
         self.shared.stop_searching();
       }
+      was_shared = is_shared;
       match task.poll() {
         AfterPoll::Idle => {}
-        AfterPoll::Queue(task) => Shared::queue(task),
+        AfterPoll::Queue(task) => {
+          yielded_alone = !self.has_own();
+          Shared::queue(task);
+        }
         AfterPoll::Finished(task) => self.shared.remove_live(&task),
       }
     }
@@ -471,12 +484,20 @@ impl Worker {
     WORKER.set(None);
   }
 
-  fn next_task(&self) -> Option<TaskRef> {
+  /// Without a lock: only this thread fills the own queue.
+  fn has_own(&self) -> bool {
+    self.shared.queues[self.idx].len.load(SeqCst) > 0
+  }
+
+  /// And whether it is from the shared queue.
+  fn next_task(&self, shared_first: bool) -> Option<(TaskRef, bool)> {
     let (shared, idx) = (&self.shared, self.idx);
     let n = shared.n_workers();
-    shared.queues[idx].pop()
-      .or_else(|| shared.take_batch(n, idx))
-      .or_else(|| (1..n).find_map(|i| shared.take_batch((idx + i) % n, idx)))
+    let one = if shared_first { shared.injected().pop() } else { None };
+    one.map(|task| (task, true))
+      .or_else(|| Some((shared.queues[idx].pop()?, false)))
+      .or_else(|| Some((shared.take_batch(n, idx)?, true)))
+      .or_else(|| Some(((1..n).find_map(|i| shared.take_batch((idx + i) % n, idx))?, false)))
   }
 
   /// Sleeps until there may be something to do. Returns whether this worker is counted as

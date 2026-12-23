@@ -113,6 +113,77 @@ fn one_worker_runs_tasks_in_order() {
   assert_eq!(*order.lock().unwrap(), (0..200).collect::<Vec<_>>());
 }
 
+/// Which tasks run after a yield of the task 0, if 1 to 4 wait in the shared queue then. `n_own` more wait in the
+/// worker's own.
+fn order_of_yields(n_own: usize) -> Vec<usize> {
+  let rt = runtime(1);
+  let order = Arc::new(Mutex::new(Vec::new()));
+  let push = {
+    let order = order.clone();
+    move |i| order.lock().unwrap().push(i)
+  };
+  let (started, is_started) = std::sync::mpsc::channel();
+  let (go_on, may_go_on) = std::sync::mpsc::channel::<()>();
+  let p = push.clone();
+  let yields = rt.handle().spawn(async move {
+    started.send(()).unwrap();
+    // The worker is busy while the others come to the shared queue.
+    may_go_on.recv().unwrap();
+    for i in 10..10 + n_own {
+      let p = p.clone();
+      spawn(async move { p(i) });
+    }
+    for _ in 0..6 {
+      p(0);
+      yield_now().await;
+    }
+  });
+  is_started.recv().unwrap();
+  let others: Vec<_> = (1..5).map(|i| (i, push.clone())).map(|(i, p)| rt.handle().spawn(async move { p(i) })).collect();
+  go_on.send(()).unwrap();
+  rt.block_on(async {
+    yields.await.unwrap();
+    for other in others {
+      other.await.unwrap();
+    }
+  });
+  let order = order.lock().unwrap().clone();
+  order
+}
+
+/// A task that yields alone lets one of the shared queue run each time, not all.
+#[test]
+fn one_shared_task_runs_after_each_yield_of_a_lone_task() {
+  // The task 0 came from the shared queue itself, so its own queue has the next turn.
+  assert_eq!(order_of_yields(0), [0, 0, 1, 0, 2, 0, 3, 0, 4, 0]);
+}
+
+/// Then the shared queue waits for the regular look, which may come after the long first poll.
+#[test]
+fn tasks_of_the_own_queue_run_before_shared_ones() {
+  let order = order_of_yields(2);
+  assert!([&[0, 10, 11, 0][..], &[0, 1, 10, 11, 0]].iter().any(|start| order.starts_with(start)), "{order:?}");
+}
+
+/// Nobody but the task that yields runs on the worker, and it never stops.
+#[test]
+fn a_task_from_outside_runs_beside_one_that_yields_for_ever() {
+  let rt = runtime(1);
+  rt.handle().spawn(async {
+    loop {
+      yield_now().await;
+    }
+  });
+  for _ in 0..if cfg!(miri) { 3 } else { 100 } {
+    let task = rt.handle().spawn(async {
+      let from_worker = spawn(async { 1 });
+      sleep(Duration::from_millis(1)).await;
+      from_worker.await.unwrap()
+    });
+    assert_eq!(rt.block_on(async { timeout(Duration::from_secs(60), task).await }).unwrap().unwrap(), 1);
+  }
+}
+
 /// Tasks yield, wake each other and themselves from all sides while workers steal them.
 #[test]
 fn no_task_is_lost_or_polled_twice_at_once() {
