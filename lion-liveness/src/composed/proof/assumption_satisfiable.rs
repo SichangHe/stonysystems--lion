@@ -352,7 +352,8 @@ pub open spec fn env_N(s: ComposedState, tid: TaskId, cap: nat) -> bool {
   // from the task-completion bound cap.
   (forall |rid: ResourceIdView|
     #[trigger] io_ready_forward_here(s.reactor_log, rid, get_io_ready_bound(s, tid))) &&
-  // One tick for the wake itself, and up to cap more for a waking thread that is stopped.
+  // For a timer or io, one tick is enough in the executor's code. For a task wake, cap more
+  // ticks are left for whoever wakes the task.
   fired_wake_queued_within(s, tid, (cap + 1) as nat) &&
   task_wake_queued_within(s, tid, (cap + 1) as nat)
 }

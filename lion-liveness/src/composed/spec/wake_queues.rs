@@ -70,10 +70,10 @@ pub open spec fn deferred_drain_step(s: ComposedState, s_prime: ComposedState) -
 
 // ============================================================================
 // Timer, io and task wakes. Assumed, both on states (env_N): a wake gets the task into the
-// runnable FIFO in time. This is about threads and the operating system too: another thread
-// that wakes the task may be stopped between its push and its interrupt. Until it goes on, a
-// busy executor may leave the task where it is, and every later wake of it, even by its timer,
-// adds nothing.
+// runnable FIFO in time. For a timer or io this is about the executor's code only. Another thread
+// may have woken the task before, so that the timer adds nothing, and be stopped. But it marks
+// the task and pushes it under one lock, which the drain after each park takes. So that drain
+// finds the task, or waits for the thread, and no tick ends meanwhile.
 // ============================================================================
 
 pub open spec fn in_run_queue(l: executor_log::Log, tid: TaskId) -> bool {

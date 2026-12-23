@@ -228,9 +228,11 @@ theorems:
   waits for. Task wake (`task_wake_queued_within`, on each state): a task that waits for nothing
   but a task wake is in the run queue at most `cap + 1` ticks after its last poll. This includes
   that somebody wakes it; the theorem does not model who does.
-  The last two are also about threads: one that wakes a task may be stopped between its push and
-  its interrupt, and a busy executor may leave the task in the queue of the other threads until
-  that thread goes on. The theorem is silent about a run in which that takes longer.
+  The timer/io clause does not depend on how fast other threads run. One may have woken the task
+  before its timer fires, and be stopped. It marks the task and pushes it under one lock, and the
+  executor takes that lock after each park. So it finds the task in that tick, or waits for the
+  thread. That is read from the code, not proved. The bound counts ticks, not time: while the
+  executor waits for the lock, no tick ends, and no task of the runtime runs.
   A task that waits for a timer and a task wake (a receive with a timeout) is covered by the timer:
   an early message brings no earlier bound.
 - **io resource-hold assumption is currency-guarded** (assumption on correct user-code behavior): the
