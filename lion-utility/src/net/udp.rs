@@ -11,6 +11,7 @@ use crate::net::addr::{resolve, ToSocketAddrs};
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
 use crate::net::waiters::Waiters;
+use lion_executor::reactor_waker;
 use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source};
 use std::cell::UnsafeCell;
 use std::future::Future;
@@ -124,7 +125,7 @@ impl<'a> Future for RecvFrom<'a> {
     let kernel = unsafe { &mut *this.socket.kernel.get() };
     match kernel.poll_step(IoMethod::Read, was_ready, would_block) {
       IoAction::Arm => {
-        let waker = this.socket.receivers.wait(key, cx.waker());
+        let waker = this.socket.receivers.wait(key, reactor_waker(cx));
         handle.set_waker(resource, Interest::READABLE, waker);
         Poll::Pending
       }
@@ -177,7 +178,7 @@ impl<'a> Future for SendTo<'a> {
     let kernel = unsafe { &mut *this.socket.kernel.get() };
     match kernel.poll_step(IoMethod::Write, was_ready, would_block) {
       IoAction::Arm => {
-        let waker = this.socket.senders.wait(key, cx.waker());
+        let waker = this.socket.senders.wait(key, reactor_waker(cx));
         handle.set_waker(resource, Interest::WRITABLE, waker);
         Poll::Pending
       }

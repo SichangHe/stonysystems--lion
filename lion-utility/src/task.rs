@@ -21,12 +21,12 @@ struct YieldNow {
 impl Future for YieldNow {
   type Output = ();
 
-  fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+  fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
     if self.yielded {
       Poll::Ready(())
     } else {
       self.yielded = true;
-      tls::defer_current();
+      tls::defer(cx);
       Poll::Pending
     }
   }

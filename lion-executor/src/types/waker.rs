@@ -247,8 +247,13 @@ pub(crate) fn waker_of(task: &TaskRef) -> Waker {
   unsafe { Waker::from_raw(TaskWaker::<false>::clone(task.raw() as *const ())) }
 }
 
-pub fn create_reactor_waker_for_current() -> Waker {
-  let raw = tls::with_current_task(|data| unsafe { TaskWaker::<true>::clone(data) })
-    .expect("create_reactor_waker_for_current called outside task context");
-  unsafe { Waker::from_raw(raw) }
+/// What a socket gives to the reactor: wakes the current task as the reactor's wakes do. If
+/// `cx` is not the task's own, as in `FuturesUnordered`, only its waker tells whom to poll.
+pub fn reactor_waker(cx: &Context<'_>) -> Waker {
+  tls::with_current_task(|data| {
+    // SAFETY: the current task's data.
+    (cx.waker().data() == data).then(|| unsafe { Waker::from_raw(TaskWaker::<true>::clone(data)) })
+  })
+  .flatten()
+  .unwrap_or_else(|| cx.waker().clone())
 }

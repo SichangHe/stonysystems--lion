@@ -11,6 +11,7 @@ use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
 use crate::net::tcp::stream::TcpStream;
 use crate::net::waiters::Waiters;
+use lion_executor::reactor_waker;
 use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source};
 use std::cell::UnsafeCell;
 use std::future::Future;
@@ -115,7 +116,7 @@ impl<'a> Future for Accept<'a> {
 
     match kernel.poll_step(IoMethod::Accept, was_ready, would_block) {
       IoAction::Arm => {
-        let waker = l.acceptors.wait(key, cx.waker());
+        let waker = l.acceptors.wait(key, reactor_waker(cx));
         handle.set_waker(&l.resource, Interest::READABLE, waker);
         Poll::Pending
       }

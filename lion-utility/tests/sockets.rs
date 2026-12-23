@@ -107,3 +107,42 @@ fn names_are_looked_up_off_the_runtime_thread() {
   }
   assert!(pin!(lookup_host(("::1", 1))).poll(&mut cx).is_ready());
 }
+
+/// As `FuturesUnordered` does: it polls a future only after a wake of the waker it gave to it.
+struct Selective {
+  woken: std::sync::atomic::AtomicBool,
+  task: Waker,
+}
+
+impl std::task::Wake for Selective {
+  fn wake(self: Arc<Self>) {
+    self.woken.store(true, Ordering::Release);
+    self.task.wake_by_ref();
+  }
+}
+
+async fn selectively<F: Future>(future: F) -> F::Output {
+  let task = std::future::poll_fn(|cx| Poll::Ready(cx.waker().clone())).await;
+  let gate = Arc::new(Selective { woken: true.into(), task });
+  let waker = gate.clone().into();
+  let mut future = pin!(future);
+  std::future::poll_fn(|_| match gate.woken.swap(false, Ordering::Acquire) {
+    true => future.as_mut().poll(&mut Context::from_waker(&waker)),
+    false => Poll::Pending,
+  })
+  .await
+}
+
+#[test]
+fn a_socket_wakes_the_waker_that_polled_it() {
+  run(selectively(async {
+    let (mut stream, mut peer) = pair().await;
+    let late = std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(10));
+      peer.write_all(b"data").unwrap();
+    });
+    assert_eq!(stream.read_u32().await.unwrap(), u32::from_be_bytes(*b"data"));
+    late.join().unwrap();
+    lion_utility::yield_now().await;
+  }));
+}

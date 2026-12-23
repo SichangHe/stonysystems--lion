@@ -101,7 +101,7 @@ impl Future for Sleep {
     } else {
       let handle = ReactorHandle::new();
       this.release_timer();
-      // NOTE: logically this should be `create_reactor_waker_for_current()`, so that
+      // NOTE: logically this should be `reactor_waker(cx)`, so that
       // a timer expiry reaches the executor through the ReactorWake queue like every
       // other reactor-owned wakeup — that is what `net::tcp` and `net::udp` do when
       // they register with the reactor. Registering the task's own waker here instead

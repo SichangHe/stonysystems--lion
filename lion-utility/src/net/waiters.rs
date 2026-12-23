@@ -11,9 +11,9 @@ pub(crate) struct Waiters(Mutex<Vec<(usize, Waker)>>);
 impl Waiters {
   /// Adds this waiter and returns the waker to give to the reactor, which must then look at the
   /// readiness once more.
-  pub(crate) fn wait(self: &Arc<Self>, key: usize, waker: &Waker) -> lion_reactor::Waker {
+  pub(crate) fn wait(self: &Arc<Self>, key: usize, waker: Waker) -> lion_reactor::Waker {
     self.remove(key);
-    self.0.lock().unwrap_or_else(PoisonError::into_inner).push((key, waker.clone()));
+    self.0.lock().unwrap_or_else(PoisonError::into_inner).push((key, waker));
     lion_reactor::Waker::from_std(self.clone().into())
   }
 

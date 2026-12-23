@@ -156,7 +156,7 @@ pub fn try_id() -> Option<Id> {
 
 pub use types::JoinHandle;
 pub use types::join_handle::{AbortHandle, Id, JoinError};
-pub use types::waker::create_reactor_waker_for_current;
+pub use types::waker::reactor_waker;
 pub use handle::{EnterGuard, ExecutorHandle, TryCurrentError};
 
 pub struct RuntimeBuilder {

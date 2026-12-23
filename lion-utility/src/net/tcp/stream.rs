@@ -9,7 +9,7 @@
 use crate::net::addr::{resolve, ToSocketAddrs};
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
-use lion_executor::create_reactor_waker_for_current;
+use lion_executor::reactor_waker;
 use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source, Waker};
 use std::cell::UnsafeCell;
 use std::future::Future;
@@ -68,7 +68,7 @@ impl TcpStream {
     if self.resource.is_readable() {
       Poll::Ready(Ok(()))
     } else {
-      let waker = Waker::from_std(cx.waker().clone());
+      let waker = Waker::from_std(reactor_waker(cx));
       ReactorHandle::new().set_waker(&self.resource, Interest::READABLE, waker);
       Poll::Pending
     }
@@ -99,7 +99,7 @@ impl std::fmt::Debug for TcpStream {
 }
 
 impl AsyncRead for TcpStream {
-  fn poll_read(self: Pin<&mut Self>, _cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
+  fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
     let this = self.get_mut();
     let handle = ReactorHandle::new();
 
@@ -130,7 +130,7 @@ impl AsyncRead for TcpStream {
 
     match this.kernel.poll_step(IoMethod::Read, was_ready, would_block) {
       IoAction::Arm => {
-        let waker = Waker::from_std(create_reactor_waker_for_current());
+        let waker = Waker::from_std(reactor_waker(cx));
         handle.set_waker(&this.resource, Interest::READABLE, waker);
         Poll::Pending
       }
@@ -140,7 +140,7 @@ impl AsyncRead for TcpStream {
 }
 
 impl AsyncWrite for TcpStream {
-  fn poll_write(self: Pin<&mut Self>, _cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
+  fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
     let this = self.get_mut();
     let handle = ReactorHandle::new();
 
@@ -164,7 +164,7 @@ impl AsyncWrite for TcpStream {
 
     match this.kernel.poll_step(IoMethod::Write, was_ready, would_block) {
       IoAction::Arm => {
-        let waker = Waker::from_std(create_reactor_waker_for_current());
+        let waker = Waker::from_std(reactor_waker(cx));
         handle.set_waker(&this.resource, Interest::WRITABLE, waker);
         Poll::Pending
       }
@@ -261,7 +261,7 @@ impl Connect {
 impl Future for Connect {
   type Output = Result<TcpStream>;
 
-  fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+  fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let stream = self.stream.as_ref().expect("Connect polled after completion");
     let handle = ReactorHandle::new();
 
@@ -289,7 +289,7 @@ impl Future for Connect {
       }
     }
 
-    let waker = Waker::from_std(create_reactor_waker_for_current());
+    let waker = Waker::from_std(reactor_waker(cx));
     handle.set_waker(&stream.resource, Interest::WRITABLE, waker);
     Poll::Pending
   }
