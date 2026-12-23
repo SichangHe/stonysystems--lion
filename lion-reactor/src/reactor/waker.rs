@@ -153,10 +153,9 @@ impl Reactor {
     }
 
     self.set_waker_end_action(resource_id, interest, &waker);
-    let old_wakers = {
-      let tracked registration = self.registrations.borrow_mut().refs.tracked_borrow_mut(rid);
-      resource.set_waker(interest, waker, Tracked(&mut registration.wakers))
-    };
+    let old_wakers = resource.set_waker(
+      interest, waker, Tracked(self.io_wakers.borrow_mut().tracked_borrow_mut(rid)),
+    );
 
     let ghost log_final = self.log@;
 

@@ -1,7 +1,7 @@
 //! One I/O resource: a single reference-counted allocation, held by the socket and, while the
 //! OS knows the socket, by the registration.
 
-use crate::io_driver::{IoDriver, IoKey, IoRef};
+use crate::io_driver::IoDriver;
 use crate::lock::{Invariant, Lock};
 use crate::spec::types::{ResourceIdView, WakerView};
 use crate::types::{Interest, IoMode, ResourceId, Waker};
@@ -57,24 +57,6 @@ pub struct IoResource {
   /// Locked because the socket can be dropped or used on another thread.
   wakers: Lock<Held>,
   driver: Arc<IoDriver>,
-}
-
-/// What the reactor has of a resource that is registered, until it is freed.
-pub tracked struct Registration {
-  pub tracked reference: IoRef,
-  pub tracked wakers: GhostVarAuth<WakersView>,
-}
-
-impl Registration {
-  pub open spec fn is_for(self, resource: IoResource) -> bool {
-    self.reference.resource() == resource && self.wakers.id() == resource.wakers_id()
-  }
-}
-
-/// By resource ID.
-pub tracked struct Registrations {
-  pub tracked refs: Map<nat, Registration>,
-  pub tracked keys: Map<nat, IoKey>,
 }
 
 impl View for IoResource {
