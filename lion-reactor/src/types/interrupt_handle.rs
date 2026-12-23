@@ -1,10 +1,31 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use vstd::prelude::*;
 
+/// What `state` holds. The poll sleeps only from `ASLEEP`, which only `try_sleep` sets, and only
+/// if there was no `wake` since the last `reset`.
+const AWAKE: u8 = 0;
+/// `wake` was called since the last `reset`.
+const INTERRUPTED: u8 = 1;
+/// The polling thread is in `epoll_wait`, or about to be, and no `wake` has come since.
+const ASLEEP: u8 = 2;
+
+/// Why no wake is lost. The executor resets, looks at its queues, and then calls `try_sleep` and
+/// `epoll_wait`. A waker pushes, then calls `wake`. Each of `reset`, `wake` and `try_sleep` is one
+/// atomic read and write of the same variable, so they have one order that all threads agree on.
+/// The `wake` comes
+/// - before the `reset`: that reads what the `wake` or a later one wrote, so the push is visible
+///   to the look at the queues, and the executor does not sleep in this park at all;
+/// - between the two: only a `reset` undoes `INTERRUPTED`, so `try_sleep` fails;
+/// - after `try_sleep`: the first such `wake` finds `ASLEEP`, unless the sleep is over, and
+///   writes to the eventfd. That ends the `epoll_wait`, also one that has not begun.
+///
+/// This needs no order between this variable and the queues beyond "push, then `wake`" and
+/// "`reset`, then look", which acquire and release give. All are read-modify-writes, so that
+/// a `reset` that reads the last of several wakes sees what each of them pushed.
 pub struct InterruptHandleShared {
   waker: mio::Waker,
-  notified: AtomicBool,
+  state: AtomicU8,
 }
 
 #[derive(Clone)]
@@ -14,40 +35,35 @@ impl InterruptHandleInner {
   pub fn new(waker: mio::Waker) -> Self {
     InterruptHandleInner(Arc::new(InterruptHandleShared {
       waker,
-      notified: AtomicBool::new(false),
+      state: AtomicU8::new(AWAKE),
     }))
   }
 
+  /// Takes a system call only if the polling thread sleeps, so never on that thread itself.
   pub fn wake(&self) {
-    if !self.0.notified.swap(true, Ordering::AcqRel) {
+    if self.0.state.swap(INTERRUPTED, Ordering::AcqRel) == ASLEEP {
       self.0.waker.wake().expect("failed to wake reactor");
     }
-  }
-
-  /// As `wake`, for the thread that polls: it does not sleep now, so there is nothing to write.
-  ///
-  /// `Registrations::poll` looks at the flag last thing before `epoll_wait`, on this same thread,
-  /// so it sees this call, whatever ran in between: only `reset` clears the flag, and that is
-  /// also called on this thread, before the executor looks at its queues.
-  ///
-  /// A `wake` that comes now from another thread finds the flag set and writes nothing. That
-  /// is safe for the same reason: the flag stays set, so the poll does not sleep. If the poll
-  /// finds the flag clear, no `wake` has skipped its write since the last `reset`, and a later
-  /// one writes. It must be a swap: a plain store would hide such a `wake`, and what it sent,
-  /// from the `reset` that reads the flag.
-  pub fn wake_here(&self) {
-    self.0.notified.swap(true, Ordering::AcqRel);
-  }
-
-  /// Whether the next poll must not sleep.
-  pub fn is_set(&self) -> bool {
-    self.0.notified.load(Ordering::Relaxed)
   }
 
   /// Returns whether `wake` was called since the last reset. What was sent before that call
   /// is visible afterwards; a later call interrupts the next park.
   pub fn reset(&self) -> bool {
-    self.0.notified.swap(false, Ordering::AcqRel)
+    self.0.state.swap(AWAKE, Ordering::AcqRel) == INTERRUPTED
+  }
+
+  /// Whether the poll may sleep. If so, it must, and then call `end_sleep`.
+  pub fn try_sleep(&self) -> bool {
+    self.0.state.compare_exchange(AWAKE, ASLEEP, Ordering::AcqRel, Ordering::Acquire).is_ok()
+  }
+
+  /// Leaves `INTERRUPTED` as it is, for the next `reset`.
+  pub fn end_sleep(&self) {
+    let _ = self.0.state.compare_exchange(ASLEEP, AWAKE, Ordering::AcqRel, Ordering::Acquire);
+  }
+
+  pub fn is_interrupted(&self) -> bool {
+    self.0.state.load(Ordering::Relaxed) == INTERRUPTED
   }
 }
 
@@ -88,11 +104,4 @@ impl InterruptHandle {
   }
 }
 
-}
-
-impl InterruptHandle {
-  /// `wake`, if the caller is on the thread that polls.
-  pub fn wake_here(&self) {
-    self.inner.wake_here()
-  }
 }

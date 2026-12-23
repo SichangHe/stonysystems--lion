@@ -116,10 +116,17 @@ impl Registrations {
   }
 
   pub(crate) fn poll(&mut self, timeout: Option<Duration>) -> IoResult<Vec<IoEvent>> {
-    // Nothing but the poll may come after this look: see `InterruptHandleInner::wake_here`.
-    let timeout = if self.interrupt.is_set() { Some(Duration::from_millis(0)) } else { timeout };
-    let timeout = timeout.map(|d| std::time::Duration::from_millis(d.as_millis()));
-    match self.poll.poll(&mut self.events, timeout) {
+    let mut timeout = timeout.map(|d| std::time::Duration::from_millis(d.as_millis()));
+    // Last thing before the poll: other code in the park, as wakers' destructors, may interrupt.
+    let sleeps = timeout.is_none_or(|t| !t.is_zero()) && self.interrupt.try_sleep();
+    if !sleeps {
+      timeout = Some(std::time::Duration::ZERO);
+    }
+    let result = self.poll.poll(&mut self.events, timeout);
+    if sleeps {
+      self.interrupt.end_sleep();
+    }
+    match result {
       Ok(()) => IoResult::Ok(collect_io_events(&self.events)),
       Err(e) => IoResult::Err(IoError { inner: e }),
     }
@@ -129,7 +136,7 @@ impl Registrations {
 impl crate::reactor::Reactor {
   /// Whether the last park saw an event of a source, or there was an interrupt.
   pub fn saw_events(&self) -> bool {
-    !self.registrations.events.is_empty() || self.registrations.interrupt.is_set()
+    !self.registrations.events.is_empty() || self.registrations.interrupt.is_interrupted()
   }
 }
 

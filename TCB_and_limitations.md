@@ -109,9 +109,9 @@ theorems:
   the interrupt came before the push, or the result of the reset were ignored, the task would
   wait until the park times out, after 100 ms, or longer if other tasks keep the executor
   busy; such changes verify. If a waker panics inside a park, `park_action` sets
-  the interrupt again. An interrupt on the executor's own thread only sets the flag, so the
-  poll must look at it just before `epoll_wait`. `InterruptHandleInner::wake_here` has the
-  argument.
+  the interrupt again. Only an interrupt that finds the executor asleep makes a system call:
+  the poll says so just before `epoll_wait`, and does not sleep if there was an interrupt
+  since the reset. `InterruptHandleShared` has the argument.
   `lion-utility/tests/cross_thread_wakes.rs` checks it under load. Spawned tasks, and wakes of
   `block_on`'s own future, which enter no queue, rely on the same order; for spawns,
   `spawn_wakes_park.rs` checks it.
@@ -346,11 +346,11 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/reactor/timer.rs:573 | `Reactor::flush_pending_deregister` | raw | no ensures (state havoced) — deregisters the timer that was deferred, if it is still in the wheel. A call site of `deregister_timer`, see below |
 | src/types/source.rs:9 | `struct Source` | view | opaque wrapper of `&mut dyn mio::event::Source` |
 | src/types/source.rs:17 | `Source::view` | view | uninterpreted spec view onto `SourceView` |
-| src/types/interrupt_handle.rs:56 | `struct InterruptHandle` | view | opaque wrapper (Arc + AtomicBool + mio::Waker) |
-| src/types/interrupt_handle.rs:64 | `InterruptHandle::view` | view | uninterpreted spec view (`int`) |
-| src/types/interrupt_handle.rs:71 | `InterruptHandle::clone` | raw | no ensures (opaque effect) |
-| src/types/interrupt_handle.rs:80 | `InterruptHandle::wake` | raw | no ensures (opaque effect) — sets the flag, and if it was clear, writes to mio's eventfd |
-| src/types/interrupt_handle.rs:85 | `InterruptHandle::reset` | raw | no ensures (opaque effect) — clears the notified flag, returns what it was |
+| src/types/interrupt_handle.rs:72 | `struct InterruptHandle` | view | opaque wrapper (Arc + AtomicU8 + mio::Waker) |
+| src/types/interrupt_handle.rs:80 | `InterruptHandle::view` | view | uninterpreted spec view (`int`) |
+| src/types/interrupt_handle.rs:87 | `InterruptHandle::clone` | raw | no ensures (opaque effect) |
+| src/types/interrupt_handle.rs:96 | `InterruptHandle::wake` | raw | no ensures (opaque effect) — notes the interrupt, and writes to mio's eventfd if the poll sleeps or is about to |
+| src/types/interrupt_handle.rs:101 | `InterruptHandle::reset` | raw | no ensures (opaque effect) — clears the interrupt, returns whether there was one |
 | src/types/io_result.rs:6 | `struct IoError` | view | opaque wrapper of `std::io::Error` |
 | src/types/io_result.rs:14 | `IoError::view` | view | uninterpreted spec view (`int`) |
 | src/types/io_result.rs:48 | `IoError::resource_id_overflow` | raw | no ensures (opaque effect) |
@@ -422,9 +422,9 @@ invariants, which every function of `Reactor` keeps:
 | src/types/task_raw.rs:220 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
 | src/types/task_raw.rs:242 | `TaskRef::into_parts` | semantic | returns the value's own pointer and token, nothing more. Rust moves no field out of a type that has a `Drop`, not even in proofs |
 | src/types/task_raw.rs:255 | `LiveTask::into_parts` | semantic | returns the value's own pointer and token, nothing more. Rust moves no field out of a type that has a `Drop`, not even in proofs |
-| src/types/waker.rs:244 | `struct TaskContext` | view | the waker of the task being polled; its `Drop` restores the task that was current before |
-| src/types/waker.rs:254 | `TaskContext::enter` | raw | no ensures; makes the task current |
-| src/types/waker.rs:267 | `TaskContext::context` | raw | no ensures; the `Context` for the poll |
+| src/types/waker.rs:240 | `struct TaskContext` | view | the waker of the task being polled; its `Drop` restores the task that was current before |
+| src/types/waker.rs:250 | `TaskContext::enter` | raw | no ensures; makes the task current |
+| src/types/waker.rs:263 | `TaskContext::context` | raw | no ensures; the `Context` for the poll |
 | src/types/waker.rs:81 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
 | src/types/waker.rs:176 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
 | src/types/waker.rs:99 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |
