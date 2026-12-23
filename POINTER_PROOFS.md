@@ -36,6 +36,11 @@
   thread-local or `RawWaker`.
 - `ManuallyDrop` has specs, but its `Deref` gives no way to move single fields out.
 
+## State
+
+A is done; its costs are to be measured before more is built on it. C is done by the
+`tokio-parity` branch, whose commit this branch will take over. Next: B, then D.
+
 ## Plan, one commit per line
 
 A. Task memory

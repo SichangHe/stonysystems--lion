@@ -1,5 +1,6 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::task::{Context, RawWaker, RawWakerVTable, Waker};
 use lion_reactor::InterruptHandle;
@@ -225,21 +226,43 @@ impl<const FROM_REACTOR: bool> TaskWaker<FROM_REACTOR> {
   }
 }
 
-/// Runs `f` with `task` as the current task and with its waker. Both borrow `task`'s
-/// reference, so that polling a task that stores no waker leaves the count alone.
-pub(crate) fn with_task_context<R>(task: &TaskRef, f: impl FnOnce(&mut Context<'_>) -> R) -> R {
-  /// Restores the previous current task, also when `f` panics.
-  struct Restore(*const ());
-  impl Drop for Restore {
-    fn drop(&mut self) {
-      tls::CURRENT_TASK.set(self.0);
+verus! {
+
+/// Makes `task` the current task until this is dropped, also by a panic. This and the waker
+/// borrow `task`'s reference, so that polling a task that stores no waker leaves the count alone.
+#[verifier::external_body]
+pub(crate) struct TaskContext<'a> {
+  waker: ManuallyDrop<Waker>,
+  outer: *const (),
+  task: PhantomData<&'a TaskRef>,
+}
+
+impl<'a> TaskContext<'a> {
+  #[verifier::external_body]
+  #[inline(always)]
+  pub(crate) fn enter(task: &'a TaskRef) -> Self {
+    let data = task.raw() as *const ();
+    let raw = RawWaker::new(data, TaskWaker::<false>::VTABLE);
+    TaskContext {
+      waker: ManuallyDrop::new(unsafe { Waker::from_raw(raw) }),
+      outer: tls::CURRENT_TASK.replace(data),
+      task: PhantomData,
     }
   }
-  let data = task.raw() as *const ();
-  let _restore = Restore(tls::CURRENT_TASK.replace(data));
-  let raw = RawWaker::new(data, TaskWaker::<false>::VTABLE);
-  let waker = ManuallyDrop::new(unsafe { Waker::from_raw(raw) });
-  f(&mut Context::from_waker(&waker))
+
+  #[verifier::external_body]
+  #[inline(always)]
+  pub(crate) fn context(&self) -> Context<'_> {
+    Context::from_waker(&self.waker)
+  }
+}
+
+}
+
+impl Drop for TaskContext<'_> {
+  fn drop(&mut self) {
+    tls::CURRENT_TASK.set(self.outer);
+  }
 }
 
 pub fn create_reactor_waker_for_current() -> Waker {

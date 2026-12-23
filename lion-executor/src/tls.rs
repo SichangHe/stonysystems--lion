@@ -37,7 +37,7 @@ pub(crate) fn set_block_on_woken(v: bool)
 /// Passes on the waker data of the task being polled, if there is one.
 pub(crate) fn with_current_task<R>(f: impl FnOnce(*const ()) -> R) -> Option<R> {
   let data = CURRENT_TASK.get();
-  // `with_task_context` borrows the task for as long as the pointer is set.
+  // `TaskContext` borrows the task for as long as the pointer is set.
   (!data.is_null()).then(|| f(data))
 }
 

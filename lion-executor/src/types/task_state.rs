@@ -153,7 +153,7 @@ TaskSm {
   #[invariant]
   pub fn future_stored_unless_owned(&self) -> bool {
     &&& self.future is Some <==> self.header is Some && self.owner is None
-    &&& self.future matches Some(f) ==> f.fits(self.header->0)
+    &&& self.future matches Some(f) ==> f.fits(self.header->0) && f.dropped()
   }
 
   #[invariant]
@@ -215,7 +215,7 @@ TaskSm {
       update n_refs = 0;
       withdraw header -= Some(h);
       withdraw future -= Some(let f);
-      assert(f.fits(h));
+      assert(f.fits(h) && f.dropped());
     }
   }
 
@@ -223,7 +223,7 @@ TaskSm {
   transition! {
     retire(h: HeaderPerm, i: usize, f: FuturePerm) {
       remove owner -= Some((h, i));
-      require(f.fits(h));
+      require(f.fits(h) && f.dropped());
       deposit future += Some(f);
       add refs += {h};
     }

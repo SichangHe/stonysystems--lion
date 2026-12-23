@@ -5,7 +5,8 @@
 //!
 //! `TaskRef` is a thin counted pointer to it, for wakers. `Turn` is a `TaskRef` with the
 //! right to poll the task now. `LiveTasks` owns the futures.
-//! `task_state` says how these fit together, `task_raw` holds the trusted leaves.
+//! `task_state` says how these fit together, `task_raw` holds the trusted
+//! leaves, `task_memory` what is built on them.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use vstd::resource::set::GhostSingleton;
 use vstd::thread::{IsThread, ThreadId};
 use vstd::tokens::{InstanceId, UniqueValueToken, ValueToken, ElementToken};
 use vstd::{open_atomic_invariant, open_local_invariant};
+use super::task_memory::*;
 use super::task_raw::*;
 use super::task_state::*;
 use super::queues::{wake_into, LocalQueue, WokenEntry, WokenQueue};
@@ -81,7 +83,7 @@ impl TaskRef {
     self.token@.token.instance_id()
   }
 
-  closed spec fn spec_header(self) -> TaskHeader {
+  spec fn spec_header(self) -> TaskHeader {
     self.token@.header()
   }
 
@@ -89,8 +91,8 @@ impl TaskRef {
     self.token@
   }
 
-  pub closed spec fn vtable(self) -> &'static TaskVTable {
-    self.spec_header().vtable
+  pub closed spec fn ops(self) -> &'static dyn FutureOps {
+    self.spec_header().ops
   }
 
   /// Trusted glue makes up the token: see `from_waker_data`.
@@ -114,8 +116,10 @@ impl TaskRef {
   }
 
   #[inline(always)]
-  fn header(&self) -> (r: &TaskHeader)
-    ensures *r == self.spec_header(),
+  pub(super) fn header(&self) -> (r: &TaskHeader)
+    ensures
+      *r == self.ref_token().header(),
+      r.ops == self.ops(),
   {
     proof { use_type_invariant(self); }
     ptr_ref(self.ptr, Tracked(self.token.borrow().header_perm()))
@@ -434,10 +438,12 @@ impl OwnerToken {
 pub(super) fn drop_owner(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToken>) -> Option<PanicPayload>
   requires
     token.wf(ptr),
+    !token.future.dropped(),
 {
   let tracked OwnerToken { shared, owner, mut future, turn: _ } = token;
   let ghost (h, i) = owner.value();
-  let panic = drop_future(ptr, Tracked(shared.sm.owner_guards_header(h, i, &owner)), Tracked(&mut future));
+  let ops = ptr_ref(ptr, Tracked(shared.sm.owner_guards_header(h, i, &owner))).ops;
+  let panic = ops.drop_future(ptr as *mut u8, Tracked(&mut future));
   let tracked token = shared.sm.retire(h, i, future, future, owner);
   drop_ref(ptr, Tracked(RefToken { shared, token }));
   panic
@@ -1062,7 +1068,7 @@ impl Turn {
     Tracked(future): Tracked<&FuturePerm>,
   ) -> (r: TaskRef)
     requires
-      future.ptr() == self.task.ptr() && future.finished(),
+      future.finished(),
       self.holder() == Some(old(set).id()),
       old(live).id() == self.task.spec_header().ctx.ids().live,
     ensures

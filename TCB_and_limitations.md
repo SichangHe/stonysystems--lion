@@ -9,11 +9,11 @@ grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src
 ```
 
 **Count**: 122 trusted `external_body` items — lion-reactor 49, lion-executor 63,
-lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 36 `semantic`,
-25 `ghost-log`, 37 `raw`, 24 `view` (definitions in §3). The ghost-log families
+lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 35 `semantic`,
+25 `ghost-log`, 38 `raw`, 24 `view` (definitions in §3). The ghost-log families
 are macro-generated, so a raw grep undercounts (105 attribute lines for 122
 items); the §3 tables plus the two macro-invocation lists are the authoritative
-inventory. Beyond these: one axiom and the plain-Rust glue of
+inventory. Beyond these: four axioms and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
 Slab::get_mut` — safe bounds-checked code, external only because Verus cannot
 express `&mut` returns), and the pinned Verus toolchain (`setup.sh`,
@@ -53,12 +53,14 @@ theorems:
    real readiness), the memory of a registration (`Registrations`),
    `register/deregister_io_source_action`,
    `Instant::now`, `Reactor::mio_setup` (handle creation, no semantic ensures).
-3. **The task allocation and the waker vtable** — `poll_future` runs user code. It gets no
+3. **Futures of hidden type and the waker vtable** — `poll_in_place` runs user code. It gets no
    access to the executor; wakes and yields come back through the task's own waker and
-   thread-local storage. The memory of a task is trusted at its leaves only (allocate, poll,
-   drop, free); that they are called on live memory, by one owner, and free it once is
-   proven. A waker's data pointer is trusted to stand for one counted reference, as the
-   `RawWaker` contract demands.
+   thread-local storage. The memory of a task is verified on top of `vstd::raw_ptr`: how header
+   and future lie in it, that the future is polled and dropped as the type it has, not moved,
+   dropped once and before the memory is freed, and that this is freed once. Trusted are the
+   axioms that hide a future's type from the proofs and bring it back, and that Verus checks
+   trait objects correctly. A waker's data pointer is trusted to stand for one counted
+   reference, as the `RawWaker` contract demands.
 4. **What arrives from other threads** — `try_recv_raw` hands over spawned tasks with NO
    claims; a task lost there remains covered by the model-side injection schedule. The wake
    queues are verified, also the one for wakes from other threads, with lion-reactor's
@@ -278,7 +280,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 122 items = 36 semantic + 25 ghost-log + 37 raw + 24 view.
+Tally: 122 items = 35 semantic + 25 ghost-log + 38 raw + 24 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -393,25 +395,25 @@ invariants, which every function of `Reactor` keeps:
 | src/types/duration.rs:45 | `Duration::into_reactor` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:53 | `From<ReactorDuration>` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:61 | `From<Duration> for ReactorDuration` | raw | no ensures (opaque effect) |
-| src/types/task_raw.rs:39 | `struct TaskVTable` | view | the three functions that know the type of the future |
-| src/types/task_raw.rs:47 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
-| src/types/task_raw.rs:81 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
-| src/types/task_raw.rs:112 | `deallocate` | raw | no ensures; requires both permissions back |
-| src/types/task_raw.rs:123 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
-| src/types/task_raw.rs:155 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn |
-| src/types/task_raw.rs:179 | `struct PanicPayload` | view | opaque panic payload |
-| src/types/task_raw.rs:184 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
+| src/types/task_raw.rs:130 | `struct FuturePerm` | view | a task's memory without the header, with the type of the future hidden |
+| src/types/task_raw.rs:84 | `poll_in_place` | semantic | polls a future of a known type; needs the permission that it is there, and leaves it. Result is Ready or Pending; a panic counts as Ready and is returned |
+| src/types/task_raw.rs:103 | `drop_in_place` | semantic | the future is gone, also if its destructor panicked; the panic is returned |
+| src/types/task_raw.rs:205 | `struct PanicPayload` | view | opaque panic payload |
+| src/types/task_raw.rs:210 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
 | src/executor/ext.rs:158 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
-| src/types/task_raw.rs:205 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
-| src/types/task_raw.rs:224 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/task_raw.rs:238 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/waker.rs:80 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
-| src/types/waker.rs:175 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
-| src/types/waker.rs:98 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |
-| src/types/waker.rs:151 | `WakeCtx::queue` | semantic | returns the queue that the IDs name |
-| src/types/waker.rs:162 | `WakeCtx::remote` | semantic | returns the queue for wakes from other threads that the IDs name |
-| src/types/waker.rs:184 | `WakeCtx::is_same` | semantic | `Arc`s that point to the same context are equal |
-| src/types/waker.rs:193 | `WakeCtx::interrupt` | raw | no ensures — ends the executor's park, or keeps the next one from sleeping |
+| src/types/task_raw.rs:231 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
+| src/types/task_raw.rs:250 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:264 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/waker.rs:233 | `struct TaskContext` | view | the waker of the task being polled; its `Drop` restores the task that was current before |
+| src/types/waker.rs:241 | `TaskContext::enter` | raw | no ensures; makes the task current |
+| src/types/waker.rs:253 | `TaskContext::context` | raw | no ensures; the `Context` for the poll |
+| src/types/waker.rs:81 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
+| src/types/waker.rs:176 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
+| src/types/waker.rs:99 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |
+| src/types/waker.rs:152 | `WakeCtx::queue` | semantic | returns the queue that the IDs name |
+| src/types/waker.rs:163 | `WakeCtx::remote` | semantic | returns the queue for wakes from other threads that the IDs name |
+| src/types/waker.rs:185 | `WakeCtx::is_same` | semantic | `Arc`s that point to the same context are equal |
+| src/types/waker.rs:194 | `WakeCtx::interrupt` | raw | no ensures — ends the executor's park, or keeps the next one from sleeping |
 | src/tls.rs:27 | `tls::set_block_on_woken` | raw | no ensures — sets the TLS flag for a wake of `block_on`'s own future |
 | src/executor/ext.rs:39 | `Executor::tick_begin_action` | ghost-log | ghost log gains `Tick{result:None}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
 | src/executor/ext.rs:44 | `Executor::tick_end_action` | ghost-log | ghost log gains `Tick{result:Some(())}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
@@ -425,6 +427,22 @@ invariants, which every function of `Reactor` keeps:
 | src/executor/ext.rs:187 | `Executor::reset_interrupt_action` | raw | no ensures (opaque effect) — resets the park interrupt, returns whether there was one |
 | src/executor/ext.rs:193 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
 | src/executor/enter.rs:8 | `Executor::enter` | raw | no ensures (opaque effect) — installs reactor TLS context |
+
+Three axioms about `FuturePerm` (`src/types/task_raw.rs`), which holds the permissions for a future
+of a type that its holder does not know. `erase` makes one from the `FutureMemory<F>` of a known
+type `F`; `into_typed` and `typed` turn it back, wholly or for as long as it is borrowed, given
+the proof that it is for `F`. They say what stage the future is in and where it is, but nothing of its
+value: if they did, for every type, they would be contradictory. `F` must be `Send` and
+`'static`, as the hidden permission may go to another thread and no longer shows a lifetime.
+
+What Verus itself is now trusted for: the operations on a future are called through
+`&'static dyn FutureOps`. That such a call reaches an implementation that was verified against the
+trait's contract, for the very type that the proofs name, rests on Verus's support for trait
+objects. It is newer and less used than the rest of Verus that Lion needs. Verus restricts it
+to rule out known contradictions, such as a trait whose contract depends on its own trait
+object. Before, the same claim rested on three function pointers that nothing checked.
+
+Also `std::process::abort` is assumed not to return.
 
 One axiom, `same_address_same_task` (`src/types/task_raw.rs`): two permissions to task headers
 that coexist and have the same address are equal, because the allocator hands out no address
@@ -448,7 +466,7 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
   lock held, and the owner thread the other; that is verified, because the lock holds the
   permission of the first and `OwnerThreadOnly` that of the second.
 - The `RawWaker` vtable and `CURRENT_TASK`: a data pointer stands for one `TaskRef`.
-- The vtable functions behind the leaves above, and `block_on`.
+- `block_on`.
 
 ### lion-timer-wheel (6 items)
 
