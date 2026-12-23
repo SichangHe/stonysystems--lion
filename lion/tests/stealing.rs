@@ -151,18 +151,76 @@ fn order_of_yields(n_own: usize) -> Vec<usize> {
   order
 }
 
-/// A task that yields alone lets one of the shared queue run each time, not all.
+/// The worker takes all that wait in the shared queue, as it is the only one, and the task goes behind them.
 #[test]
-fn one_shared_task_runs_after_each_yield_of_a_lone_task() {
-  // The task 0 came from the shared queue itself, so its own queue has the next turn.
-  assert_eq!(order_of_yields(0), [0, 0, 1, 0, 2, 0, 3, 0, 4, 0]);
+fn a_task_that_yields_alone_goes_behind_a_shared_batch() {
+  assert_eq!(order_of_yields(0), [0, 1, 2, 3, 4, 0, 0, 0, 0, 0]);
 }
 
-/// Then the shared queue waits for the regular look, which may come after the long first poll.
+/// Then the shared queue waits until the task yields alone, or for the regular look, which may come after
+/// the long first poll.
 #[test]
 fn tasks_of_the_own_queue_run_before_shared_ones() {
   let order = order_of_yields(2);
-  assert!([&[0, 10, 11, 0][..], &[0, 1, 10, 11, 0]].iter().any(|start| order.starts_with(start)), "{order:?}");
+  let may = [[0, 10, 11, 0, 1, 2, 3, 4, 0, 0, 0, 0], [0, 1, 10, 11, 0, 2, 3, 4, 0, 0, 0, 0]];
+  assert!(may.contains(&order.clone().try_into().unwrap()), "{order:?}");
+}
+
+/// One worker is held by a long poll with tasks behind it, the other has only a task that never stops yielding.
+#[test]
+fn a_worker_whose_only_task_yields_helps_a_busy_one() {
+  let rt = runtime(2);
+  let n_yields = Arc::new(AtomicUsize::new(0));
+  let n = n_yields.clone();
+  rt.handle().spawn(async move {
+    loop {
+      n.fetch_add(1, SeqCst);
+      yield_now().await;
+    }
+  });
+  let holds = rt.handle().spawn(async move {
+    let wait_until = |what: &str, is_true: &dyn Fn() -> bool| {
+      let start = Instant::now();
+      while !is_true() {
+        assert!(start.elapsed().as_secs() < 60, "{what}");
+        thread::yield_now();
+      }
+    };
+    // This poll is running, so the task that yields is with the other worker.
+    let before = n_yields.load(SeqCst);
+    wait_until("the other task runs", &|| n_yields.load(SeqCst) > before + 1);
+    let n_done = Arc::new(AtomicUsize::new(0));
+    for _ in 0..10 {
+      let n_done = n_done.clone();
+      spawn(async move { n_done.fetch_add(1, SeqCst) });
+    }
+    wait_until("the other worker takes all tasks", &|| n_done.load(SeqCst) == 10);
+  });
+  rt.block_on(holds).unwrap();
+}
+
+/// The worker holds the task outside its queue when it notices the shutdown.
+#[test]
+fn shutdown_drops_a_task_that_yields_alone() {
+  for round in 0..if cfg!(miri) { 4 } else { 200 } {
+    let rt = runtime(1 + round % 2);
+    let alive = Arc::new(());
+    let (a, (started, is_started)) = (alive.clone(), std::sync::mpsc::channel());
+    rt.handle().spawn(async move {
+      let _alive = a;
+      started.send(()).unwrap();
+      loop {
+        yield_now().await;
+      }
+    });
+    is_started.recv().unwrap();
+    if round % 4 < 2 {
+      drop(rt);
+    } else {
+      rt.shutdown_timeout(std::time::Duration::from_secs(60));
+    }
+    assert_eq!(Arc::strong_count(&alive), 1, "round {round}");
+  }
 }
 
 /// Nobody but the task that yields runs on the worker, and it never stops.
@@ -496,13 +554,21 @@ fn tasks_from_outside_do_not_starve_the_workers_own() {
   let rt = runtime(1);
   let n_own_polls = Arc::new(AtomicUsize::new(0));
   let stop = Arc::new(AtomicBool::new(false));
-  let (n, s) = (n_own_polls.clone(), stop.clone());
-  drop(rt.handle().spawn(async move {
-    while !s.load(SeqCst) {
-      n.fetch_add(1, SeqCst);
-      spin(long);
-      yield_now().await;
+  let own = || {
+    let (n, s) = (n_own_polls.clone(), stop.clone());
+    async move {
+      while !s.load(SeqCst) {
+        n.fetch_add(1, SeqCst);
+        spin(long);
+        yield_now().await;
+      }
     }
+  };
+  // Two, so that neither yields alone: that one would go behind all the others.
+  let (first, second) = (own(), own());
+  drop(rt.handle().spawn(async move {
+    drop(spawn(second));
+    first.await
   }));
   while n_own_polls.load(SeqCst) == 0 {
     thread::yield_now();

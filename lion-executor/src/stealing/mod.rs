@@ -6,9 +6,12 @@
 //! a batch from the front of the shared queue, else of another worker's, and starts its first
 //! task at once. So being moved never puts more tasks ahead of a task.
 //!
-//! A task that yields goes to the back of its worker's queue, too. If that was empty, the worker runs
-//! one task of the shared queue first, if there is one. A worker with tasks also takes one from there
-//! at its regular look at the reactor. But it never runs two of the shared queue in a row while its own has one.
+//! A task that yields goes to the back of its worker's queue, too. If that is empty, the worker first takes
+//! a batch as one without tasks does, and the task goes behind it. So a task that yields for ever keeps no
+//! worker from helping the others.
+//!
+//! A worker with tasks also takes one from the shared queue at its regular look at the reactor. But it never
+//! runs two from there in a row while its own queue has one.
 //!
 //! A socket or timer stays with the reactor of the worker that registered it. That worker's
 //! thread then wakes the task, wherever it is. A socket of `block_on`'s thread moves to the first worker that
@@ -447,8 +450,9 @@ impl Worker {
     let mut event_timer = EventTimer::new(ticks(), self.event_interval);
     // Whether `Idle::n_searching` counts this worker.
     let mut is_searching = false;
-    // Whether the last task yielded, or was woken in its poll, when the own queue was empty.
-    let mut yielded_alone = false;
+    // The last task, if it yielded or was woken in its poll while the own queue was empty. In no queue, so
+    // that a batch can go there first.
+    let mut yielding = None;
     // Whether the last task came from the shared queue.
     let mut was_shared = false;
     while !self.shared.shuts_down.load(SeqCst) {
@@ -456,12 +460,10 @@ impl Worker {
       if is_due {
         self.driver.park(false);
       }
-      // One task then goes ahead of those in the own queue, so that none waits forever.
-      // `was_shared` may skip that at a regular look, which delays nobody: the shared queue had its turn one
-      // poll earlier.
-      let shared_first = (is_due || yielded_alone) && !(was_shared && self.has_own());
-      yielded_alone = false;
-      let Some((task, is_shared)) = self.next_task(shared_first) else {
+      // One task of the shared queue then goes ahead of those in the own queue, so that none waits forever.
+      // `was_shared` may skip that, which delays nobody: the shared queue had its turn one poll earlier.
+      let shared_first = is_due && !(was_shared && self.has_own());
+      let Some((task, is_shared)) = self.next_task(yielding.take(), shared_first) else {
         is_searching = self.sleep(is_searching);
         event_timer.restart(ticks());
         continue;
@@ -474,12 +476,17 @@ impl Worker {
       match task.poll() {
         AfterPoll::Idle => {}
         AfterPoll::Queue(task) => {
-          yielded_alone = !self.has_own();
-          Shared::queue(task);
+          if self.has_own() {
+            Shared::queue(task);
+          } else {
+            yielding = Some(task);
+          }
         }
         AfterPoll::Finished(task) => self.shared.remove_live(&task),
       }
     }
+    // As a queued one, it is in `Shared::live`, where the shutdown finds it.
+    drop(yielding);
     if self.shared.n_running.fetch_sub(1, SeqCst) == 1 && self.shared.is_orphaned.load(SeqCst) {
       self.shared.finish_tasks();
     }
@@ -491,15 +498,32 @@ impl Worker {
     self.shared.queues[self.idx].len.load(SeqCst) > 0
   }
 
-  /// And whether it is from the shared queue.
-  fn next_task(&self, shared_first: bool) -> Option<(TaskRef, bool)> {
-    let (shared, idx) = (&self.shared, self.idx);
-    let n = shared.n_workers();
+  /// And whether it is from the shared queue. `yielding` is no longer alone if the reactor has woken a task
+  /// since.
+  fn next_task(&self, yielding: Option<TaskRef>, shared_first: bool) -> Option<(TaskRef, bool)> {
+    let shared = &self.shared;
+    if let Some(yielding) = yielding {
+      if !self.has_own() {
+        let Some(found) = self.take_from_others() else {
+          return Some((yielding, false));
+        };
+        Shared::queue(yielding);
+        return Some(found);
+      }
+      Shared::queue(yielding);
+    }
     let one = if shared_first { shared.injected().pop() } else { None };
     one.map(|task| (task, true))
-      .or_else(|| Some((shared.queues[idx].pop()?, false)))
-      .or_else(|| Some((shared.take_batch(n, idx)?, true)))
-      .or_else(|| Some(((1..n).find_map(|i| shared.take_batch((idx + i) % n, idx))?, false)))
+      .or_else(|| Some((shared.queues[self.idx].pop()?, false)))
+      .or_else(|| self.take_from_others())
+  }
+
+  /// The own queue must be empty.
+  fn take_from_others(&self) -> Option<(TaskRef, bool)> {
+    let (shared, idx) = (&self.shared, self.idx);
+    let n = shared.n_workers();
+    let batch = shared.take_batch(n, idx).map(|task| (task, true));
+    batch.or_else(|| Some(((1..n).find_map(|i| shared.take_batch((idx + i) % n, idx))?, false)))
   }
 
   /// Sleeps until there may be something to do. Returns whether this worker is counted as
