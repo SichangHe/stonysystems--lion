@@ -1,5 +1,5 @@
 use crate::tls;
-use crate::types::{Duration, NewTask, PanicPayload, PollResult, TID, TaskView, WakeQueue};
+use crate::types::{Duration, NewTask, PanicPayload, PollResult, TaskKey, TaskView, TID, WakeQueue};
 use crate::spec::log::*;
 use crate::proof::invariants::*;
 use crate::spec::fifo_queue::*;
@@ -221,7 +221,7 @@ impl Executor {
       final(self).local_queue@.len() + before.len() == old(self).local_queue@.len() + kept@.len(),
   {
     let Ghost(taken) = self.local_queue.take_shared(self.wake_ctx.remote(), &self.task_slab);
-    let ghost ids = taken.map_values(|r: TID| self.live_map@[r]);
+    let ghost ids = taken.map_values(|r: TaskKey| self.live_map@[r]);
     proof {
       let queue = old(self).queue() + before;
       assert forall |i: int| 0 <= i < taken.len() implies

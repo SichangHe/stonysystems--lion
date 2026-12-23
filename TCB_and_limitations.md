@@ -9,11 +9,11 @@ grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src
 ```
 
 **Count**: 120 trusted `external_body` items — lion-reactor 49, lion-executor 61,
-lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 36 `semantic`,
-25 `ghost-log`, 37 `raw`, 24 `view` (definitions in §3). The ghost-log families
+lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 35 `semantic`,
+25 `ghost-log`, 37 `raw`, 23 `view` (definitions in §3). The ghost-log families
 are macro-generated, so a raw grep undercounts (103 attribute lines for 120
 items); the §3 tables plus the two macro-invocation lists are the authoritative
-inventory. Beyond these: one axiom and the plain-Rust glue of
+inventory. Beyond these: three axioms and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
 Slab::get_mut` — safe bounds-checked code, external only because Verus cannot
 express `&mut` returns), and the pinned Verus toolchain (`setup.sh`,
@@ -53,12 +53,14 @@ theorems:
    real readiness), the memory of a registration (`Registrations`),
    `register/deregister_io_source_action`,
    `Instant::now`, `Reactor::mio_setup` (handle creation, no semantic ensures).
-3. **The task allocation and the waker vtable** — `poll_future` runs user code. It gets no
+3. **Futures of hidden type and the waker vtable** — `poll_in_place` runs user code. It gets no
    access to the executor; wakes and yields come back through the task's own waker and
-   thread-local storage. The memory of a task is trusted at its leaves only (allocate, poll,
-   drop, free); that they are called on live memory, by one owner, and free it once is
-   proven. A waker's data pointer is trusted to stand for one counted reference, as the
-   `RawWaker` contract demands.
+   thread-local storage. The memory of a task is verified on top of `vstd::raw_ptr`: how header
+   and future lie in it, that the future is polled and dropped as the type it has, not moved,
+   dropped once and before the memory is freed, and that this is freed once. Trusted are the
+   axioms that hide a future's type from the proofs and bring it back, and that Verus checks
+   trait objects correctly. A waker's data pointer is trusted to stand for one counted
+   reference, as the `RawWaker` contract demands.
 4. **What arrives from other threads** — `try_recv_raw` hands over spawned tasks with NO
    claims; a task lost there remains covered by the model-side injection schedule. The wake
    queues are verified, also the one for wakes from other threads, with lion-reactor's
@@ -293,7 +295,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 120 items = 36 semantic + 25 ghost-log + 36 raw + 23 view.
+Tally: 120 items = 35 semantic + 25 ghost-log + 37 raw + 23 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -330,12 +332,12 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/io_driver.rs:68 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it |
 | src/io_driver.rs:79 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
 | src/io_driver.rs:93 | `Registrations::driver` | raw | no ensures |
-| src/lock.rs:45 | `struct Lock` | view | `std::sync::Mutex` with an invariant. vstd has no mutex; its `RwLock` spins and never drops what is in it, which would leak wakers. A `PCell` does not do: a socket may be used or dropped on another thread |
-| src/lock.rs:50 | `struct Locked` | view | opaque guard |
-| src/lock.rs:57 | `Lock::new` | semantic | requires the invariant |
-| src/lock.rs:66 | `Lock::lock` | semantic | the guard is for this lock. A panic with the lock held leaves the contents whole |
-| src/lock.rs:77 | `Locked::get` | semantic | a shared reference to the contents, which satisfy the invariant |
-| src/lock.rs:86 | `Locked::open` | semantic | the cell with the contents, and its permission inside a vstd `LocalInvariant` that says the lock's invariant holds. So the contents can only change in place, and must be whole again at the end of the block |
+| src/lock.rs:71 | `struct Lock` | view | `std::sync::Mutex` with an invariant. vstd has no mutex; its `RwLock` spins and never drops what is in it, which would leak wakers. A `PCell` does not do: a socket may be used or dropped on another thread |
+| src/lock.rs:76 | `struct Locked` | view | opaque guard |
+| src/lock.rs:83 | `Lock::new` | semantic | requires the invariant |
+| src/lock.rs:92 | `Lock::lock` | semantic | the guard is for this lock. A panic with the lock held leaves the contents whole |
+| src/lock.rs:104 | `Locked::contents` | semantic | what the mutex holds is what `Lock::new` put there: the cell and the permission for it, inside a vstd `LocalInvariant`. That the contents change only in place and are whole again afterwards is verified on top of this (`open`) |
+| src/lock.rs:114 | `Locked::get` | semantic | a shared reference to the contents, which satisfy the invariant. A vstd invariant lends nothing beyond the block that opens it, and no panic may happen in the block, as it may when a waker is cloned |
 | src/types/waker.rs:23 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
 | src/reactor/timer.rs:564 | `Reactor::next_deadline` | raw | no ensures (opaque effect) — reads wheel's next deadline |
 | src/reactor/timer.rs:573 | `Reactor::flush_pending_deregister` | raw | no ensures (state havoced) — deregisters the timer that was deferred, if it is still in the wheel. A call site of `deregister_timer`, see below |
@@ -381,14 +383,14 @@ invariants, which every function of `Reactor` keeps:
 | src/collections/vec_deque.rs:9 | `struct VecDeque<T>` | view | opaque wrapper of `std::collections::VecDeque` |
 | src/collections/vec_deque.rs:18 | `VecDeque::view` | view | uninterpreted spec view as `Seq<T::V>` |
 | src/collections/vec_deque.rs:25 | `VecDeque::new` | semantic | fresh deque views as the empty sequence |
-| src/collections/vec_deque.rs:32 | `VecDeque::push_back` | semantic | view becomes `old@.push(value@)`; does not unwind: running out of memory aborts, and the capacity cannot overflow before that, as a compile-time check rules out types of size zero |
-| src/collections/vec_deque.rs:39 | `VecDeque::push_front` | raw | no ensures (opaque effect) |
-| src/collections/vec_deque.rs:45 | `VecDeque::pop_front` | semantic | FIFO pop: nonempty ⇒ returns head, view becomes tail; empty ⇒ None, unchanged; does not unwind |
-| src/collections/vec_deque.rs:61 | `VecDeque::pop_back` | raw | no ensures (opaque effect) |
-| src/collections/vec_deque.rs:67 | `VecDeque::is_empty` | semantic | returned bool equals `self@.len() == 0` |
+| src/collections/vec_deque.rs:34 | `VecDeque::push_back` | semantic | view becomes `old@.push(value@)`; does not unwind: running out of memory aborts, and the capacity cannot overflow before that, as a compile-time check rules out types of size zero |
+| src/collections/vec_deque.rs:44 | `VecDeque::push_front` | raw | no ensures (opaque effect) |
+| src/collections/vec_deque.rs:50 | `VecDeque::pop_front` | semantic | FIFO pop: nonempty ⇒ returns head, view becomes tail; empty ⇒ None, unchanged; does not unwind |
+| src/collections/vec_deque.rs:68 | `VecDeque::pop_back` | raw | no ensures (opaque effect) |
+| src/collections/vec_deque.rs:74 | `VecDeque::is_empty` | semantic | returned bool equals `self@.len() == 0` |
 | src/collections/vec_deque.rs:74 | `VecDeque::len` | semantic | returned usize equals `self@.len()`; does not unwind |
-| src/collections/vec_deque.rs:81 | `VecDeque::clear` | semantic | view becomes the empty sequence |
-| src/collections/vec_deque.rs:90 | `VecDeque::default` | semantic | default deque views as the empty sequence |
+| src/collections/vec_deque.rs:90 | `VecDeque::clear` | semantic | view becomes the empty sequence |
+| src/collections/vec_deque.rs:99 | `VecDeque::default` | semantic | default deque views as the empty sequence |
 | src/collections/vec_deque.rs:99 | `From<VecDeque<T>> for Vec<T>` | raw | no ensures (opaque effect) |
 | src/types/instant.rs:15 | `Instant::view` | view | uninterpreted spec view (`nat`) |
 | src/types/instant.rs:22 | `Instant::now` | raw | no ensures (opaque effect) |
@@ -398,8 +400,8 @@ invariants, which every function of `Reactor` keeps:
 | src/types/instant.rs:48 | `From<ReactorInstant>` | raw | no ensures (opaque effect) |
 | src/collections/mpsc_queue.rs:8 | `struct MpscSender<T>` | view | opaque wrapper of `std::sync::mpsc::Sender` |
 | src/collections/mpsc_queue.rs:14 | `struct MpscReceiver<T>` | view | opaque wrapper of `std::sync::mpsc::Receiver` |
-| src/types/reactor.rs:7 | `struct Reactor` | view | opaque wrapper of lion-reactor `Reactor` |
-| src/types/reactor.rs:18 | `Reactor::new` | raw | no ensures (opaque effect) |
+| src/types/reactor.rs:10 | `struct Reactor` | view | opaque wrapper of lion-reactor `Reactor` |
+| src/types/reactor.rs:16 | `Reactor::new` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:14 | `Duration::view` | view | uninterpreted spec view (`nat`) |
 | src/types/duration.rs:21 | `Duration::zero` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:27 | `Duration::from_millis` | raw | no ensures (opaque effect) |
@@ -408,26 +410,26 @@ invariants, which every function of `Reactor` keeps:
 | src/types/duration.rs:45 | `Duration::into_reactor` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:53 | `From<ReactorDuration>` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:61 | `From<Duration> for ReactorDuration` | raw | no ensures (opaque effect) |
-| src/types/task_raw.rs:39 | `struct TaskVTable` | view | the three functions that know the type of the future |
-| src/types/task_raw.rs:47 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
-| src/types/task_raw.rs:81 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
-| src/types/task_raw.rs:112 | `deallocate` | raw | no ensures; requires both permissions back |
-| src/types/task_raw.rs:123 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
-| src/types/task_raw.rs:155 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn |
-| src/types/task_raw.rs:179 | `struct PanicPayload` | view | opaque panic payload |
-| src/types/task_raw.rs:184 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
+| src/types/task_raw.rs:130 | `struct FuturePerm` | view | a task's memory without the header, with the type of the future hidden |
+| src/types/task_raw.rs:84 | `poll_in_place` | semantic | polls a future of a known type; needs the permission that it is there, and leaves it. Result is Ready or Pending; a panic counts as Ready and is returned |
+| src/types/task_raw.rs:103 | `drop_in_place` | semantic | the future is gone, also if its destructor panicked; the panic is returned |
+| src/types/task_raw.rs:194 | `struct PanicPayload` | view | opaque panic payload |
+| src/types/task_raw.rs:199 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
 | src/executor/ext.rs:158 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
-| src/types/task_raw.rs:205 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
-| src/types/task_raw.rs:224 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/task_raw.rs:238 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/waker.rs:80 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
-| src/types/waker.rs:175 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
-| src/types/waker.rs:98 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |
-| src/types/waker.rs:151 | `WakeCtx::queue` | semantic | returns the queue that the IDs name |
-| src/types/waker.rs:162 | `WakeCtx::remote` | semantic | returns the queue for wakes from other threads that the IDs name |
-| src/types/waker.rs:184 | `WakeCtx::is_same` | semantic | `Arc`s that point to the same context are equal |
-| src/types/waker.rs:193 | `WakeCtx::interrupt` | raw | no ensures — ends the executor's park, or keeps the next one from sleeping |
-| src/tls.rs:27 | `tls::set_block_on_woken` | raw | no ensures — sets the TLS flag for a wake of `block_on`'s own future |
+| src/types/task_raw.rs:220 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
+| src/types/task_raw.rs:242 | `TaskRef::into_parts` | semantic | returns the value's own pointer and token, nothing more. Rust moves no field out of a type that has a `Drop`, not even in proofs |
+| src/types/task_raw.rs:255 | `LiveTask::into_parts` | semantic | returns the value's own pointer and token, nothing more. Rust moves no field out of a type that has a `Drop`, not even in proofs |
+| src/types/waker.rs:235 | `struct TaskContext` | view | the waker of the task being polled; its `Drop` restores the task that was current before |
+| src/types/waker.rs:245 | `TaskContext::enter` | raw | no ensures; makes the task current |
+| src/types/waker.rs:258 | `TaskContext::context` | raw | no ensures; the `Context` for the poll |
+| src/types/waker.rs:81 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
+| src/types/waker.rs:176 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
+| src/types/waker.rs:99 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |
+| src/types/waker.rs:152 | `WakeCtx::queue` | semantic | returns the queue that the IDs name |
+| src/types/waker.rs:163 | `WakeCtx::remote` | semantic | returns the queue for wakes from other threads that the IDs name |
+| src/types/waker.rs:185 | `WakeCtx::is_same` | semantic | `Arc`s that point to the same context are equal |
+| src/types/waker.rs:194 | `WakeCtx::interrupt` | raw | no ensures — ends the executor's park, or keeps the next one from sleeping |
+| src/tls.rs:30 | `tls::set_block_on_woken` | raw | no ensures — sets the TLS flag for a wake of `block_on`'s own future |
 | src/executor/ext.rs:39 | `Executor::tick_begin_action` | ghost-log | ghost log gains `Tick{result:None}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
 | src/executor/ext.rs:44 | `Executor::tick_end_action` | ghost-log | ghost log gains `Tick{result:Some(())}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
 | src/executor/ext.rs:51 | `Executor::log_poll_task_action` | ghost-log | ghost log gains `PollTask{task_id, task@, result}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
@@ -435,16 +437,30 @@ invariants, which every function of `Reactor` keeps:
 | src/executor/ext.rs:72 | `Executor::log_drain_task_wake_action` | ghost-log | ghost log gains one `Drain{TaskWake, ids@}` recording exactly the ids the verified layer kept; state unchanged (macro-generated) |
 | src/executor/ext.rs:80 | `Executor::log_drain_reactor_wake_action` | ghost-log | ghost log gains one `Drain{ReactorWake, ids@}`; state unchanged (macro-generated) |
 | src/executor/ext.rs:88 | `Executor::log_drain_deferred_action` | ghost-log | ghost log gains one `Drain{Deferred, ids@}`; state unchanged (macro-generated) |
-| src/executor/ext.rs:112 | `Executor::try_recv_raw` | raw | no ensures — plain mpsc `try_recv`, no executor access, no claims about what comes out; that an accepted task's address is not in use is proven |
+| src/executor/ext.rs:112 | `Executor::try_recv_raw` | raw | no ensures — plain mpsc `try_recv`, no executor access, no claims about what comes out; that an accepted task is not live already is proven |
 | src/executor/ext.rs:168 | `Executor::park_action` | ghost-log | log gains `Park`; local_queue and live tasks (`same_tasks`) unchanged (real effect: reactor flush + park; a panic there sets the interrupt again) |
 | src/executor/ext.rs:187 | `Executor::reset_interrupt_action` | raw | no ensures (opaque effect) — resets the park interrupt, returns whether there was one |
 | src/executor/ext.rs:193 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
 
-One axiom, `same_address_same_task` (`src/types/task_raw.rs`): two permissions to task headers
-that coexist and have the same address are equal, because the allocator hands out no address
-that is in use. This is what makes an address a sound task ID while a reference is held.
-Equality includes provenance, which is right only for permissions that came from `allocate`,
-as all callers' do, not for ones derived through `vstd::raw_ptr::ptr_ref2`.
+Three axioms about `FuturePerm` (`src/types/task_raw.rs`), which holds the permissions for a future
+of a type that its holder does not know. `erase` makes one from the `FutureMemory<F>` of a known
+type `F`; `into_typed` and `typed` turn it back, wholly or for as long as it is borrowed, given
+the proof that it is for `F`. They say what stage the future is in and where it is, but nothing of its
+value: if they did, for every type, they would be contradictory. `F` must be `Send` and
+`'static`, as the hidden permission may go to another thread and no longer shows a lifetime.
+
+What Verus itself is now trusted for: the operations on a future are called through
+`&'static dyn FutureOps`. That such a call reaches an implementation that was verified against the
+trait's contract, for the very type that the proofs name, rests on Verus's support for trait
+objects. It is newer and less used than the rest of Verus that Lion needs. Verus restricts it
+to rule out known contradictions, such as a trait whose contract depends on its own trait
+object. Before, the same claim rested on three function pointers that nothing checked.
+
+Also `std::process::abort` is assumed not to return.
+
+No axiom relates a task to its address. The proofs name a task by the ID of its state machine
+(`TaskKey`). Plain code compares a waker's data pointer with the current task's, which is alive then,
+and shows addresses as task IDs (`join_handle.rs`).
 
 Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.rs`,
 `src/lib.rs`):
@@ -462,7 +478,7 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
   lock held, and the owner thread the other; that is verified, because the lock holds the
   permission of the first and `OwnerThreadOnly` that of the second.
 - The `RawWaker` vtable and `CURRENT_TASK`: a data pointer stands for one `TaskRef`.
-- The vtable functions behind the leaves above, and `block_on`.
+- `block_on`.
 
 ### lion-timer-wheel (6 items)
 
@@ -511,7 +527,8 @@ monotonicity the timer proofs use is established by a verified clamp, not
 trusted), `std::task::Waker` cloning/waking, plus the macro-generated ghost-log
 action family (each trusted to append exactly one history event and touch
 nothing else). `Reactor::new` is verified: only the mio handles are opaque. Where a socket is
-shared with other threads, a mutex with an invariant is trusted; what it protects, and the
+shared with other threads, a mutex with an invariant is trusted (also its `Drop`, plain Rust
+that takes the contents out once); what it protects, and the
 use of the freed-or-not memory of sockets, is verified (`src/io_resource.rs`).
 
 **lion-executor (61).** Scheduling plumbing: claim-free raw access to the

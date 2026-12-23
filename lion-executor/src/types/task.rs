@@ -5,7 +5,8 @@
 //!
 //! `TaskRef` is a thin counted pointer to it, for wakers. `Turn` is a `TaskRef` with the
 //! right to poll the task now. `LiveTasks` owns the futures.
-//! `task_state` says how these fit together, `task_raw` holds the trusted leaves.
+//! `task_state` says how these fit together, `task_raw` holds the trusted
+//! leaves, `task_memory` what is built on them.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use vstd::resource::set::GhostSingleton;
 use vstd::thread::{IsThread, ThreadId};
 use vstd::tokens::{InstanceId, UniqueValueToken, ValueToken, ElementToken};
 use vstd::{open_atomic_invariant, open_local_invariant};
+use super::task_memory::*;
 use super::task_raw::*;
 use super::task_state::*;
 use super::queues::{wake_into, LocalQueue, WokenEntry, WokenQueue};
@@ -33,6 +35,10 @@ pub tracked struct RefToken {
 }
 
 impl RefToken {
+  pub open spec fn key(self) -> TaskKey {
+    self.token.instance_id()
+  }
+
   pub open spec fn header(self) -> TaskHeader {
     self.token.element().value()
   }
@@ -58,12 +64,11 @@ pub struct TaskRef {
   token: Tracked<RefToken>,
 }
 
-/// The allocation's address, unique among tasks that some reference still points to.
 impl View for TaskRef {
-  type V = nat;
+  type V = TaskKey;
 
-  closed spec fn view(&self) -> nat {
-    self.ptr@.addr as nat
+  open spec fn view(&self) -> TaskKey {
+    self.sm_id()
   }
 }
 
@@ -81,7 +86,7 @@ impl TaskRef {
     self.token@.token.instance_id()
   }
 
-  closed spec fn spec_header(self) -> TaskHeader {
+  spec fn spec_header(self) -> TaskHeader {
     self.token@.header()
   }
 
@@ -89,8 +94,8 @@ impl TaskRef {
     self.token@
   }
 
-  pub closed spec fn vtable(self) -> &'static TaskVTable {
-    self.spec_header().vtable
+  pub closed spec fn ops(self) -> &'static dyn FutureOps {
+    self.spec_header().ops
   }
 
   /// Trusted glue makes up the token: see `from_waker_data`.
@@ -99,7 +104,7 @@ impl TaskRef {
       token@.wf(ptr),
     ensures
       r.ptr() == ptr,
-      r@ == ptr@.addr,
+      r@ == token@.key(),
       r.ref_token() == token@,
       r.sm_id() == token@.token.instance_id(),
   {
@@ -114,8 +119,10 @@ impl TaskRef {
   }
 
   #[inline(always)]
-  fn header(&self) -> (r: &TaskHeader)
-    ensures *r == self.spec_header(),
+  pub(super) fn header(&self) -> (r: &TaskHeader)
+    ensures
+      *r == self.ref_token().header(),
+      r.ops == self.ops(),
   {
     proof { use_type_invariant(self); }
     ptr_ref(self.ptr, Tracked(self.token.borrow().header_perm()))
@@ -179,6 +186,7 @@ impl TaskRef {
     ensures
       r@.sm_id() == self.sm_id(),
   {
+    proof { use_type_invariant(&self); }
     let (ptr, Tracked(token)) = self.into_parts();
     let Tracked(contents) = WokenQueue::contents_of(ptr, Tracked(&token), to);
     let step;
@@ -235,7 +243,9 @@ impl TaskRef {
         return Tracked(noted.tracked_unwrap());
       }
     }
-    let (ptr, token) = self.clone().into_parts();
+    let task = self.clone();
+    proof { use_type_invariant(&task); }
+    let (ptr, token) = task.into_parts();
     let (queued, noted) = header.ctx.remote().wake(ptr, token);
     if queued {
       // Only after the push: else a park could use up the interrupt and miss the task.
@@ -356,9 +366,9 @@ pub struct Turn {
 }
 
 impl View for Turn {
-  type V = nat;
+  type V = TaskKey;
 
-  closed spec fn view(&self) -> nat {
+  closed spec fn view(&self) -> TaskKey {
     self.task@
   }
 }
@@ -434,10 +444,12 @@ impl OwnerToken {
 pub(super) fn drop_owner(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToken>) -> Option<PanicPayload>
   requires
     token.wf(ptr),
+    !token.future.dropped(),
 {
   let tracked OwnerToken { shared, owner, mut future, turn: _ } = token;
   let ghost (h, i) = owner.value();
-  let panic = drop_future(ptr, Tracked(shared.sm.owner_guards_header(h, i, &owner)), Tracked(&mut future));
+  let ops = ptr_ref(ptr, Tracked(shared.sm.owner_guards_header(h, i, &owner))).ops;
+  let panic = ops.drop_future(ptr as *mut u8, Tracked(&mut future));
   let tracked token = shared.sm.retire(h, i, future, future, owner);
   drop_ref(ptr, Tracked(RefToken { shared, token }));
   panic
@@ -450,10 +462,10 @@ pub struct LiveTask {
 }
 
 impl View for LiveTask {
-  type V = nat;
+  type V = TaskKey;
 
-  closed spec fn view(&self) -> nat {
-    self.ptr@.addr as nat
+  open spec fn view(&self) -> TaskKey {
+    self.sm_id()
   }
 }
 
@@ -482,7 +494,7 @@ pub struct NewTask {
 impl NewTask {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    &&& self.live@ == self.task@ && self.live.sm_id() == self.task.sm_id()
+    &&& self.live@ == self.task@
     &&& self.ticket@.instance_id() == self.task.sm_id() && self.ticket@.value() is None
   }
 
@@ -552,12 +564,11 @@ pub struct LiveTasks {
   ids: Ghost<CtxIds>,
 }
 
-/// The addresses of the tasks.
 impl View for LiveTasks {
-  type V = Set<nat>;
+  type V = Set<TaskKey>;
 
-  closed spec fn view(&self) -> Set<nat> {
-    self.tasks@.map_values(|p: *mut TaskHeader| p@.addr as nat).to_set()
+  closed spec fn view(&self) -> Set<TaskKey> {
+    self.keys().to_set()
   }
 }
 
@@ -572,20 +583,20 @@ impl LiveTasks {
     &&& self.owners_wf()
   }
 
+  spec fn keys(self) -> Seq<TaskKey> {
+    Seq::new(self.tasks@.len(), |i: int| self.owners@[i].sm_id())
+  }
+
   spec fn owners_wf(self) -> bool {
     &&& forall |i: int| #[trigger] self.owners@.contains_key(i) <==> 0 <= i < self.tasks@.len()
     &&& forall |i: int| 0 <= i < self.tasks@.len() ==> self.owner_ok(i)
     &&& forall |i: int, j: int| 0 <= i < j < self.tasks@.len() ==>
-          #[trigger] self.tasks@[i]@.addr != #[trigger] self.tasks@[j]@.addr
+          #[trigger] self.owners@[i].sm_id() != #[trigger] self.owners@[j].sm_id()
   }
 
-  spec fn index(self, r: nat) -> int {
-    choose |i: int| 0 <= i < self.tasks@.len() && self.tasks@[i]@.addr == r
-  }
-
-  /// Which allocation the address `r` stands for.
-  pub closed spec fn sm_id(self, r: nat) -> InstanceId {
-    self.owners@[self.index(r)].sm_id()
+  /// A task other than the one at index `i`.
+  spec fn has_other(self, i: int, r: TaskKey) -> bool {
+    exists |j: int| 0 <= j < self.tasks@.len() && j != i && (#[trigger] self.owners@[j]).sm_id() == r
   }
 
   spec fn owner_ok(self, i: int) -> bool {
@@ -603,14 +614,14 @@ impl LiveTasks {
     requires
       here@@ == ids@.thread,
       set@.id() == ids@.live,
-      set@@ == Set::<nat>::empty(),
+      set@@ == Set::<TaskKey>::empty(),
     ensures
       r.wf(),
       r.ids() == ids@,
-      r@ == Set::<nat>::empty(),
+      r@ == Set::<TaskKey>::empty(),
   {
     let r = LiveTasks { tasks: Vec::new(), owners: Tracked(Map::tracked_empty()), here, set, ids };
-    assert(r@ =~= Set::<nat>::empty());
+    assert(r@ =~= Set::<TaskKey>::empty());
     r
   }
 
@@ -621,7 +632,7 @@ impl LiveTasks {
     self.here.borrow()
   }
 
-  pub(super) proof fn lemma_is_live(tracked &self, tracked live: &GhostSingleton<nat>)
+  pub(super) proof fn lemma_is_live(tracked &self, tracked live: &GhostSingleton<TaskKey>)
     requires
       self.wf(),
       live.id() == self.ids().live,
@@ -631,66 +642,22 @@ impl LiveTasks {
     live.agree(self.set.borrow());
   }
 
-  /// A contained address has an index.
-  proof fn lemma_index_of(&self, r: nat) -> (i: int)
+  proof fn lemma_index_of(&self, r: TaskKey) -> (i: int)
     requires self@.contains(r),
-    ensures 0 <= i < self.tasks@.len() && self.tasks@[i]@.addr == r,
+    ensures 0 <= i < self.tasks@.len() && self.owners@[i].sm_id() == r,
   {
-    let addrs = self.tasks@.map_values(|p: *mut TaskHeader| p@.addr as nat);
-    choose |i: int| 0 <= i < addrs.len() && addrs[i] == r
+    choose |i: int| 0 <= i < self.keys().len() && self.keys()[i] == r
   }
 
   proof fn lemma_contains_index(&self, i: int)
     requires 0 <= i < self.tasks@.len(),
-    ensures self@.contains(self.tasks@[i]@.addr as nat),
+    ensures self@.contains(self.owners@[i].sm_id()),
   {
-    let addrs = self.tasks@.map_values(|p: *mut TaskHeader| p@.addr as nat);
-    assert(addrs[i] == self.tasks@[i]@.addr as nat);
+    assert(self.keys()[i] == self.owners@[i].sm_id());
   }
 
-  /// A reference with the address of the live task at index `i` is to that very task.
-  proof fn lemma_same_task(tracked &self, tracked token: &RefToken, ptr: *mut TaskHeader, i: int)
-    requires
-      self.wf(),
-      0 <= i < self.tasks@.len(),
-      token.wf(ptr),
-      ptr@.addr == self.tasks@[i]@.addr,
-    ensures
-      token.token.instance_id() == self.owners@[i].sm_id(),
-      token.token.element() == self.owners@[i].owner.value().0,
-      ptr == self.tasks@[i],
-  {
-    assert(self.owner_ok(i));
-    let tracked owner = self.owners.borrow().tracked_borrow(i);
-    same_address_same_task(token.header_perm(), owner.header_perm());
-  }
-
-  /// A reference with the address of a live task is to that very task.
-  pub(super) proof fn lemma_same_token(tracked &self, tracked token: &RefToken, ptr: *mut TaskHeader)
-    requires
-      self.wf(),
-      token.wf(ptr),
-      self@.contains(ptr@.addr as nat),
-    ensures
-      token.token.instance_id() == self.sm_id(ptr@.addr as nat),
-  {
-    self.lemma_index_of(ptr@.addr as nat);
-    self.lemma_same_task(token, ptr, self.index(ptr@.addr as nat));
-  }
-
-  pub(super) proof fn lemma_same_sm(tracked &self, tracked task: &TaskRef)
-    requires
-      self.wf(),
-      self@.contains(task@),
-    ensures
-      task.sm_id() == self.sm_id(task@),
-  {
-    use_type_invariant(task);
-    self.lemma_same_token(task.token.borrow(), task.ptr);
-  }
-
-  /// Takes in a new task, for which `queue` now answers. The address cannot be in the set
-  /// already: two owner references cannot share one. Refuses a task made for another executor.
+  /// Takes in a new task, for which `queue` now answers. It cannot be in the set already: a task
+  /// has one owner token. Refuses a task made for another executor.
   pub fn insert(&mut self, new: NewTask, ctx: &Arc<WakeCtx>, queue: &mut LocalQueue) -> (r: Option<Turn>)
     requires
       old(self).wf(),
@@ -708,7 +675,6 @@ impl LiveTasks {
         &&& final(queue)@ == old(queue)@
         &&& final(queue).holder() == old(queue).holder() && turn.holder() == old(queue).holder()
       },
-      forall |r: nat| old(self)@.contains(r) ==> #[trigger] final(self).sm_id(r) == old(self).sm_id(r),
   {
     proof { use_type_invariant(&new); }
     let NewTask { live, task, ticket: Tracked(ticket) } = new;
@@ -717,43 +683,40 @@ impl LiveTasks {
     }
     proof { use_type_invariant(&live); }
     proof { use_type_invariant(&task); }
-    let ghost addr = live@;
+    let ghost key = live@;
     let (ptr, Tracked(mut token)) = live.into_parts();
     proof {
-      same_address_same_task(task.token.borrow().header_perm(), token.header_perm());
-      if self@.contains(addr) {
-        let j = self.lemma_index_of(addr);
-        assert(self.owner_ok(j));
+      token.shared.sm.one_header(
+        task.token@.token.element(), token.owner.value().0, token.owner.value().1,
+        &task.token.borrow().token, &token.owner);
+      if self@.contains(key) {
+        let j = self.lemma_index_of(key);
         let tracked other = self.owners.borrow().tracked_borrow(j);
-        same_address_same_task(token.header_perm(), other.header_perm());
         token.owner.unique(&other.owner);
       }
     }
     let idx = self.tasks.len();
     proof {
-      if queue@.contains(addr) {
+      if queue@.contains(key) {
         queue.lemma_live(*self);
-        assert(exists |k: int| 0 <= k < queue@.len() && queue@[k] == addr);
+        assert(exists |k: int| 0 <= k < queue@.len() && queue@[k] == key);
       }
     }
     let Tracked(token) = Self::set_live_idx(ptr, Tracked(token), Tracked(self.here.borrow()), idx);
-    let queue_set = queue.lend_set(Ghost(*old(self)), Ghost(addr));
+    let queue_set = queue.lend_set(Ghost(*old(self)), Ghost(key));
     let Tracked(ticket) = self.admit(&task, Tracked(ticket), queue_set);
     self.tasks.push(ptr);
     proof {
-      let ghost old_tasks = old(self).tasks@;
       self.owners.borrow_mut().tracked_insert(idx as int, token);
       assert forall |i: int| 0 <= i < self.tasks@.len() implies self.owner_ok(i) by {
         if i < idx { assert(old(self).owner_ok(i)); }
       }
       assert forall |i: int, j: int| 0 <= i < j < self.tasks@.len() implies
-        #[trigger] self.tasks@[i]@.addr != #[trigger] self.tasks@[j]@.addr by {
+        #[trigger] self.owners@[i].sm_id() != #[trigger] self.owners@[j].sm_id() by {
         old(self).lemma_contains_index(i);
-        assert(self.tasks@[i] == old_tasks[i]);
-        if j < idx { assert(self.tasks@[j] == old_tasks[j]); }
       }
-      assert(self@ =~= old(self)@.insert(addr)) by {
-        assert forall |r: nat| self@.contains(r) <==> r == addr || old(self)@.contains(r) by {
+      assert(self@ =~= old(self)@.insert(key)) by {
+        assert forall |r: TaskKey| self@.contains(r) <==> r == key || old(self)@.contains(r) by {
           if self@.contains(r) {
             let i = self.lemma_index_of(r);
             if i < idx { old(self).lemma_contains_index(i); }
@@ -767,16 +730,6 @@ impl LiveTasks {
       }
     }
     proof {
-      assert(self.tasks@[idx as int]@.addr == addr);
-      assert(0 <= self.index(addr) < self.tasks@.len() && self.tasks@[self.index(addr)]@.addr == addr);
-      assert(self.index(addr) == idx);
-      assert forall |r: nat| old(self)@.contains(r) implies #[trigger] self.sm_id(r) == old(self).sm_id(r) by {
-        let i = old(self).lemma_index_of(r);
-        old(self).lemma_index_of(r);
-        self.lemma_contains_index(i);
-        self.lemma_index_of(r);
-        assert(self.index(r) == i && old(self).index(r) == i);
-      }
       queue.lemma_live_changed(*old(self), *self);
     }
     Some(Turn { task, token: Tracked(ticket) })
@@ -926,15 +879,18 @@ impl LiveTasks {
       final(set)@ == old(set)@.remove(ticket@),
       r.0 == PollResult::<()>::Ready(()) && final(self)@ == old(self)@.remove(ticket@)
         || r.0 == PollResult::<()>::Pending && final(self)@ == old(self)@,
-      forall |r: nat| final(self)@.contains(r) ==> #[trigger] final(self).sm_id(r) == old(self).sm_id(r),
   {
     proof { use_type_invariant(&ticket); }
     proof { use_type_invariant(&ticket.task); }
     let tracked here = *self.here.borrow();
     let ghost i = self.lemma_index_of(ticket@);
-    proof { self.lemma_same_task(ticket.task.token.borrow(), ticket.task.ptr, i); }
     assert(self.owner_ok(i));
     let tracked mut owner = self.owners.borrow_mut().tracked_remove(i);
+    proof {
+      owner.shared.sm.one_header(
+        ticket.task.token@.token.element(), owner.owner.value().0, owner.owner.value().1,
+        &ticket.task.token.borrow().token, &owner.owner);
+    }
 
     let header = ticket.task.header();
     let tracked shared = &ticket.task.token.borrow().shared;
@@ -962,6 +918,19 @@ impl LiveTasks {
         assert forall |j: int| 0 <= j < self.tasks@.len() && j != i implies self.owner_ok(j) by {
           assert(old(self).owner_ok(j));
         }
+        proof {
+          assert forall |r: TaskKey| #[trigger] self.set@@.contains(r) <==> self.has_other(i, r) by {
+            if old(self)@.contains(r) && r != ticket@ {
+              let j = old(self).lemma_index_of(r);
+              assert(self.owners@[j].sm_id() == r);
+            }
+            if self.has_other(i, r) {
+              let j = choose |j: int| 0 <= j < self.tasks@.len() && j != i && (#[trigger] self.owners@[j]).sm_id() == r;
+              assert(old(self).owners@[j].sm_id() == r);
+              old(self).lemma_contains_index(j);
+            }
+          }
+        }
         let drop_panic = self.remove(task, Ghost(i), Tracked(owner));
         (result, PanicPayload::first(panic, drop_panic))
       },
@@ -972,6 +941,7 @@ impl LiveTasks {
           assert forall |j: int| 0 <= j < self.tasks@.len() implies self.owner_ok(j) by {
             assert(old(self).owner_ok(j));
           }
+          assert(self.keys() =~= old(self).keys());
         }
         (result, panic)
       },
@@ -988,18 +958,19 @@ impl LiveTasks {
       owner.header().ctx.ids() == old(self).ids(),
       old(self).here@@ == old(self).ids().thread,
       old(self).set@.id() == old(self).ids().live,
-      old(self).set@@ == old(self)@.remove(task@),
+      forall |r: TaskKey| #[trigger] old(self).set@@.contains(r) <==> old(self).has_other(i, r),
       old(self).tasks@[i] == task.ptr,
       task.sm_id() == owner.sm_id(),
       forall |j: int| #[trigger] old(self).owners@.contains_key(j) <==> 0 <= j < old(self).tasks@.len() && j != i,
       forall |j: int| 0 <= j < old(self).tasks@.len() && j != i ==> old(self).owner_ok(j),
-      forall |i: int, j: int| 0 <= i < j < old(self).tasks@.len() ==>
-        #[trigger] old(self).tasks@[i]@.addr != #[trigger] old(self).tasks@[j]@.addr,
+      forall |j: int| 0 <= j < old(self).tasks@.len() && j != i ==>
+        #[trigger] old(self).owners@[j].sm_id() != task@,
+      forall |j: int, k: int| 0 <= j < k < old(self).tasks@.len() && j != i && k != i ==>
+        #[trigger] old(self).owners@[j].sm_id() != #[trigger] old(self).owners@[k].sm_id(),
     ensures
       final(self).wf(),
       final(self).ids() == old(self).ids(),
-      final(self)@ == old(self)@.remove(task@),
-      forall |r: nat| final(self)@.contains(r) ==> #[trigger] final(self).sm_id(r) == old(self).sm_id(r),
+      final(self)@ == old(self).set@@,
   {
     proof { use_type_invariant(&task); }
     let tracked here = *self.here.borrow();
@@ -1007,7 +978,11 @@ impl LiveTasks {
     let idx;
     {
       let header = task.header();
-      proof { same_address_same_task(task.token.borrow().header_perm(), owner.header_perm()); }
+      proof {
+        owner.shared.sm.one_header(
+          task.token@.token.element(), owner.owner.value().0, owner.owner.value().1,
+          &task.token.borrow().token, &owner.owner);
+      }
       let tracked inv = task.token.borrow().shared.local.borrow(&here);
       open_local_invariant!(inv => local => {
         idx = header.live_idx.read(Tracked(&local.live_idx));
@@ -1026,31 +1001,23 @@ impl LiveTasks {
       proof { self.owners.borrow_mut().tracked_insert(i, moved); }
     }
     proof {
-      let old_tasks = old(self).tasks@;
-      assert forall |j: int| 0 <= j < self.tasks@.len() implies self.owner_ok(j) by {
+      assert forall |j: int| 0 <= j < self.tasks@.len() implies self.owner_ok(j)
+        && (#[trigger] self.owners@[j]).sm_id() == old(self).owners@[if j == i { last } else { j }].sm_id() by {
         assert(old(self).owner_ok(if j == i { last } else { j }));
       }
-      assert(self@ =~= old(self)@.remove(task@)) by {
-        assert forall |r: nat| self@.contains(r) <==> r != task@ && old(self)@.contains(r) by {
-          if self@.contains(r) {
-            let j = self.lemma_index_of(r);
-            old(self).lemma_contains_index(if j == i { last } else { j });
-          }
-          if r != task@ && old(self)@.contains(r) {
-            let j = old(self).lemma_index_of(r);
-            self.lemma_contains_index(if j == last { i } else { j });
-          }
+      assert forall |r: TaskKey| self@.contains(r) <==> old(self).set@@.contains(r) by {
+        if self@.contains(r) {
+          let j = self.lemma_index_of(r);
+          assert(old(self).owners@[if j == i { last } else { j }].sm_id() == r);
+          assert(old(self).has_other(i, r));
+        }
+        if old(self).set@@.contains(r) {
+          assert(old(self).has_other(i, r));
+          let j = choose |j: int| 0 <= j < old(self).tasks@.len() && j != i && (#[trigger] old(self).owners@[j]).sm_id() == r;
+          self.lemma_contains_index(if j == last { i } else { j });
         }
       }
-    }
-    proof {
-      assert forall |r: nat| self@.contains(r) implies #[trigger] self.sm_id(r) == old(self).sm_id(r) by {
-        let j = self.lemma_index_of(r);
-        let k = if j == i { last } else { j };
-        old(self).lemma_contains_index(k);
-        old(self).lemma_index_of(r);
-        assert(self.index(r) == j && old(self).index(r) == k);
-      }
+      assert(self@ =~= old(self).set@@);
     }
     drop_owner(ptr, Tracked(owner))
   }
@@ -1066,7 +1033,7 @@ impl Turn {
     Tracked(future): Tracked<&FuturePerm>,
   ) -> (r: TaskRef)
     requires
-      future.ptr() == self.task.ptr() && future.finished(),
+      future.finished(),
       self.holder() == Some(old(set).id()),
       old(live).id() == self.task.spec_header().ctx.ids().live,
     ensures

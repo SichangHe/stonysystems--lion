@@ -114,7 +114,7 @@ impl Runtime {
 
     loop {
       tls::set_block_on_woken(false);
-      let poll_result = types::with_task_context(&task, |cx| future.as_mut().poll(cx));
+      let poll_result = future.as_mut().poll(&mut types::TaskContext::enter(&task).context());
       if let Poll::Ready(result) = poll_result {
         // If this call is nested in another `block_on`, that one's wakes used the same flag.
         tls::set_block_on_woken(true);

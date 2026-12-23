@@ -2,7 +2,7 @@ use crate::proof::helpers::*;
 use crate::proof::invariants::*;
 use crate::spec::fifo_queue::*;
 use crate::spec::log::*;
-use crate::types::{IdPair, PollResult, TaskView, TID};
+use crate::types::{IdPair, PollResult, TaskKey, TaskView, TID};
 use super::Executor;
 use vstd::prelude::*;
 
@@ -12,7 +12,7 @@ impl Executor {
   /// The live tasks as the log names them: one entry per live ghost ID.
   pub open spec fn live_tasks(self) -> IMap<TID, TaskView> {
     IMap::new(
-      |g: TID| exists |r: TID| #[trigger] self.live_map@.contains_key(r) && self.live_map@[r] == g,
+      |g: TID| exists |r: TaskKey| #[trigger] self.live_map@.contains_key(r) && self.live_map@[r] == g,
       |g: TID| TaskView { id: g },
     )
   }
@@ -45,9 +45,9 @@ impl Executor {
     &&& self.task_slab.wf()
     &&& self.task_slab.ids() == self.wake_ctx.ids()
     &&& self.local_queue.holder() == Some(self.wake_ctx.ids().local)
-    &&& forall |r: TID| #![trigger self.live_map@.contains_key(r)] #![trigger self.task_slab@.contains(r)]
+    &&& forall |r: TaskKey| #![trigger self.live_map@.contains_key(r)] #![trigger self.task_slab@.contains(r)]
           self.live_map@.contains_key(r) <==> self.task_slab@.contains(r)
-    &&& forall |r1: TID, r2: TID| #[trigger] self.live_map@.contains_key(r1)
+    &&& forall |r1: TaskKey, r2: TaskKey| #[trigger] self.live_map@.contains_key(r1)
           && #[trigger] self.live_map@.contains_key(r2)
           && self.live_map@[r1] == self.live_map@[r2] ==> r1 == r2
     &&& slab_matches_log(self.live_tasks(), self.log@)
@@ -84,7 +84,7 @@ impl Executor {
 }
 
 /// A live task was injected and has not finished.
-pub proof fn live_unfinished(s: Executor, queue: Seq<TID>, r: TID)
+pub proof fn live_unfinished(s: Executor, queue: Seq<TID>, r: TaskKey)
   requires
     s.inv_with(queue),
     s.live_map@.contains_key(r),
@@ -136,7 +136,7 @@ pub proof fn inv_after_event(pre: Executor, post: Executor, e: ExecutorEvent, qu
 }
 
 /// Accepting a task under exec ID `r` and the next ghost ID keeps the invariant.
-pub proof fn inv_after_injection(pre: Executor, post: Executor, r: TID)
+pub proof fn inv_after_injection(pre: Executor, post: Executor, r: TaskKey)
   requires
     pre.inv(),
     !pre.task_slab@.contains(r),
@@ -146,7 +146,7 @@ pub proof fn inv_after_injection(pre: Executor, post: Executor, r: TID)
     post.task_slab.ids() == pre.task_slab.ids(),
     post.wake_ctx == pre.wake_ctx,
     post.local_queue.holder() == pre.local_queue.holder(),
-    forall |x: TID| #[trigger] post.task_slab@.contains(x) <==> x == r || pre.task_slab@.contains(x),
+    forall |x: TaskKey| #[trigger] post.task_slab@.contains(x) <==> x == r || pre.task_slab@.contains(x),
     post.live_map@ == pre.live_map@.insert(r, pre.ids@.next()),
     post.ids@.next() == pre.ids@.next() + 1,
     post.local_queue.wf(post.task_slab),
@@ -163,11 +163,11 @@ pub proof fn inv_after_injection(pre: Executor, post: Executor, r: TID)
   assert forall |x: TID| post.live_tasks().contains_key(x) <==> x == g || pre.live_tasks().contains_key(x) by {
     if x == g { assert(post.live_map@.contains_key(r)); }
     if pre.live_tasks().contains_key(x) {
-      let y = choose |y: TID| #[trigger] pre.live_map@.contains_key(y) && pre.live_map@[y] == x;
+      let y = choose |y: TaskKey| #[trigger] pre.live_map@.contains_key(y) && pre.live_map@[y] == x;
       assert(post.live_map@.contains_key(y));
     }
   }
-  assert forall |x: TID| #[trigger] pre.live_map@.contains_key(x) implies pre.live_map@[x] < g by {
+  assert forall |x: TaskKey| #[trigger] pre.live_map@.contains_key(x) implies pre.live_map@[x] < g by {
     live_unfinished(pre, pre.queue(), x);
   }
   assert(post.live_tasks() =~= pre.live_tasks().insert(g, TaskView { id: g }));
@@ -198,7 +198,7 @@ pub proof fn inv_after_poll(pre: Executor, post: Executor, p: IdPair, e: Executo
     post.local_queue@ == pre.local_queue@,
     get_poll_result(e) == PollResult::<()>::Pending && post.live_map@ == pre.live_map@
       || get_poll_result(e) == PollResult::<()>::Ready(()) && post.live_map@ == pre.live_map@.remove(p.exec_id@),
-    forall |x: TID| #![trigger post.task_slab@.contains(x)] #![trigger post.live_map@.contains_key(x)]
+    forall |x: TaskKey| #![trigger post.task_slab@.contains(x)] #![trigger post.live_map@.contains_key(x)]
       post.task_slab@.contains(x) <==> post.live_map@.contains_key(x),
   ensures
     post.inv(),

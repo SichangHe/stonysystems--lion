@@ -9,7 +9,7 @@ mod inv;
 
 use crate::collections::MpscReceiver;
 use crate::spec::log::Log;
-use crate::types::{GhostIdAllocator, LiveTasks, LocalQueue, NewTask, Reactor, WakeCtx, TID};
+use crate::types::{GhostIdAllocator, LiveTasks, LocalQueue, NewTask, Reactor, TaskKey, WakeCtx, TID};
 use std::sync::Arc;
 use vstd::prelude::*;
 
@@ -23,10 +23,9 @@ pub struct Executor {
   pub reactor: Reactor,
   pub event_interval: usize,
   pub log: Ghost<Log>,
-  /// Exec ID to ghost ID, for live tasks. The log names tasks by ghost ID, which
-  /// is never reused; an exec ID is the task's address, which may be reused once
-  /// no reference to the finished task is left.
-  pub live_map: Ghost<Map<TID, TID>>,
+  /// Exec ID to ghost ID, for live tasks. The log names tasks by ghost ID, a
+  /// number that counts up; an exec ID is the task's `TaskKey`.
+  pub live_map: Ghost<Map<TaskKey, TID>>,
   pub ids: Tracked<GhostIdAllocator>,
 }
 

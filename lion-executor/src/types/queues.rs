@@ -16,8 +16,6 @@ use vstd::resource::Loc;
 use vstd::thread::{IsThread, ThreadId};
 use vstd::tokens::{ElementToken, InstanceId, UniqueValueToken, ValueToken};
 use super::task::{drop_ref, LiveTasks, RefToken, TaskRef, Turn};
-#[cfg(verus_keep_ghost)]
-use super::task_raw::same_address_same_task;
 use super::task_raw::TaskHeader;
 use super::task_state::*;
 use super::waker::WakeQueue;
@@ -27,17 +25,16 @@ verus! {
 
 pub struct LocalQueue {
   queue: VecDeque<TaskRef>,
-  /// The ticket of each entry, by address.
-  tickets: Tracked<Map<nat, TaskSm::ticket>>,
+  /// The ticket of each entry.
+  tickets: Tracked<Map<TaskKey, TaskSm::ticket>>,
   /// The tasks in `queue`, and the one being polled.
   set: Tracked<TaskSet>,
 }
 
-/// The addresses of the tasks.
 impl View for LocalQueue {
-  type V = Seq<nat>;
+  type V = Seq<TaskKey>;
 
-  closed spec fn view(&self) -> Seq<nat> {
+  closed spec fn view(&self) -> Seq<TaskKey> {
     self.queue@
   }
 }
@@ -46,11 +43,11 @@ impl LocalQueue {
   /// Every entry is the only one for its task, and the task is in `live`.
   pub closed spec fn wf(self, live: LiveTasks) -> bool {
     &&& self@.no_duplicates()
-    &&& forall |r: nat| #[trigger] self.tickets@.contains_key(r) <==> self@.contains(r)
-    &&& forall |r: nat| #[trigger] self.tickets@.contains_key(r) ==>
-          live@.contains(r) && self.tickets@[r].instance_id() == live.sm_id(r)
+    &&& forall |r: TaskKey| #[trigger] self.tickets@.contains_key(r) <==> self@.contains(r)
+    &&& forall |r: TaskKey| #[trigger] self.tickets@.contains_key(r) ==>
+          live@.contains(r) && self.tickets@[r].instance_id() == r
           && self.tickets@[r].value() == self.holder()
-    &&& forall |r: nat| #[trigger] self@.contains(r) ==> self.set@@.contains(r)
+    &&& forall |r: TaskKey| #[trigger] self@.contains(r) ==> self.set@@.contains(r)
   }
 
   /// What the tickets of this queue say.
@@ -60,18 +57,18 @@ impl LocalQueue {
 
   /// Every ticket taken in is still here or used up.
   pub closed spec fn no_turn(self) -> bool {
-    forall |r: nat| #[trigger] self.set@@.contains(r) ==> self@.contains(r)
+    forall |r: TaskKey| #[trigger] self.set@@.contains(r) ==> self@.contains(r)
   }
 
   /// The same, but for the ticket of `r`, which is out for a poll.
-  pub closed spec fn has_turn(self, r: nat) -> bool {
+  pub closed spec fn has_turn(self, r: TaskKey) -> bool {
     &&& !self@.contains(r) && self.set@@.contains(r)
-    &&& forall |x: nat| #[trigger] self.set@@.contains(x) ==> x == r || self@.contains(x)
+    &&& forall |x: TaskKey| #[trigger] self.set@@.contains(x) ==> x == r || self@.contains(x)
   }
 
   /// Lends out the set for one step of `r`: the end of its poll, or its arrival.
   #[inline(always)]
-  pub fn lend_set(&mut self, live: Ghost<LiveTasks>, r: Ghost<nat>) -> (set: Tracked<&mut TaskSet>)
+  pub fn lend_set(&mut self, live: Ghost<LiveTasks>, r: Ghost<TaskKey>) -> (set: Tracked<&mut TaskSet>)
     requires
       old(self).wf(live@),
       old(self).has_turn(r@) || old(self).no_turn() && !old(self)@.contains(r@),
@@ -104,13 +101,13 @@ impl LocalQueue {
   pub proof fn lemma_live_changed(self, old_live: LiveTasks, live: LiveTasks)
     requires
       self.wf(old_live),
-      forall |r: nat| self@.contains(r) && old_live@.contains(r) ==>
-        #[trigger] live@.contains(r) && live.sm_id(r) == old_live.sm_id(r),
+      forall |r: TaskKey| self@.contains(r) && old_live@.contains(r) ==>
+        #[trigger] live@.contains(r),
     ensures
       self.wf(live),
   {
-    assert forall |r: nat| #[trigger] self.tickets@.contains_key(r) implies
-      live@.contains(r) && self.tickets@[r].instance_id() == live.sm_id(r)
+    assert forall |r: TaskKey| #[trigger] self.tickets@.contains_key(r) implies
+      live@.contains(r) && self.tickets@[r].instance_id() == r
       && self.tickets@[r].value() == self.holder() by {
       assert(self@.contains(r) && old_live@.contains(r));
       assert(live@.contains(r));
@@ -119,10 +116,10 @@ impl LocalQueue {
 
   pub fn new(live: Ghost<LiveTasks>, set: Tracked<TaskSet>) -> (r: Self)
     requires
-      set@@ == Set::<nat>::empty(),
+      set@@ == Set::<TaskKey>::empty(),
     ensures
       r.wf(live@),
-      r@ == Seq::<nat>::empty(),
+      r@ == Seq::<TaskKey>::empty(),
       r.no_turn(),
       r.holder() == Some(set@.id()),
   {
@@ -152,7 +149,6 @@ impl LocalQueue {
     let ghost r = turn@;
     let (task, Tracked(token)) = turn.split();
     proof {
-      live.lemma_same_sm(&task);
       self.tickets.borrow_mut().tracked_insert(r, token);
     }
     self.queue.push_back(task);
@@ -160,7 +156,7 @@ impl LocalQueue {
       let (q, q0) = (self@, old(self)@);
       assert(q == q0.push(r));
       assert(q[q0.len() as int] == r);
-      assert forall |x: nat| q.contains(x) <==> x == r || q0.contains(x) by {
+      assert forall |x: TaskKey| q.contains(x) <==> x == r || q0.contains(x) by {
         if q0.contains(x) {
           let k = choose |k: int| 0 <= k < q0.len() && q0[k] == x;
           assert(q[k] == x);
@@ -200,11 +196,10 @@ impl LocalQueue {
     assert(self@.contains(r));
     assert(self.tickets@.contains_key(r));
     let task = self.queue.pop_front()?;
-    proof { live.lemma_same_sm(&task); }
     let tracked token = self.tickets.borrow_mut().tracked_remove(r);
     proof {
       let (q, q0) = (self@, old(self)@);
-      assert forall |x: nat| q.contains(x) <==> x != r && q0.contains(x) by {
+      assert forall |x: TaskKey| q.contains(x) <==> x != r && q0.contains(x) by {
         if q.contains(x) {
           let k = choose |k: int| 0 <= k < q.len() && q[k] == x;
           assert(q0[k + 1] == x);
@@ -240,13 +235,14 @@ impl LocalQueue {
       WokenInv::inv(k, *final(woken)),
       match r {
         Some((TaskPtr { ptr }, entry)) => {
-          let (r, (task, ticket)) = (ptr@.addr as nat, entry@);
+          let (task, ticket) = entry@;
+          let r = task.key();
           &&& *final(self) == (LocalQueue { set: final(self).set, ..*old(self) })
           &&& final(self).set@.id() == old(self).set@.id()
           &&& final(self).set@@ == old(self).set@@.insert(r)
           &&& !old(self)@.contains(r) && live@.contains(r)
-          &&& task.wf(ptr) && task.token.instance_id() == live.sm_id(r)
-          &&& ticket.instance_id() == task.token.instance_id() && ticket.value() == old(self).holder()
+          &&& task.wf(ptr)
+          &&& ticket.instance_id() == r && ticket.value() == old(self).holder()
         },
         None => *final(self) == *old(self),
       },
@@ -261,9 +257,9 @@ impl LocalQueue {
         None
       },
       Some(TaskPtr { ptr }) => {
-        let ghost r = ptr@.addr as nat;
         assert(old_woken.perm.value()@[0] == ptr);
-        let tracked WokenEntry { task, ticket } = woken.entries.tracked_remove(r);
+        let tracked WokenEntry { task, ticket } = woken.entries.tracked_remove(0);
+        let ghost r = task.key();
         let ghost key = TaskShared::word_key(task.token.element(), task.shared.sm.id());
         let tracked shared = task.shared.dup();
         assert(shared.wf(task.token.element()));
@@ -273,7 +269,6 @@ impl LocalQueue {
           proof {
             shared.sm.ticket_means_woken(ticket.value(), &word.state, &ticket, &word.holder);
             live.lemma_is_live(word.live.tracked_borrow());
-            live.lemma_same_token(&task, ptr);
             if self.set@@.contains(r) {
               assert(self@.contains(r));
               ticket.unique(self.tickets.borrow().tracked_borrow(r));
@@ -291,19 +286,18 @@ impl LocalQueue {
   /// Queues what `take_first` took.
   #[inline(always)]
   fn accept(&mut self, ptr: TaskPtr, Tracked(entry): Tracked<(RefToken, TaskSm::ticket)>, live: &LiveTasks)
-    -> (r: Ghost<nat>)
+    -> (r: Ghost<TaskKey>)
     requires
       live.wf(),
       old(self).wf(*live),
-      old(self).has_turn(ptr.ptr@.addr as nat),
-      !old(self)@.contains(ptr.ptr@.addr as nat),
-      live@.contains(ptr.ptr@.addr as nat),
+      old(self).has_turn(entry.0.key()),
+      !old(self)@.contains(entry.0.key()),
+      live@.contains(entry.0.key()),
       entry.0.wf(ptr.ptr),
-      entry.0.token.instance_id() == live.sm_id(ptr.ptr@.addr as nat),
-      entry.1.instance_id() == entry.0.token.instance_id(),
+      entry.1.instance_id() == entry.0.key(),
       entry.1.value() == old(self).holder(),
     ensures
-      r@ == ptr.ptr@.addr,
+      r@ == entry.0.key(),
       final(self).wf(*live),
       final(self).no_turn(),
       final(self).holder() == old(self).holder(),
@@ -317,7 +311,7 @@ impl LocalQueue {
   }
 
   /// Takes the next task from `from`.
-  pub fn take_woken(&mut self, from: &WokenQueue, live: &LiveTasks) -> (r: Option<Ghost<nat>>)
+  pub fn take_woken(&mut self, from: &WokenQueue, live: &LiveTasks) -> (r: Option<Ghost<TaskKey>>)
     requires
       live.wf(),
       old(self).wf(*live),
@@ -345,7 +339,7 @@ impl LocalQueue {
   }
 
   /// Takes all tasks from `from`. Holds its lock only to swap its sides.
-  pub fn take_shared(&mut self, from: &SharedQueue, live: &LiveTasks) -> (r: Ghost<Seq<nat>>)
+  pub fn take_shared(&mut self, from: &SharedQueue, live: &LiveTasks) -> (r: Ghost<Seq<TaskKey>>)
     requires
       live.wf(),
       old(self).wf(*live),
@@ -361,7 +355,7 @@ impl LocalQueue {
       forall |i: int| 0 <= i < r@.len() ==> live@.contains(#[trigger] r@[i]),
   {
     proof { use_type_invariant(from); }
-    let ghost mut taken: Seq<nat> = Seq::empty();
+    let ghost mut taken: Seq<TaskKey> = Seq::empty();
     let tracked here = live.here();
     from.swap_sides(Tracked(here));
     let tracked inv = from.spare_inv.borrow().borrow(here);
@@ -436,8 +430,8 @@ pub tracked struct Woken {
   pub tracked perm: pcell::PointsTo<VecDeque<TaskPtr>>,
   /// The tasks in the queue.
   pub tracked set: TaskSet,
-  /// By address.
-  pub tracked entries: Map<nat, WokenEntry>,
+  /// What each pointer in the queue stands for, in the same order.
+  pub tracked entries: Seq<WokenEntry>,
 }
 
 pub struct WokenInv;
@@ -447,7 +441,7 @@ impl InvariantPredicate<WokenKey, Woken> for WokenInv {
     &&& v.perm.id() == k.cell
     &&& v.set.id() == k.set
     &&& Self::queue_wf(k, v)
-    &&& forall |r: nat| #[trigger] v.set@.contains(r) ==> Self::has(v, r)
+    &&& forall |r: TaskKey| #[trigger] v.set@.contains(r) ==> Self::has(v, r)
   }
 }
 
@@ -455,29 +449,25 @@ impl WokenInv {
   /// Each entry is the only one for its task, and has what it stands for.
   pub open spec fn queue_wf(k: WokenKey, v: Woken) -> bool {
     let queue = v.perm.value()@;
+    &&& v.entries.len() == queue.len()
     &&& forall |i: int, j: int| 0 <= i < j < queue.len() ==>
-          (#[trigger] queue[i])@.addr != (#[trigger] queue[j])@.addr
-    &&& forall |i: int| 0 <= i < queue.len() ==> {
-      let r = (#[trigger] queue[i])@.addr as nat;
-      v.entries.contains_key(r) && v.entries[r].wf(k, queue[i])
-    }
+          (#[trigger] v.entries[i]).task.key() != (#[trigger] v.entries[j]).task.key()
+    &&& forall |i: int| 0 <= i < queue.len() ==> (#[trigger] v.entries[i]).wf(k, queue[i])
   }
 
-  pub open spec fn has(v: Woken, r: nat) -> bool {
-    exists |i: int| 0 <= i < v.perm.value()@.len() && (#[trigger] v.perm.value()@[i])@.addr == r
+  pub open spec fn has(v: Woken, r: TaskKey) -> bool {
+    exists |i: int| 0 <= i < v.entries.len() && (#[trigger] v.entries[i]).task.key() == r
   }
 }
 
 impl Woken {
-  /// `WokenInv`, but the set also lists the task at `ptr`, which is still to be queued.
-  pub open spec fn is_listed(self, k: WokenKey, ptr: *mut TaskHeader) -> bool {
-    let r = ptr@.addr as nat;
+  /// `WokenInv`, but the set also lists the task `r`, which is still to be queued.
+  pub open spec fn is_listed(self, k: WokenKey, r: TaskKey) -> bool {
     &&& self.perm.id() == k.cell
     &&& self.set.id() == k.set
     &&& WokenInv::queue_wf(k, self)
-    &&& forall |i: int| 0 <= i < self.perm.value()@.len() ==>
-          (#[trigger] self.perm.value()@[i])@.addr != ptr@.addr
-    &&& forall |x: nat| #[trigger] self.set@.contains(x) ==> x == r || WokenInv::has(self, x)
+    &&& !WokenInv::has(self, r)
+    &&& forall |x: TaskKey| #[trigger] self.set@.contains(x) ==> x == r || WokenInv::has(self, x)
   }
 
   /// Lists the unlisted ticket of the task at `ptr`. The task's own invariant is open.
@@ -496,7 +486,7 @@ impl Woken {
       ticket.value() is None,
       old(word).lists(TaskShared::word_key(task.token.element(), task.token.instance_id())),
     ensures
-      final(self).is_listed(k, ptr),
+      final(self).is_listed(k, task.key()),
       final(self).perm == old(self).perm,
       final(word).lists(TaskShared::word_key(task.token.element(), task.token.instance_id())),
       final(word).perm == old(word).perm,
@@ -506,15 +496,12 @@ impl Woken {
       r.instance_id() == ticket.instance_id(),
       r.value() == Some(k.set),
   {
-    let r = ptr@.addr as nat;
-    let queue = self.perm.value()@;
     let tracked mut ticket = ticket;
-    if exists |i: int| 0 <= i < queue.len() && (#[trigger] queue[i])@.addr == ptr@.addr {
-      let tracked other = self.entries.tracked_borrow(r);
-      same_address_same_task(task.header_perm(), other.task.header_perm());
-      ticket.unique(&other.ticket);
+    if WokenInv::has(*self, task.key()) {
+      let i = choose |i: int| 0 <= i < self.entries.len() && (#[trigger] self.entries[i]).task.key() == task.key();
+      ticket.unique(&self.entries.tracked_borrow(i).ticket);
     }
-    assert(!self.set@.contains(r));
+    assert(!self.set@.contains(task.key()));
     let k = TaskShared::word_key(task.token.element(), task.token.instance_id());
     word.enter(k, &task.shared.sm, ticket, &mut self.set)
   }
@@ -528,17 +515,19 @@ impl WokenInv {
       new.perm.id() == old.perm.id(),
       new.perm.value()@ == old.perm.value()@.subrange(1, old.perm.value()@.len() as int),
       new.set.id() == old.set.id(),
-      new.set@ == old.set@.remove(old.perm.value()@[0]@.addr as nat),
-      new.entries == old.entries.remove(old.perm.value()@[0]@.addr as nat),
+      new.set@ == old.set@.remove(old.entries[0].task.key()),
+      new.entries == old.entries.remove(0),
     ensures
       Self::inv(k, new),
   {
-    let (q0, q) = (old.perm.value()@, new.perm.value()@);
+    let (q0, q) = (old.entries, new.entries);
     assert forall |i: int| 0 <= i < q.len() implies #[trigger] q[i] == q0[i + 1] by { }
-    assert forall |r: nat| #[trigger] new.set@.contains(r) implies
-      exists |i: int| 0 <= i < q.len() && (#[trigger] q[i])@.addr == r by {
-      let i = choose |i: int| 0 <= i < q0.len() && (#[trigger] q0[i])@.addr == r;
-      assert(q[i - 1]@.addr == r);
+    assert forall |i: int| 0 <= i < q.len() implies (#[trigger] q[i]).wf(k, new.perm.value()@[i]) by {
+      assert(q0[i + 1].wf(k, old.perm.value()@[i + 1]));
+    }
+    assert forall |r: TaskKey| #[trigger] new.set@.contains(r) implies Self::has(new, r) by {
+      let i = choose |i: int| 0 <= i < q0.len() && (#[trigger] q0[i]).task.key() == r;
+      assert(q[i - 1].task.key() == r);
     }
   }
 }
@@ -569,7 +558,7 @@ impl WokenQueue {
     let (cell, Tracked(perm)) = PCell::new(VecDeque::new());
     let tracked (set, _) = TaskSet::new(Set::empty());
     let ghost k = WokenKey { cell: cell.id(), set: set.id(), live: live@, local: local@, thread: thread@ };
-    let tracked woken = Woken { perm, set, entries: Map::tracked_empty() };
+    let tracked woken = Woken { perm, set, entries: Seq::tracked_empty() };
     WokenQueue { cell, inv: Tracked(OwnerThreadOnly::new(thread@, k, woken, 2)) }
   }
 
@@ -614,7 +603,7 @@ impl WokenQueue {
     Tracked(woken): Tracked<&mut Woken>,
   )
     requires
-      old(woken).is_listed(entry.task.header().ctx.ids().woken(to), ptr),
+      old(woken).is_listed(entry.task.header().ctx.ids().woken(to), entry.task.key()),
       entry.wf(entry.task.header().ctx.ids().woken(to), ptr),
     ensures
       WokenInv::inv(entry.task.header().ctx.ids().woken(to), *final(woken)),
@@ -622,10 +611,10 @@ impl WokenQueue {
     opens_invariants none
     no_unwind
   {
-    let ghost r = ptr@.addr as nat;
-    let ghost old_queue = woken.perm.value()@;
-    proof { woken.entries.tracked_insert(r, entry); }
-    let header = ptr_ref(ptr, Tracked(woken.entries.tracked_borrow(r).task.header_perm()));
+    let ghost old_woken = *woken;
+    let ghost n = woken.entries.len() as int;
+    proof { woken.entries.tracked_insert(n, entry); }
+    let header = ptr_ref(ptr, Tracked(woken.entries.tracked_borrow(n).task.header_perm()));
     let cell = if to.is_remote() {
       let queue = header.ctx.remote();
       proof { use_type_invariant(queue); }
@@ -637,14 +626,13 @@ impl WokenQueue {
     };
     cell.borrow_mut(Tracked(&mut woken.perm)).push_back(TaskPtr { ptr });
     proof {
-      let new_queue = woken.perm.value()@;
-      assert(new_queue == old_queue.push(ptr));
-      assert(new_queue[old_queue.len() as int] == ptr);
-      assert forall |x: nat| #[trigger] woken.set@.contains(x) implies
-        exists |i: int| 0 <= i < new_queue.len() && (#[trigger] new_queue[i])@.addr == x by {
-        if x != r {
-          let i = choose |i: int| 0 <= i < old_queue.len() && (#[trigger] old_queue[i])@.addr == x;
-          assert(new_queue[i]@.addr == x);
+      let (q0, q) = (old_woken.entries, woken.entries);
+      assert(q[n] == entry && woken.perm.value()@[n] == ptr);
+      assert forall |i: int| 0 <= i < n implies #[trigger] q[i] == q0[i] by { }
+      assert forall |x: TaskKey| #[trigger] woken.set@.contains(x) implies WokenInv::has(*woken, x) by {
+        if x != entry.task.key() {
+          let i = choose |i: int| 0 <= i < q0.len() && (#[trigger] q0[i]).task.key() == x;
+          assert(q[i].task.key() == x);
         }
       }
     }
@@ -709,9 +697,8 @@ fn finish_first(
       None
     },
     Some(TaskPtr { ptr }) => {
-      let ghost r = ptr@.addr as nat;
       assert(old_woken.perm.value()@[0] == ptr);
-      let tracked WokenEntry { task, ticket } = woken.entries.tracked_remove(r);
+      let tracked WokenEntry { task, ticket } = woken.entries.tracked_remove(0);
       let ghost key = TaskShared::word_key(task.token.element(), task.shared.sm.id());
       let tracked shared = task.shared.dup();
       assert(shared.wf(task.token.element()));
@@ -840,8 +827,8 @@ impl SharedQueue {
       a: WokenKey { cell: a.id(), set: set_a.id(), live: live@, local: local@, thread: thread@ },
       b: WokenKey { cell: b.id(), set: set_b.id(), live: live@, local: local@, thread: thread@ },
     };
-    let tracked woken_a = Woken { perm: perm_a, set: set_a, entries: Map::tracked_empty() };
-    let tracked woken_b = Woken { perm: perm_b, set: set_b, entries: Map::tracked_empty() };
+    let tracked woken_a = Woken { perm: perm_a, set: set_a, entries: Seq::tracked_empty() };
+    let tracked woken_b = Woken { perm: perm_b, set: set_b, entries: Seq::tracked_empty() };
     let (spare, Tracked(spare_perm)) = PCell::new(Side { is_b: true, woken: Tracked(woken_b) });
     let filling = Side { is_b: false, woken: Tracked(woken_a) };
     let tracked spare_inv = OwnerThreadOnly::new(thread@, (spare.id(), k), spare_perm, 6);
