@@ -399,13 +399,13 @@ invariants, which every function of `Reactor` keeps:
 | src/types/task_raw.rs:205 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
 | src/types/task_raw.rs:224 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
 | src/types/task_raw.rs:238 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/waker.rs:61 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
-| src/types/waker.rs:152 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
-| src/types/waker.rs:79 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |
-| src/types/waker.rs:130 | `WakeCtx::queue` | semantic | returns the queue that the IDs name |
-| src/types/waker.rs:141 | `WakeCtx::remote` | semantic | returns the queue for wakes from other threads that the IDs name |
-| src/types/waker.rs:161 | `WakeCtx::is_same` | semantic | `Arc`s that point to the same context are equal |
-| src/types/waker.rs:170 | `WakeCtx::interrupt` | raw | no ensures — ends the executor's park, or keeps the next one from sleeping |
+| src/types/waker.rs:80 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
+| src/types/waker.rs:175 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
+| src/types/waker.rs:98 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |
+| src/types/waker.rs:151 | `WakeCtx::queue` | semantic | returns the queue that the IDs name |
+| src/types/waker.rs:162 | `WakeCtx::remote` | semantic | returns the queue for wakes from other threads that the IDs name |
+| src/types/waker.rs:184 | `WakeCtx::is_same` | semantic | `Arc`s that point to the same context are equal |
+| src/types/waker.rs:193 | `WakeCtx::interrupt` | raw | no ensures — ends the executor's park, or keeps the next one from sleeping |
 | src/tls.rs:27 | `tls::set_block_on_woken` | raw | no ensures — sets the TLS flag for a wake of `block_on`'s own future |
 | src/executor/ext.rs:38 | `Executor::tick_begin_action` | ghost-log | ghost log gains `Tick{result:None}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
 | src/executor/ext.rs:43 | `Executor::tick_end_action` | ghost-log | ghost log gains `Tick{result:Some(())}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
@@ -438,8 +438,9 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
   plain cells in them belong to the owner thread; verified code reaches them only with a
   proof of being on it. Plain Rust would not be asked for the proof, so `WakeCtx` and the
   queues are private to the crate, and its unverified code must not call the queues' methods.
-  Also `Send` and `Sync` for `SharedQueue`, whose cell is used only with its lock held; that is
-  verified, because the lock holds the cell's permission.
+  Also `Send` and `Sync` for `SharedQueue`. Of its two deques, other threads use one with the
+  lock held, and the owner thread the other; that is verified, because the lock holds the
+  permission of the first and `OwnerThreadOnly` that of the second.
 - The `RawWaker` vtable and `CURRENT_TASK`: a data pointer stands for one `TaskRef`.
 - The vtable functions behind the leaves above, and `block_on`.
 

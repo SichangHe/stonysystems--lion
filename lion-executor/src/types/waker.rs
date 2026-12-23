@@ -22,8 +22,25 @@ pub enum WakeQueue {
   Reactor,
   /// Tasks that yielded, to run after the others.
   Deferred,
-  /// Wakes from other threads. The only `SharedQueue`.
-  Remote,
+  /// Wakes from other threads: the two sides of the only `SharedQueue`.
+  RemoteA,
+  RemoteB,
+}
+
+impl WakeQueue {
+  #[inline(always)]
+  #[verifier::when_used_as_spec(spec_is_remote)]
+  pub fn is_remote(self) -> (r: bool)
+    ensures r == self.is_remote(),
+    opens_invariants none
+    no_unwind
+  {
+    matches!(self, WakeQueue::RemoteA | WakeQueue::RemoteB)
+  }
+
+  pub open spec fn spec_is_remote(self) -> bool {
+    self is RemoteA || self is RemoteB
+  }
 }
 
 /// What the proofs know about a `WakeCtx`: the executor's thread and its `TaskSet`s.
@@ -36,7 +53,8 @@ pub ghost struct CtxIds {
   pub task: (Loc, CellId),
   pub reactor: (Loc, CellId),
   pub deferred: (Loc, CellId),
-  pub remote: (Loc, CellId),
+  pub remote_a: (Loc, CellId),
+  pub remote_b: (Loc, CellId),
 }
 
 impl CtxIds {
@@ -45,7 +63,8 @@ impl CtxIds {
       WakeQueue::Task => self.task,
       WakeQueue::Reactor => self.reactor,
       WakeQueue::Deferred => self.deferred,
-      WakeQueue::Remote => self.remote,
+      WakeQueue::RemoteA => self.remote_a,
+      WakeQueue::RemoteB => self.remote_b,
     };
     WokenKey { cell, set, live: self.live, local: self.local, thread: self.thread }
   }
@@ -89,7 +108,8 @@ impl WakeCtx {
       queues@[WakeQueue::Task as int].key() == ids@.woken(WakeQueue::Task),
       queues@[WakeQueue::Reactor as int].key() == ids@.woken(WakeQueue::Reactor),
       queues@[WakeQueue::Deferred as int].key() == ids@.woken(WakeQueue::Deferred),
-      remote.key() == ids@.woken(WakeQueue::Remote),
+      remote.key().a == ids@.woken(WakeQueue::RemoteA),
+      remote.key().b == ids@.woken(WakeQueue::RemoteB),
       ids@.thread == here@@,
     ensures
       r.ids() == ids@,
@@ -120,7 +140,8 @@ impl WakeCtx {
       task: (task.key().set, task.key().cell),
       reactor: (reactor.key().set, reactor.key().cell),
       deferred: (deferred.key().set, deferred.key().cell),
-      remote: (remote.key().set, remote.key().cell),
+      remote_a: (remote.key().a.set, remote.key().a.cell),
+      remote_b: (remote.key().b.set, remote.key().b.cell),
     };
     let queues = [task, reactor, deferred];
     let ctx = Self::from_parts(interrupt, queues, remote, Ghost(ids), Tracked(&here));
@@ -130,7 +151,7 @@ impl WakeCtx {
   #[verifier::external_body]
   #[inline(always)]
   pub fn queue(&self, queue: WakeQueue) -> (r: &WokenQueue)
-    requires !(queue is Remote),
+    requires !queue.is_remote(),
     ensures r.key() == self.ids().woken(queue),
     opens_invariants none
     no_unwind
@@ -141,7 +162,9 @@ impl WakeCtx {
   #[verifier::external_body]
   #[inline(always)]
   pub fn remote(&self) -> (r: &SharedQueue)
-    ensures r.key() == self.ids().woken(WakeQueue::Remote),
+    ensures
+      r.key().a == self.ids().woken(WakeQueue::RemoteA),
+      r.key().b == self.ids().woken(WakeQueue::RemoteB),
     opens_invariants none
     no_unwind
   {

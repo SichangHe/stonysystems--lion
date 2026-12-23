@@ -174,7 +174,7 @@ impl TaskRef {
   fn wake_here(self, to: WakeQueue, Tracked(here): Tracked<&IsThread>) -> (r: Tracked<WakeNoted>)
     requires
       here@ == self.spec_header().ctx.thread(),
-      !(to is Remote),
+      !to.is_remote(),
     ensures
       r@.sm_id() == self.sm_id(),
   {
@@ -244,7 +244,7 @@ impl TaskRef {
   }
 
   pub fn wake(self, queue: WakeQueue) -> (r: Tracked<WakeNoted>)
-    requires !(queue is Remote),
+    requires !queue.is_remote(),
     ensures r@.sm_id() == self.sm_id(),
   {
     let (is_here, Tracked(here)) = self.header().ctx.is_here();
@@ -259,7 +259,7 @@ impl TaskRef {
 
   /// Counts a new reference only if the task was idle.
   pub fn wake_by_ref(&self, queue: WakeQueue) -> (r: Tracked<WakeNoted>)
-    requires !(queue is Remote),
+    requires !queue.is_remote(),
     ensures r@.sm_id() == self.sm_id(),
   {
     proof { use_type_invariant(self); }
@@ -872,7 +872,7 @@ impl LiveTasks {
     ctx.queue(WakeQueue::Task).shut_down(Tracked(&here), Tracked(self.set.borrow_mut()));
     ctx.queue(WakeQueue::Reactor).shut_down(Tracked(&here), Tracked(self.set.borrow_mut()));
     ctx.queue(WakeQueue::Deferred).shut_down(Tracked(&here), Tracked(self.set.borrow_mut()));
-    ctx.remote().shut_down(Tracked(self.set.borrow_mut()));
+    ctx.remote().shut_down(Tracked(&here), Tracked(self.set.borrow_mut()));
     self.tasks.clear();
     r
   }

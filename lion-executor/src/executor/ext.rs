@@ -187,7 +187,7 @@ impl Executor {
     requires
       self.task_slab.wf(),
       self.task_slab.ids() == self.wake_ctx.ids(),
-      !(queue is Remote),
+      !queue.is_remote(),
   {
     let tracked here = self.task_slab.here();
     self.wake_ctx.queue(queue).len(Tracked(here))
@@ -225,7 +225,7 @@ impl Executor {
   fn drain(&mut self, queue: WakeQueue) -> (kept: Ghost<Seq<TID>>)
     requires
       old(self).inv(),
-      !(queue is Remote),
+      !queue.is_remote(),
     ensures
       final(self).log == old(self).log,
       final(self).same_tasks(*old(self)),
@@ -239,7 +239,7 @@ impl Executor {
     for _ in 0..n
       invariant
         old(self).inv(),
-        !(queue is Remote),
+        !queue.is_remote(),
         self.log == old(self).log,
         self.same_tasks(*old(self)),
         self.inv_with(old(self).queue() + kept),

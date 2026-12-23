@@ -7,7 +7,7 @@
 
 use vstd::cell::pcell::{self, PCell};
 use vstd::cell::CellId;
-use lion_reactor::lock::{Invariant, Lock, Locked};
+use lion_reactor::lock::{Invariant, Lock};
 use vstd::invariant::InvariantPredicate;
 use vstd::{open_atomic_invariant, open_local_invariant};
 use vstd::prelude::*;
@@ -344,14 +344,15 @@ impl LocalQueue {
     Some(self.accept(ptr, entry, live))
   }
 
-  /// Takes all tasks from `from`, with the lock held only once: other threads want it too.
+  /// Takes all tasks from `from`. Holds its lock only to swap its sides.
   pub fn take_shared(&mut self, from: &SharedQueue, live: &LiveTasks) -> (r: Ghost<Seq<nat>>)
     requires
       live.wf(),
       old(self).wf(*live),
       old(self).no_turn(),
-      from.key().live == live.ids().live,
-      old(self).holder() == Some(from.key().local),
+      from.key().a.thread == live.ids().thread,
+      from.key().a.live == live.ids().live,
+      old(self).holder() == Some(from.key().a.local),
     ensures
       final(self).wf(*live),
       final(self).no_turn(),
@@ -360,28 +361,27 @@ impl LocalQueue {
       forall |i: int| 0 <= i < r@.len() ==> live@.contains(#[trigger] r@[i]),
   {
     proof { use_type_invariant(from); }
-    let ghost k = from.key();
     let ghost mut taken: Seq<nat> = Seq::empty();
-    let mut locked = from.lock.lock();
-    let n = from.n_locked(&locked);
-    let (cell, Tracked(inv)) = locked.open();
-    for _ in 0..n
+    let tracked here = live.here();
+    from.swap_sides(Tracked(here));
+    let tracked inv = from.spare_inv.borrow().borrow(here);
+    for _ in 0..from.n_spare(Tracked(here))
       invariant
         live.wf(),
         self.wf(*live),
         self.no_turn(),
-        k == from.key() && from.wf(),
-        inv.constant() == (cell.id(), k) && inv.namespace() == 4,
-        k.live == live.ids().live,
-        self.holder() == Some(k.local),
+        from.wf(),
+        inv.constant() == (from.spare.id(), from.key()) && inv.namespace() == 6,
+        from.key().a.live == live.ids().live,
+        self.holder() == Some(from.key().a.local),
         self.holder() == old(self).holder(),
         self@ =~= old(self)@ + taken,
         forall |i: int| 0 <= i < taken.len() ==> live@.contains(#[trigger] taken[i]),
     {
       let first;
       open_local_invariant!(inv => perm => {
-        let shared = cell.borrow_mut(Tracked(&mut perm));
-        first = self.take_first(&from.cell, Tracked(shared.woken.borrow_mut()), Ghost(k), live);
+        let side = from.spare.borrow_mut(Tracked(&mut perm));
+        first = self.take_first(from.cell(side.is_b), Tracked(side.woken.borrow_mut()), Ghost(from.key().side(side.is_b)), live);
       });
       let Some((ptr, entry)) = first else { break; };
       let Ghost(r) = self.accept(ptr, entry, live);
@@ -497,6 +497,7 @@ impl Woken {
       old(word).lists(TaskShared::word_key(task.token.element(), task.token.instance_id())),
     ensures
       final(self).is_listed(k, ptr),
+      final(self).perm == old(self).perm,
       final(word).lists(TaskShared::word_key(task.token.element(), task.token.instance_id())),
       final(word).perm == old(word).perm,
       final(word).state == old(word).state,
@@ -592,7 +593,7 @@ impl WokenQueue {
     to: WakeQueue,
   ) -> (r: Tracked<OwnerThreadOnly<WokenKey, Woken, WokenInv>>)
     requires
-      !(to is Remote),
+      !to.is_remote(),
       task.wf(ptr),
     ensures
       r@.constant() == task.header().ctx.ids().woken(to),
@@ -617,6 +618,7 @@ impl WokenQueue {
       entry.wf(entry.task.header().ctx.ids().woken(to), ptr),
     ensures
       WokenInv::inv(entry.task.header().ctx.ids().woken(to), *final(woken)),
+      final(woken).perm.value()@.len() == old(woken).perm.value()@.len() + 1,
     opens_invariants none
     no_unwind
   {
@@ -624,10 +626,10 @@ impl WokenQueue {
     let ghost old_queue = woken.perm.value()@;
     proof { woken.entries.tracked_insert(r, entry); }
     let header = ptr_ref(ptr, Tracked(woken.entries.tracked_borrow(r).task.header_perm()));
-    let cell = if let WakeQueue::Remote = to {
+    let cell = if to.is_remote() {
       let queue = header.ctx.remote();
       proof { use_type_invariant(queue); }
-      &queue.cell
+      queue.cell(matches!(to, WakeQueue::RemoteB))
     } else {
       let queue = header.ctx.queue(to);
       proof { use_type_invariant(queue); }
@@ -754,64 +756,141 @@ fn free_if_empty(
   }
 }
 
-/// The proof half of what is in a `SharedQueue`.
-pub struct SharedWoken {
+/// One of the two deques of a `SharedQueue`: which one, and the proof half of what is in it.
+pub struct Side {
+  is_b: bool,
   woken: Tracked<Woken>,
 }
 
-impl Invariant for SharedWoken {
-  type Constant = WokenKey;
+pub ghost struct SharedKey {
+  pub a: WokenKey,
+  pub b: WokenKey,
+}
 
-  closed spec fn inv(self, k: WokenKey) -> bool {
-    WokenInv::inv(k, self.woken@)
+impl SharedKey {
+  pub open spec fn side(self, is_b: bool) -> WokenKey {
+    if is_b { self.b } else { self.a }
+  }
+}
+
+impl Side {
+  spec fn wf(self, k: SharedKey) -> bool {
+    WokenInv::inv(k.side(self.is_b), self.woken@)
+  }
+}
+
+impl Invariant for Side {
+  type Constant = SharedKey;
+
+  closed spec fn inv(self, k: SharedKey) -> bool {
+    self.wf(k)
+  }
+}
+
+pub struct SpareInv;
+
+impl InvariantPredicate<(CellId, SharedKey), pcell::PointsTo<Side>> for SpareInv {
+  closed spec fn inv(k: (CellId, SharedKey), v: pcell::PointsTo<Side>) -> bool {
+    v.id() == k.0 && v.value().wf(k.1)
   }
 }
 
 /// Where other threads leave the tasks they wake. As a `WokenQueue`, it answers for every ticket
-/// in it, but any thread may open it, with the lock. Whoever unlocks it must show that the
-/// tasks it lists are in it. An executor that goes away first finishes its idle tasks, then
-/// empties this: later wakes find no idle task, so nothing can be left behind here.
+/// in it. It has two sides. Any thread may fill one, with the lock; whoever unlocks it must show
+/// that the tasks it lists are in it. The executor empties the other without the lock, which it
+/// takes only to swap them.
+/// An executor that goes away first finishes its idle tasks, then empties this: later wakes find
+/// no idle task, so nothing can be left behind here.
 pub struct SharedQueue {
-  /// Used only with the lock held, whose contents are the permission.
-  cell: PCell<VecDeque<TaskPtr>>,
-  lock: Lock<SharedWoken>,
+  a: PCell<VecDeque<TaskPtr>>,
+  b: PCell<VecDeque<TaskPtr>>,
+  /// The side that other threads fill.
+  lock: Lock<Side>,
+  /// The side that the executor empties, for its thread only.
+  spare: PCell<Side>,
+  spare_inv: Tracked<OwnerThreadOnly<(CellId, SharedKey), pcell::PointsTo<Side>, SpareInv>>,
 }
 
 impl SharedQueue {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    self.cell.id() == self.key().cell
+    let k = self.key();
+    &&& self.a.id() == k.a.cell && self.b.id() == k.b.cell
+    &&& k.a.thread == k.b.thread && k.a.live == k.b.live && k.a.local == k.b.local
+    &&& self.spare_inv@.constant() == (self.spare.id(), k)
+    &&& self.spare_inv@.thread() == k.a.thread
+    &&& self.spare_inv@.namespace() == 6
   }
 
-  pub closed spec fn key(self) -> WokenKey {
+  pub closed spec fn key(self) -> SharedKey {
     self.lock.constant()
   }
 
   pub fn new(thread: Ghost<ThreadId>, live: Ghost<Loc>, local: Ghost<Loc>) -> (r: Self)
     ensures
-      r.key().thread == thread@,
-      r.key().live == live@,
-      r.key().local == local@,
+      r.key().a.thread == thread@ && r.key().b.thread == thread@,
+      r.key().a.live == live@ && r.key().b.live == live@,
+      r.key().a.local == local@ && r.key().b.local == local@,
   {
-    let (cell, Tracked(perm)) = PCell::new(VecDeque::new());
-    let tracked (set, _) = TaskSet::new(Set::empty());
-    let ghost k = WokenKey { cell: cell.id(), set: set.id(), live: live@, local: local@, thread: thread@ };
-    let tracked woken = Woken { perm, set, entries: Map::tracked_empty() };
-    SharedQueue { cell, lock: Lock::new(SharedWoken { woken: Tracked(woken) }, Ghost(k)) }
+    let (a, Tracked(perm_a)) = PCell::new(VecDeque::new());
+    let (b, Tracked(perm_b)) = PCell::new(VecDeque::new());
+    let tracked (set_a, _) = TaskSet::new(Set::empty());
+    let tracked (set_b, _) = TaskSet::new(Set::empty());
+    let ghost k = SharedKey {
+      a: WokenKey { cell: a.id(), set: set_a.id(), live: live@, local: local@, thread: thread@ },
+      b: WokenKey { cell: b.id(), set: set_b.id(), live: live@, local: local@, thread: thread@ },
+    };
+    let tracked woken_a = Woken { perm: perm_a, set: set_a, entries: Map::tracked_empty() };
+    let tracked woken_b = Woken { perm: perm_b, set: set_b, entries: Map::tracked_empty() };
+    let (spare, Tracked(spare_perm)) = PCell::new(Side { is_b: true, woken: Tracked(woken_b) });
+    let filling = Side { is_b: false, woken: Tracked(woken_a) };
+    let tracked spare_inv = OwnerThreadOnly::new(thread@, (spare.id(), k), spare_perm, 6);
+    SharedQueue {
+      a, b, lock: Lock::new(filling, Ghost(k)), spare, spare_inv: Tracked(spare_inv),
+    }
   }
 
-  fn len(&self) -> usize {
+  #[inline(always)]
+  fn cell(&self, is_b: bool) -> (r: &PCell<VecDeque<TaskPtr>>)
+    requires self.wf(),
+    ensures r.id() == self.key().side(is_b).cell,
+    opens_invariants none
+    no_unwind
+  {
+    if is_b { &self.b } else { &self.a }
+  }
+
+  /// Lets the executor empty what was filled so far. Does nothing if it left something behind.
+  fn swap_sides(&self, Tracked(here): Tracked<&IsThread>)
+    requires here@ == self.key().a.thread,
+  {
     proof { use_type_invariant(self); }
-    self.n_locked(&self.lock.lock())
+    let tracked spare_inv = self.spare_inv.borrow().borrow(here);
+    let mut locked = self.lock.lock();
+    let (cell, Tracked(inv)) = locked.open();
+    open_local_invariant!(inv => perm => {
+      open_local_invariant!(spare_inv => spare_perm => {
+        let filling = cell.borrow_mut(Tracked(&mut perm));
+        let spare = self.spare.borrow_mut(Tracked(&mut spare_perm));
+        if self.cell(spare.is_b).borrow(Tracked(&spare.woken.borrow().perm)).len() == 0 {
+          std::mem::swap(filling, spare);
+        }
+      });
+    });
   }
 
-  fn n_locked(&self, locked: &Locked<'_, SharedWoken>) -> usize
+  fn n_spare(&self, Tracked(here): Tracked<&IsThread>) -> usize
     requires
       self.wf(),
-      locked.constant() == self.key(),
+      here@ == self.key().a.thread,
   {
-    let woken = &locked.get().woken;
-    self.cell.borrow(Tracked(&woken.borrow().perm)).len()
+    let tracked inv = self.spare_inv.borrow().borrow(here);
+    let n;
+    open_local_invariant!(inv => perm => {
+      let side = self.spare.borrow(Tracked(&perm));
+      n = self.cell(side.is_b).borrow(Tracked(&side.woken.borrow().perm)).len();
+    });
+    n
   }
 
   /// Wakes a task of this executor, which this reference is to, from any thread. Returns whether
@@ -820,7 +899,8 @@ impl SharedQueue {
     -> (r: (bool, Tracked<WakeNoted>))
     requires
       task.wf(ptr),
-      self.key() == task.header().ctx.ids().woken(WakeQueue::Remote),
+      self.key().a == task.header().ctx.ids().woken(WakeQueue::RemoteA),
+      self.key().b == task.header().ctx.ids().woken(WakeQueue::RemoteB),
     ensures
       r.1@.sm_id() == task.token.instance_id(),
   {
@@ -830,8 +910,9 @@ impl SharedQueue {
       let mut locked = self.lock.lock();
       let (cell, Tracked(inv)) = locked.open();
       open_local_invariant!(inv => perm => {
-        let shared = cell.borrow_mut(Tracked(&mut perm));
-        step = wake_into(ptr, Tracked(task), WakeQueue::Remote, Tracked(shared.woken.borrow_mut()));
+        let side = cell.borrow_mut(Tracked(&mut perm));
+        let to = if side.is_b { WakeQueue::RemoteB } else { WakeQueue::RemoteA };
+        step = wake_into(ptr, Tracked(task), to, Tracked(side.woken.borrow_mut()));
       });
     }
     let (queued, Tracked(left), noted) = step;
@@ -842,39 +923,50 @@ impl SharedQueue {
   }
 
   /// As `WokenQueue::shut_down`. The executor's idle tasks must be finished already.
-  pub fn shut_down(&self, Tracked(live): Tracked<&mut TaskSet>)
+  pub fn shut_down(&self, Tracked(here): Tracked<&IsThread>, Tracked(live): Tracked<&mut TaskSet>)
     requires
-      old(live).id() == self.key().live,
+      here@ == self.key().a.thread,
+      old(live).id() == self.key().a.live,
+    ensures
+      final(live).id() == old(live).id(),
+  {
+    // The second round only frees the other side's memory.
+    self.swap_sides(Tracked(here));
+    self.shut_down_spare(Tracked(here), Tracked(live));
+    self.swap_sides(Tracked(here));
+    self.shut_down_spare(Tracked(here), Tracked(live));
+  }
+
+  fn shut_down_spare(&self, Tracked(here): Tracked<&IsThread>, Tracked(live): Tracked<&mut TaskSet>)
+    requires
+      here@ == self.key().a.thread,
+      old(live).id() == self.key().a.live,
     ensures
       final(live).id() == old(live).id(),
   {
     proof { use_type_invariant(self); }
-    for _ in 0..self.len()
+    let tracked inv = self.spare_inv.borrow().borrow(here);
+    for _ in 0..self.n_spare(Tracked(here))
       invariant
         self.wf(),
-        live.id() == self.key().live,
+        inv.constant() == (self.spare.id(), self.key()) && inv.namespace() == 6,
+        live.id() == self.key().a.live,
         live.id() == old(live).id(),
     {
       let first;
-      {
-        let mut locked = self.lock.lock();
-        let (cell, Tracked(inv)) = locked.open();
-        open_local_invariant!(inv => perm => {
-          let shared = cell.borrow_mut(Tracked(&mut perm));
-          first = finish_first(&self.cell, Tracked(shared.woken.borrow_mut()), Ghost(self.key()), Tracked(live));
-        });
-      }
+      open_local_invariant!(inv => perm => {
+        let side = self.spare.borrow_mut(Tracked(&mut perm));
+        first = finish_first(self.cell(side.is_b), Tracked(side.woken.borrow_mut()), Ghost(self.key().side(side.is_b)), Tracked(live));
+      });
       if let Some((TaskPtr { ptr }, task)) = first {
         drop_ref(ptr, task);
       }
     }
     let empty = VecDeque::new();
     let _memory;
-    let mut locked = self.lock.lock();
-    let (cell, Tracked(inv)) = locked.open();
     open_local_invariant!(inv => perm => {
-      let shared = cell.borrow_mut(Tracked(&mut perm));
-      _memory = free_if_empty(&self.cell, Tracked(shared.woken.borrow_mut()), Ghost(self.key()), empty);
+      let side = self.spare.borrow_mut(Tracked(&mut perm));
+      _memory = free_if_empty(self.cell(side.is_b), Tracked(side.woken.borrow_mut()), Ghost(self.key().side(side.is_b)), empty);
     });
   }
 }
@@ -894,6 +986,7 @@ pub(super) fn wake_into(
   ensures
     WokenInv::inv(task.header().ctx.ids().woken(to), *final(woken)),
     !r.0 ==> r.1@ == Some(task),
+    final(woken).perm.value()@.len() == old(woken).perm.value()@.len() + if r.0 { 1int } else { 0 },
     r.2@.sm_id() == task.token.instance_id(),
   opens_invariants [ 3int ]
   no_unwind

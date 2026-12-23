@@ -461,7 +461,7 @@ impl InvariantPredicate<LocalKey, Local> for LocalInv {
     &&& v.ghost_again.instance_id() == k.sm_id
     &&& *v.live_idx.value() == v.ghost_live_idx.value()
     &&& v.again.value() is Some == v.ghost_again.value()
-    &&& v.again.value() != Some(WakeQueue::Remote)
+    &&& v.again.value() matches Some(to) ==> !to.is_remote()
   }
 }
 

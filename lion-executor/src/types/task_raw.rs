@@ -257,7 +257,8 @@ unsafe impl Send for LiveTask {}
 /// Likewise: `OwnerThreadOnly` guards its cell, and the pointers in it are `TaskRef`s.
 unsafe impl Send for WokenQueue {}
 unsafe impl Sync for WokenQueue {}
-/// Its cell is used only with the lock held. The pointers in it are `TaskRef`s.
+/// Its lock says which cell the wakers may use, with the lock held. The other cell and `spare`
+/// are for the owner thread, see `OwnerThreadOnly`. The pointers in the cells are `TaskRef`s.
 unsafe impl Send for SharedQueue {}
 unsafe impl Sync for SharedQueue {}
 
