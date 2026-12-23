@@ -36,7 +36,7 @@ const EVENT_INTERVAL: u32 = 128;
 const MAX_WAIT: Duration = Duration::from_millis(1);
 
 /// Polls between two reads of the clock, unless they take longer than `LONG_POLL` on average.
-const CLOCK_INTERVAL: u32 = 16;
+const CLOCK_INTERVAL: u32 = 4;
 const LONG_POLL: Duration = Duration::from_micros(2);
 
 /// No code that may panic halfway through a change runs under these locks.
