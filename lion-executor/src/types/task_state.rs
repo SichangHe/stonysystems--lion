@@ -24,7 +24,7 @@ use vstd::resource::set::{GhostSetAuth, GhostSingleton};
 use vstd::thread::{IsThread, ThreadId};
 use vstd::tokens::InstanceId;
 use super::task_raw::{FuturePerm, TaskHeader};
-use super::waker::CtxIds;
+use super::waker::{CtxIds, WakeQueue};
 #[cfg(verus_keep_ghost)]
 use vstd::shared::Shared;
 /// vstd leaves the ghost type out of plain builds, where only its name is needed.
@@ -48,9 +48,11 @@ pub ghost enum TaskState {
   Idle,
   /// A queue holds the ticket.
   Queued,
-  /// The worker polling the task holds the ticket, or a queue if the task yielded.
+  /// The worker polling the task holds the ticket, or a queue if the task asked for another
+  /// poll.
   Running,
-  /// Woken since the poll started. A queue holds the ticket, or gets it after the poll.
+  /// Woken since the poll started, and not only through the plain flag. A queue holds the
+  /// ticket, or gets it after the poll.
   RunningWoken,
   /// Also for a task whose executor is gone. Wakes do nothing.
   Finished,
@@ -125,8 +127,8 @@ TaskSm {
     #[sharding(variable)] pub holder: Option<Holder>,
     /// How many polls were started.
     #[sharding(variable)] pub turn: nat,
-    /// The task yielded since its last poll started.
-    #[sharding(variable)] pub deferred: bool,
+    /// The task yielded, or was woken on its own thread, since its last poll started.
+    #[sharding(variable)] pub again: bool,
   }
 
   #[invariant]
@@ -172,7 +174,7 @@ TaskSm {
       init ticket = None;
       init holder = None;
       init turn = 0;
-      init deferred = false;
+      init again = false;
     }
   }
 
@@ -251,7 +253,7 @@ TaskSm {
       require(pre.state.has_ticket());
       update state = TaskState::Running;
       update turn = pre.turn + 1;
-      update deferred = false;
+      update again = false;
     }
   }
 
@@ -263,10 +265,10 @@ TaskSm {
     }
   }
 
-  /// The task yields.
+  /// The task yields, or is woken on its own thread.
   transition! {
-    defer() {
-      update deferred = true;
+    ask_again() {
+      update again = true;
     }
   }
 
@@ -292,7 +294,7 @@ TaskSm {
     go_idle() {
       remove ticket -= Some(None);
       // Not if it was woken or yielded since the poll started.
-      require(pre.state is Running && !pre.deferred);
+      require(pre.state is Running && !pre.again);
       update state = TaskState::Idle;
       update holder = None;
     }
@@ -364,7 +366,7 @@ TaskSm {
   #[inductive(wake)] fn wake_inductive(pre: Self, post: Self) { }
   #[inductive(start_poll)] fn start_poll_inductive(pre: Self, post: Self) { }
   #[inductive(wake_again)] fn wake_again_inductive(pre: Self, post: Self) { }
-  #[inductive(defer)] fn defer_inductive(pre: Self, post: Self) { }
+  #[inductive(ask_again)] fn ask_again_inductive(pre: Self, post: Self) { }
   #[inductive(go_idle)] fn go_idle_inductive(pre: Self, post: Self) { }
   #[inductive(move_ticket)] fn move_ticket_inductive(pre: Self, post: Self, from: Holder, to: Holder) { }
   #[inductive(use_up_ticket)] fn use_up_ticket_inductive(pre: Self, post: Self, s: TaskState) { }
@@ -404,8 +406,8 @@ pub tracked struct Word {
 pub tracked struct Local {
   pub tracked live_idx: pcell::PointsTo<usize>,
   pub tracked ghost_live_idx: TaskSm::live_idx,
-  pub tracked deferred: pcell::PointsTo<bool>,
-  pub tracked ghost_deferred: TaskSm::deferred,
+  pub tracked again: pcell::PointsTo<Option<WakeQueue>>,
+  pub tracked ghost_again: TaskSm::again,
 }
 
 /// Shows that a wake of a task took effect: the task was seen queued, or due to be queued
@@ -447,18 +449,18 @@ pub struct LocalInv;
 
 pub ghost struct LocalKey {
   pub live_idx: CellId,
-  pub deferred: CellId,
+  pub again: CellId,
   pub sm_id: InstanceId,
 }
 
 impl InvariantPredicate<LocalKey, Local> for LocalInv {
   open spec fn inv(k: LocalKey, v: Local) -> bool {
     &&& v.live_idx.id() == k.live_idx
-    &&& v.deferred.id() == k.deferred
+    &&& v.again.id() == k.again
     &&& v.ghost_live_idx.instance_id() == k.sm_id
-    &&& v.ghost_deferred.instance_id() == k.sm_id
+    &&& v.ghost_again.instance_id() == k.sm_id
     &&& *v.live_idx.value() == v.ghost_live_idx.value()
-    &&& *v.deferred.value() == v.ghost_deferred.value()
+    &&& v.again.value() is Some == v.ghost_again.value()
   }
 }
 
@@ -484,11 +486,11 @@ impl Word {
     WakeNoted { sm_id: self.state.instance_id() }
   }
 
-  /// A yield counts as a wake while the task has a ticket.
-  pub proof fn noted_yield(tracked &self, tracked deferred: &TaskSm::deferred) -> (tracked r: WakeNoted)
+  /// The flag counts as a wake while the task has a ticket.
+  pub proof fn noted_again(tracked &self, tracked again: &TaskSm::again) -> (tracked r: WakeNoted)
     requires
       self.state.value().has_ticket(),
-      deferred.instance_id() == self.state.instance_id() && deferred.value(),
+      again.instance_id() == self.state.instance_id() && again.value(),
     ensures
       r.sm_id() == self.state.instance_id(),
   {
@@ -633,7 +635,7 @@ impl TaskShared {
   }
 
   pub open spec fn local_key(h: HeaderPerm, sm_id: InstanceId) -> LocalKey {
-    LocalKey { live_idx: h.value().live_idx.id(), deferred: h.value().deferred.id(), sm_id }
+    LocalKey { live_idx: h.value().live_idx.id(), again: h.value().again.id(), sm_id }
   }
 
   pub proof fn new(

@@ -17,7 +17,7 @@ use vstd::tokens::InstanceId;
 use super::task::{drop_owner, drop_ref, LiveTask, OwnerToken, RefToken, TaskRef};
 use super::queues::WokenQueue;
 use super::task_state::{HeaderPerm, TaskSm};
-use super::waker::with_task_context;
+use super::waker::{with_task_context, WakeQueue};
 use super::{PollResult, WakeCtx};
 
 verus! {
@@ -28,9 +28,9 @@ pub struct TaskHeader {
   pub ctx: Arc<WakeCtx>,
   /// `TaskState::of` says what it means.
   pub state: PAtomicU8,
-  /// The task yielded since its last poll started. This and `live_idx` belong to the owner
-  /// thread, `ctx.thread()`.
-  pub deferred: PCell<bool>,
+  /// Where to queue the task after its poll, if it yielded or was woken here since the poll
+  /// started. This and `live_idx` belong to the owner thread, `ctx.thread()`.
+  pub again: PCell<Option<WakeQueue>>,
   /// The task's index in `LiveTasks`; meaningless outside it.
   pub live_idx: PCell<usize>,
   pub sm_id: Ghost<InstanceId>,
@@ -84,7 +84,7 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
   ctx: Arc<WakeCtx>,
   n_refs: PAtomicUsize,
   state: PAtomicU8,
-  deferred: PCell<bool>,
+  again: PCell<Option<WakeQueue>>,
   live_idx: PCell<usize>,
   sm_id: Ghost<InstanceId>,
 ) -> (r: (*mut TaskHeader, Tracked<HeaderPerm>, Tracked<FuturePerm>))
@@ -94,7 +94,7 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
     r.1@.value().n_refs == n_refs,
     r.1@.value().ctx == ctx,
     r.1@.value().state == state,
-    r.1@.value().deferred == deferred,
+    r.1@.value().again == again,
     r.1@.value().live_idx == live_idx,
     r.1@.value().sm_id == sm_id,
     r.2@.fits(r.1@),
@@ -102,7 +102,7 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
 {
   let vtable = &TaskCell::<F>::VTABLE;
   let cell = Box::new(TaskCell {
-    header: TaskHeader { n_refs, vtable, ctx, state, deferred, live_idx, sm_id },
+    header: TaskHeader { n_refs, vtable, ctx, state, again, live_idx, sm_id },
     future: UnsafeCell::new(Some(future)),
   });
   (Box::into_raw(cell).cast(), Tracked::assume_new(), Tracked::assume_new())
