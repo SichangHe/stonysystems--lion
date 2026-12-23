@@ -28,7 +28,7 @@ use std::future::Future;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Relaxed, SeqCst}};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::task::{Poll, Wake, Waker};
 use std::thread;
 use task::{with_context, AfterPoll, TaskRef};
@@ -43,13 +43,13 @@ pub(crate) fn assert_may_block() {
   assert!(tls::stealing_poll_may_block(), "{BLOCKS_A_WORKER}");
 }
 
-/// A worker with tasks looks at its reactor and at the shared queue once in so many polls, or
-/// after `MAX_WAIT`.
-const EVENT_INTERVAL: u32 = 128;
+/// A worker with tasks looks at its reactor and at the shared queue once in so many polls, unless
+/// told otherwise, or after `MAX_WAIT`.
+const EVENT_INTERVAL: usize = 128;
 const MAX_WAIT: u64 = 1000 * TICKS_PER_US;
 
 /// Polls between two reads of the clock, unless they take longer than `LONG_POLL` on average.
-const CLOCK_INTERVAL: u32 = 4;
+const CLOCK_INTERVAL: usize = 4;
 const LONG_POLL: u64 = 2 * TICKS_PER_US;
 
 /// Roughly: common CPUs count 2000 to 5000 per microsecond, so `MAX_WAIT` is 0.4 to 1 ms.
@@ -158,7 +158,7 @@ pub(crate) struct Shared {
   shuts_down: AtomicBool,
   /// Workers that have not ended.
   n_running: AtomicUsize,
-  /// One of its own tasks dropped the runtime, so the last worker finishes the others.
+  /// Nobody waits for the workers to end, so the last one finishes the tasks. Set before `shuts_down`.
   is_orphaned: AtomicBool,
 }
 
@@ -378,14 +378,16 @@ impl Driver {
 /// short poll, so it is read at each poll only if the polls since the last look were long. When they
 /// become long, the next look may come only after `CLOCK_INTERVAL` of them.
 struct EventTimer {
-  n_polls: u32,
+  /// Rounded up to a multiple of `CLOCK_INTERVAL` while the polls are short.
+  event_interval: usize,
+  n_polls: usize,
   last_look: u64,
   polls_are_long: bool,
 }
 
 impl EventTimer {
-  fn new(now: u64) -> Self {
-    EventTimer { n_polls: 0, last_look: now, polls_are_long: false }
+  fn new(now: u64, event_interval: usize) -> Self {
+    EventTimer { event_interval, n_polls: 0, last_look: now, polls_are_long: false }
   }
 
   /// To be called before each poll. `ticks` is a parameter for the tests.
@@ -399,7 +401,7 @@ impl EventTimer {
     let now = ticks();
     // `None`: the counter went backwards. That says nothing about the time, so look now.
     let elapsed = now.checked_sub(self.last_look);
-    if self.n_polls < EVENT_INTERVAL && elapsed.is_some_and(|e| e < MAX_WAIT) {
+    if self.n_polls < self.event_interval && elapsed.is_some_and(|e| e < MAX_WAIT) {
       return false;
     }
     if let Some(elapsed) = elapsed {
@@ -422,6 +424,7 @@ struct Worker {
   handle: ExecutorHandle,
   idx: usize,
   driver: Driver,
+  event_interval: usize,
 }
 
 impl Worker {
@@ -430,7 +433,7 @@ impl Worker {
     let handle = self.handle.clone();
     // Dropped before the reactor goes away.
     let _guard = self.driver.enter(&handle);
-    let mut event_timer = EventTimer::new(ticks());
+    let mut event_timer = EventTimer::new(ticks(), self.event_interval);
     // Whether `Idle::n_searching` counts this worker.
     let mut is_searching = false;
     while !self.shared.shuts_down.load(SeqCst) {
@@ -455,7 +458,6 @@ impl Worker {
         AfterPoll::Finished(task) => self.shared.remove_live(&task),
       }
     }
-    // `is_orphaned` is set by a worker that still runs, so whoever is last sees it.
     if self.shared.n_running.fetch_sub(1, SeqCst) == 1 && self.shared.is_orphaned.load(SeqCst) {
       self.shared.finish_tasks();
     }
@@ -558,6 +560,8 @@ pub struct StealingRuntime {
   handle: ExecutorHandle,
   shared: Arc<Shared>,
   workers: Vec<thread::JoinHandle<()>>,
+  /// Each worker has a sender until it is done. Nothing is sent.
+  workers_gone: mpsc::Receiver<()>,
   /// `None` during `block_on`.
   guest: RefCell<Option<Guest>>,
   _pool: BlockingPool,
@@ -565,16 +569,22 @@ pub struct StealingRuntime {
 
 impl StealingRuntime {
   pub fn new(n_workers: usize) -> std::io::Result<Self> {
-    Self::with_config(n_workers, &ThreadConfig::named("lion-worker"), None)
+    Self::with_config(n_workers, None, &ThreadConfig::named("lion-worker"), None)
   }
 
   /// `threads` is for the workers. Without `pool`, runtimes share one.
-  pub fn with_config(n_workers: usize, threads: &ThreadConfig, pool: Option<BlockingPool>) -> std::io::Result<Self> {
+  pub fn with_config(
+    n_workers: usize,
+    event_interval: Option<usize>,
+    threads: &ThreadConfig,
+    pool: Option<BlockingPool>,
+  ) -> std::io::Result<Self> {
     assert!(n_workers >= 1, "need at least 1 worker");
     let group = Group::new();
     let drivers = (0..n_workers).map(|_| Driver::new(group, true)).collect::<std::io::Result<Vec<_>>>()?;
     let guest = Guest::Here(Driver::new(group, false)?);
     let pool = pool.unwrap_or_else(BlockingPool::shared);
+    let event_interval = event_interval.unwrap_or(EVENT_INTERVAL);
     let shared = Arc::new(Shared {
       queues: (0..=n_workers).map(|_| Queue::default()).collect(),
       interrupts: drivers.iter().map(|d| d.interrupt.clone()).collect(),
@@ -585,17 +595,23 @@ impl StealingRuntime {
       n_running: AtomicUsize::new(n_workers),
       is_orphaned: AtomicBool::new(false),
     });
+    let (running, workers_gone) = mpsc::channel();
     let mut runtime = StealingRuntime {
       handle: ExecutorHandle::stealing(shared.clone(), Clock::new(false, false), pool.pool().clone(), group),
       shared,
       workers: Vec::new(),
+      workers_gone,
       guest: RefCell::new(Some(guest)),
       _pool: pool,
     };
     for (idx, driver) in drivers.into_iter().enumerate() {
-      let worker = Worker { shared: runtime.shared.clone(), handle: runtime.handle.clone(), idx, driver };
+      let worker = Worker { shared: runtime.shared.clone(), handle: runtime.handle.clone(), idx, driver, event_interval };
+      let running = running.clone();
       // On an error, dropping `runtime` stops the others.
-      runtime.workers.push(threads.spawn(move || worker.run())?);
+      runtime.workers.push(threads.spawn(move || {
+        let _running = running;
+        worker.run()
+      })?);
     }
     Ok(runtime)
   }
@@ -645,32 +661,47 @@ impl StealingRuntime {
   }
 }
 
-impl Drop for StealingRuntime {
-  /// Waits for the polls that are running, then drops all tasks. In one of the runtime's own tasks,
-  /// it cannot wait for itself: it panics, as Tokio's, and the last worker drops the tasks.
-  fn drop(&mut self) {
+impl StealingRuntime {
+  /// Each worker ends once its current poll does.
+  fn tell_workers(&self) {
     self.shared.shuts_down.store(true, SeqCst);
     for interrupt in &self.shared.interrupts {
       interrupt.wake();
     }
-    if self.shared.current_worker().is_some() {
-      self.shared.is_orphaned.store(true, SeqCst);
-      if let Some(guest) = self.guest.take() {
-        drop(guest.call_back());
+  }
+
+  /// As dropping it, but waits for the workers' current polls only as long as `limit`, and works also in
+  /// one of the runtime's own tasks. The tasks may be dropped later, by the last worker.
+  pub fn shutdown_timeout(self, limit: std::time::Duration) {
+    self.shared.is_orphaned.store(true, SeqCst);
+    self.tell_workers();
+    let _ = self.workers_gone.recv_timeout(limit);
+  }
+}
+
+impl Drop for StealingRuntime {
+  /// Waits for the polls that are running, then drops all tasks. In one of the runtime's own tasks,
+  /// it cannot wait for itself: it panics, as Tokio's, and the last worker drops the tasks.
+  fn drop(&mut self) {
+    let was_orphaned = self.shared.is_orphaned.load(SeqCst);
+    let is_worker = self.shared.current_worker().is_some();
+    if !was_orphaned {
+      self.shared.is_orphaned.store(is_worker, SeqCst);
+      self.tell_workers();
+      if !is_worker {
+        for worker in self.workers.drain(..) {
+          let _ = worker.join();
+        }
+        // Nothing polls any more. A spawn from now on, or from a destructor below, is refused.
+        let _guard = self.handle.enter();
+        self.shared.finish_tasks();
       }
-      if thread::panicking() {
-        return;
-      }
-      panic!("cannot drop a runtime in one of its own tasks: that would wait for itself");
     }
-    for worker in self.workers.drain(..) {
-      let _ = worker.join();
-    }
-    // Nothing polls any more. A spawn from now on, or from a destructor below, is refused.
-    let _guard = self.handle.enter();
-    self.shared.finish_tasks();
     if let Some(guest) = self.guest.take() {
       drop(guest.call_back());
+    }
+    if is_worker && !was_orphaned && !thread::panicking() {
+      panic!("cannot drop a runtime in one of its own tasks: that would wait for itself");
     }
   }
 }
@@ -681,7 +712,7 @@ mod tests {
 
   /// After how many polls each look comes, if the counter reads `at(i)` before poll `i`.
   fn looks(n_polls: u64, at: impl Fn(u64) -> u64) -> Vec<u64> {
-    let mut timer = EventTimer::new(at(0));
+    let mut timer = EventTimer::new(at(0), EVENT_INTERVAL);
     let mut last = 0;
     let due = (1..=n_polls).filter(|i| timer.is_due(|| at(*i)));
     due.map(|i| i - std::mem::replace(&mut last, i)).collect()

@@ -217,7 +217,7 @@ pub mod runtime {
         let default = ThreadConfig::named("lion-worker");
         let threads = self.pool.as_ref().map_or(&default, |pool| &pool.threads);
         if self.is_stealing {
-          return Ok(Runtime::Stealing(StealingRuntime::with_config(num_threads, threads, pool)?));
+          return Ok(Runtime::Stealing(StealingRuntime::with_config(num_threads, self.event_interval, threads, pool)?));
         }
         return Ok(Runtime::Multi(MultiRuntime::with_config(num_threads, self.event_interval, threads, pool)?));
       }
@@ -340,8 +340,10 @@ pub mod runtime {
     /// As dropping it, but waits only so long for the tasks that other threads poll now. Nothing
     /// here ever waits for blocking closures.
     pub fn shutdown_timeout(self, timeout: Duration) {
-      if let Runtime::Multi(rt) = self {
-        rt.shutdown_timeout(timeout);
+      match self {
+        Runtime::Single(_) => {}
+        Runtime::Multi(rt) => rt.shutdown_timeout(timeout),
+        Runtime::Stealing(rt) => rt.shutdown_timeout(timeout),
       }
     }
   }
