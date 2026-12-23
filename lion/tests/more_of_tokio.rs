@@ -197,6 +197,44 @@ fn a_pipe_comes_from_std_and_goes_there() {
   });
 }
 
+/// Puts another socket in place of the descriptor, so that the OS refuses to forget what was there.
+/// Returns that socket's other side.
+fn replace(fd: &impl AsRawFd) -> std::os::unix::net::UnixStream {
+  let (other, peer) = std::os::unix::net::UnixStream::pair().unwrap();
+  // SAFETY: the owner of `fd` now owns a copy of `other` instead.
+  assert_ne!(unsafe { libc::dup3(other.as_raw_fd(), fd.as_raw_fd(), libc::O_CLOEXEC) }, -1);
+  peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+  peer
+}
+
+#[test]
+fn a_socket_gives_the_error_of_a_failed_deregistration_and_closes() {
+  run(async {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    let datagrams = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let (unix, mut unix_peer) = UnixStream::pair().unwrap();
+    let (sender, receiver) = pipe::pipe().unwrap();
+    macro_rules! check {
+      ($($socket:ident.$into:ident();)*) => {$(
+        let mut peer = replace(&$socket);
+        assert_eq!($socket.$into().unwrap_err().kind(), ErrorKind::NotFound, stringify!($socket));
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0, "{} was not closed", stringify!($socket));
+      )*};
+    }
+    check! {
+      listener.into_std();
+      stream.into_std();
+      datagrams.into_std();
+      unix.into_std();
+      sender.into_blocking_fd();
+      receiver.into_nonblocking_fd();
+    }
+    // Others still work.
+    assert_eq!(unix_peer.read(&mut [0]).await.unwrap(), 0);
+  });
+}
+
 #[test]
 fn a_pipe_comes_from_files_and_parts() {
   run(async {
