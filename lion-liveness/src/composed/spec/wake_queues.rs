@@ -82,8 +82,6 @@ pub open spec fn in_run_queue(l: executor_log::Log, tid: TaskId) -> bool {
 
 // The WakeTask at w is for a timer or io that tid waits for: tid registered the timer, or set the
 // waker of the io, in its current poll, and the reactor fired it after that.
-// Resource ids are reused, and the logs of task and reactor are matched by id only. So a wake of
-// an earlier timer with the same id and waker counts too.
 pub open spec fn own_wake_fired_at(s: ComposedState, tid: TaskId, w: int) -> bool {
   let l = s.reactor_log;
   let last = (s.task_logs[tid].len() - 1) as int;

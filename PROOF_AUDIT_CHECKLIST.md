@@ -169,7 +169,7 @@
     explanation of "why it cannot be derived", otherwise delete it.
 - [ ] For every (E)/(U): confirm it is **bounded**. An unbounded "eventually" offloads
       the liveness obligation onto the assumption. Focus: the bounds of
-      `taskwake_arrival_within`, the injection schedule, `get_max_timer_deadline_gap`, etc.
+      `task_wake_queued_within`, the injection schedule, `get_max_timer_deadline_gap`, etc.
 
 ### 2.2 Circularity — the most fatal
 - [ ] For every assumption, ask: does it **directly or transitively imply the
