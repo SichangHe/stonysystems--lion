@@ -130,11 +130,16 @@ What still differs from Tokio:
 - the blocking pool has a fixed number of threads, each with its own queue
   - need mid: a closure that waits for a later one can hang, size S, core: no
     - now up to 512 threads, as Tokio's, which end after 10 s without work
+    - at first a thread started whenever none was idle, as in Tokio; axum sent up to 18% fewer files
 
 What still differs from Tokio:
 
 - missing: `File::set_times`, `set_max_buf_size`; `fs::DirBuilder`; `Command::spawn_with`
 - `fs::read_dir` was `std`'s blocking iterator; programs that looped over it must now `.await`
+- the blocking pool starts one thread per core at once, and more only when none became free for
+  0.2 ms, as a spare thread sees; Tokio starts one whenever none is idle
+  - 50 tasks that read a file on 4 cores: about 15% more reads, with 7 threads instead of 77 to 472
+  - 100 closures that block 10 ms at once take 14 to 16 ms instead of 13 to 14
 - `Command::spawn` listens to `SIGCHLD`; Tokio uses a pidfd where Linux has one
 - one thread, `lion-signal`, passes on the signals of all runtimes; Tokio's runtime does it
 

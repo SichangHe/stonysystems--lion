@@ -127,3 +127,39 @@ fn alive_tasks_are_counted() {
     assert_eq!(metrics.num_alive_tasks(), 0);
   }
 }
+
+/// More closures than cores, each waiting for the next one, which only starts because of the
+/// pool itself: the runtime's thread sleeps, or is busy and never looks.
+#[test]
+fn a_chain_of_blocked_closures_ends() {
+  let n = (std::thread::available_parallelism().unwrap().get() + 40).min(500);
+  for is_busy in [false, true] {
+    // With its own pool.
+    let rt = Builder::new_current_thread().thread_name("chain").build().unwrap();
+    rt.block_on(async {
+      let (first, ended) = std::sync::mpsc::channel();
+      let mut done = first;
+      let mut last = None;
+      for i in 0..n {
+        let (next, wait) = std::sync::mpsc::channel();
+        last = Some(spawn_blocking(move || {
+          if i + 1 < n {
+            wait.recv().unwrap();
+          }
+          done.send(()).unwrap();
+        }));
+        done = next;
+      }
+      if is_busy {
+        let start = std::time::Instant::now();
+        while ended.try_recv().is_err() {
+          assert!(start.elapsed() < Duration::from_secs(60));
+        }
+      }
+      last.unwrap().await.unwrap();
+      if !is_busy {
+        spawn_blocking(move || ended.recv().unwrap()).await.unwrap();
+      }
+    });
+  }
+}
