@@ -295,6 +295,9 @@ pub struct AsyncFdRegisterError<T> {
   cause: std::io::Error,
 }
 
+/// An older name.
+pub type AsyncFdTryNewError<T> = AsyncFdRegisterError<T>;
+
 impl<T> AsyncFdRegisterError<T> {
   pub fn into_parts(self) -> (T, std::io::Error) {
     (self.inner, self.cause)

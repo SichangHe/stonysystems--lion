@@ -49,7 +49,7 @@ pub mod io {
 
   pub mod unix {
     pub use lion_utility_verified::net::{
-      AsyncFd, AsyncFdReadyGuard, AsyncFdReadyMutGuard, AsyncFdRegisterError, TryIoError,
+      AsyncFd, AsyncFdReadyGuard, AsyncFdReadyMutGuard, AsyncFdRegisterError, AsyncFdTryNewError, TryIoError,
     };
   }
 }

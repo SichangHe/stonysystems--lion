@@ -11,7 +11,7 @@ pub mod unix;
 pub(crate) mod waiters;
 
 pub use addr::{lookup_host, ToSocketAddrs};
-pub use async_fd::{AsyncFd, AsyncFdReadyGuard, AsyncFdReadyMutGuard, AsyncFdRegisterError, TryIoError};
+pub use async_fd::{AsyncFd, AsyncFdReadyGuard, AsyncFdReadyMutGuard, AsyncFdRegisterError, AsyncFdTryNewError, TryIoError};
 pub use stream::ReuniteError;
 pub use tcp::{TcpStream, TcpListener, TcpSocket, OwnedReadHalf, OwnedWriteHalf};
 pub use udp::UdpSocket;

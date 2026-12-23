@@ -239,6 +239,7 @@ What still differs from Tokio:
   `global_queue_depth`, `worker_park_count`, `worker_park_unpark_count` and `worker_total_busy_duration`
 - missing: `global_queue_interval`, `max_io_events_per_tick`, `on_thread_park`, `on_thread_unpark`, and all
   that Tokio calls unstable, but for `Command::spawn_with`
+- `time::error::Error` is missing: nothing in Lion or in Tokio's stable functions gives one
   - they and the missing counts belong to how a thread parks and takes tasks, which is changing now
 
 ## What popular crates use

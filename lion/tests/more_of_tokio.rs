@@ -1,4 +1,7 @@
 //! What popular crates use of Tokio, and Lion got last.
+//!
+//! A process that another test starts has copies of all descriptors for a moment, so what a test closed
+//! may stay open a little longer.
 
 use lion::fs::{DirBuilder, File, FileTimes};
 use lion::io::unix::{AsyncFd, AsyncFdReadyGuard, AsyncFdReadyMutGuard, AsyncFdRegisterError};
@@ -124,7 +127,13 @@ fn a_pipe_goes_through() {
     assert_eq!(receiver.try_read_buf(&mut data).unwrap(), 3);
     drop(receiver);
     sender.writable().await.unwrap();
-    assert_eq!(sender.try_write(b"abc").unwrap_err().kind(), ErrorKind::BrokenPipe);
+    let error = loop {
+      match sender.try_write(b"abc") {
+        Ok(_) => sleep(SHORT).await,
+        Err(e) => break e,
+      }
+    };
+    assert_eq!(error.kind(), ErrorKind::BrokenPipe);
   });
 }
 
@@ -741,7 +750,13 @@ fn unix_sockets_have_addresses_that_are_no_path() {
     client.unwrap().write_u8(5).await.unwrap();
     assert_eq!(server.unwrap().0.read_u8().await.unwrap(), 5);
     drop(listener);
-    assert_eq!(UnixStream::connect_addr(&address).await.unwrap_err().kind(), ErrorKind::ConnectionRefused);
+    let error = loop {
+      match UnixStream::connect_addr(&address).await {
+        Ok(_) => sleep(SHORT).await,
+        Err(e) => break e,
+      }
+    };
+    assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
   });
 }
 
