@@ -849,8 +849,7 @@ pub proof fn drain_adds_tid_to_queue(
   assert(queue_after[new_pos] == tid);
 }
 
-// Helper: unfinished tid in queue at start → either polled in [start, end) or
-// still in queue and unfinished at end
+// Helper: tid in queue at start → either polled in [start, end) or still in queue at end
 pub proof fn tid_survives_or_polled_in_range(
   l: crate::executor::spec::log::Log,
   tid: TaskId,
@@ -858,16 +857,14 @@ pub proof fn tid_survives_or_polled_in_range(
   end: int,
 )
   requires
-    crate::executor::invariants::executor_inv(l),
     0 < start <= end <= l.len(),
     tid_in_fifo_queue_at(l, start, tid),
-    !crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, start, tid),
   ensures
     (exists |poll_idx: int|
       start <= poll_idx < end &&
       crate::executor::spec::log::is_poll_task_for_id_at(l, poll_idx, tid))
     ||
-    (tid_in_fifo_queue_at(l, end, tid) && !crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, end, tid)),
+    tid_in_fifo_queue_at(l, end, tid),
   decreases end - start
 {
   if start == end {
@@ -877,7 +874,6 @@ pub proof fn tid_survives_or_polled_in_range(
       assert(crate::executor::spec::log::is_poll_task_for_id_at(l, start, tid));
     } else {
       tid_preserved_in_queue_step(l, tid, start);
-      crate::executor::proof::bounded_liveness::not_finished_extends(l, tid, start, start + 1);
       tid_survives_or_polled_in_range(l, tid, start + 1, end);
     }
   }
@@ -893,17 +889,15 @@ pub open spec fn tid_in_fifo_queue_at(
   exists |k: int| 0 <= k < queue.len() && #[trigger] queue[k] == tid
 }
 
-// Helper: If unfinished tid is in queue at i and event at i is not PollTask(tid), tid is in queue at i+1
+// Helper: If tid is in queue at i and event at i is not PollTask(tid), tid is in queue at i+1
 pub proof fn tid_preserved_in_queue_step(
   l: crate::executor::spec::log::Log,
   tid: TaskId,
   i: int,
 )
   requires
-    crate::executor::invariants::executor_inv(l),
     0 <= i < l.len(),
     tid_in_fifo_queue_at(l, i, tid),
-    !crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, i, tid),
     !(crate::executor::spec::log::is_poll_task_at(l, i) &&
       crate::executor::spec::events::get_poll_task_id(l[i]) == tid),
   ensures
@@ -933,13 +927,12 @@ pub proof fn tid_preserved_in_queue_step(
     assert(queue_next[k] == queue_i[k]);
     assert(queue_next[k] == tid);
   } else if is_poll_task(e) {
-    // The used-up entries are tid's only if tid is polled or finished; neither holds.
-    crate::executor::proof::bounded_liveness::poll_ok_from_inv(l, i);
-    let c = get_poll_consumed(e);
-    assert(k >= c) by {
-      if k < c - 1 { assert(crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, i, queue_i[k])); }
-    }
-    assert(queue_next[k - c] == tid);
+    // Removal: queue_next = remove_first_occurrence(queue_i, polled_tid)
+    let polled_tid = get_poll_task_id(e);
+    assert(polled_tid != tid);  // From precondition
+    assert(queue_next =~= remove_first_occurrence(queue_i, polled_tid));
+    // tid is still in queue_next because we removed a different task
+    remove_other_preserves_member(queue_i, polled_tid, tid, k);
   } else {
     // Other events don't affect queue
     assert(queue_next =~= queue_i);

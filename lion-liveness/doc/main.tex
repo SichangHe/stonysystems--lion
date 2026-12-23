@@ -669,7 +669,8 @@ Non-vacuity: io path & \vcode{bio_domain_inhabited} & \vcode{composed/proof/inha
 Non-vacuity: deferred path & \vcode{d_domain_inhabited} & \vcode{composed/proof/inhabitation_goal_defer.rs} \\
 Non-vacuity: cross-task path & \vcode{t_domain_inhabited} & \vcode{composed/proof/inhabitation_goal_taskwake.rs} \\
 Non-vacuity: depth variant & \vcode{depth_domain_inhabited} & \vcode{composed/proof/inhabitation_depth.rs} \\
-Cross-task arrival clause non-vacuous & \vcode{taskwake_arrival_within_nonvacuous_witness} & \vcode{composed/proof/inhabitation_goal_taskwake.rs} \\
+Non-vacuity: receive with timeout & \vcode{timeout_domain_inhabited} & \vcode{composed/proof/inhabitation_goal_timeout.rs} \\
+Cross-task arrival clause non-vacuous & \vcode{task_wake_queued_within_nonvacuous_witness} & \vcode{composed/proof/inhabitation_goal_taskwake.rs} \\
 Drain occurrence derived & \vcode{single_progress_has_drain_*} & \vcode{executor/proof/bounded_drain_poll.rs} \\
 \bottomrule
 \end{tabular}

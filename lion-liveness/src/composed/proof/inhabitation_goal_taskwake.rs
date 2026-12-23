@@ -24,8 +24,10 @@ use crate::composed::proof::inhabitation_goal_defer::{dreac1, dreac2,
   d_reac_env_facts};
 #[cfg(verus_keep_ghost)]
 use crate::composed::proof::assumption_satisfiable::{env_N, bounded_poll_count_here_with_bound,
-  io_ready_forward_here, end_to_end_env, env_holds_at_state_core,
-  taskwake_arrival_within};
+  io_ready_forward_here, end_to_end_env, env_holds_at_state_core};
+#[cfg(verus_keep_ghost)]
+use crate::composed::spec::wake_queues::{in_run_queue, task_wake_queued_within,
+  waits_only_for_task_wake};
 #[cfg(verus_keep_ghost)]
 use crate::composed::spec::assumptions::{
   timer_deadline_gap_bounded, timer_resources_remain_active,
@@ -38,10 +40,9 @@ verus! {
 // TASKWAKE witness: a task registers a cross-task waker (PassWaker), its waker is
 // invoked (Woken), it polls Pending, and the executor's TaskWake queue redelivers
 // it (Drain{TaskWake}[tid]) to be polled Ready. The reactor does empty park cycles
-// (reused dreac). Exercises taskwake_drain_step NON-vacuously (taskwake_pending
-// holds via the Woken event); taskwake_arrival_within holds vacuously at both trace
-// states (ts1 has no post-poll Drain{TaskWake}, ts2 is Ready) — its NON-vacuous
-// discharge is the standalone taskwake_arrival_within_nonvacuous_witness below.
+// (reused dreac). task_wake_queued_within holds vacuously at both trace
+// states (at ts1 one tick has ended since the poll, ts2 is Ready) — its NON-vacuous
+// discharge is the standalone task_wake_queued_within_nonvacuous_witness below.
 // cap = 2. UID for the waker handle:
 // ============================================================================
 
@@ -63,7 +64,7 @@ pub open spec fn texec2(tid: TID) -> el::Log {
       source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty(),
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()),
     }),
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
   ]
@@ -78,7 +79,7 @@ pub proof fn texec2_idx(tid: TID)
       source: ee::DrainSource::TaskWake, task_ids: seq![tid] }),
     texec2(tid)[12] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
     texec2(tid)[14] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1 }),
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()) }),
     texec2(tid)[15] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
 {
   bexec1_idx(tid);
@@ -219,8 +220,8 @@ pub proof fn texec2_exec_inv(tid: TID)
   assert(crate::framework::action_safety::action_safety_satisfied(p_fifo, l)) by {
     assert forall |i: int| #[trigger] (p_fifo.acceptance)(l, i) implies (p_fifo.validity)(l, i) by {
       texec2_flags(tid, i);
-      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 6, tid, 1)); }
-      else if i == 14 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 14, tid, 1)); }
+      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::is_fifo_head_at(l, 6, tid)); }
+      else if i == 14 { assert(crate::executor::invariants::fifo_task_selection::is_fifo_head_at(l, 14, tid)); }
     }
   }
   let p_vtp = crate::executor::invariants::valid_task_polling::valid_task_polling();
@@ -836,17 +837,15 @@ proof fn ts1_env(tid: TID)
   assert(bounded_poll_count_here_with_bound(s, tid, 2nat)) by { bpoll_count_bexec1(tid); }
   assert(env_holds_at_state_core(s, tid));
   assert(end_to_end_env(s, tid));
-  // taskwake_arrival_within: no Drain{TaskWake} after the last poll (@6) — only the
-  // TickEnd @7 follows in the 8-event log ⟹ no qualifying d ⟹ antecedent false.
-  assert(taskwake_arrival_within(s, tid, 2nat)) by {
-    reveal(taskwake_arrival_within);
+  // one tick has ended since the last poll (@6), fewer than cap + 1
+  assert(crate::composed::spec::wake_queues::task_wake_queued_within(s, tid, 3nat)) by {
+    reveal(crate::composed::spec::wake_queues::task_wake_queued_within);
     crate::composed::proof::end_to_end::last_poll_idx_properties(s.executor_log, tid);
     assert(el::last_poll_idx_for_id(s.executor_log, tid) == 6);
-    assert forall |d: int| #![trigger s.executor_log[d]] 6 < d < s.executor_log.len()
-      implies !el::is_drain_task_wake_at(s.executor_log, d) by {
-      bexec1_idx(tid);
-      assert(d == 7);
-    }
+    reveal_with_fuel(el::count_tick_ends_between, 4);
+  }
+  assert(crate::composed::spec::wake_queues::fired_wake_queued_within(s, tid, 3nat)) by {
+    reveal(crate::composed::spec::wake_queues::fired_wake_queued_within);
   }
 }
 
@@ -870,7 +869,7 @@ proof fn ts2_env(tid: TID)
     assert(el::is_poll_task_for_id_at(s.executor_log, 14, tid));
     assert(!el::is_poll_pending_for_id_at(s.executor_log, 14, tid));
   }
-  crate::composed::proof::assumption_satisfiable::taskwake_arrival_within_vacuous(s, tid, 2nat);
+  crate::composed::proof::assumption_satisfiable::wakes_queued_within_vacuous(s, tid, 3nat);
 }
 
 pub proof fn ts1_composed_progress(tid: TID)
@@ -896,19 +895,11 @@ pub proof fn ts1_composed_progress(tid: TID)
   crate::composed::spec::alignment::monotonic_alignment_holds_no_two_ops(s2);
   ts_am_state(s2, tid);
   crate::composed::proof::inhabitation_goal_wake::bpops_deliver(tid);
-  crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
   reveal(crate::composed::spec::wake_queues::deferred_drain_step);
   assert(crate::composed::spec::wake_queues::deferred_drain_step(s, s2)) by {
-    assert forall |t2: TaskId, d: int|
-      crate::composed::spec::wake_queues::in_deferred_queue(s, t2) &&
-      s.executor_log.len() as int <= d < s2.executor_log.len() &&
-      el::is_drain_deferred_at(s2.executor_log, d)
-      implies el::task_id_in_drain_at(s2.executor_log, d, t2) by {
+    assert forall |t2: TaskId| #[trigger] crate::composed::spec::wake_queues::in_deferred_queue(s, t2)
+      implies crate::composed::spec::wake_queues::queued_or_drained_in_step(
+        s.executor_log, s2.executor_log, t2) by {
       assert(!s.task_logs.contains_key(t2));
     }
   }
@@ -942,17 +933,11 @@ pub proof fn ts2_composed_progress(tid: TID)
   ts_am_state(s2, tid);
   texec2_pops(tid);
   crate::composed::proof::inhabitation_goal_wake::bpops_deliver(tid);
-  // reactor_wake vacuous (dreac1 no waketask), deferred vacuous (ttask no defer).
-  crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
   reveal(crate::composed::spec::wake_queues::deferred_drain_step);
   assert(crate::composed::spec::wake_queues::deferred_drain_step(s, s2)) by {
-    assert forall |t2: TaskId, d: int|
-      crate::composed::spec::wake_queues::in_deferred_queue(s, t2) &&
-      s.executor_log.len() as int <= d < s2.executor_log.len() &&
-      el::is_drain_deferred_at(s2.executor_log, d)
-      implies el::task_id_in_drain_at(s2.executor_log, d, t2) by {
+    assert forall |t2: TaskId| #[trigger] crate::composed::spec::wake_queues::in_deferred_queue(s, t2)
+      implies crate::composed::spec::wake_queues::queued_or_drained_in_step(
+        s.executor_log, s2.executor_log, t2) by {
       // ttask_pending has no Defer ⟹ in_deferred_queue false ⟹ vacuous.
       assert(t2 == tid);
       assert(!crate::utilities::spec::log::has_defer_in_current_poll(
@@ -963,68 +948,12 @@ pub proof fn ts2_composed_progress(tid: TID)
       }
     }
   }
-  // taskwake_drain_step NON-VACUOUS: tid is in the TaskWake queue at ts1 (pending +
-  // Woken@2), and the step's Drain{TaskWake}@11 carries [tid].
-  assert(crate::composed::spec::wake_queues::taskwake_pending(s, tid)) by {
-    reveal(crate::composed::spec::wake_queues::taskwake_pending);
-    assert(el::last_poll_is_pending(s.executor_log, tid)) by {
-      crate::composed::proof::end_to_end::last_poll_idx_properties(s.executor_log, tid);
-      assert(el::is_poll_task_for_id_at(s.executor_log, 6, tid));
-      assert(el::is_poll_pending_for_id_at(s.executor_log, 6, tid));
-    }
-    assert(crate::composed::spec::wake_queues::taskwake_arrival(s, tid)) by {
-      reveal(crate::composed::spec::wake_queues::taskwake_arrival);
-      ttask_idx();
-      assert(s.task_logs.contains_key(tid));
-      assert(s.task_logs[tid] == ttask_pending());
-      let tl = s.task_logs[tid];
-      assert((tl.len() - 1) as int == 3);
-      assert(crate::utilities::spec::log::find_last_poll_begin(tl, 0) == 0);
-      assert(crate::utilities::spec::log::find_last_poll_begin(tl, 1) == 0);
-      assert(crate::utilities::spec::log::find_last_poll_begin(tl, 2) == 0);
-      assert(crate::utilities::spec::log::find_last_poll_begin(tl, 3) == 0);
-      assert(crate::utilities::spec::log::current_poll_start(tl, 3) == 0);
-      assert(crate::utilities::spec::log::in_current_poll_cycle(tl, 2, 3) && ue::is_woken(tl[2]));
-      assert(crate::utilities::spec::log::has_woken_in_current_poll(tl, 3));
-    }
-    assert(!crate::composed::spec::wake_queues::taskwake_drained_after(
-      s.executor_log, tid, el::last_poll_idx_for_id(s.executor_log, tid))) by {
-      crate::composed::proof::end_to_end::last_poll_idx_properties(s.executor_log, tid);
-      assert(el::last_poll_idx_for_id(s.executor_log, tid) == 6);
-      assert forall |d: int| 6 < d < s.executor_log.len() implies
-        !(el::is_drain_task_wake_at(s.executor_log, d) && el::task_id_in_drain_at(s.executor_log, d, tid)) by {
-        bexec1_flags(tid, d);
-      }
-    }
-  }
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2)) by {
-    assert forall |t2: TaskId, d: int|
-      crate::composed::spec::wake_queues::taskwake_pending(s, t2) &&
-      s.executor_log.len() as int <= d < s2.executor_log.len() &&
-      el::is_drain_task_wake_at(s2.executor_log, d)
-      implies el::task_id_in_drain_at(s2.executor_log, d, t2) by {
-      reveal(crate::composed::spec::wake_queues::taskwake_pending);
-      assert(t2 == tid);  // only tid has a task log ⟹ only tid can be taskwake_pending
-      texec2_flags(tid, d);
-      assert(d == 11);
-      assert(el::task_id_in_drain_at(s2.executor_log, 11, tid)) by {
-        let ids = ee::get_drain_task_ids(s2.executor_log[11]);
-        assert(ids =~= seq![tid]);
-        assert(ids[0] == tid);
-      }
-    }
-  }
 }
 
 // ============================================================================
-// Anti-vacuity of the drain-membership arrival clause : tmid is a
-// concrete state — texecmid = bexec1 plus the start of a second tick up to a
-// Drain{TaskWake}[tid]@11 — where taskwake_arrival_within(tmid, tid, 1)'s
-// antecedent HOLDS at d = 11 (pass-waker'd poll Pending @6, one tick-end @7
-// elapsed, no earlier post-poll drain took tid) AND the consequent holds: the
-// clause is satisfied NON-vacuously. (The trace witness discharges the clause
-// vacuously at ts1/ts2 — ts1 has no post-poll Drain{TaskWake}, ts2 is Ready.)
+// Anti-vacuity of task_wake_queued_within: tmid is a concrete state — texecmid = bexec1 plus
+// the start of a second tick up to a Drain{TaskWake}[tid]@11 — where the task waits only for a
+// task wake, one tick has ended since its last poll, and it is runnable.
 // ============================================================================
 
 pub open spec fn texecmid(tid: TID) -> el::Log {
@@ -1122,42 +1051,36 @@ proof fn ttask_pending_pass_waker()
 }
 
 #[verifier::rlimit(50)]
-pub proof fn taskwake_arrival_within_nonvacuous_witness(tid: TID)
+pub proof fn task_wake_queued_within_nonvacuous_witness(tid: TID)
   ensures
-    taskwake_arrival_within(tmid(tid), tid, 1nat),
-    // the antecedent is INHABITED at d = 11 ...
+    task_wake_queued_within(tmid(tid), tid, 1nat),
+    // the premises hold ...
     tmid(tid).task_logs.contains_key(tid),
-    ul::has_pass_waker_in_current_poll(
-      tmid(tid).task_logs[tid], (tmid(tid).task_logs[tid].len() - 1) as int),
     el::last_poll_is_pending(tmid(tid).executor_log, tid),
-    el::last_poll_idx_for_id(tmid(tid).executor_log, tid) == 6,
-    tmid(tid).executor_log.len() == 12,
-    el::is_drain_task_wake_at(tmid(tid).executor_log, 11),
-    !crate::composed::spec::wake_queues::taskwake_drained_in(
-      tmid(tid).executor_log, tid, 6, 11),
-    el::count_tick_ends_between(tmid(tid).executor_log, 6, 11) >= 1nat,
-    // ... and the consequent holds there.
-    el::task_id_in_drain_at(tmid(tid).executor_log, 11, tid),
+    waits_only_for_task_wake(tmid(tid).task_logs[tid]),
+    el::count_tick_ends_after(
+      tmid(tid).executor_log, el::last_poll_idx_for_id(tmid(tid).executor_log, tid)) >= 1,
+    // ... and so does the conclusion.
+    in_run_queue(tmid(tid).executor_log, tid),
 {
   let s = tmid(tid);
   let l = s.executor_log;
   texecmid_idx(tid); ttask_idx();
   texecmid_poll_drain_facts(tid);
   ttask_pending_pass_waker();
-  assert(s.task_logs[tid] == ttask_pending());
-  assert((s.task_logs[tid].len() - 1) as int == 3);
-  assert(!crate::composed::spec::wake_queues::taskwake_drained_in(l, tid, 6, 11)) by {
-    assert forall |d: int| #![trigger l[d]] 6 < d < 11 implies
-      !(el::is_drain_task_wake_at(l, d) && el::task_id_in_drain_at(l, d, tid)) by {}
-  }
-  assert(taskwake_arrival_within(s, tid, 1nat)) by {
-    reveal(taskwake_arrival_within);
-    assert forall |d: int| #![trigger s.executor_log[d]]
-      6 < d < l.len() && el::is_drain_task_wake_at(l, d)
-      implies el::task_id_in_drain_at(l, d, tid) by {
-      if d < 11 { assert(!el::is_drain_task_wake_at(l, d)); } else { assert(d == 11); }
-    }
-  }
+  let tl = ttask_pending();
+  assert(s.task_logs[tid] == tl);
+  assert forall |j: int| #![trigger tl[j]] 0 <= j < tl.len() implies
+    !ue::is_register_timer(tl[j]) && !ue::is_register_io(tl[j]) && !ue::is_defer(tl[j]) by {}
+  assert(waits_only_for_task_wake(tl));
+  crate::executor::proof::bounded_drain_poll::count_tick_ends_additivity_range(l, 6, 11, 12);
+  assert(el::is_drain_at(l, 11));
+  crate::composed::proof::end_to_end::drain_adds_tid_to_queue(l, tid, 11);
+  let q = crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, 12);
+  let k = choose |k: int| 0 <= k < q.len() && q[k] == tid;
+  assert(q.contains(tid));
+  assert(in_run_queue(l, tid));
+  reveal(task_wake_queued_within);
 }
 
 pub proof fn t_domain_inhabited(tid: TaskId)

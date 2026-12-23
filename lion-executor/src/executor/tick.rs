@@ -81,8 +81,8 @@ impl Executor {
       },
       forall |i: int| old(self).log@.len() as int <= i < final(self).log@.len() as int &&
         is_poll_task_at(final(self).log@, i) ==>
-        poll_ok_at(final(self).log@, i, get_poll_task_id(final(self).log@[i]), get_poll_consumed(final(self).log@[i])),
-      has_live_entry(old(self).log@, old(self).log@.len() as int) && *old(count) < event_interval ==>
+        is_fifo_head_at(final(self).log@, i, get_poll_task_id(final(self).log@[i])),
+      fifo_queue_at(old(self).log@, old(self).log@.len() as int).len() > 0 && *old(count) < event_interval ==>
         (exists |q: int| #![auto] old(self).log@.len() as int <= q < final(self).log@.len() as int &&
           is_poll_task_at(final(self).log@, q)),
       forall |p: int| old(self).log@.len() as int <= p < final(self).log@.len() as int &&
@@ -102,7 +102,7 @@ impl Executor {
     let ghost mut first_mid: Log = self.log@;
     let ghost mut first_poll_pos: int = 0;
     match self.next_task() {
-      Some((task_id, c)) => {
+      Some(task_id) => {
         proof {
           first_mid = self.log@;
           first_poll_pos = self.log@.len() as int;
@@ -111,7 +111,7 @@ impl Executor {
         let ghost poll_pos = mid.len() as int;
         let ghost task_tid = task_id.ghost_id@;
 
-        self.poll_task(task_id, c);
+        self.poll_task(task_id);
         proof {
           prefix_transitive(entry_log, pre_first, mid);
           prefix_transitive(entry_log, mid, self.log@);
@@ -121,7 +121,7 @@ impl Executor {
           e4_witness_survives_extension(mid, self.log@, poll_pos, task_tid);
 
           fifo_queue_prefix_preserved(mid, self.log@, poll_pos);
-          poll_ok_prefix(mid, self.log@, poll_pos, task_tid, c@);
+          fifo_queue_prefix_preserved(mid, self.log@, poll_pos);
         }
         *count += 1;
       }
@@ -154,7 +154,7 @@ impl Executor {
       }
       assert forall |i: int| entry_len as int <= i < self.log@.len() as int &&
         is_poll_task_at(self.log@, i) implies
-        poll_ok_at(self.log@, i, get_poll_task_id(self.log@[i]), get_poll_consumed(self.log@[i]))
+        is_fifo_head_at(self.log@, i, get_poll_task_id(self.log@[i]))
       by {
         if i < first_mid.len() as int {
           prefix_preserves_at(first_mid, self.log@, i);
@@ -182,7 +182,7 @@ impl Executor {
         },
         forall |i: int| entry_len as int <= i < self.log@.len() as int &&
           is_poll_task_at(self.log@, i) ==>
-          poll_ok_at(self.log@, i, get_poll_task_id(self.log@[i]), get_poll_consumed(self.log@[i])),
+          is_fifo_head_at(self.log@, i, get_poll_task_id(self.log@[i])),
         entry_len as int <= poll_witness && poll_witness < self.log@.len() as int,
         is_poll_task_at(self.log@, poll_witness),
       decreases event_interval - *count,
@@ -192,19 +192,19 @@ impl Executor {
         // Capture invariant facts while pre == self.log@
         assert forall |i: int| entry_len as int <= i < pre.len() as int &&
           is_poll_task_at(pre, i) implies
-          poll_ok_at(pre, i, get_poll_task_id(pre[i]), get_poll_consumed(pre[i]))
+          is_fifo_head_at(pre, i, get_poll_task_id(pre[i]))
         by {
           assert(is_poll_task_at(self.log@, i));
-          assert(poll_ok_at(self.log@, i, get_poll_task_id(self.log@[i]), get_poll_consumed(self.log@[i])));
+          assert(is_fifo_head_at(self.log@, i, get_poll_task_id(self.log@[i])));
         }
       }
       match self.next_task() {
-        Some((task_id, c)) => {
+        Some(task_id) => {
           let ghost mid = self.log@;
           let ghost poll_pos = mid.len() as int;
           let ghost task_tid = task_id.ghost_id@;
 
-          self.poll_task(task_id, c);
+          self.poll_task(task_id);
           proof {
             prefix_transitive(entry_log, pre, mid);
             prefix_transitive(entry_log, mid, self.log@);
@@ -220,7 +220,7 @@ impl Executor {
             e4_witness_survives_extension(mid, self.log@, poll_pos, task_tid);
 
             fifo_queue_prefix_preserved(mid, self.log@, poll_pos);
-            poll_ok_prefix(mid, self.log@, poll_pos, task_tid, c@);
+            fifo_queue_prefix_preserved(mid, self.log@, poll_pos);
 
             assert forall |i: int| entry_len as int <= i < self.log@.len() as int &&
               is_poll_task_at(self.log@, i) implies ({
@@ -462,7 +462,7 @@ impl Executor {
       assert forall |i: int| tick_start <= i <= tick_end_pos &&
         is_poll_task_at(self.log@, i) implies ({
           let tid = get_poll_task_id(self.log@[i]);
-          poll_ok_at(self.log@, i, tid, get_poll_consumed(self.log@[i]))
+          is_fifo_head_at(self.log@, i, tid)
         })
       by {
         if i == tick_start {
@@ -479,7 +479,7 @@ impl Executor {
           prefix_preserves_at(after_loop1, self.log@, i);
           assert(is_poll_task_at(after_loop1, i));
           assert(after_pop.len() as int <= i);
-          poll_ok_prefix(after_loop1, self.log@, i, get_poll_task_id(after_loop1[i]), get_poll_consumed(after_loop1[i]));
+          fifo_queue_prefix_preserved(after_loop1, self.log@, i);
         } else if i == park_pos {
           prefix_preserves_at(after_park, self.log@, i);
           assert(is_park(self.log@[i]));
@@ -493,7 +493,7 @@ impl Executor {
           prefix_preserves_at(after_loop2, self.log@, i);
           assert(is_poll_task_at(after_loop2, i));
           assert(after_park.len() as int <= i);
-          poll_ok_prefix(after_loop2, self.log@, i, get_poll_task_id(after_loop2[i]), get_poll_consumed(after_loop2[i]));
+          fifo_queue_prefix_preserved(after_loop2, self.log@, i);
         } else {
           assert(i == tick_end_pos);
         }
@@ -503,16 +503,16 @@ impl Executor {
       let ghost new_tick_has_poll: bool =
         exists |q: int| tick_start < q < tick_end_pos && is_poll_task_at(self.log@, q);
 
-      assert(new_tick_has_poll || !has_live_entry(self.log@, tick_start)) by {
-        if has_live_entry(self.log@, tick_start) {
-          has_live_entry_prefix(after_pop, self.log@, tick_start);
+      assert(new_tick_has_poll || fifo_queue_at(self.log@, tick_start).len() == 0) by {
+        if fifo_queue_at(self.log@, tick_start).len() > 0 {
+          fifo_queue_prefix_preserved(after_pop, self.log@, tick_start);
           assert forall |k: int| tick_start <= k < after_pop.len() as int implies
             !is_poll_task(#[trigger] after_pop[k])
           by {
             prefix_preserves_at(after_pop, self.log@, k);
             assert(!is_poll_task_at(self.log@, k));
           }
-          has_live_entry_no_poll(after_pop, tick_start, after_pop.len() as int);
+          queue_grows_without_poll(after_pop, tick_start, after_pop.len() as int);
           let q = choose |q: int| after_pop.len() as int <= q < after_loop1.len() as int &&
             is_poll_task_at(after_loop1, q);
           prefix_preserves_at(after_loop1, self.log@, q);

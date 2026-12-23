@@ -37,9 +37,10 @@ impl Executor {
     self.park_action(require_timeout);
     proof { inv_after_event(*old(self), *self, self.log@.last(), old(self).queue()); }
     self.drain_reactor_ready_into_local();
-    // Without an interrupt or a sleep, no other thread's wake is known yet: leave their lock
-    // alone. The interrupt that follows any later wake is still set at the next reset.
-    self.drain_task_ready_into_local(was_interrupted || require_timeout);
+    // Look at what other threads woke even without an interrupt. A thread may be stopped after
+    // its push and before its interrupt. Its task counts as woken then, so that a timer or io
+    // that fires in the park adds nothing, and only this look finds it.
+    self.drain_task_ready_into_local(true);
   }
 }
 

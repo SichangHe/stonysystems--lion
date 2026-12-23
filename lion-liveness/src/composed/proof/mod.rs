@@ -9,6 +9,7 @@ pub mod inhabitation_budget;
 pub mod inhabitation_goal_io;
 pub mod inhabitation_goal_defer;
 pub mod inhabitation_goal_taskwake;
+pub mod inhabitation_goal_timeout;
 pub mod inhabitation_depth;
 pub mod assumption_satisfiable;
 pub mod depth_generalization;

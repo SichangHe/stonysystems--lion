@@ -1,3 +1,4 @@
+use crate::proof::fifo_helpers::*;
 use crate::proof::helpers::*;
 use crate::proof::invariants::*;
 use crate::spec::fifo_queue::*;
@@ -178,13 +179,13 @@ pub proof fn inv_after_injection(pre: Executor, post: Executor, r: TaskKey)
   data_inv_preserved_by_extension(pre.log@, post.log@, pre.queue());
 }
 
-/// Logging a poll that uses up the queue entries before `queue` keeps the
-/// invariant, if the task leaves the slab exactly when it returns `Ready`.
-pub proof fn inv_after_poll(pre: Executor, post: Executor, p: IdPair, e: ExecutorEvent, queue: Seq<TID>)
+/// Logging a poll of the head of the queue keeps the invariant, if the task leaves the
+/// slab exactly when it returns `Ready`.
+pub proof fn inv_after_poll(pre: Executor, post: Executor, p: IdPair, e: ExecutorEvent)
   requires
-    pre.inv_with(queue),
+    pre.queue().len() > 0 && pre.queue()[0] == p.ghost_id@,
+    pre.inv_with(pre.queue().drop_first()),
     pre.is_live(p),
-    queue == drop_n(pre.queue(), get_poll_consumed(e)),
     post.log@ == pre.log@.push(e),
     is_poll_task(e),
     get_poll_task_id(e) == p.ghost_id@,
@@ -205,6 +206,7 @@ pub proof fn inv_after_poll(pre: Executor, post: Executor, p: IdPair, e: Executo
     !tid_is_invalid(post.log@, pre.log@.len() as int, p.ghost_id@),
 {
   let g = p.ghost_id@;
+  let queue = pre.queue().drop_first();
   let n = pre.log@.len() as int;
   assert(pre.live_tasks().contains_key(g));
   if get_poll_result(e) == PollResult::<()>::Pending {
