@@ -11,7 +11,7 @@ verus! {
 // Paper reference: §4 names this contract `input_queue_poll` and its queue the
 // "input queue". That is Example 1's deliberately simplified executor, whose one
 // input queue is this injection queue (the Injection Queue of §3). Lion's other
-// arrival paths carry their own contracts: bounded_reactor_wake_poll,
+// arrival paths carry their own contracts:
 // bounded_task_wake_poll, bounded_deferred_poll, bounded_drain_poll.
 //
 // Semantics:

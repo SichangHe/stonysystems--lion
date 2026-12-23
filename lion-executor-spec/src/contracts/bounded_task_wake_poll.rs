@@ -14,7 +14,8 @@ verus! {
 // - assumption: Task IDs are unique
 //
 // Tasks wake each other through synchronization utilities (channels,
-// mutexes, etc.). The TaskWake queue collects these cross-task wakeups.
+// mutexes, etc.), and the reactor wakes them when timers expire or IO becomes
+// ready. The TaskWake queue collects these wakeups.
 // The queue is drained entirely each tick.
 
 // NOT DISCHARGED, NOT CONSUMED — kept as the per-source statement only.

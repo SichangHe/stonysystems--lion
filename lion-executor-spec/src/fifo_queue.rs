@@ -34,7 +34,7 @@ pub open spec fn fifo_queue_at(l: Log, i: int) -> Seq<TID>
       // Task enters from Injection Queue
       prev_queue.push(get_pop_injection_task(e).unwrap().id)
     } else if is_drain(e) {
-      // Tasks enter from Drain (ReactorWake/TaskWake/Deferred)
+      // Tasks enter from Drain (TaskWake/Deferred)
       let tids = get_drain_task_ids(e);
       prev_queue + tids
     } else if is_poll_task(e) {

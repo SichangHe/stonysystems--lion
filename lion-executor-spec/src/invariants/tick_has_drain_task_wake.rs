@@ -5,6 +5,7 @@ use lion_framework_spec::action_safety::*;
 verus! {
 
 // TICK_HAS_DRAIN_TASK_WAKE: Every Tick::End has a Drain(TaskWake) before it (in same tick)
+// Follows from PARK_DRAIN_TASK_WAKE and TICK_HAS_PARK.
 
 pub open spec fn action_fn(l: Log, i: int) -> bool {
   is_tick_end_at(l, i)

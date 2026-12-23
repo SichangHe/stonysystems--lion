@@ -6,9 +6,8 @@ verus! {
 // Drain source: where wakeup tasks come from
 #[derive(PartialEq, Eq)]
 pub enum DrainSource {
-  ReactorWake,  // from reactor (timer/io ready)
-  TaskWake,     // from other tasks (sync utilities)
-  Deferred,     // from yield_now / defer
+  TaskWake,  // from the reactor (timer/io ready) or other tasks (sync utilities)
+  Deferred,  // from yield_now / defer
 }
 
 // Inbound: external calls into Executor (has Begin/End phases)

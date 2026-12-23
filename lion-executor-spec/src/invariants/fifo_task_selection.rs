@@ -14,7 +14,7 @@ pub use crate::fifo_queue::{remove_first_occurrence, fifo_queue_at, is_fifo_head
 verus! {
 
 // FIFO_TASK_SELECTION: Every PollTask(tid) must select the next task in FIFO order
-// from all queues (Injection, ReactorWake, TaskWake, Deferred).
+// from all queues (Injection, TaskWake, Deferred).
 //
 // The FIFO order is determined by tracking:
 // 1. Tasks entering via PopInjection(Some(task))

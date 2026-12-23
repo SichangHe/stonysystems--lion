@@ -38,10 +38,6 @@ pub open spec fn is_drain_deferred_at(l: Log, i: int) -> bool {
   is_drain_at(l, i) && get_drain_source(l[i]) == DrainSource::Deferred
 }
 
-pub open spec fn is_drain_reactor_wake_at(l: Log, i: int) -> bool {
-  is_drain_at(l, i) && get_drain_source(l[i]) == DrainSource::ReactorWake
-}
-
 pub open spec fn is_drain_task_wake_at(l: Log, i: int) -> bool {
   is_drain_at(l, i) && get_drain_source(l[i]) == DrainSource::TaskWake
 }
