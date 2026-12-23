@@ -361,8 +361,8 @@ impl ExecutorHandle {
 
 /// `block_on_inside` takes two flags that may have been for whoever polls the task around it.
 /// When it ends, also by a panic, this sets both again, so that nobody sleeps on a lost one:
-/// - the interrupt: another thread woke a task of the runtime. While other tasks are ready, the
-///   executor looks at what other threads woke only after an interrupt;
+/// - the interrupt: another thread woke a task of the runtime. The executor looks at what other
+///   threads woke after each park, but without the interrupt that park may sleep first;
 /// - `tls`'s: the future of an outer `block_on` was woken, which is in no queue.
 ///
 /// One that was not set costs its owner one more turn, but no system call.
