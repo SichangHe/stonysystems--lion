@@ -202,5 +202,18 @@ fn tasks_run_without_block_on() {
     }
     let threads: HashSet<_> = (0..4).map(|_| rx.recv_timeout(Duration::from_secs(10)).unwrap()).collect();
     assert!(threads.len() == n_workers && !threads.contains(&here));
+    // From a handle, also on another thread.
+    let handle = rt.handle().clone();
+    let task = std::thread::spawn(move || handle.spawn(async move { tx.send(std::thread::current().id()).unwrap() }));
+    assert_ne!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), here);
+    task.join().unwrap();
+    // Where `block_on` runs, or `enter` was called, the current handle is still this thread's.
+    let current = rt.block_on(async {
+      lion::runtime::Handle::current().spawn(async { std::thread::current().id() }).await
+    });
+    assert_eq!(current.unwrap(), here);
+    let _guard = rt.handle().enter();
+    let entered = lion::spawn(async { std::thread::current().id() });
+    assert_eq!(rt.block_on(entered).unwrap(), here);
   }
 }

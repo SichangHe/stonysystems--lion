@@ -204,10 +204,10 @@ What still differs from Tokio:
 
 What still differs from Tokio:
 
-- with several threads, `Runtime::spawn` spreads tasks over the workers, but tasks of `lion::spawn`
-  stay on the thread that spawns them, and those of `Handle::spawn` go to one thread
-  - for `Runtime::handle`, and inside `Runtime::block_on` and `Runtime::enter`, that is the thread of
-    `block_on`: such tasks run only while someone calls that
+- with several threads, only `Runtime::spawn` spreads tasks over the workers
+  - `Runtime::handle().spawn` gives all to one worker
+  - `lion::spawn` and `Handle::current().spawn` keep them on the current thread; inside `block_on`,
+    or after `enter`, that is the thread of `block_on`, and they run only while someone calls that
 - runtimes share one pool for blocking closures, unless an option about threads is set
 - a blocking closure that waits when its runtime goes, or comes later, still runs; Tokio cancels it
 - `Handle` has no `metrics`; `RuntimeMetrics` has only `num_workers` and `num_alive_tasks`

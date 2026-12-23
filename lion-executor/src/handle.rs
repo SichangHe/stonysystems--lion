@@ -25,6 +25,9 @@ thread_local! {
 #[derive(Clone)]
 pub struct ExecutorHandle {
   inner: Arc<Inner>,
+  /// The runtime that `spawn` means, if another one. Only for calls on this handle itself: where it
+  /// is entered, `spawn` means `inner`.
+  spawns_on: Option<Arc<Inner>>,
 }
 
 struct Inner {
@@ -71,7 +74,16 @@ impl ExecutorHandle {
     pool: Arc<Pool>,
   ) -> Self {
     let reactor = OwnReactor { thread: tls::thread_id(), ptr: Cell::new(Rc::as_ptr(reactor)) };
-    ExecutorHandle { inner: Arc::new(Inner { injection_queue, ctx, reactor, clock, pool, alive: Arc::new(()) }) }
+    ExecutorHandle { inner: Arc::new(Inner { injection_queue, ctx, reactor, clock, pool, alive: Arc::new(()) }), spawns_on: None }
+  }
+
+  /// As this one, but tasks of its `spawn` go to `other`.
+  pub fn spawning_on(&self, other: &Self) -> Self {
+    ExecutorHandle { inner: self.inner.clone(), spawns_on: Some(other.inner.clone()) }
+  }
+
+  fn without_other(inner: &Arc<Inner>) -> Self {
+    ExecutorHandle { inner: inner.clone(), spawns_on: None }
   }
 
   /// On the runtime's thread.
@@ -103,12 +115,15 @@ impl ExecutorHandle {
   }
 
   pub(crate) fn enter_with(&self, reactor: Option<Rc<RefCell<Reactor>>>) -> EnterGuard<'_> {
-    let previous = swap_current(Some(self.clone()));
+    let previous = swap_current(Some(Self::without_other(&self.inner)));
     let _clock = ClockGuard::new(self.inner.clock.clone());
     EnterGuard { previous, _reactor: ReactorGuard::new(reactor), _clock, _handle: PhantomData }
   }
 
   pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
+    if let Some(other) = &self.spawns_on {
+      return Self::without_other(other).spawn(future);
+    }
     let shared = Shared::new();
     let task = self.start(self.count(Joined::new(future, shared.clone())), |task| shared.name_after(task));
     shared.handle(Some(task))

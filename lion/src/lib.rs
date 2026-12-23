@@ -279,8 +279,13 @@ pub mod runtime {
       self.main().block_on(future)
     }
 
+    /// With several threads, tasks of its `spawn` all go to one worker, and run also while nobody
+    /// calls `block_on`.
     pub fn handle(&self) -> &Handle {
-      self.main().handle()
+      match self {
+        Runtime::Single(rt) => rt.handle(),
+        Runtime::Multi(rt) => rt.outside(),
+      }
     }
 
     pub fn metrics(&self) -> RuntimeMetrics {
@@ -297,8 +302,8 @@ pub mod runtime {
       self.main().enter()
     }
 
-    /// With several threads, the task runs also while nobody calls `block_on`. One of `Handle::spawn`
-    /// or `lion::spawn` does not: it goes to the thread that calls `block_on`, or to the caller's.
+    /// With several threads, the tasks are spread over the workers, and run also while nobody calls
+    /// `block_on`. Those of `lion::spawn` and `Handle::current` stay on the current thread.
     pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
       match self {
         Runtime::Single(rt) => rt.spawn(future),

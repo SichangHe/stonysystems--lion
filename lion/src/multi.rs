@@ -33,6 +33,7 @@ pub struct MultiRuntime {
   main_runtime: Runtime,
   workers: Vec<thread::JoinHandle<()>>,
   handle: MultiHandle,
+  outside: ExecutorHandle,
   shutdown_txs: Vec<oneshot::Sender<()>>,
   /// Each worker has a sender until its runtime is gone. Nothing is sent.
   workers_gone: mpsc::Receiver<()>,
@@ -92,6 +93,7 @@ impl MultiRuntime {
     }
 
     drop(running);
+    let outside = main_runtime.handle().spawning_on(&handles[0]);
     let handle = MultiHandle {
       inner: Arc::new(MultiHandleInner {
         handles,
@@ -103,6 +105,7 @@ impl MultiRuntime {
       main_runtime,
       workers,
       handle,
+      outside,
       shutdown_txs,
       workers_gone,
     })
@@ -110,6 +113,11 @@ impl MultiRuntime {
 
   pub fn handle(&self) -> &MultiHandle {
     &self.handle
+  }
+
+  /// Of the main runtime, but its `spawn` gives tasks to a worker, which always runs.
+  pub(crate) fn outside(&self) -> &ExecutorHandle {
+    &self.outside
   }
 
   /// The one on the thread that made this. Its tasks run only during `block_on`.
