@@ -11,7 +11,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use std::io::Result;
 use std::net::SocketAddr;
 use std::time::Duration;
-use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, RawFd};
+use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, RawFd};
 
 pub struct TcpSocket {
   inner: Socket,
@@ -102,9 +102,7 @@ impl TcpSocket {
   }
 
   pub fn from_std_stream(stream: std::net::TcpStream) -> TcpSocket {
-    let raw_fd = stream.into_raw_fd();
-    let socket = unsafe { Socket::from_raw_fd(raw_fd) };
-    TcpSocket { inner: socket }
+    TcpSocket { inner: stream.into() }
   }
 }
 
@@ -116,6 +114,6 @@ impl AsRawFd for TcpSocket {
 
 impl AsFd for TcpSocket {
   fn as_fd(&self) -> BorrowedFd<'_> {
-    unsafe { BorrowedFd::borrow_raw(self.inner.as_raw_fd()) }
+    self.inner.as_fd()
   }
 }
