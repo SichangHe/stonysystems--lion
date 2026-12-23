@@ -126,7 +126,7 @@ impl ChannelKernel {
       final(self).capacity == old(self).capacity,
       ok == (old(self).buffered + old(self).reserved + n <= old(self).capacity),
       ok ==> final(self).reserved == old(self).reserved + n,
-      !ok ==> final(self).reserved == old(self).reserved,
+      !ok ==> *final(self) == *old(self),
       final(self).buffered == old(self).buffered && final(self).sent@ == old(self).sent@,
       final(self).recvd@ == old(self).recvd@,
   {
