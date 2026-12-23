@@ -3,6 +3,7 @@
 use crate::io::blocking::{Blocking, Operation};
 use lion_executor::spawn_blocking;
 use std::fs::{Metadata, Permissions};
+use std::future::poll_fn;
 use std::io::{Error, ErrorKind, Result, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
@@ -66,8 +67,21 @@ impl File {
     self.run(|file| file.sync_data()).await
   }
 
+  /// Forgets what a cancelled read has read, and goes back to where that began.
   pub async fn set_len(&mut self, size: u64) -> Result<()> {
-    self.run(move |file| file.set_len(size)).await
+    self.io.finish().await;
+    let (n_unread, position) = (self.io.n_unread() as i64, self.io.position);
+    self.io.start(Operation::Seek, move |mut file, buffer| {
+      buffer.clear();
+      if n_unread > 0 {
+        file.seek(SeekFrom::Current(-n_unread))?;
+      }
+      file.set_len(size).map(|()| position)
+    });
+    match poll_fn(|cx| self.io.poll_done(cx)).await {
+      Some((_, result)) => result.map(|_| ()),
+      None => Ok(()),
+    }
   }
 
   pub async fn metadata(&self) -> Result<Metadata> {

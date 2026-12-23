@@ -182,3 +182,36 @@ fn a_seek_ended_by_a_read_keeps_its_position() {
     assert_eq!(end.await.unwrap(), 5);
   });
 }
+
+/// A cancelled read had read ahead.
+#[test]
+fn set_len_forgets_what_was_read_ahead() {
+  use std::future::Future;
+  use std::task::{Context, Waker};
+  run(async {
+    let path = std::env::temp_dir().join(format!("lion-set-len-{}", std::process::id()));
+    std::fs::write(&path, b"0123456789").unwrap();
+    let options = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let mut file = File::from_std(options);
+    for (len, expected) in [(7, &b"3456"[..]), (0, b"")] {
+      file.seek(SeekFrom::Start(3)).await.unwrap();
+      loop {
+        let mut buf = [0; 10];
+        let is_pending = {
+          let mut read = std::pin::pin!(file.read(&mut buf));
+          read.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending()
+        };
+        if is_pending {
+          break;
+        }
+        // It was so quick that nothing was cancelled.
+        file.seek(SeekFrom::Start(3)).await.unwrap();
+      }
+      file.set_len(len).await.unwrap();
+      let mut rest = Vec::new();
+      file.read_to_end(&mut rest).await.unwrap();
+      assert_eq!(rest, expected);
+    }
+  });
+}
