@@ -7,6 +7,7 @@
 
 pub mod spec;
 pub mod types;
+pub mod clock;
 pub mod collections;
 pub mod resource_slab;
 pub mod reactor;

@@ -122,6 +122,13 @@ impl Registrations {
   }
 }
 
+impl crate::reactor::Reactor {
+  /// Whether the last park saw an event of a source, or an interrupt.
+  pub fn saw_events(&self) -> bool {
+    !self.registrations.events.is_empty()
+  }
+}
+
 impl Drop for Registrations {
   fn drop(&mut self) {
     self.close();

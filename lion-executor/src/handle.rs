@@ -1,5 +1,6 @@
 //! A handle to a runtime, and which runtime is the current one.
 
+use lion_reactor::clock::{Clock, ClockGuard};
 use lion_reactor::{Reactor, ReactorGuard};
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -13,7 +14,8 @@ use std::thread::ThreadId;
 use crate::collections::MpscSender;
 use crate::types::join_handle::{Joined, LateWaker, OnOwnThread, Shared};
 use crate::types::{waker_of, JoinHandle, NewTask, WakeCtx};
-use crate::{blocking, tls, Runtime};
+use crate::blocking::BlockingPool;
+use crate::{tls, Runtime};
 
 thread_local! {
   static CURRENT_HANDLE: RefCell<Option<ExecutorHandle>> = const { RefCell::new(None) };
@@ -29,6 +31,10 @@ struct Inner {
   injection_queue: MpscSender<NewTask>,
   ctx: Arc<WakeCtx>,
   reactor: OwnReactor,
+  clock: Arc<Clock>,
+  pool: BlockingPool,
+  /// Each unfinished task has a clone.
+  alive: Arc<()>,
 }
 
 /// The runtime's reactor, for its own thread only.
@@ -61,9 +67,11 @@ impl ExecutorHandle {
     injection_queue: MpscSender<NewTask>,
     ctx: Arc<WakeCtx>,
     reactor: &Rc<RefCell<Reactor>>,
+    clock: Arc<Clock>,
+    pool: BlockingPool,
   ) -> Self {
     let reactor = OwnReactor { thread: tls::thread_id(), ptr: Cell::new(Rc::as_ptr(reactor)) };
-    ExecutorHandle { inner: Arc::new(Inner { injection_queue, ctx, reactor }) }
+    ExecutorHandle { inner: Arc::new(Inner { injection_queue, ctx, reactor, clock, pool, alive: Arc::new(()) }) }
   }
 
   /// On the runtime's thread.
@@ -96,13 +104,24 @@ impl ExecutorHandle {
 
   pub(crate) fn enter_with(&self, reactor: Option<Rc<RefCell<Reactor>>>) -> EnterGuard<'_> {
     let previous = swap_current(Some(self.clone()));
-    EnterGuard { previous, _reactor: ReactorGuard::new(reactor), _handle: PhantomData }
+    let _clock = ClockGuard::new(self.inner.clock.clone());
+    EnterGuard { previous, _reactor: ReactorGuard::new(reactor), _clock, _handle: PhantomData }
   }
 
   pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
     let shared = Shared::new();
-    let task = self.start(Joined::new(future, shared.clone()));
+    let task = self.start(self.count(Joined::new(future, shared.clone())));
     shared.handle(Some(task))
+  }
+
+  fn count<F: Future>(&self, mut task: Joined<F>) -> Joined<F> {
+    task.alive = Some(self.inner.alive.clone());
+    task
+  }
+
+  /// How many of the runtime's tasks have not finished.
+  pub fn n_alive_tasks(&self) -> usize {
+    Arc::strong_count(&self.inner.alive) - 1
   }
 
   /// Returns the task's waker.
@@ -119,7 +138,7 @@ impl ExecutorHandle {
   #[track_caller]
   pub fn spawn_local<F: Future<Output: 'static> + 'static>(&self, future: F) -> JoinHandle<F::Output> {
     let shared = Shared::new();
-    let task = self.start_local(Joined::new(future, shared.clone()));
+    let task = self.start_local(self.count(Joined::new(future, shared.clone())));
     shared.handle(Some(task))
   }
 
@@ -142,7 +161,7 @@ impl ExecutorHandle {
     let joined = Joined::new(future, shared.clone());
     let handle = shared.handle(Some(waker.clone().into()));
     (handle, move |runtime: &Self| {
-      let _ = waker.0.set(runtime.start_local(joined));
+      let _ = waker.0.set(runtime.start_local(runtime.count(joined)));
     })
   }
 
@@ -152,7 +171,8 @@ impl ExecutorHandle {
     R: Send + 'static,
   {
     let handle = self.clone();
-    blocking::spawn(move || {
+    let busy = self.inner.clock.busy();
+    self.inner.pool.spawn(busy, move || {
       let _guard = handle.enter();
       f()
     })
@@ -186,6 +206,7 @@ fn swap_current(handle: Option<ExecutorHandle>) -> Option<ExecutorHandle> {
 pub struct EnterGuard<'a> {
   previous: Option<ExecutorHandle>,
   _reactor: ReactorGuard,
+  _clock: ClockGuard,
   _handle: PhantomData<&'a ExecutorHandle>,
 }
 

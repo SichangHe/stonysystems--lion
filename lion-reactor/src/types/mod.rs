@@ -14,6 +14,7 @@ pub use io_result::{IoError, IoResult};
 pub use resource_id::ResourceId;
 pub use source::{FdSource, OsSource, Source};
 pub use time::{Duration, Instant};
+pub(crate) use time::start;
 pub use waker::Waker;
 #[cfg(verus_keep_ghost)]
 pub use waker::wakes;

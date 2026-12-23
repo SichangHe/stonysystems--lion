@@ -182,11 +182,13 @@ pub(crate) struct Joined<F: Future> {
   /// `None` once finished.
   future: Option<F>,
   shared: Arc<Shared<F::Output>>,
+  /// A clone of the runtime's, which counts the tasks that have not finished.
+  pub(crate) alive: Option<Arc<()>>,
 }
 
 impl<F: Future> Joined<F> {
   pub(crate) fn new(future: F, shared: Arc<Shared<F::Output>>) -> Self {
-    Joined { future: Some(future), shared }
+    Joined { future: Some(future), shared, alive: None }
   }
 
   /// Drops the future where it is, then tells the handle.
@@ -198,6 +200,7 @@ impl<F: Future> Joined<F> {
         Err(self.shared.panicked(payload))
       }
     };
+    self.alive = None;
     self.shared.finish(result);
   }
 }

@@ -1,9 +1,9 @@
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{parse_macro_input, Error, ItemFn, LitInt, LitStr, Token};
+use syn::{parse_macro_input, Error, ItemFn, LitBool, LitInt, LitStr, Token};
 use syn::parse::{Parse, ParseStream};
 
-/// `flavor` and `worker_threads`, as the expression that makes the builder.
+/// `flavor`, `worker_threads` and `start_paused`, as the expression that makes the builder.
 struct Builder(proc_macro2::TokenStream);
 
 impl Parse for Builder {
@@ -11,6 +11,7 @@ impl Parse for Builder {
   fn parse(input: ParseStream) -> syn::Result<Self> {
     let mut multi_thread = None;
     let mut worker_threads = None;
+    let mut start_paused: Option<LitBool> = None;
     while !input.is_empty() {
       let ident: syn::Ident = input.parse()?;
       input.parse::<Token![=]>()?;
@@ -27,6 +28,8 @@ impl Parse for Builder {
           return Err(Error::new_spanned(&n_threads, "`worker_threads` may not be 0"));
         }
         worker_threads = Some(n_threads);
+      } else if ident == "start_paused" {
+        start_paused = Some(input.parse()?);
       } else {
         return Err(Error::new_spanned(&ident, format!("unknown attribute `{ident}`")));
       }
@@ -34,13 +37,21 @@ impl Parse for Builder {
         input.parse::<Token![,]>()?;
       }
     }
-    Ok(Builder(match (multi_thread, worker_threads) {
+    let is_single = multi_thread != Some(true) && worker_threads.is_none();
+    if let Some(arg) = start_paused.as_ref().filter(|_| !is_single) {
+      return Err(Error::new_spanned(arg, "`start_paused` needs the `current_thread` flavor"));
+    }
+    let builder = match (multi_thread, worker_threads) {
       (Some(false), Some(n)) => {
         return Err(Error::new_spanned(n, "`worker_threads` needs the `multi_thread` flavor"));
       }
       (_, Some(n)) => quote!(::lion::runtime::Builder::new_multi_thread().worker_threads(#n)),
       (Some(true), None) => quote!(::lion::runtime::Builder::new_multi_thread()),
       (_, None) => quote!(::lion::runtime::Builder::new_current_thread()),
+    };
+    Ok(Builder(match start_paused {
+      Some(paused) => quote!(#builder.start_paused(#paused)),
+      None => builder,
     }))
   }
 }
@@ -87,6 +98,8 @@ mod tests {
     for args in ["worker_threads = 3", "flavor = \"multi_thread\", worker_threads = 3"] {
       assert_eq!(built(args).unwrap(), format!("{multi}.worker_threads(3)"));
     }
+    assert_eq!(built("start_paused = true").unwrap(), format!("{single}.start_paused(true)"));
+    assert!(built("start_paused = true, worker_threads = 1").is_err());
     for args in ["flavor = \"other\"", "worker_threads = 0", "flavor = \"current_thread\", worker_threads = 3", "other = 1"] {
       assert!(built(args).is_err(), "{args}");
     }

@@ -1,4 +1,4 @@
-use lion_reactor::Reactor as LionReactor;
+use lion_reactor::{clock, Reactor as LionReactor};
 use std::cell::RefCell;
 use std::rc::Rc;
 use super::{Duration, Instant};
@@ -27,8 +27,21 @@ impl Reactor {
     &self.inner
   }
 
+  /// Only sleeps if `timeout` is not zero. If the clock is paused then, sets it forward to the
+  /// next timer instead, unless something else happened. The next park wakes the timer.
   pub(crate) fn park(&mut self, timeout: Option<Duration>) {
-  self.inner.borrow_mut().park(timeout.map(|d| d.into_reactor()));
+    let mut reactor = self.inner.borrow_mut();
+    let timeout = timeout.map(|d| d.into_reactor());
+    let is_idle = timeout.is_none_or(|t| t.as_millis() > 0);
+    let next = if is_idle && clock::advances_when_idle() { reactor.next_deadline() } else { None };
+    let Some(deadline) = next else {
+      reactor.park(timeout);
+      return;
+    };
+    reactor.park(Some(lion_reactor::Duration::from_millis(0)));
+    if !reactor.saw_events() {
+      clock::advance_to(deadline.into_std());
+    }
   }
 
   pub(crate) fn next_deadline(&mut self) -> Option<Instant> {

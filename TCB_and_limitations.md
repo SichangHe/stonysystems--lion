@@ -147,6 +147,11 @@ theorems:
   An operation that was ready at once costs 1, or 8 for a read, write, or the like on a socket. With
   none left, sockets, timers and `sync` say `Pending` and have the task polled again after the
   others. The utility proofs are about one operation and do not cover this; tests do.
+- **Clocks** (`lion-reactor/src/clock.rs`, plain Rust): each runtime has one, which `time::pause`
+  stops. When the executor would sleep, `Reactor::park` in `lion-executor/src/types/reactor.rs` then
+  sets it forward to the next timer, unless a source is ready or a blocking closure runs. The
+  proofs hold for any clock; the clamp keeps the time from going back. Trusted: a runtime sees only
+  its own clock, so that no timer ends early. `lion/tests/paused_time.rs` tests this.
 - **Files and the standard streams** (`lion-utility/src/io/`, `fs/`, plain Rust): reads and writes
   run on the blocking pool (`lion-executor/src/blocking.rs`, plain Rust), one at a time for each
   file. A write says it is done before it is; the next write or `flush` gives its error.
@@ -345,12 +350,12 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/io_result.rs:14 | `IoError::view` | view | uninterpreted spec view (`int`) |
 | src/types/io_result.rs:48 | `IoError::resource_id_overflow` | raw | no ensures (opaque effect) |
 | src/types/time.rs:67 | `Duration::from_std` | raw | no ensures (opaque effect) |
-| src/types/time.rs:74 | `Instant::now` | raw | no ensures (opaque effect) — millis since process-start baseline |
+| src/types/time.rs:74 | `Instant::now` | raw | no ensures (opaque effect) — millis since process-start baseline, on the runtime's clock (`clock.rs`) |
 | src/types/time.rs:79 | `Instant::elapsed` | raw | no ensures (opaque effect) — saturating sub against now() |
 | src/types/time.rs:89 | `Instant::add` | raw | no ensures (opaque effect) — saturating add |
 | src/types/time.rs:98 | `Instant::sub` | raw | no ensures (opaque effect) — saturating sub |
 
-Plain Rust, not seen by Verus: `handle.rs`, `reactor/enter.rs`, `Instant::not_before` (rounds a
+Plain Rust, not seen by Verus: `handle.rs`, `clock.rs`, `reactor/enter.rs`, `Instant::not_before` (rounds a
 deadline up to the clock's next millisecond, so that no sleep ends early), and in `io_driver.rs` the bodies
 behind the leaves above (`IoDriver::{register, deregister}`, `Registrations::{setup, poll, close}`).
 

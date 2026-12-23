@@ -73,7 +73,7 @@ impl Duration {
 impl Instant {
   #[verifier::external_body]
   pub fn now() -> Self {
-    Instant { inner: start().elapsed().as_millis() as u64 }
+    Instant { inner: crate::clock::now().saturating_duration_since(start()).as_millis() as u64 }
   }
 
   #[verifier::external_body]
@@ -104,7 +104,7 @@ impl std::ops::Sub<Duration> for Instant {
 }
 
 /// Where `Instant` counts from.
-fn start() -> std::time::Instant {
+pub(crate) fn start() -> std::time::Instant {
   static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
   *START.get_or_init(std::time::Instant::now)
 }
@@ -115,6 +115,11 @@ impl Instant {
     let since_start = t.saturating_duration_since(start());
     let ms = u64::from(since_start.subsec_nanos().div_ceil(1_000_000));
     Instant { inner: since_start.as_secs().saturating_mul(1000).saturating_add(ms) }
+  }
+
+  /// Panics if the clock cannot express it.
+  pub fn into_std(self) -> std::time::Instant {
+    start() + std::time::Duration::from_millis(self.inner)
   }
 }
 

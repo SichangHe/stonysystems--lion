@@ -85,7 +85,7 @@ pub mod sync {
 }
 
 pub mod time {
-  pub use lion_utility_verified::time::{sleep, sleep_until, Sleep};
+  pub use lion_utility_verified::time::{advance, pause, resume, sleep, sleep_until, Sleep};
   pub use lion_utility_verified::time::{
     interval, interval_at, timeout, timeout_at, Duration, Elapsed, Instant, Interval, MissedTickBehavior, Timeout,
   };
@@ -95,23 +95,34 @@ pub mod runtime {
   pub use crate::multi::{MultiRuntime, MultiHandle};
   pub use lion_executor::{EnterGuard, ExecutorHandle as Handle, TryCurrentError};
   use crate::JoinHandle;
+  use lion_executor::blocking::{BlockingPool, PoolConfig, ThreadConfig};
+  use lion_executor::RuntimeBuilder;
   use std::future::Future;
+  use std::sync::Arc;
   use std::time::Duration;
 
   pub struct Builder {
-    num_threads: usize,
+    /// `None` for all on the thread that calls `block_on`.
+    num_threads: Option<usize>,
+    event_interval: Option<usize>,
+    start_paused: bool,
+    /// Else runtimes share a pool.
+    pool: Option<PoolConfig>,
   }
 
+  /// Threads are those that run tasks, but not the one that calls `block_on`, and those that run
+  /// blocking closures. With any option about threads, the runtime has its own of the latter.
   impl Builder {
+    fn new(num_threads: Option<usize>) -> Self {
+      Builder { num_threads, event_interval: None, start_paused: false, pool: None }
+    }
+
     pub fn new_current_thread() -> Self {
-      Self { num_threads: 1 }
+      Self::new(None)
     }
 
     pub fn new_multi_thread() -> Self {
-      let num_cpus = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
-      Self { num_threads: num_cpus }
+      Self::new(Some(std::thread::available_parallelism().map_or(4, |n| n.get())))
     }
 
     pub fn enable_all(&mut self) -> &mut Self {
@@ -126,21 +137,108 @@ pub mod runtime {
       self
     }
 
-    pub fn thread_name(&mut self, _name: &str) -> &mut Self {
+    fn pool(&mut self) -> &mut PoolConfig {
+      self.pool.get_or_insert_with(|| PoolConfig { threads: ThreadConfig::named("lion-worker"), ..Default::default() })
+    }
+
+    pub fn thread_name(&mut self, name: impl Into<String>) -> &mut Self {
+      let name = name.into();
+      self.thread_name_fn(move || name.clone())
+    }
+
+    /// Called for each thread.
+    pub fn thread_name_fn(&mut self, name: impl Fn() -> String + Send + Sync + 'static) -> &mut Self {
+      self.pool().threads.name = Arc::new(name);
       self
     }
 
+    pub fn thread_stack_size(&mut self, bytes: usize) -> &mut Self {
+      self.pool().threads.stack_size = Some(bytes);
+      self
+    }
+
+    /// Runs `f` on each thread before anything else.
+    pub fn on_thread_start(&mut self, f: impl Fn() + Send + Sync + 'static) -> &mut Self {
+      self.pool().threads.on_start = Some(Arc::new(f));
+      self
+    }
+
+    /// Runs `f` on each thread before it ends.
+    pub fn on_thread_stop(&mut self, f: impl Fn() + Send + Sync + 'static) -> &mut Self {
+      self.pool().threads.on_stop = Some(Arc::new(f));
+      self
+    }
+
+    /// Panics if `n` is 0.
+    #[track_caller]
+    pub fn max_blocking_threads(&mut self, n: usize) -> &mut Self {
+      assert!(n > 0, "Max blocking threads cannot be set to 0");
+      self.pool().max_threads = n;
+      self
+    }
+
+    /// How long a thread for blocking closures waits for the next one.
+    pub fn thread_keep_alive(&mut self, duration: Duration) -> &mut Self {
+      self.pool().keep_alive = duration;
+      self
+    }
+
+    /// Of `new_multi_thread`. Panics if `n` is 0.
+    #[track_caller]
     pub fn worker_threads(&mut self, n: usize) -> &mut Self {
-      self.num_threads = n;
+      assert!(n > 0, "Worker threads cannot be set to 0");
+      self.num_threads = self.num_threads.map(|_| n);
+      self
+    }
+
+    /// After how many tasks to look for events. Panics if `n` is 0.
+    #[track_caller]
+    pub fn event_interval(&mut self, n: u32) -> &mut Self {
+      assert!(n > 0, "event_interval must be greater than 0");
+      self.event_interval = Some(n as usize);
+      self
+    }
+
+    /// See `time::pause`. `build` panics if there may be several threads.
+    pub fn start_paused(&mut self, start_paused: bool) -> &mut Self {
+      self.start_paused = start_paused;
       self
     }
 
     pub fn build(&mut self) -> std::io::Result<Runtime> {
-      if self.num_threads <= 1 {
-        Ok(Runtime::Single(crate::Runtime::new()?))
-      } else {
-        Ok(Runtime::Multi(MultiRuntime::new(self.num_threads)?))
+      let pool = self.pool.clone().map(BlockingPool::new);
+      if let Some(num_threads) = self.num_threads {
+        assert!(!self.start_paused, "`start_paused` needs `new_current_thread`");
+        let default = ThreadConfig::named("lion-worker");
+        let threads = self.pool.as_ref().map_or(&default, |pool| &pool.threads);
+        return Ok(Runtime::Multi(MultiRuntime::with_config(num_threads, self.event_interval, threads, pool)?));
       }
+      let mut builder = RuntimeBuilder::new().start_paused(self.start_paused);
+      if let Some(interval) = self.event_interval {
+        builder = builder.event_interval(interval);
+      }
+      if let Some(pool) = pool {
+        builder = builder.blocking_pool(pool);
+      }
+      Ok(Runtime::Single(builder.build()?))
+    }
+  }
+
+  /// Counts of a runtime, taken when asked for.
+  #[derive(Clone)]
+  pub struct RuntimeMetrics {
+    handles: Vec<Handle>,
+  }
+
+  impl RuntimeMetrics {
+    /// The thread that calls `block_on` is one of them.
+    pub fn num_workers(&self) -> usize {
+      self.handles.len()
+    }
+
+    /// Tasks that have not finished.
+    pub fn num_alive_tasks(&self) -> usize {
+      self.handles.iter().map(Handle::n_alive_tasks).sum()
     }
   }
 
@@ -181,6 +279,14 @@ pub mod runtime {
 
     pub fn handle(&self) -> &Handle {
       self.main().handle()
+    }
+
+    pub fn metrics(&self) -> RuntimeMetrics {
+      let handles = match self {
+        Runtime::Single(rt) => vec![rt.handle().clone()],
+        Runtime::Multi(rt) => rt.handle().handles().to_vec(),
+      };
+      RuntimeMetrics { handles }
     }
 
     pub fn enter(&self) -> EnterGuard<'_> {

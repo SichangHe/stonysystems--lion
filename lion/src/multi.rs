@@ -1,7 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use lion_executor::{Runtime, ExecutorHandle, JoinHandle};
+use lion_executor::blocking::{BlockingPool, ThreadConfig};
+use lion_executor::{ExecutorHandle, JoinHandle, Runtime, RuntimeBuilder};
 use std::future::Future;
 use lion_utility_verified::sync::oneshot;
 
@@ -21,6 +22,9 @@ impl MultiHandle {
     self.inner.handles[idx].spawn(future)
   }
 
+  pub(crate) fn handles(&self) -> &[ExecutorHandle] {
+    &self.inner.handles
+  }
 }
 
 pub struct MultiRuntime {
@@ -32,9 +36,29 @@ pub struct MultiRuntime {
 
 impl MultiRuntime {
   pub fn new(num_threads: usize) -> std::io::Result<Self> {
+    Self::with_config(num_threads, None, &ThreadConfig::named("lion-worker"), None)
+  }
+
+  /// `threads` is not for the calling thread, which is one of the `num_threads`.
+  pub(crate) fn with_config(
+    num_threads: usize,
+    event_interval: Option<usize>,
+    threads: &ThreadConfig,
+    pool: Option<BlockingPool>,
+  ) -> std::io::Result<Self> {
     assert!(num_threads >= 1, "need at least 1 thread");
 
-    let main_runtime = Runtime::new()?;
+    let new_runtime = move || {
+      let mut builder = RuntimeBuilder::new().can_pause(false);
+      if let Some(interval) = event_interval {
+        builder = builder.event_interval(interval);
+      }
+      if let Some(pool) = &pool {
+        builder = builder.blocking_pool(pool.clone());
+      }
+      builder.build()
+    };
+    let main_runtime = new_runtime()?;
     let mut handles = vec![main_runtime.handle().clone()];
 
     let mut shutdown_txs = Vec::with_capacity(num_threads - 1);
@@ -47,11 +71,12 @@ impl MultiRuntime {
       let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
       let (tx, rx) = std::sync::mpsc::channel::<ExecutorHandle>();
 
-      let worker = thread::spawn(move || {
-        let rt = Runtime::new().expect("failed to create worker runtime");
+      let new_runtime = new_runtime.clone();
+      let worker = threads.spawn(move || {
+        let rt = new_runtime().expect("failed to create worker runtime");
         tx.send(rt.handle().clone()).unwrap();
         let _ = rt.block_on(shutdown_rx);
-      });
+      })?;
 
       let worker_handle = rx.recv().expect("worker failed to start");
       handles.push(worker_handle);

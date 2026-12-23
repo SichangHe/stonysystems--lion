@@ -1,5 +1,5 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
-//! `std::time::Instant` with arithmetic that does not panic, as Tokio's.
+//! `std::time::Instant` on the runtime's clock, with differences that do not panic, as Tokio's.
 
 use std::fmt;
 use std::ops::{Add, AddAssign, Sub, SubAssign};
@@ -10,7 +10,7 @@ pub struct Instant(std::time::Instant);
 
 impl Instant {
   pub fn now() -> Self {
-    Instant(std::time::Instant::now())
+    Instant(lion_reactor::clock::now())
   }
 
   pub fn from_std(instant: std::time::Instant) -> Self {
@@ -40,7 +40,7 @@ impl Instant {
   }
 
   pub fn elapsed(&self) -> Duration {
-    self.0.elapsed()
+    Self::now().duration_since(*self)
   }
 
   pub fn checked_add(&self, duration: Duration) -> Option<Instant> {

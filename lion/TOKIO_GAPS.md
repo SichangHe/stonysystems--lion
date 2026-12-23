@@ -156,8 +156,9 @@ What still differs from Tokio:
 - `time::Duration` and `Instant` are Lion's own types with few methods; Tokio's `Duration` is
   `std`'s (done, in group 3)
 - `timeout_at`, `Interval::reset`, `MissedTickBehavior` are missing (done, in group 3)
-- `time::pause`, `advance` are missing
+- `time::pause`, `advance` are missing (done)
   - need mid, only in tests, size M, core: reactor's clock
+    - each runtime has a clock; `lion-reactor/src/clock.rs`
 
 What still differs from Tokio:
 
@@ -172,15 +173,29 @@ What still differs from Tokio:
   receivers have seen it
 - `broadcast` keeps exactly the asked capacity; Tokio's rounds up to a power of two
 - missing: `broadcast::Sender::{len, is_empty}`
+- paused time jumps to the next timer only if no socket is ready either; Tokio does not look
+- `time::pause` moves the time up to 1 ms on, to a whole tick, so that timers end exactly on time
 
-## 8. Runtime options and counters
+## 8. Runtime options and counters (done, except work stealing)
 
 - `Builder` ignores `thread_name`; no `on_thread_start`, `max_blocking_threads`, `start_paused`
+  (done)
   - need mid, size S, core: no
-- `RuntimeMetrics` is missing
+    - also done: `thread_name_fn`, `thread_stack_size`, `thread_keep_alive`, `on_thread_stop`,
+      `event_interval`, and `start_paused` for `lion::test` and `lion::main`
+- `RuntimeMetrics` is missing (done)
   - need low, size S for the number of workers and live tasks, core: a counter
 - `MultiRuntime` never moves a task to another thread
   - need high for uneven load, size L, core: yes; branch `work-stealing`
+
+What still differs from Tokio:
+
+- the thread that calls `block_on` is one of the `worker_threads`: it has no hooks and keeps its name
+  - with `worker_threads(1)` there is no other
+- runtimes share one pool for blocking closures, unless an option about threads is set
+- `Handle` has no `metrics`; `RuntimeMetrics` has only `num_workers` and `num_alive_tasks`
+- missing: `global_queue_interval`, `on_thread_park`, `on_thread_unpark`, and all that Tokio
+  calls unstable
 
 ## Benchmark programs
 

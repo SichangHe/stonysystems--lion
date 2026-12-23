@@ -16,7 +16,7 @@ mod proof;
 pub mod types;
 mod handle;
 pub mod tls;
-mod blocking;
+pub mod blocking;
 pub mod coop;
 
 use std::future::Future;
@@ -24,6 +24,9 @@ use std::pin::pin;
 use std::task::Poll;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use blocking::BlockingPool;
+use lion_reactor::clock::Clock;
 use lion_reactor::Reactor;
 use config::RuntimeConfig;
 use collections::mpsc_queue;
@@ -41,7 +44,7 @@ impl Runtime {
   RuntimeBuilder::new().build()
   }
 
-  fn with_config(config: RuntimeConfig) -> std::io::Result<Self> {
+  fn with_config(config: RuntimeConfig, clock: Arc<Clock>, pool: BlockingPool) -> std::io::Result<Self> {
   let (reactor, interrupt_handle) = match Reactor::new() {
     lion_reactor::IoResult::Ok(r) => r,
     lion_reactor::IoResult::Err(_) => {
@@ -60,7 +63,7 @@ impl Runtime {
     config,
   ));
   let reactor = executor.reactor.shared().clone();
-  let handle = ExecutorHandle::new(injection_sender, executor.wake_ctx.clone(), &reactor);
+  let handle = ExecutorHandle::new(injection_sender, executor.wake_ctx.clone(), &reactor, clock, pool);
 
   Ok(Runtime {
     executor: RefCell::new(executor),
@@ -137,7 +140,7 @@ pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static
   handle::with_current(|current| current.spawn(future)).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Runs `f` on a thread of a pool that all runtimes share. If there is a current runtime, it is
+/// Runs `f` on a thread of the current runtime's pool, or of the one that runtimes share. If there is a current runtime, it is
 /// also the current one inside `f`.
 pub fn spawn_blocking<F, R>(f: F) -> JoinHandle<R>
 where
@@ -146,7 +149,7 @@ where
 {
   match ExecutorHandle::try_current() {
     Ok(handle) => handle.spawn_blocking(f),
-    Err(_) => blocking::spawn(f),
+    Err(_) => BlockingPool::shared().spawn((), f),
   }
 }
 
@@ -162,12 +165,18 @@ pub use handle::{EnterGuard, ExecutorHandle, TryCurrentError};
 
 pub struct RuntimeBuilder {
   config: RuntimeConfig,
+  can_pause: bool,
+  start_paused: bool,
+  pool: Option<BlockingPool>,
 }
 
 impl RuntimeBuilder {
   pub fn new() -> Self {
   Self {
     config: RuntimeConfig::default(),
+    can_pause: true,
+    start_paused: false,
+    pool: None,
   }
   }
 
@@ -177,8 +186,27 @@ impl RuntimeBuilder {
   self
   }
 
+  /// Whether `time::pause` works: not if the runtime is one of several that act as one.
+  pub fn can_pause(mut self, can_pause: bool) -> Self {
+    self.can_pause = can_pause;
+    self
+  }
+
+  /// `build` panics if it cannot pause.
+  pub fn start_paused(mut self, start_paused: bool) -> Self {
+    self.start_paused = start_paused;
+    self
+  }
+
+  /// Instead of the pool that runtimes share.
+  pub fn blocking_pool(mut self, pool: BlockingPool) -> Self {
+    self.pool = Some(pool);
+    self
+  }
+
   pub fn build(self) -> std::io::Result<Runtime> {
-  Runtime::with_config(self.config)
+    let clock = Clock::new(self.can_pause, self.start_paused);
+    Runtime::with_config(self.config, clock, self.pool.unwrap_or_else(BlockingPool::shared))
   }
 }
 
