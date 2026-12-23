@@ -70,7 +70,7 @@ fn poll_read_ready_waits_without_spinning() {
   run(async {
     let (stream, mut peer) = pair().await;
     // Uses up the readiness assumed at first.
-    let read = stream.try_io((), || Err::<(), _>(std::io::ErrorKind::WouldBlock.into()));
+    let read = stream.try_io(Interest::READABLE, || Err::<(), _>(std::io::ErrorKind::WouldBlock.into()));
     assert!(read.is_err());
     let n_polls = Arc::new(AtomicUsize::new(0));
     let counted = n_polls.clone();
