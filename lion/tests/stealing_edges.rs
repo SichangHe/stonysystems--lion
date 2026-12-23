@@ -279,3 +279,45 @@ fn a_panicking_waker_loses_no_other_wake_of_its_socket() {
   });
   assert_eq!((n_done.load(SeqCst), waker.0.load(SeqCst)), (8, 1));
 }
+
+struct NoteDrop(mpsc::Sender<()>);
+
+impl Drop for NoteDrop {
+  fn drop(&mut self) {
+    drop(lion::spawn(async {}));
+    self.0.send(()).unwrap();
+  }
+}
+
+/// It panics in that task, as with Tokio, and the other tasks are dropped nevertheless.
+#[test]
+fn a_runtime_dropped_in_its_own_task_drops_the_others() {
+  for n_workers in [1, 3] {
+    let (tx, dropped) = mpsc::channel();
+    let rt = StealingRuntime::new(n_workers).unwrap();
+    // Its reactor is on a thread of its own when the runtime is dropped.
+    let socket = rt.block_on(UdpSocket::bind("127.0.0.1:0")).unwrap();
+    let handle = rt.handle().clone();
+    let waiting = handle.spawn(async move {
+      let _note = NoteDrop(tx);
+      pending::<()>().await
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    // Another worker's poll waits for the task that drops the runtime, which so may not wait for it.
+    let (go, wait) = mpsc::channel();
+    let busy = (n_workers > 1).then(|| handle.spawn(async move { wait.recv_timeout(LONG).is_ok() }));
+    let (ended, dropper) = mpsc::channel();
+    let dropping = handle.spawn(async move {
+      let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(rt))).unwrap_err();
+      let _ = go.send(());
+      ended.send(panic.downcast_ref::<&str>().unwrap().contains("own tasks")).unwrap();
+    });
+    assert!(dropper.recv_timeout(LONG).unwrap());
+    dropped.recv_timeout(LONG).expect("the waiting task was not dropped");
+    drop(socket);
+    let one = Runtime::new().unwrap();
+    assert!(one.block_on(lion::time::timeout(LONG, waiting)).unwrap().is_err());
+    assert!(busy.is_none_or(|busy| one.block_on(busy).unwrap()));
+    one.block_on(dropping).unwrap();
+  }
+}

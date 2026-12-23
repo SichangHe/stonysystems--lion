@@ -145,6 +145,10 @@ pub(crate) struct Shared {
   /// Someone sleeps and nobody searches. Changed only with `idle` locked.
   wants_wake: AtomicBool,
   shuts_down: AtomicBool,
+  /// Workers that have not ended.
+  n_running: AtomicUsize,
+  /// One of its own tasks dropped the runtime, so the last worker finishes the others.
+  is_orphaned: AtomicBool,
 }
 
 thread_local! {
@@ -284,6 +288,26 @@ impl Shared {
     });
     if let Some(worker) = worker {
       self.interrupts[worker].wake();
+    }
+  }
+
+  /// Drops all tasks. Only once nothing polls any more. The current runtime must be this one, so
+  /// that a spawn in a destructor is refused.
+  fn finish_tasks(&self) {
+    // All parts are closed before the first destructor.
+    let mut tasks = Vec::new();
+    for part in &self.live {
+      let mut live = lock(&part.0);
+      live.closed = true;
+      tasks.append(&mut live.tasks);
+    }
+    for task in &tasks {
+      task.finish();
+    }
+    // After that, no wake finds an idle task. One that found it before may still be about to
+    // queue it, which a closed queue refuses. A queued task would keep `Shared` alive for good.
+    for queue in &self.queues {
+      queue.close();
     }
   }
 
@@ -432,6 +456,10 @@ impl Worker {
         AfterPoll::Finished(task) => self.shared.remove_live(&task),
       }
     }
+    // `is_orphaned` is set by a worker that still runs, so whoever is last sees it.
+    if self.shared.n_running.fetch_sub(1, SeqCst) == 1 && self.shared.is_orphaned.load(SeqCst) {
+      self.shared.finish_tasks();
+    }
     // Before the reactor goes away.
     self.driver.leave();
     WORKER.set(None);
@@ -549,6 +577,8 @@ impl StealingRuntime {
       idle: Mutex::default(),
       wants_wake: AtomicBool::new(false),
       shuts_down: AtomicBool::new(false),
+      n_running: AtomicUsize::new(n_workers),
+      is_orphaned: AtomicBool::new(false),
     });
     let mut runtime = StealingRuntime {
       handle: ExecutorHandle::stealing(shared.clone()),
@@ -608,32 +638,29 @@ impl StealingRuntime {
 }
 
 impl Drop for StealingRuntime {
-  /// Waits for the polls that are running, then drops all tasks.
+  /// Waits for the polls that are running, then drops all tasks. In one of the runtime's own tasks,
+  /// it cannot wait for itself: it panics, as Tokio's, and the last worker drops the tasks.
   fn drop(&mut self) {
     self.shared.shuts_down.store(true, SeqCst);
     for interrupt in &self.shared.interrupts {
       interrupt.wake();
+    }
+    if self.shared.current_worker().is_some() {
+      self.shared.is_orphaned.store(true, SeqCst);
+      if let Some(guest) = self.guest.take() {
+        drop(guest.call_back());
+      }
+      if thread::panicking() {
+        return;
+      }
+      panic!("cannot drop a runtime in one of its own tasks: that would wait for itself");
     }
     for worker in self.workers.drain(..) {
       let _ = worker.join();
     }
     // Nothing polls any more. A spawn from now on, or from a destructor below, is refused.
     let _guard = self.handle.enter();
-    // All parts are closed before the first destructor.
-    let mut tasks = Vec::new();
-    for part in &self.shared.live {
-      let mut live = lock(&part.0);
-      live.closed = true;
-      tasks.append(&mut live.tasks);
-    }
-    for task in &tasks {
-      task.finish();
-    }
-    // After that, no wake finds an idle task. One that found it before may still be about to
-    // queue it, which a closed queue refuses. A queued task would keep `Shared` alive for good.
-    for queue in &self.shared.queues {
-      queue.close();
-    }
+    self.shared.finish_tasks();
     if let Some(guest) = self.guest.take() {
       drop(guest.call_back());
     }
