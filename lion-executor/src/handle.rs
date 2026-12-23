@@ -423,6 +423,9 @@ impl Drop for SetFlagsAgain<'_> {
   }
 }
 
+impl std::panic::UnwindSafe for ExecutorHandle {}
+impl std::panic::RefUnwindSafe for ExecutorHandle {}
+
 impl fmt::Debug for ExecutorHandle {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("Handle").finish_non_exhaustive()

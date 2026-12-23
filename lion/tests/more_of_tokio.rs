@@ -769,6 +769,7 @@ fn a_file_reads_no_more_than_its_largest_buffer_at_once() {
     file.set_max_buf_size(3);
     assert_eq!(file.max_buf_size(), 3);
     assert_eq!(file.write(b"abcdefgh").await.unwrap(), 3);
+    assert_eq!(file.try_clone().await.unwrap().max_buf_size(), 3);
     file.write_all(b"defgh").await.unwrap();
     file.rewind().await.unwrap();
     let mut bytes = [0; 8];
@@ -886,4 +887,25 @@ fn a_handle_has_the_counts_and_the_name_of_its_runtime() {
     });
   }
   assert_eq!(Runtime::new().unwrap().handle().name(), None);
+}
+
+#[test]
+fn runtimes_go_on_after_a_panic_in_block_on() {
+  fn check<R: std::panic::UnwindSafe + std::panic::RefUnwindSafe>(rt: R, block_on: fn(&R, bool)) {
+    assert!(std::panic::catch_unwind(|| block_on(&rt, true)).is_err());
+    block_on(&rt, false);
+  }
+  async fn work(panics: bool) {
+    assert_eq!(lion::spawn(async {
+      sleep(SHORT).await;
+      5
+    }).await.unwrap(), 5);
+    assert!(!panics, "as asked");
+  }
+  check(one(), |rt, panics| rt.block_on(work(panics)));
+  check(Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap(), |rt, panics| rt.block_on(work(panics)));
+  check(LocalRuntime::new().unwrap(), |rt, panics| rt.block_on(work(panics)));
+  let rt = one();
+  // This runs no tasks.
+  check(rt.handle().clone(), |handle, panics| handle.block_on(async { assert!(!panics, "as asked") }));
 }

@@ -115,7 +115,9 @@ impl File {
 
   /// Both share one position in the file.
   pub async fn try_clone(&self) -> Result<File> {
-    self.run(|file| file.try_clone()).await.map(File::from_std)
+    let mut file = File::from_std(self.run(|file| file.try_clone()).await?);
+    file.set_max_buf_size(self.max_buf_size);
+    Ok(file)
   }
 
   pub async fn into_std(mut self) -> std::fs::File {

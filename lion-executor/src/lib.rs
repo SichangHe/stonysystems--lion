@@ -137,6 +137,10 @@ impl Runtime {
   }
 }
 
+// A panic in `block_on` leaves the executor as after a turn, and it can go on.
+impl std::panic::UnwindSafe for Runtime {}
+impl std::panic::RefUnwindSafe for Runtime {}
+
 impl Drop for Runtime {
   fn drop(&mut self) {
     // Destructors of futures may spawn, and drop timers.
