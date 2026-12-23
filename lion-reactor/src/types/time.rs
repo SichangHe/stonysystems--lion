@@ -113,7 +113,8 @@ impl Instant {
   /// The first tick that is not before `t`: once `now()` gives it, `t` has passed.
   pub fn not_before(t: std::time::Instant) -> Self {
     let since_start = t.saturating_duration_since(start());
-    Instant { inner: since_start.as_nanos().div_ceil(1_000_000).try_into().unwrap_or(u64::MAX) }
+    let ms = u64::from(since_start.subsec_nanos().div_ceil(1_000_000));
+    Instant { inner: since_start.as_secs().saturating_mul(1000).saturating_add(ms) }
   }
 }
 
