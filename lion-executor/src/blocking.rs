@@ -8,7 +8,8 @@
 //!
 //! Invariant, whenever the lock is free: for each waiting closure there is an idle or starting
 //! worker, or the spare watches, or no thread could be started. In the last case, each thread
-//! that becomes free tries again.
+//! that becomes free tries again. Until one does or a later push starts one, the closure waits, as in
+//! Tokio's pool.
 
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -235,7 +236,8 @@ impl Pool {
     })
   }
 
-  /// Not under the lock. If it fails, the threads that there are go on without.
+  /// Not under the lock. If it fails, the threads that there are go on without. That includes a spare that
+  /// rests, which is woken: the others may all have ended or be blocked.
   fn start(self: &Arc<Self>, role: Option<Role>) {
     let Some(role) = role else { return };
     let pool = self.clone();
@@ -247,6 +249,10 @@ impl Pool {
       Role::Spare => state.spare = Spare::Gone,
     }
     assert!(state.n_threads > 0, "cannot start a thread for blocking closures: {e}");
+    if state.spare == Spare::Resting && state.tasks.len() > state.n_idle + state.n_starting {
+      state.spare = Spare::Watching;
+      self.watch.notify_one();
+    }
   }
 
   fn spawn_thread(&self, f: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
@@ -455,6 +461,24 @@ mod tests {
       last.send(()).unwrap();
       ended.recv_timeout(LONG).unwrap();
     }
+  }
+
+  /// The others are blocked, and nobody pushes any more.
+  #[test]
+  fn a_resting_spare_replaces_a_worker_that_does_not_start() {
+    let pool = pool(1, 100, Duration::from_secs(3600));
+    let (last, ended) = push_chain(&pool, 2);
+    until(|| pool.lock().spare == Spare::Resting);
+    pool.n_failing.store(1, SeqCst);
+    // As `push`, had enough workers ended before: then it starts one though there is a spare.
+    let mut state = pool.lock();
+    state.tasks.push_back(Box::new(move || last.send(()).unwrap()));
+    state.n_threads += 1;
+    state.n_starting += 1;
+    drop(state);
+    pool.start(Some(Role::Worker));
+    assert_eq!(pool.n_failing.load(SeqCst), 0);
+    ended.recv_timeout(LONG).unwrap();
   }
 
   #[test]
