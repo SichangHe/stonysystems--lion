@@ -34,7 +34,7 @@ I also merged that branch with mine as a trial. Three files conflicted, all easy
 ## What was checked
 
 - all tests of the four packages that I changed pass, in both build modes (debug and optimized)
-- the proofs of all 8 packages still pass. No proof was weakened, and nothing new has to be trusted without proof. The new functions themselves are tested, not proven
+- the proofs of all 9 packages that have some still pass. No proof was weakened, and nothing new has to be trusted without proof. The new functions themselves are tested, not proven
 - the 16 new tests for part 3 also pass on the real Tokio
 - a second agent read the changes. It found that reading a named pipe reported the end of the data before anybody had opened it for writing; that is fixed and tested
 - one of my own tests failed once. The test was wrong: another test starts a process at the same time, which briefly keeps a copy of the connection open. I corrected it, and the tests then passed 200 times in a row
