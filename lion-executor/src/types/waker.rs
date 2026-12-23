@@ -190,10 +190,19 @@ impl WakeCtx {
     Arc::ptr_eq(self, other)
   }
 
-  /// Ends the executor's park, or keeps the next one from sleeping.
+  /// Ends the executor's park, or keeps the next one from sleeping. On the executor's own
+  /// thread that takes no system call.
+  ///
+  /// It is needed there too. What `block_on`'s future spawns, the next tick always finds before
+  /// its park. But a task may spawn in the last poll that the tick had left before the park, and
+  /// the destructor of a timer's waker inside the park.
   #[verifier::external_body]
   pub fn interrupt(&self) {
-    self.interrupt.wake();
+    if tls::thread_id() == self.thread_id {
+      self.interrupt.wake_here();
+    } else {
+      self.interrupt.wake();
+    }
   }
 }
 

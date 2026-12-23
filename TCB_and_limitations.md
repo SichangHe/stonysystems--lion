@@ -109,9 +109,12 @@ theorems:
   the interrupt came before the push, or the result of the reset were ignored, the task would
   wait until the park times out, after 100 ms, or longer if other tasks keep the executor
   busy; such changes verify. If a waker panics inside a park, `park_action` sets
-  the interrupt again.
+  the interrupt again. An interrupt on the executor's own thread only sets the flag, so the
+  poll must look at it just before `epoll_wait`. `InterruptHandleInner::wake_here` has the
+  argument.
   `lion-utility/tests/cross_thread_wakes.rs` checks it under load. Spawned tasks, and wakes of
-  `block_on`'s own future, which enter no queue, rely on the same order.
+  `block_on`'s own future, which enter no queue, rely on the same order; for spawns,
+  `spawn_wakes_park.rs` checks it.
 - **What the reactor proves about its storage**: a timer that fires is one that was
   registered, not before its deadline, and the waker woken is the one it was registered with.
   An event wakes the waker that was set last for its socket, and a socket's memory is not used
@@ -328,10 +331,10 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/io_driver.rs:18 | `struct IoDriver` | view | opaque: the mio registry and the list of released resources |
 | src/io_driver.rs:25 | `struct IoResourcePtr` | view | opaque address of an `IoResource`, from an event |
 | src/io_driver.rs:34 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), are uninterpreted, so only the leaves here say anything of them. vstd has no `Arc::into_raw`, so its raw pointers cannot be used |
-| src/io_driver.rs:55 | `Registrations::get` | semantic | a reference to the resource of an event that is not freed. It borrows `Registrations`, and `free_released` needs that mutably, so Rust rejects freeing a resource that is being looked at |
-| src/io_driver.rs:68 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it |
-| src/io_driver.rs:79 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
-| src/io_driver.rs:93 | `Registrations::driver` | raw | no ensures |
+| src/io_driver.rs:56 | `Registrations::get` | semantic | a reference to the resource of an event that is not freed. It borrows `Registrations`, and `free_released` needs that mutably, so Rust rejects freeing a resource that is being looked at |
+| src/io_driver.rs:69 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it |
+| src/io_driver.rs:80 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
+| src/io_driver.rs:94 | `Registrations::driver` | raw | no ensures |
 | src/lock.rs:71 | `struct Lock` | view | `std::sync::Mutex` with an invariant. vstd has no mutex; its `RwLock` spins and never drops what is in it, which would leak wakers. A `PCell` does not do: a socket may be used or dropped on another thread |
 | src/lock.rs:76 | `struct Locked` | view | opaque guard |
 | src/lock.rs:83 | `Lock::new` | semantic | requires the invariant |
@@ -343,11 +346,11 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/reactor/timer.rs:573 | `Reactor::flush_pending_deregister` | raw | no ensures (state havoced) — deregisters the timer that was deferred, if it is still in the wheel. A call site of `deregister_timer`, see below |
 | src/types/source.rs:9 | `struct Source` | view | opaque wrapper of `&mut dyn mio::event::Source` |
 | src/types/source.rs:17 | `Source::view` | view | uninterpreted spec view onto `SourceView` |
-| src/types/interrupt_handle.rs:36 | `struct InterruptHandle` | view | opaque wrapper (Arc + AtomicBool + mio::Waker) |
-| src/types/interrupt_handle.rs:44 | `InterruptHandle::view` | view | uninterpreted spec view (`int`) |
-| src/types/interrupt_handle.rs:51 | `InterruptHandle::clone` | raw | no ensures (opaque effect) |
-| src/types/interrupt_handle.rs:60 | `InterruptHandle::wake` | raw | no ensures (opaque effect) — cross-thread mio wake, dedup via AtomicBool |
-| src/types/interrupt_handle.rs:65 | `InterruptHandle::reset` | raw | no ensures (opaque effect) — clears the notified flag, returns what it was |
+| src/types/interrupt_handle.rs:56 | `struct InterruptHandle` | view | opaque wrapper (Arc + AtomicBool + mio::Waker) |
+| src/types/interrupt_handle.rs:64 | `InterruptHandle::view` | view | uninterpreted spec view (`int`) |
+| src/types/interrupt_handle.rs:71 | `InterruptHandle::clone` | raw | no ensures (opaque effect) |
+| src/types/interrupt_handle.rs:80 | `InterruptHandle::wake` | raw | no ensures (opaque effect) — sets the flag, and if it was clear, writes to mio's eventfd |
+| src/types/interrupt_handle.rs:85 | `InterruptHandle::reset` | raw | no ensures (opaque effect) — clears the notified flag, returns what it was |
 | src/types/io_result.rs:6 | `struct IoError` | view | opaque wrapper of `std::io::Error` |
 | src/types/io_result.rs:14 | `IoError::view` | view | uninterpreted spec view (`int`) |
 | src/types/io_result.rs:48 | `IoError::resource_id_overflow` | raw | no ensures (opaque effect) |
@@ -419,16 +422,16 @@ invariants, which every function of `Reactor` keeps:
 | src/types/task_raw.rs:220 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
 | src/types/task_raw.rs:242 | `TaskRef::into_parts` | semantic | returns the value's own pointer and token, nothing more. Rust moves no field out of a type that has a `Drop`, not even in proofs |
 | src/types/task_raw.rs:255 | `LiveTask::into_parts` | semantic | returns the value's own pointer and token, nothing more. Rust moves no field out of a type that has a `Drop`, not even in proofs |
-| src/types/waker.rs:235 | `struct TaskContext` | view | the waker of the task being polled; its `Drop` restores the task that was current before |
-| src/types/waker.rs:245 | `TaskContext::enter` | raw | no ensures; makes the task current |
-| src/types/waker.rs:258 | `TaskContext::context` | raw | no ensures; the `Context` for the poll |
+| src/types/waker.rs:244 | `struct TaskContext` | view | the waker of the task being polled; its `Drop` restores the task that was current before |
+| src/types/waker.rs:254 | `TaskContext::enter` | raw | no ensures; makes the task current |
+| src/types/waker.rs:267 | `TaskContext::context` | raw | no ensures; the `Context` for the poll |
 | src/types/waker.rs:81 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
 | src/types/waker.rs:176 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
 | src/types/waker.rs:99 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |
 | src/types/waker.rs:152 | `WakeCtx::queue` | semantic | returns the queue that the IDs name |
 | src/types/waker.rs:163 | `WakeCtx::remote` | semantic | returns the queue for wakes from other threads that the IDs name |
 | src/types/waker.rs:185 | `WakeCtx::is_same` | semantic | `Arc`s that point to the same context are equal |
-| src/types/waker.rs:194 | `WakeCtx::interrupt` | raw | no ensures — ends the executor's park, or keeps the next one from sleeping |
+| src/types/waker.rs:199 | `WakeCtx::interrupt` | raw | no ensures — ends the executor's park, or keeps the next one from sleeping |
 | src/tls.rs:32 | `tls::set_block_on_woken` | raw | no ensures — sets the TLS flag for a wake of `block_on`'s own future |
 | src/executor/ext.rs:39 | `Executor::tick_begin_action` | ghost-log | ghost log gains `Tick{result:None}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
 | src/executor/ext.rs:44 | `Executor::tick_end_action` | ghost-log | ghost log gains `Tick{result:Some(())}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |

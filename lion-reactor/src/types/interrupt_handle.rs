@@ -24,6 +24,26 @@ impl InterruptHandleInner {
     }
   }
 
+  /// As `wake`, for the thread that polls: it does not sleep now, so there is nothing to write.
+  ///
+  /// `Registrations::poll` looks at the flag last thing before `epoll_wait`, on this same thread,
+  /// so it sees this call, whatever ran in between: only `reset` clears the flag, and that is
+  /// also called on this thread, before the executor looks at its queues.
+  ///
+  /// A `wake` that comes now from another thread finds the flag set and writes nothing. That
+  /// is safe for the same reason: the flag stays set, so the poll does not sleep. If the poll
+  /// finds the flag clear, no `wake` has skipped its write since the last `reset`, and a later
+  /// one writes. It must be a swap: a plain store would hide such a `wake`, and what it sent,
+  /// from the `reset` that reads the flag.
+  pub fn wake_here(&self) {
+    self.0.notified.swap(true, Ordering::AcqRel);
+  }
+
+  /// Whether the next poll must not sleep.
+  pub fn is_set(&self) -> bool {
+    self.0.notified.load(Ordering::Relaxed)
+  }
+
   /// Returns whether `wake` was called since the last reset. What was sent before that call
   /// is visible afterwards; a later call interrupts the next park.
   pub fn reset(&self) -> bool {
@@ -68,4 +88,11 @@ impl InterruptHandle {
   }
 }
 
+}
+
+impl InterruptHandle {
+  /// `wake`, if the caller is on the thread that polls.
+  pub fn wake_here(&self) {
+    self.inner.wake_here()
+  }
 }

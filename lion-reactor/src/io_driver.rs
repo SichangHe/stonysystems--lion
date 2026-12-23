@@ -36,6 +36,7 @@ pub struct Registrations {
   poll: mio::Poll,
   events: mio::Events,
   driver: Arc<IoDriver>,
+  interrupt: InterruptHandleInner,
 }
 
 impl Registrations {
@@ -109,11 +110,14 @@ impl Registrations {
       released: Mutex::new(Released { resources: Vec::new(), closed: false }),
     });
     let waker = mio::Waker::new(poll.registry(), INTERRUPT)?;
-    let interrupt_handle = InterruptHandle { inner: InterruptHandleInner::new(waker) };
-    Ok((Registrations { poll, events: mio::Events::with_capacity(1024), driver }, interrupt_handle))
+    let interrupt = InterruptHandleInner::new(waker);
+    let handle = InterruptHandle { inner: interrupt.clone() };
+    Ok((Registrations { poll, events: mio::Events::with_capacity(1024), driver, interrupt }, handle))
   }
 
   pub(crate) fn poll(&mut self, timeout: Option<Duration>) -> IoResult<Vec<IoEvent>> {
+    // Nothing but the poll may come after this look: see `InterruptHandleInner::wake_here`.
+    let timeout = if self.interrupt.is_set() { Some(Duration::from_millis(0)) } else { timeout };
     let timeout = timeout.map(|d| std::time::Duration::from_millis(d.as_millis()));
     match self.poll.poll(&mut self.events, timeout) {
       Ok(()) => IoResult::Ok(collect_io_events(&self.events)),
@@ -123,9 +127,9 @@ impl Registrations {
 }
 
 impl crate::reactor::Reactor {
-  /// Whether the last park saw an event of a source, or an interrupt.
+  /// Whether the last park saw an event of a source, or there was an interrupt.
   pub fn saw_events(&self) -> bool {
-    !self.registrations.events.is_empty()
+    !self.registrations.events.is_empty() || self.registrations.interrupt.is_set()
   }
 }
 
