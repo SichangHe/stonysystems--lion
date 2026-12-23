@@ -169,7 +169,7 @@
     explanation of "why it cannot be derived", otherwise delete it.
 - [ ] For every (E)/(U): confirm it is **bounded**. An unbounded "eventually" offloads
       the liveness obligation onto the assumption. Focus: the bounds of
-      `taskwake_arrival_within`, the injection schedule, `get_max_timer_deadline_gap`, etc.
+      `task_wake_queued_within`, the injection schedule, `get_max_timer_deadline_gap`, etc.
 
 ### 2.2 Circularity — the most fatal
 - [ ] For every assumption, ask: does it **directly or transitively imply the
@@ -181,9 +181,9 @@
       assumed true by some assumption).
 - [ ] Specifically re-check fairness-style assumptions ("the queue is drained
       infinitely often"): the occurrence of a drain must be **derived**
-      (fire→drain→FIFO→poll), never assumed. Confirm the documented claim (TCB doc) that "on the
-      delivery side only the external arrivals are assumptions, everything else is
-      derived" matches the code (the `*_drain_step` clauses in `wake_queues.rs`).
+      never assumed. Confirm that the TCB doc lists every assumption on how a woken task gets
+      into the run queue (`wake_queues.rs`: `fired_wake_queued_step`, `task_wake_queued_within`,
+      `deferred_drain_step`), and that everything from the run queue to the poll is derived.
 
 ### 2.3 Assumption strength (over-strong)
 - [ ] For every assumption ask: "could it be weaker?" A known positive example:
