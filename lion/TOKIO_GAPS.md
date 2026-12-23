@@ -86,6 +86,8 @@ What still differs from Tokio:
   - they stay with the first runtime that drives the set
   - a dropped set aborts them; their futures go when their turn comes, not at once
 - `spawn_local` works without a `LocalSet`
+- the budget lets a task do 1024 cheap operations in a turn, where Tokio stops after 128; reads and
+  writes on sockets are limited to 128 as there
 - the budget does not count `JoinHandle` and files, and there is no `poll_proceed` or `cooperative`
 - `spawn_local` panics in `Handle::block_on` on another thread than the runtime's
 
@@ -159,6 +161,10 @@ What still differs from Tokio:
 
 What still differs from Tokio:
 
+- a sleep costs about 8% more CPU than at cc33534, before no sleep could end early (2c7f787)
+  - making one costs the same again, about 30 ns; a poll that registers it about 3 ns more
+  - the likely rest: it has the exact deadline too, 56 bytes instead of 40, so 10000 tasks with
+    two sleeps each miss the cache more; not checked, as a smaller one is no small change
 - waiting for many permits takes none until all are there; Tokio's collects them one by one
   - seen only in `available_permits`
 - the futures of `Semaphore` and guards of `Mutex` are aliases of generic types

@@ -85,7 +85,7 @@ impl Notify {
 
   /// Until `look` finds something. Each change it looks for must call `notify_waiters` after.
   pub(crate) async fn wait_until<R>(&self, mut look: impl FnMut() -> Option<R>) -> R {
-    if let Some(found) = poll_fn(|cx| coop::limited(cx, |_| Poll::Ready(look()))).await {
+    if let Some(found) = poll_fn(|cx| coop::limited(cx, coop::CHEAP, |_| Poll::Ready(look()))).await {
       return found;
     }
     loop {
@@ -151,7 +151,7 @@ impl<N: Deref<Target = Notify>> Future for NotifiedBy<N> {
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
     // SAFETY: as in `enable`.
     let this = unsafe { self.get_unchecked_mut() };
-    coop::limited(cx, |cx| this.poll_with(cx.waker()))
+    coop::limited(cx, coop::CHEAP, |cx| this.poll_with(cx.waker()))
   }
 }
 

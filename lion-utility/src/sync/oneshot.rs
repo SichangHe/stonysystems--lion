@@ -125,7 +125,7 @@ impl<T> Sender<T> {
   }
 
   pub fn poll_closed(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::CHEAP, |cx| {
       let mut state = self.channel.lock();
       if state.is_closed() {
         return Poll::Ready(());
@@ -172,7 +172,7 @@ impl<T> Future for Receiver<T> {
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::CHEAP, |cx| {
       let mut state = this.channel.lock();
       let result = match state.kernel.recv_step() {
         RecvDecision::Ready => state.value.take().ok_or(RecvError(())),

@@ -213,7 +213,7 @@ impl<S: HasSemaphore> Future for Acquire<S> {
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::CHEAP, |cx| {
       let mut state = this.owner.as_ref().expect("polled after it was done").semaphore().lock();
       let has_permits = match this.waits {
         Some(id) => ready!(state.queue.poll(id, cx.waker())),

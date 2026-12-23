@@ -143,8 +143,9 @@ theorems:
   `Send` because a task's type must be. Trusted: only the runtime's thread polls and drops them.
   `spawn_local` checks its thread, a `Runtime` cannot leave its thread, and it has the only
   receiver of new tasks. `lion-utility/tests/spawn_local.rs` checks where they are dropped.
-- **The task budget** (`lion-executor/src/coop.rs`, plain Rust): after 128 operations that were
-  ready at once, sockets, timers and `sync` say `Pending` and have the task polled again after the
+- **The task budget** (`lion-executor/src/coop.rs`, plain Rust): a turn has 1024 units.
+  An operation that was ready at once costs 1, or 8 for a read, write, or the like on a socket. With
+  none left, sockets, timers and `sync` say `Pending` and have the task polled again after the
   others. The utility proofs are about one operation and do not cover this; tests do.
 - **Files and the standard streams** (`lion-utility/src/io/`, `fs/`, plain Rust): reads and writes
   run on the blocking pool (`lion-executor/src/blocking.rs`, plain Rust), one at a time for each

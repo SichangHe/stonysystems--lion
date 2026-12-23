@@ -1,6 +1,7 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
-//! A budget for each turn of a task: after so many operations that were ready at once, the next
-//! ones say `Pending`, and the task goes on after the others. As Tokio's `task::coop`.
+//! A budget for each turn of a task: once operations that were ready at once have used it up, the
+//! next ones say `Pending`, and the task goes on after the others. As Tokio's `task::coop`, but
+//! cheap operations use less: a turn's end takes about as long as 40 of them.
 
 use std::cell::Cell;
 use std::future::{poll_fn, Future};
@@ -8,16 +9,22 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use crate::tls;
 
-/// As Tokio's.
-const N_OPERATIONS: u8 = 128;
+/// So a turn has at most 128 reads and writes, as many as Tokio's.
+const BUDGET: u32 = 1024;
+
+/// What an operation costs.
+pub const CHEAP: u32 = 1;
+pub const SYSTEM_CALL: u32 = 8;
+
+/// More than one turn can use.
+const NO_LIMIT: u32 = u32::MAX;
 
 thread_local! {
-  /// `None`: no limit.
-  static N_LEFT: Cell<Option<u8>> = const { Cell::new(None) };
+  static N_LEFT: Cell<u32> = const { Cell::new(NO_LIMIT) };
 }
 
 /// Sets the budget back when dropped.
-pub(crate) struct Restore(Option<u8>);
+pub(crate) struct Restore(u32);
 
 impl Drop for Restore {
   fn drop(&mut self) {
@@ -26,37 +33,47 @@ impl Drop for Restore {
 }
 
 pub(crate) fn start_turn() -> Restore {
-  Restore(N_LEFT.replace(Some(N_OPERATIONS)))
+  Restore(N_LEFT.replace(BUDGET))
 }
 
 /// Polls `operation` if the task has budget left. Only a ready one costs budget.
 #[inline]
-pub fn limited<T>(cx: &mut Context<'_>, operation: impl FnOnce(&mut Context<'_>) -> Poll<T>) -> Poll<T> {
-  let n_left = N_LEFT.get();
-  if n_left == Some(0) {
-    tls::defer(cx);
-    return Poll::Pending;
-  }
-  let result = operation(cx);
-  if result.is_ready() {
-    N_LEFT.set(n_left.map(|n| n - 1));
-  }
-  result
+pub fn limited<T>(
+  cx: &mut Context<'_>,
+  cost: u32,
+  operation: impl FnOnce(&mut Context<'_>) -> Poll<T>,
+) -> Poll<T> {
+  N_LEFT.with(|n_left| {
+    if n_left.get() == 0 {
+      return give_way(cx);
+    }
+    let result = operation(cx);
+    if result.is_ready() {
+      n_left.set(n_left.get().saturating_sub(cost));
+    }
+    result
+  })
+}
+
+#[cold]
+fn give_way<T>(cx: &Context<'_>) -> Poll<T> {
+  tls::defer(cx);
+  Poll::Pending
 }
 
 /// Runs `f` without a limit.
 pub fn without_limit<T>(f: impl FnOnce() -> T) -> T {
-  let _restore = Restore(N_LEFT.replace(None));
+  let _restore = Restore(N_LEFT.replace(NO_LIMIT));
   f()
 }
 
 pub fn has_budget_remaining() -> bool {
-  N_LEFT.get() != Some(0)
+  N_LEFT.get() != 0
 }
 
-/// Counts as one operation. For loops that call nothing which counts.
+/// Costs as much as a system call. For loops that call nothing which counts.
 pub async fn consume_budget() {
-  poll_fn(|cx| limited(cx, |_| Poll::Ready(()))).await
+  poll_fn(|cx| limited(cx, SYSTEM_CALL, |_| Poll::Ready(()))).await
 }
 
 /// `future` without a limit.

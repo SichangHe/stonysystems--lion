@@ -88,7 +88,7 @@ impl Future for Sleep {
   type Output = ();
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::CHEAP, |cx| {
       let this = self.get_mut();
       // Park-cycle cached clock (== wheel.elapsed == max logged timestamp):
       // avoids a clock_gettime per poll. Deciding against an older clock can

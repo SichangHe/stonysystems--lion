@@ -14,7 +14,7 @@ fn gives_way<F: Future<Output = ()> + Send>(operation: impl Fn() -> F + Send + '
     let other_ran = Arc::new(AtomicBool::new(false));
     let flag = other_ran.clone();
     let greedy = async move {
-      for _ in 0..1000 {
+      for _ in 0..10_000 {
         if flag.load(Ordering::Relaxed) {
           return true;
         }

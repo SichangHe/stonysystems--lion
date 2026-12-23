@@ -210,7 +210,7 @@ impl<T> Channel<T> {
   }
 
   fn poll_recv(&self, cx: &mut Context<'_>) -> Poll<Option<T>> {
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::CHEAP, |cx| {
       let mut state = self.lock();
       if let Some(value) = state.pop() {
         let wakers = state.serve_senders();
@@ -289,7 +289,7 @@ impl<T> Future for Reserve<'_, T> {
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
-    coop::limited(cx, |cx| {
+    coop::limited(cx, coop::CHEAP, |cx| {
       let mut state = this.channel.lock();
       let has_places = match this.waits {
         Some(id) => ready!(state.queue.poll(id, cx.waker())),
@@ -537,7 +537,7 @@ impl<T> Sender<T> {
     let mut value = Some(value);
     // Under one lock if there is a place.
     let sent = poll_fn(|cx| {
-      coop::limited(cx, |_| Poll::Ready(value.take().map_or(Ok(()), |value| self.channel.try_send(value))))
+      coop::limited(cx, coop::CHEAP, |_| Poll::Ready(value.take().map_or(Ok(()), |value| self.channel.try_send(value))))
     });
     let value = match sent.await {
       Ok(()) => return Ok(()),
