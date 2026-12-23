@@ -129,6 +129,33 @@ fn an_error_has_the_id_of_the_handle() {
   });
 }
 
+/// Cloning a waker can run any code. Here it waits for the task.
+#[test]
+fn a_waker_is_not_cloned_under_the_lock() {
+  use std::task::{Context, RawWaker, RawWakerVTable, Waker};
+  thread_local!(static ON_CLONE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) });
+  fn clone(_: *const ()) -> RawWaker {
+    if let Some(f) = ON_CLONE.take() {
+      f();
+    }
+    RawWaker::new(std::ptr::null(), &TABLE)
+  }
+  static TABLE: RawWakerVTable = RawWakerVTable::new(clone, |_| (), |_| (), |_| ());
+  run(async {
+    let (go, wait) = mpsc::channel::<()>();
+    let mut task = spawn_blocking(move || wait.recv().unwrap());
+    let observer = task.abort_handle();
+    let waker = unsafe { Waker::from_raw(clone(std::ptr::null())) };
+    ON_CLONE.set(Some(Box::new(move || {
+      go.send(()).unwrap();
+      while !observer.is_finished() {
+        std::thread::yield_now();
+      }
+    })));
+    assert!(std::pin::Pin::new(&mut task).poll(&mut Context::from_waker(&waker)).is_ready());
+  });
+}
+
 #[test]
 fn is_finished_follows_the_task() {
   run(async {

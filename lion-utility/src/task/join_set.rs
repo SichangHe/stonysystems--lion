@@ -155,7 +155,9 @@ impl<T: 'static> JoinSet<T> {
       return Poll::Ready(None);
     }
     // Before the look: a task that ends after it wakes this.
-    let old = lock(&self.ended).waker.replace(cx.waker().clone());
+    // Cloned and dropped without the lock: both can run any code.
+    let new = cx.waker().clone();
+    let old = lock(&self.ended).waker.replace(new);
     drop(old);
     match self.try_join_next_with_id() {
       Some(result) => Poll::Ready(Some(result)),

@@ -358,15 +358,20 @@ impl<T> Future for JoinHandle<T> {
   #[track_caller]
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let mut stage = lock(&self.shared.stage);
-    match &mut *stage {
-      Stage::Running(waker) => {
-        if !waker.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
-          let old = waker.replace(cx.waker().clone());
-          drop(stage);
-          drop(old);
-        }
-        Poll::Pending
+    if matches!(&*stage, Stage::Running(waker) if !waker.as_ref().is_some_and(|w| w.will_wake(cx.waker()))) {
+      // Not under the lock: this can run any code.
+      drop(stage);
+      let new = cx.waker().clone();
+      stage = lock(&self.shared.stage);
+      if let Stage::Running(waker) = &mut *stage {
+        let old = waker.replace(new);
+        drop(stage);
+        drop(old);
+        return Poll::Pending;
       }
+    }
+    match &mut *stage {
+      Stage::Running(_) => Poll::Pending,
       Stage::Done(_) => match std::mem::replace(&mut *stage, Stage::Detached) {
         Stage::Done(result) => Poll::Ready(result),
         _ => unreachable!(),

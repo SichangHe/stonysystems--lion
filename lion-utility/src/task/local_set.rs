@@ -124,9 +124,10 @@ impl Future for LocalSet {
     if self.0.n_unfinished.get() == 0 {
       return Poll::Ready(());
     }
-    let mut waiting = self.0.waiting.borrow_mut();
-    if !waiting.iter().any(|w| w.will_wake(cx.waker())) {
-      waiting.push(cx.waker().clone());
+    if !self.0.waiting.borrow().iter().any(|w| w.will_wake(cx.waker())) {
+      // Cloned without the borrow: that can run any code.
+      let waker = cx.waker().clone();
+      self.0.waiting.borrow_mut().push(waker);
     }
     Poll::Pending
   }
