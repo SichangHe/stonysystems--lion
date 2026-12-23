@@ -83,16 +83,18 @@ theorems:
   nothing today and is ready for the generational-id restoration.
 - **What the ticket proof covers** (task wakes): a live task that is woken or being polled
   has exactly one ticket, and one of its executor's queues must be able to show it
-  (`LocalInv`, `WokenInv`, `LocalQueue::no_turn`). A wake or yield on the executor's thread
+  (`WordInv`, `WokenInv`, `LocalQueue::no_turn`). A wake or yield on the executor's thread
   returns a proof (`WakeNoted`) that the task was queued, due to be queued after the poll
-  that is running, or finished; and a task woken during its poll cannot go idle. A turn that
+  that is running, or finished; and a task that was woken or
+  yielded during its poll cannot go idle. A turn that
   ends with the task unfinished takes a proof (`Polled`) that `poll_future` ran in this very
   turn, after the step that forgets earlier wakes. A task
   leaves the live set only after its future returned `Ready` or panicked. Not covered: a wake
   that is never sent; a wake from another thread before `take_cross_thread_wakes` (a trusted
   channel, for which `WakeCtx::send` vouches); a spawned task in the injection channel, or
   one that `LiveTasks::insert` refuses; wakes of `block_on`'s own future (a flag); which of
-  the executor's queues a wake goes to; whether a queue is drained in time, or at all; and
+  the executor's queues a wake goes to; the memory ordering of the atomic state word (all its
+  accesses are SeqCst, the only kind vstd has); whether a queue is drained in time, or at all; and
   that shutdown and the last reference free everything (tests under Miri check that). The
   model-side arrival assumptions remain.
 - **What the reactor proves about its storage**: a timer that fires is one that was
@@ -380,18 +382,18 @@ invariants, which every function of `Reactor` keeps:
 | src/types/duration.rs:45 | `Duration::into_reactor` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:53 | `From<ReactorDuration>` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:61 | `From<Duration> for ReactorDuration` | raw | no ensures (opaque effect) |
-| src/types/task_raw.rs:36 | `struct TaskVTable` | view | the three functions that know the type of the future |
-| src/types/task_raw.rs:44 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
-| src/types/task_raw.rs:78 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
-| src/types/task_raw.rs:107 | `deallocate` | raw | no ensures; requires both permissions back |
-| src/types/task_raw.rs:118 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
-| src/types/task_raw.rs:150 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn |
-| src/types/task_raw.rs:174 | `struct PanicPayload` | view | opaque panic payload |
-| src/types/task_raw.rs:179 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
+| src/types/task_raw.rs:39 | `struct TaskVTable` | view | the three functions that know the type of the future |
+| src/types/task_raw.rs:47 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
+| src/types/task_raw.rs:81 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
+| src/types/task_raw.rs:112 | `deallocate` | raw | no ensures; requires both permissions back |
+| src/types/task_raw.rs:123 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
+| src/types/task_raw.rs:155 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn |
+| src/types/task_raw.rs:179 | `struct PanicPayload` | view | opaque panic payload |
+| src/types/task_raw.rs:184 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
 | src/executor/ext.rs:145 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
-| src/types/task_raw.rs:200 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
-| src/types/task_raw.rs:219 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/task_raw.rs:233 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:205 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
+| src/types/task_raw.rs:224 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:238 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
 | src/types/waker.rs:59 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
 | src/types/waker.rs:136 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
 | src/types/waker.rs:77 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |

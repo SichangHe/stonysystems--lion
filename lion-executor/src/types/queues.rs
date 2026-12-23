@@ -7,7 +7,7 @@
 use vstd::cell::pcell::{self, PCell};
 use vstd::cell::CellId;
 use vstd::invariant::InvariantPredicate;
-use vstd::open_local_invariant;
+use vstd::{open_atomic_invariant, open_local_invariant};
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 use vstd::resource::Loc;
@@ -246,23 +246,22 @@ impl LocalQueue {
         let ghost r = ptr@.addr as nat;
         assert(old_woken.perm.value()@[0] == ptr);
         let tracked WokenEntry { task, ticket } = woken.entries.tracked_remove(r);
-        let ghost k = TaskShared::local_key(task.token.element(), task.shared.sm.id());
+        let ghost k = TaskShared::word_key(task.token.element(), task.shared.sm.id());
         let tracked shared = task.shared.dup();
         assert(shared.wf(task.token.element()));
-        let tracked task_inv = shared.local.borrow(here);
         let tracked mut ticket = ticket;
         let tracked mut moved = None;
-        open_local_invariant!(task_inv => local => {
+        open_atomic_invariant!(shared.word.borrow() => word => {
           proof {
-            shared.sm.ticket_means_woken(ticket.value(), &local.ghost_state, &ticket, &local.holder);
-            live.lemma_is_live(local.live.tracked_borrow());
+            shared.sm.ticket_means_woken(ticket.value(), &word.state, &ticket, &word.holder);
+            live.lemma_is_live(word.live.tracked_borrow());
             live.lemma_same_token(&task, ptr);
             if self.set@@.contains(r) {
               assert(self@.contains(r));
               ticket.unique(self.tickets.borrow().tracked_borrow(r));
             }
-            let tracked t = local.leave(k, &shared.sm, ticket, &mut woken.set);
-            moved = Some(local.enter(k, &shared.sm, t, self.set.borrow_mut()));
+            let tracked t = word.leave(k, &shared.sm, ticket, &mut woken.set);
+            moved = Some(word.enter(k, &shared.sm, t, self.set.borrow_mut()));
           }
         });
         proof {
@@ -376,21 +375,21 @@ impl Woken {
     ptr: *mut TaskHeader,
     tracked task: &RefToken,
     tracked ticket: TaskSm::ticket,
-    tracked local: &mut Local,
+    tracked word: &mut Word,
   ) -> (tracked r: TaskSm::ticket)
     requires
       WokenInv::inv(k, *old(self)),
       task.wf(ptr),
       ticket.instance_id() == task.token.instance_id(),
       ticket.value() is None,
-      old(local).agrees(TaskShared::local_key(task.token.element(), task.token.instance_id())),
+      old(word).lists(TaskShared::word_key(task.token.element(), task.token.instance_id())),
     ensures
       final(self).is_listed(k, ptr),
-      final(local).agrees(TaskShared::local_key(task.token.element(), task.token.instance_id())),
-      final(local).state == old(local).state,
-      final(local).ghost_state == old(local).ghost_state,
-      final(local).live == old(local).live,
-      final(local).holder.value() == Some(r.value()),
+      final(word).lists(TaskShared::word_key(task.token.element(), task.token.instance_id())),
+      final(word).perm == old(word).perm,
+      final(word).state == old(word).state,
+      final(word).live == old(word).live,
+      final(word).holder.value() == Some(r.value()),
       r.instance_id() == ticket.instance_id(),
       r.value() == Some(k.set),
   {
@@ -403,8 +402,8 @@ impl Woken {
       ticket.unique(&other.ticket);
     }
     assert(!self.set@.contains(r));
-    let k = TaskShared::local_key(task.token.element(), task.token.instance_id());
-    local.enter(k, &task.shared.sm, ticket, &mut self.set)
+    let k = TaskShared::word_key(task.token.element(), task.token.instance_id());
+    word.enter(k, &task.shared.sm, ticket, &mut self.set)
   }
 }
 
@@ -556,19 +555,18 @@ impl WokenQueue {
           let ghost r = ptr@.addr as nat;
           assert(old_woken.perm.value()@[0] == ptr);
           let tracked WokenEntry { task, ticket } = woken.entries.tracked_remove(r);
-          let ghost k = TaskShared::local_key(task.token.element(), task.shared.sm.id());
+          let ghost k = TaskShared::word_key(task.token.element(), task.shared.sm.id());
           let tracked shared = task.shared.dup();
           assert(shared.wf(task.token.element()));
           let header = ptr_ref(ptr, Tracked(task.header_perm()));
-          let tracked task_inv = shared.local.borrow(here);
-          open_local_invariant!(task_inv => local => {
+          open_atomic_invariant!(shared.word.borrow() => word => {
             proof {
-              shared.sm.ticket_means_woken(ticket.value(), &local.ghost_state, &ticket, &local.holder);
-              live.delete_singleton(local.live.tracked_take());
-              let tracked ticket = local.leave(k, &shared.sm, ticket, &mut woken.set);
-              shared.sm.use_up_ticket(TaskState::Finished, &mut local.ghost_state, ticket, &mut local.holder);
+              shared.sm.ticket_means_woken(ticket.value(), &word.state, &ticket, &word.holder);
+              live.delete_singleton(word.live.tracked_take());
+              let tracked ticket = word.leave(k, &shared.sm, ticket, &mut woken.set);
+              shared.sm.use_up_ticket(TaskState::Finished, &mut word.state, ticket, &mut word.holder);
             }
-            header.state.write(Tracked(&mut local.state), TaskState::Finished);
+            header.state.store(Tracked(&mut word.perm), FINISHED);
           });
           proof {
             WokenInv::lemma_popped(inv.constant(), old_woken, woken);

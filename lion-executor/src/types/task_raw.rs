@@ -9,14 +9,14 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use vstd::atomic::{PAtomicUsize, PermissionUsize};
+use vstd::atomic::{PAtomicU8, PAtomicUsize, PermissionUsize};
 use vstd::cell::pcell::PCell;
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
 use vstd::tokens::InstanceId;
 use super::task::{drop_owner, drop_ref, LiveTask, OwnerToken, RefToken, TaskRef};
 use super::queues::WokenQueue;
-use super::task_state::{HeaderPerm, TaskSm, TaskState};
+use super::task_state::{HeaderPerm, TaskSm};
 use super::waker::with_task_context;
 use super::{PollResult, WakeCtx};
 
@@ -26,8 +26,11 @@ pub struct TaskHeader {
   pub n_refs: PAtomicUsize,
   pub vtable: &'static TaskVTable,
   pub ctx: Arc<WakeCtx>,
-  /// This and `live_idx` belong to the owner thread, `ctx.thread()`.
-  pub state: PCell<TaskState>,
+  /// `TaskState::of` says what it means.
+  pub state: PAtomicU8,
+  /// The task yielded since its last poll started. This and `live_idx` belong to the owner
+  /// thread, `ctx.thread()`.
+  pub deferred: PCell<bool>,
   /// The task's index in `LiveTasks`; meaningless outside it.
   pub live_idx: PCell<usize>,
   pub sm_id: Ghost<InstanceId>,
@@ -80,7 +83,8 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
   future: F,
   ctx: Arc<WakeCtx>,
   n_refs: PAtomicUsize,
-  state: PCell<TaskState>,
+  state: PAtomicU8,
+  deferred: PCell<bool>,
   live_idx: PCell<usize>,
   sm_id: Ghost<InstanceId>,
 ) -> (r: (*mut TaskHeader, Tracked<HeaderPerm>, Tracked<FuturePerm>))
@@ -90,6 +94,7 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
     r.1@.value().n_refs == n_refs,
     r.1@.value().ctx == ctx,
     r.1@.value().state == state,
+    r.1@.value().deferred == deferred,
     r.1@.value().live_idx == live_idx,
     r.1@.value().sm_id == sm_id,
     r.2@.fits(r.1@),
@@ -97,7 +102,7 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
 {
   let vtable = &TaskCell::<F>::VTABLE;
   let cell = Box::new(TaskCell {
-    header: TaskHeader { n_refs, vtable, ctx, state, live_idx, sm_id },
+    header: TaskHeader { n_refs, vtable, ctx, state, deferred, live_idx, sm_id },
     future: UnsafeCell::new(Some(future)),
   });
   (Box::into_raw(cell).cast(), Tracked::assume_new(), Tracked::assume_new())
