@@ -4,7 +4,7 @@ use crate::reactor::Reactor;
 use crate::reactor::enter::with_current_reactor;
 use crate::io_resource::IoResource;
 use crate::types::{Instant, Interest, IoResult, ResourceId, Source, Waker};
-use lion_timer_wheel::Timer;
+use lion_timer_wheel::{Entry, Timer};
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
@@ -51,16 +51,18 @@ pub(crate) fn replace_returned_timers(returned: *const ReturnedTimers) -> *const
 }
 
 impl Reactor {
-  pub fn deregister_returned(&mut self, returned: &ReturnedTimers) {
+  /// Leaves a timer of another reactor alone. Drop the result when nothing borrows the reactor: it
+  /// has wakers, and dropping those can run any code.
+  #[must_use]
+  pub fn deregister_returned(&mut self, returned: &ReturnedTimers) -> Vec<Entry> {
     let timers = std::mem::take(&mut *returned.0.lock().unwrap());
     let mut old = Vec::new();
     for (id, timer) in timers {
-      if self.wheel.contains(&timer) {
+      if self.wheel.owns(&timer) && self.wheel.contains(&timer) {
         old.extend(self.deregister_timer(id, &timer));
       }
     }
-    // Wakers are dropped when nothing borrows the reactor: that can run any code.
-    drop(old);
+    old
   }
 
   /// Whether a timer or a socket is registered here.
@@ -331,6 +333,31 @@ mod tests {
     let waker = count(false);
     register(Instant { inner: 5 }, &waker);
     assert_eq!(Arc::strong_count(&waker), 2);
+  }
+
+  /// Else another timer that has the same place in this wheel would go.
+  #[test]
+  fn a_returned_timer_of_another_reactor_is_left_alone() {
+    let (ours, theirs) = (reactor(), reactor());
+    let (our_waker, their_waker) = (count(false), count(false));
+    let returned = Arc::new(ReturnedTimers::default());
+    let deadline = Instant { inner: 1000 };
+    let guard = ReactorGuard::with_returned_timers(Some(ours.clone()), Some(returned.clone()));
+    let mut our_timers: Vec<_> = (0..4).map(|_| register(deadline, &our_waker)).collect();
+    drop(guard);
+    let guard = ReactorGuard::new(Some(theirs.clone()));
+    // More than ours, so that some have a place that no timer of ours has.
+    let their_timers: Vec<_> = (0..8).map(|_| register(deadline, &their_waker)).collect();
+    drop(guard);
+    their_timers.into_iter().for_each(|(id, timer)| returned.push(id, timer));
+    let (id, timer) = our_timers.pop().unwrap();
+    returned.push(id, timer);
+    let old = ours.borrow_mut().deregister_returned(&returned);
+    assert_eq!(old.len(), 1);
+    drop(old);
+    assert_eq!(Arc::strong_count(&our_waker), 1 + 3);
+    assert_eq!(Arc::strong_count(&their_waker), 1 + 8);
+    assert!(our_timers.iter().all(|(_, timer)| ours.borrow().wheel.contains(timer)));
   }
 
   /// A timer that such a waker drops stays in the wheel until its time.

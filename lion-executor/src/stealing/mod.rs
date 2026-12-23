@@ -333,7 +333,8 @@ impl Driver {
 
   /// Handles events, and sleeps until there is one if `may_sleep`.
   fn park(&mut self, may_sleep: bool) {
-    self.reactor.borrow_mut().deregister_returned(&self.returned_timers);
+    let old = self.reactor.borrow_mut().deregister_returned(&self.returned_timers);
+    drop(old);
     self.reactor.borrow_mut().flush_pending_deregister();
     let timeout = if may_sleep { None } else { Some(lion_reactor::Duration::from_millis(0)) };
     // Our wakers do not panic, but a future may give a timer one of its own that does. The
