@@ -208,6 +208,8 @@ What still differs from Tokio:
   - `Runtime::handle().spawn` gives all to one worker
   - `lion::spawn` and `Handle::current().spawn` keep them on the current thread; inside `block_on`,
     or after `enter`, that is the thread of `block_on`, and they run only while someone calls that
+- many tasks spawned at once from outside onto 4 idle workers cost about 1950 ns each, Tokio's 470; with
+  busy workers 313 against 809
 - runtimes share one pool for blocking closures, unless an option about threads is set
 - a blocking closure that waits when its runtime goes, or comes later, still runs; Tokio cancels it
 - `Handle` has no `metrics`; `RuntimeMetrics` has only `num_workers` and `num_alive_tasks`
