@@ -750,13 +750,10 @@ fn unix_sockets_have_addresses_that_are_no_path() {
     client.unwrap().write_u8(5).await.unwrap();
     assert_eq!(server.unwrap().0.read_u8().await.unwrap(), 5);
     drop(listener);
-    let error = loop {
-      match UnixStream::connect_addr(&address).await {
-        Ok(_) => sleep(SHORT).await,
-        Err(e) => break e,
-      }
-    };
-    assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
+    // Until then it may connect, or be reset if that copy goes just after.
+    while UnixStream::connect_addr(&address).await.err().map(|e| e.kind()) != Some(ErrorKind::ConnectionRefused) {
+      sleep(SHORT).await;
+    }
   });
 }
 

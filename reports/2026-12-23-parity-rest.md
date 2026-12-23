@@ -1,7 +1,7 @@
 # Lion: the smaller gaps to Tokio
 (authored by agents)
 
-Lion now has nearly all functions of Tokio 1.55, not counting those that Tokio calls unstable; four options of a runtime and four counters are left out on purpose. I compared lists of names by hand, so one may have slipped through. Tokio is the usual library for running many concurrent tasks in Rust; Lion is our replacement for it, with machine-checked proofs of its core. The work is on the branch `parity-more`. You need to do nothing.
+Lion now has nearly all functions of Tokio 1.55, not counting those that Tokio calls unstable; four options of a runtime and four counters are left out on purpose. I compared lists of names by hand, so one may have slipped through. Tokio is the usual library for running many concurrent tasks in Rust; Lion is our replacement for it, with machine-checked proofs of its core. The work is on the branch `everything`. You need to do nothing.
 
 ## Fixed
 
@@ -41,7 +41,7 @@ No proof was weakened, and one item fewer is trusted without proof: a conversion
 - Miri, a tool that finds memory errors, found none in the new tests that I ran under it: `broadcast`, `LocalRuntime`, `AsyncFd`, the counters
 - a second agent read the changes and found two small faults, both fixed: a copied file handle forgot its largest buffer, and `LocalRuntime` could not be used in one place where Tokio's can
 - a third agent compared the additions with Tokio's code. It ran 2.9 million random `broadcast` operations on Lion and Tokio, with the same results. It found six differences; all are fixed. The worst: the refused UDP message above, two ways in which a value that panics when dropped could stop a program or leave a sender waiting, and tasks that did not compile with some descriptors
-- one new test sometimes failed, on Tokio too: another test starts a process, which briefly holds a copy of the test's socket. I corrected the test, which then passed 450 times on Lion and 150 times on Tokio.
+- one new test sometimes failed, on Tokio too: another test starts a process, which briefly holds a copy of the test's socket. I corrected the test, which then passed 1800 times on Lion and 600 times on Tokio.
 
 ## What was not checked
 
