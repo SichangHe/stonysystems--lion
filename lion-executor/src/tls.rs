@@ -7,6 +7,8 @@ use crate::types::TaskRef;
 use vstd::prelude::*;
 
 thread_local! {
+  /// Null, or the waker data of a task that a `TaskContext` borrows. Trusted, since Verus has no
+  /// specs for thread-locals.
   pub(crate) static CURRENT_TASK: Cell<*const ()> = const { Cell::new(std::ptr::null()) };
   /// `block_on`'s own future was woken or deferred since its last poll. It is no task, so its
   /// wakes enter no queue; while this is set, the executor must not sleep.

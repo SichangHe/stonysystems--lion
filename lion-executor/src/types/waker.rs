@@ -200,6 +200,8 @@ impl WakeCtx {
 } // end verus!
 
 /// A waker's data pointer is a `TaskRef`'s; each waker owns one reference.
+/// Trusted: that each function here takes, keeps or adds as many references as its waker owns
+/// before and after. Why Verus cannot check it: see `TaskRef::from_waker_data`.
 struct TaskWaker<const FROM_REACTOR: bool>;
 
 impl<const FROM_REACTOR: bool> TaskWaker<FROM_REACTOR> {

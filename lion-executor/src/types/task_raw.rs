@@ -294,6 +294,9 @@ impl Drop for LiveTask {
 }
 
 /// A waker's data pointer stands for one `TaskRef`.
+/// Trusted, since a token cannot travel with it: `RawWaker` holds a bare pointer and a table of
+/// function pointers. Verus has no function pointers and no specs for `RawWaker`, and anyone may
+/// call a waker's functions, so nothing could check at the call that the token is right.
 impl TaskRef {
   /// Safety: `data` is a waker's, whose reference this takes over. To only borrow the
   /// reference, wrap the result in `ManuallyDrop`.

@@ -399,9 +399,9 @@ invariants, which every function of `Reactor` keeps:
 | src/types/task_raw.rs:220 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
 | src/types/task_raw.rs:242 | `TaskRef::into_parts` | semantic | returns the value's own pointer and token, nothing more. Rust moves no field out of a type that has a `Drop`, not even in proofs |
 | src/types/task_raw.rs:255 | `LiveTask::into_parts` | semantic | returns the value's own pointer and token, nothing more. Rust moves no field out of a type that has a `Drop`, not even in proofs |
-| src/types/waker.rs:233 | `struct TaskContext` | view | the waker of the task being polled; its `Drop` restores the task that was current before |
-| src/types/waker.rs:241 | `TaskContext::enter` | raw | no ensures; makes the task current |
-| src/types/waker.rs:253 | `TaskContext::context` | raw | no ensures; the `Context` for the poll |
+| src/types/waker.rs:235 | `struct TaskContext` | view | the waker of the task being polled; its `Drop` restores the task that was current before |
+| src/types/waker.rs:243 | `TaskContext::enter` | raw | no ensures; makes the task current |
+| src/types/waker.rs:255 | `TaskContext::context` | raw | no ensures; the `Context` for the poll |
 | src/types/waker.rs:81 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
 | src/types/waker.rs:176 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
 | src/types/waker.rs:99 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |
