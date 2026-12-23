@@ -42,7 +42,8 @@ impl Registrations {
   /// By ID, the resources that are not freed. Each registration keeps a reference.
   pub uninterp spec fn resources(&self) -> Map<nat, IoResource>;
 
-  /// By ID, the sockets that this reactor registered and has not deregistered.
+  /// By ID, the sockets that this reactor registered and has not deregistered itself. One that
+  /// was deregistered on another thread stays here.
   pub uninterp spec fn sources(&self) -> Map<nat, SourceView>;
 
   /// The resource that this is the address of is not freed.
@@ -122,8 +123,15 @@ impl Registrations {
 }
 
 impl Drop for Registrations {
-  /// There will be no more polls.
   fn drop(&mut self) {
+    self.close();
+  }
+}
+
+impl Registrations {
+  /// Frees what was released, and lets later deregistrations free at once: there will be no
+  /// more polls.
+  pub(crate) fn close(&mut self) {
     let mut released = lock(&self.driver.released);
     released.closed = true;
     let resources = std::mem::take(&mut released.resources);
