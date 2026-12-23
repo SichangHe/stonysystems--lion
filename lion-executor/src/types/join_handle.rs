@@ -3,6 +3,7 @@
 //! poll never panics and is `Ready` also for a task that panicked or was aborted: so to the
 //! proofs, such a task has finished. The idea is upstream's (a2c8fc8, Shuai Mu).
 
+use pin_project_lite::pin_project;
 use std::any::Any;
 use std::fmt;
 use std::future::Future;
@@ -183,13 +184,26 @@ impl<T> Shared<T> {
   }
 }
 
-/// A task's future with where its output goes. Like the future, it is never moved once polled.
-pub(crate) struct Joined<F: Future> {
-  /// `None` once finished.
-  future: Option<F>,
-  shared: Arc<Shared<F::Output>>,
-  /// A clone of the runtime's, which counts the tasks that have not finished.
-  pub(crate) alive: Option<Arc<()>>,
+pin_project! {
+  /// A task's future with where its output goes.
+  pub(crate) struct Joined<F: Future> {
+    // `None` once finished.
+    #[pin]
+    future: Option<F>,
+    shared: Arc<Shared<F::Output>>,
+    // A clone of the runtime's, which counts the tasks that have not finished.
+    pub(crate) alive: Option<Arc<()>>,
+  }
+
+  impl<F: Future> PinnedDrop for Joined<F> {
+    // If there is a future, the runtime went away before the task finished.
+    fn drop(this: Pin<&mut Self>) {
+      if this.future.is_some() {
+        let cancelled = this.shared.cancelled();
+        this.end(Err(cancelled));
+      }
+    }
+  }
 }
 
 impl<F: Future> Joined<F> {
@@ -198,52 +212,47 @@ impl<F: Future> Joined<F> {
   }
 
   /// Drops the future where it is, then tells the handle.
-  fn end(&mut self, result: Result<F::Output, JoinError>) {
-    let result = match catch_unwind(AssertUnwindSafe(|| self.future = None)) {
+  fn end(self: Pin<&mut Self>, result: Result<F::Output, JoinError>) {
+    let mut this = self.project();
+    let result = match catch_unwind(AssertUnwindSafe(|| this.future.set(None))) {
       Ok(()) => result,
       Err(payload) => {
         contain(|| drop(result));
-        Err(self.shared.panicked(payload))
+        Err(this.shared.panicked(payload))
       }
     };
-    self.alive = None;
-    self.shared.finish(result);
+    *this.alive = None;
+    this.shared.finish(result);
   }
 }
 
 impl<F: Future> Future for Joined<F> {
   type Output = ();
 
-  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-    // SAFETY: `future` is only polled where it is, and dropped there by `end`.
-    let this = unsafe { self.get_unchecked_mut() };
+  fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+    let this = self.as_mut().project();
     let result = if this.shared.aborted.load(Ordering::Acquire) {
       Err(this.shared.cancelled())
     } else {
-      let future = this.future.as_mut().expect("polled a finished task");
-      let future = unsafe { Pin::new_unchecked(future) };
+      let future = this.future.as_pin_mut().expect("polled a finished task");
       match catch_unwind(AssertUnwindSafe(|| future.poll(cx))) {
         Ok(Poll::Pending) => return Poll::Pending,
         Ok(Poll::Ready(output)) => Ok(output),
         Err(payload) => Err(this.shared.panicked(payload)),
       }
     };
-    this.end(result);
+    self.end(result);
     Poll::Ready(())
   }
 }
 
-impl<F: Future> Drop for Joined<F> {
-  /// The runtime went away before the task finished.
-  fn drop(&mut self) {
-    if self.future.is_some() {
-      self.end(Err(self.shared.cancelled()));
-    }
+pin_project! {
+  /// The future of a task that stays on its runtime's thread.
+  pub(crate) struct OnOwnThread<F> {
+    #[pin]
+    pub(crate) future: F,
   }
 }
-
-/// The future of a task that stays on its runtime's thread.
-pub(crate) struct OnOwnThread<F>(pub(crate) F);
 
 /// SAFETY: `ExecutorHandle::start_local` makes a task of it on the runtime's thread. That thread
 /// alone polls and drops the futures of the runtime's tasks, also of those that never started:
@@ -254,26 +263,26 @@ impl<F: Future> Future for OnOwnThread<F> {
   type Output = F::Output;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-    // SAFETY: the field is never moved.
-    unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
+    self.project().future.poll(cx)
   }
 }
 
-/// A task whose handle was there before its memory, so that the ID is not the task's address.
-pub(crate) struct Named<F> {
-  pub(crate) id: usize,
-  pub(crate) task: F,
+pin_project! {
+  /// A task whose handle was there before its memory, so that the ID is not the task's address.
+  pub(crate) struct Named<F> {
+    pub(crate) id: usize,
+    #[pin]
+    pub(crate) task: F,
+  }
 }
 
 impl<F: Future> Future for Named<F> {
   type Output = F::Output;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-    // SAFETY: `task` is never moved. `self.id` would borrow all of `self`, also what `task` has
-    // borrowed of itself.
-    let this = unsafe { self.get_unchecked_mut() };
-    let _name = tls::name_current_task(this.id);
-    unsafe { Pin::new_unchecked(&mut this.task) }.poll(cx)
+    let this = self.project();
+    let _name = tls::name_current_task(*this.id);
+    this.task.poll(cx)
   }
 }
 
