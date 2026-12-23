@@ -136,9 +136,10 @@ pub open spec fn looks_at_shared(l: Log, interval: nat) -> bool {
 }
 
 /// Unlike a steal, a take from the shared queue by a worker with tasks of its own delays those.
-pub open spec fn takes_one_shared_at_a_time(l: Log, interval: nat) -> bool {
+/// So it never takes two shared tasks in a row then. How often it looks beyond that is free.
+pub open spec fn takes_one_shared_at_a_time(l: Log) -> bool {
   forall |w: Wid, i: int, j: int| #![trigger n_shared_looks(l, w, i, j)]
-    0 <= i <= j <= l.len() && n_polls(l, w, i, j) <= interval
+    0 <= i <= j <= l.len() && n_polls(l, w, i, j) <= 2
       && (forall |k: int| i <= k < j ==> queue(#[trigger] at(l, k), Place::Local(w)).len() > 0)
       ==> n_shared_looks(l, w, i, j) <= 1
 }
@@ -167,7 +168,7 @@ pub open spec fn scheduler_ok(l: Log, interval: nat) -> bool {
   &&& forall |k: int| 0 <= k < l.len() ==> #[trigger] take_ok(l, k) && found_nothing_ok(l, k)
   &&& forall |k: int| 0 <= k <= l.len() ==> one_place(#[trigger] at(l, k))
   &&& looks_at_shared(l, interval)
-  &&& takes_one_shared_at_a_time(l, interval)
+  &&& takes_one_shared_at_a_time(l)
 }
 
 /// Lemma to prove, with no assumption about time: while `t` waits, no event puts a task ahead of it.
