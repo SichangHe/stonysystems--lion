@@ -42,10 +42,12 @@ pub open spec fn polls_are_limited(s: RuntimeState, tid: TaskId) -> bool {
   n_polls(s, tid) >= s.limits.max_polls ==> is_finished(s, tid)
 }
 
-/// The code has no such limit. Asked only of a queue in which tid waits.
+/// The code has no such limit. Asked only of a queue in which tid waits, and of a thief that carries tid.
 pub open spec fn queues_are_limited(s: RuntimeState, tid: TaskId) -> bool {
-  forall |w: WorkerId| #[trigger] s.has_worker(w) && waiting(s.workers[w]).contains(tid)
-    ==> waiting(s.workers[w]).len() <= s.limits.max_local_q
+  forall |w: WorkerId| #[trigger] s.has_worker(w) ==> {
+    &&& waiting(s.workers[w]).contains(tid) ==> waiting(s.workers[w]).len() <= s.limits.max_local_q
+    &&& s.workers[w].carries.contains(tid) ==> s.workers[w].carries.len() <= s.limits.max_local_q
+  }
 }
 
 // === 4 and 5. Timers and sockets ===

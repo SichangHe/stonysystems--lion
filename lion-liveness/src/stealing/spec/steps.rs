@@ -28,7 +28,8 @@ pub ghost enum Step {
   Joins { w: WorkerId, task: Joined },
   /// The thief takes the first n tasks out of the victim's queue.
   Steals { thief: WorkerId, victim: WorkerId, n: nat },
-  /// It keeps the first of them for its poll, and puts the others before all in its own queue.
+  /// It keeps the first of them for its poll, and puts the others before all in its own queue. Nothing here says that `victim` is the
+  /// worker that was robbed. The theorem does not need it, but the code must log the right one (`same_steal` in `one_steal.rs`).
   PutsDown { thief: WorkerId, victim: WorkerId },
   /// w takes the first n entries out of its queue for a poll. All but the last are of finished tasks.
   Takes { w: WorkerId, n: nat },
@@ -153,7 +154,7 @@ pub open spec fn worker_ok(w: Worker, per_tick: nat) -> bool {
   &&& w.carries.len() > 0 ==> may_steal(w.log)
 }
 
-/// The run does only what the code does.
+/// The run does only what the code does. It ends before any worker shuts down: that takes all tasks out of the queue at once.
 pub open spec fn keeps_the_rules(run: Run) -> bool {
   &&& run.len() > 0 && run[0].limits.per_tick >= 1
   &&& forall |i: int, w: WorkerId| 0 <= i < run.len() && #[trigger] run[i].has_worker(w)
