@@ -43,7 +43,11 @@ const MAX_TURN: u64 = 20;
 const MAX_ASKED: usize = 32;
 /// On average. To ask the OS takes about 1 us, or 10 us if exactly.
 const MEASURE_EVERY: u32 = 64;
+/// While some waited, but not yet `MIN_WAITS`.
+const MEASURE_EVERY_IN_DOUBT: u32 = 8;
 const N_AVERAGED: f64 = 64.0;
+/// Of so many. If fewer wait, that may be chance, and the spare still adds threads if closures wait for them.
+const MIN_WAITS: f64 = 2.0;
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 
@@ -152,9 +156,13 @@ struct State {
   workers: Vec<Option<Worker>>,
   /// Workers that run a closure and do not count as blocked.
   n_running: usize,
+  /// That started.
+  n_closures: u64,
   /// Goes on only while closures wait.
   epoch: u64,
   time: TimeSpent,
+  /// How many of the last closures that were measured waited, about.
+  n_waits: f64,
   /// By `time`, or 0.
   n_useful: usize,
   spare: Spare,
@@ -169,8 +177,8 @@ struct State {
 struct Worker {
   /// Where the OS tells what the thread does.
   stat: Arc<str>,
-  /// How many closures it has started.
-  n_closures: u64,
+  /// Of its last closure, of all that started. So no other one has it.
+  closure: u64,
   /// When its last closure started.
   epoch: u64,
   does: Does,
@@ -219,7 +227,7 @@ impl State {
 
   /// Returns its place in `workers`.
   fn add_worker(&mut self, stat: Arc<str>) -> usize {
-    let new = Some(Worker { stat, n_closures: 0, epoch: 0, does: Does::Nothing });
+    let new = Some(Worker { stat, closure: 0, epoch: 0, does: Does::Nothing });
     let place = self.workers.iter().position(|worker| worker.is_none()).unwrap_or(self.workers.len());
     if place == self.workers.len() {
       self.workers.push(new);
@@ -234,10 +242,10 @@ impl State {
   }
 
   fn start_closure(&mut self, place: usize) {
-    let epoch = self.epoch;
+    self.n_closures += 1;
+    let (epoch, closure) = (self.epoch, self.n_closures);
     let worker = self.worker(place);
-    (worker.does, worker.epoch) = (Does::Run, epoch);
-    worker.n_closures += 1;
+    (worker.does, worker.epoch, worker.closure) = (Does::Run, epoch, closure);
     self.n_running += 1;
   }
 
@@ -246,13 +254,18 @@ impl State {
     self.n_running -= usize::from(does == Does::Run);
   }
 
-  fn note(&mut self, new: TimeSpent, n_cores: usize) {
+  fn note(&mut self, new: TimeSpent, is_exact: bool, n_cores: usize) {
     // Longer ones count as if they took an epoch, so that one alone does not decide for long.
     let weight = (EPOCH.as_secs_f64() / (new.waited + new.on_cpu)).min(1.0);
+    // A closure that waits a moment for a lock may then wait far longer for a core. So the time counts only if
+    // measured exactly, which starts now.
+    let waited = if is_exact { new.waited } else { 0.0 };
     let sum = &mut self.time;
-    sum.waited += new.waited * weight - sum.waited / N_AVERAGED;
+    sum.waited += waited * weight - sum.waited / N_AVERAGED;
     sum.on_cpu += new.on_cpu * weight - sum.on_cpu / N_AVERAGED;
-    self.n_useful = (n_cores as f64 * (1.0 + sum.waited / sum.on_cpu)) as usize;
+    self.n_waits += f64::from(new.waited > 0.0) - self.n_waits / N_AVERAGED;
+    let share = if self.n_waits > MIN_WAITS { sum.waited / sum.on_cpu } else { 0.0 };
+    self.n_useful = (n_cores as f64 * (1.0 + share)) as usize;
   }
 
   /// The caller has to notify it.
@@ -405,7 +418,7 @@ impl Pool {
     } else {
       state.n_coming -= 1;
     }
-    let place = state.add_worker(stat);
+    let mut place = state.add_worker(stat.clone());
     let mut is_first = true;
     let mut is_new = true;
     loop {
@@ -413,13 +426,13 @@ impl Pool {
         state.n_moves += u64::from(!is_first);
         is_first = false;
         state.start_closure(place);
-        // A target that seems too high must not feed itself: more threads wait longer for a core.
-        let is_exact = state.n_useful > self.config.n_eager;
+        let is_exact = state.n_waits > 0.5;
+        let every = if is_exact && state.n_waits <= MIN_WAITS { MEASURE_EVERY_IN_DOUBT } else { MEASURE_EVERY };
         let step = self.missing(&mut state);
         drop(state);
         self.take(step);
         // Not the thread's first: nothing is in memory yet, so it may wait far longer than all others.
-        MEASURE.set((!is_new && is_picked()).then_some(is_exact));
+        MEASURE.set((!is_new && is_picked(every)).then_some(is_exact));
         is_new = false;
         task();
         MEASURE.set(None);
@@ -427,10 +440,22 @@ impl Pool {
         state = self.lock();
         state.end_closure(place);
         if let Some(time) = time {
-          state.note(time, self.config.n_eager);
+          state.note(time, is_exact, self.config.n_eager);
+        }
+        let is_too_many = state.n_active() >= self.n_allowed(&state) && !state.is_closed;
+        if is_too_many && state.spare == Spare::Gone && !state.tasks.is_empty() {
+          // It became a worker when all were blocked, and no more could start.
+          state.spare = Spare::Watching;
+          state.workers[place] = None;
+          match self.watch(state) {
+            Some(guard) => state = guard,
+            None => return,
+          }
+          place = state.add_worker(stat.clone());
+          continue;
         }
         // Enough others are active, and the spare watches them.
-        if state.n_active() >= self.n_allowed(&state) && state.spare != Spare::Gone && !state.is_closed {
+        if is_too_many && state.spare != Spare::Gone {
           if state.spare == Spare::Resting && !state.tasks.is_empty() {
             state.spare = Spare::Watching;
             self.watch.notify_one();
@@ -502,7 +527,7 @@ impl Pool {
       }
       let stands_still = state.n_moves == n_moves;
       state = self.find_blocked(state, if stands_still { 0 } else { 2 });
-      if state.n_moves == n_moves && state.n_running == 0 {
+      if state.n_moves == n_moves && state.n_active() == 0 {
         patience = PATIENCE;
         state.n_grow = (2 * state.n_grow).min(self.config.max_threads);
       } else {
@@ -544,7 +569,7 @@ impl Pool {
         worker.does = Does::Block;
         n_running += 1;
       } else if age >= min_age {
-        asked.push((place, worker.n_closures, worker.stat.clone()));
+        asked.push((place, worker.closure, worker.stat.clone()));
       }
     }
     state.n_running -= n_running;
@@ -554,13 +579,14 @@ impl Pool {
     drop(state);
     // Of many, about every n-th. If all of those sleep, so do the others, or nearly all.
     let step = asked.len().div_ceil(MAX_ASKED);
-    let sleeping: Vec<_> = asked.iter().step_by(step).filter(|(.., stat)| is_sleeping(stat)).collect();
-    let all_sleep = sleeping.len() == asked.len().div_ceil(step);
+    // Each time others, as `epoch` goes on.
+    let sleeping: Vec<_> = asked.iter().skip(epoch as usize % step).step_by(step).filter(|(.., stat)| is_sleeping(stat)).collect();
+    let all_sleep = sleeping.len() == (asked.len() - epoch as usize % step).div_ceil(step);
     let sleeping = if all_sleep { asked.iter().collect() } else { sleeping };
     let mut state = self.lock();
-    for &&(place, n_closures, _) in &sleeping {
+    for &&(place, closure, _) in &sleeping {
       let worker = state.workers[place].as_mut();
-      if let Some(worker) = worker.filter(|w| w.does == Does::Run && w.n_closures == n_closures) {
+      if let Some(worker) = worker.filter(|w| w.does == Does::Run && w.closure == closure) {
         worker.does = Does::Block;
         state.n_running -= 1;
       }
@@ -600,8 +626,8 @@ thread_local! {
   static TIME: Cell<Option<TimeSpent>> = const { Cell::new(None) };
 }
 
-/// True for one of `MEASURE_EVERY`, without a pattern that the program's closures could follow, too.
-fn is_picked() -> bool {
+/// True for one of `every`, without a pattern that the program's closures could follow, too.
+fn is_picked(every: u32) -> bool {
   thread_local! {
     static RANDOM: Cell<u32> = Cell::new(RandomState::new().hash_one(0) as u32 | 1);
   }
@@ -611,7 +637,7 @@ fn is_picked() -> bool {
   x ^= x >> 17;
   x ^= x << 5;
   RANDOM.set(x);
-  x < u32::MAX / MEASURE_EVERY
+  x < u32::MAX / every
 }
 
 /// In seconds.
@@ -916,6 +942,62 @@ mod tests {
     assert!(n_threads <= 10, "{n_threads} threads");
   }
 
+  /// As many as may be there at once, first blocked, then with closures that compute.
+  #[test]
+  fn few_threads_are_active_after_all_were_blocked() {
+    let n = if cfg!(miri) { 6 } else { 40 };
+    let pool = pool(2, n, IDLE);
+    let (last, ended) = push_chain(&pool, n);
+    until(|| pool.lock().tasks.is_empty());
+    assert!(pool.lock().spare == Spare::Gone);
+    let n_active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (tx, rx) = channel();
+    let n_closures = if cfg!(miri) { 50 } else { 2000 };
+    for _ in 0..n_closures {
+      let (n_active, tx) = (n_active.clone(), tx.clone());
+      pool.push(Box::new(move || {
+        let n = n_active.fetch_add(1, SeqCst) + 1;
+        let start = cpu_time();
+        while !cfg!(miri) && cpu_time() - start < 2e-4 {}
+        n_active.fetch_sub(1, SeqCst);
+        tx.send(n).unwrap();
+      }));
+    }
+    last.send(()).unwrap();
+    ended.recv_timeout(LONG).unwrap();
+    let most: Vec<_> = (0..n_closures).map(|_| rx.recv_timeout(LONG).unwrap()).skip(n_closures / 2).collect();
+    let most = most.into_iter().max().unwrap();
+    assert!(cfg!(any(miri, not(target_os = "linux"))) || most <= 10, "{most} at once");
+  }
+
+  /// Threads that start slowly are no reason to start more.
+  #[test]
+  #[cfg_attr(not(target_os = "linux"), ignore)]
+  #[cfg_attr(miri, ignore)]
+  fn slow_starts_of_threads_add_no_more() {
+    let n_started = std::sync::atomic::AtomicUsize::new(0);
+    // All but the spare, which is the fourth.
+    let on_start = move || {
+      if n_started.fetch_add(1, SeqCst) != 3 {
+        std::thread::sleep(Duration::from_millis(50));
+      }
+    };
+    let threads = ThreadConfig { on_start: Some(Arc::new(on_start)), ..ThreadConfig::named("") };
+    let pool = Owned(BlockingPool::new(PoolConfig { threads, n_eager: 2, ..PoolConfig::default() }));
+    let (tx, rx) = channel();
+    for _ in 0..200 {
+      let tx = tx.clone();
+      pool.push(Box::new(move || {
+        let start = cpu_time();
+        while cpu_time() - start < 1e-3 {}
+        tx.send(()).unwrap();
+      }));
+    }
+    (0..200).for_each(|_| rx.recv_timeout(LONG).unwrap());
+    let n_threads = pool.lock().n_threads;
+    assert!(n_threads <= 10, "{n_threads} threads");
+  }
+
   /// Else a closure that waits so for a later one would hang.
   #[test]
   #[cfg_attr(miri, ignore)]
@@ -967,7 +1049,7 @@ mod tests {
   fn more_threads_are_active_if_closures_wait() {
     let mut state = State::default();
     let mut useful = |n, waited, on_cpu| {
-      (0..n).for_each(|_| state.note(TimeSpent { waited, on_cpu }, 4));
+      (0..n).for_each(|_| state.note(TimeSpent { waited, on_cpu }, true, 4));
       state.n_useful
     };
     assert_eq!(useful(1, 0.0, 1e-5), 4);
@@ -982,6 +1064,13 @@ mod tests {
     });
     assert!(useful(1, 0.0, 1e-5) > 80);
     assert_eq!(useful(5000, 0.0, 1e-5), 4);
+    // Two that wait may be chance.
+    assert_eq!(useful(2, 1e-3, 1e-5), 4);
+    assert!(useful(1, 1e-3, 1e-5) > 4);
+    // How long they waited for a core as well is not known.
+    let mut state = State::default();
+    (0..100).for_each(|_| state.note(TimeSpent { waited: 1e-3, on_cpu: 1e-5 }, false, 4));
+    assert_eq!(state.n_useful, 4);
   }
 
   #[test]
