@@ -549,8 +549,8 @@ impl Reactor {
 
       let rid: Ghost<ResourceIdView> = Ghost(event.resource.resource()@);
       let resource = self.registrations.get(&event.resource);
-      let (waker_opt, marked) = resource.mark_ready(event, Tracked(self.io_wakers.borrow().tracked_borrow(rid@)));
-      self.io_event_ready_action(event, marked);
+      let (waker_opt, elsewhere, marked) = resource.mark_ready(event, Tracked(self.io_wakers.borrow().tracked_borrow(rid@)));
+      self.io_event_ready_action(event, elsewhere, marked);
       let ghost log_ier = self.log@;
 
       proof {
