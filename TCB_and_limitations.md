@@ -10,8 +10,8 @@ grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src
 
 **Only tested: that the wake of a socket reaches its task.** The reactor knows one waker for all tasks that wait for one
 direction of a socket. Behind it, `Waiters` (`lion-utility/src/net/waiters.rs`, plain Rust) keeps a list of the tasks' own
-wakers and calls each. So the reactor's log shows that the socket's waker was called, not that the task was. This is so for
-every task that waits for a socket, also on the socket's own worker.
+wakers and calls each. So the reactor's log shows that the socket's waker was called, not that the task was: that a task waiting
+for a socket is woken after the log shows the call, only tests show. This is so for every such task, also on the socket's own worker.
 
 **Not covered: a task that waits for a socket of another worker.** A socket stays with the reactor of the
 runtime or worker in which it was made. A task elsewhere may use it and wait for it. But the reactor's log shows neither
