@@ -136,6 +136,13 @@ theorems:
   stay until just before the next `park` (`pending_deregister`), and the proofs allow for that. The
   log has no deregistration if the sleep is dropped in another runtime or outside of all, or by a
   waker while `park` calls it. Also not covered: `reactor/enter.rs`, which holds the current reactor.
+- **No theorem on the log forbids waking a timer that was deregistered or has fired.**
+  `timer_waker_validity` speaks only of wakes of timers that are still registered. The code does
+  not do it: `park` runs only when nothing is in `pending_deregister`, and then the wheel holds
+  just the registered timers (`timers_held`).
+- **A task may wait up to 100 ms if the destructor of a waker wakes it.** The executor chooses how
+  long to sleep before it drops the waker of the last dropped timer (`park_raw`). If that waker's
+  destructor wakes a task on the same thread, the sleep is not cut short.
 - **What nothing proves about a `park`**: that it handles every event it polled, waits no longer
   than asked, or frees what was released. A `park` that skips its events verifies. The proofs
   say what a handled event does.
@@ -143,8 +150,8 @@ theorems:
   handled, as the OS does not send events twice. Of several panics, the first goes on and the
   others are leaked. Plain Rust (`types/waker.rs`); `lion-utility/tests/waker_panics.rs` checks it. A
   waker's `clone` or destructor that panics there is not caught, so later events are lost.
-- **Code that runs while the reactor is borrowed**: `park` wakes tasks, frees released sockets
-  with their wakers, and flushes the last timer. The current reactor is a counted `RefCell`, so
+- **Code that runs while the reactor is borrowed**: `park` wakes tasks, and frees released
+  sockets with their wakers. The current reactor is a counted `RefCell`, so
   a waker that is not Lion's own cannot get a second `&mut Reactor` there. If it registers a
   timer or socket, or sets a waker, it panics. A timer that it drops stays until its time, and
   of a socket that it drops, the reactor's proofs do not hear.
