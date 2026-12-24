@@ -614,9 +614,7 @@ impl Wakers {
     assert(self.all() =~= old(self).all().push(waker));
   }
 
-  /// Not inlined, so that a release of a semaphore for which nobody waits saves fewer registers.
   #[verifier::external_body]
-  #[inline(never)]
   pub(crate) fn wake(self) -> (r: Tracked<Called>)
     ensures r@.wakers() == self.all(),
   {

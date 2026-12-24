@@ -652,8 +652,8 @@ so its behavior is still invisible to verification.
 | src/sync/guarded.rs:134 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
 | src/sync/queue.rs:163 | `clone_waker` | raw | no ensures |
 | src/sync/queue.rs:170 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
-| src/sync/queue.rs:618 | `Wakers::wake` | semantic | calls each of the wakers, and gives a `Called` that says so. If one panics, it calls the rest before the panic goes on, which `tests/waker_panics.rs` tests |
-| src/sync/semaphore.rs:486 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
+| src/sync/queue.rs:617 | `Wakers::wake` | semantic | calls each of the wakers, and gives a `Called` that says so. If one panics, it calls the rest before the panic goes on, which `tests/waker_panics.rs` tests |
+| src/sync/semaphore.rs:497 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
 
 Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
 trust-free: most of the crate is whole-module trusted glue. See the
