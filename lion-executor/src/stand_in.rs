@@ -1,7 +1,8 @@
 //! `Handle::block_on`, also inside `block_in_place`. The worker that waits there runs nothing meanwhile, and all workers may wait so at
 //! once. So what the inner `block_on` spawns, and its sockets, go to a stand-in: a further worker with a thread of its own, which
-//! waits for none of them. It is in no table of the runtime's workers.
+//! waits for none of them. So does what the closure itself spawns. The stand-in is in no table of the runtime's workers.
 
+use crate::types::join_handle::{JoinHandle, Joined, Shared};
 use crate::workers::ExecutorHandle;
 use crate::{block_on_beside, is_inside_block_on};
 use std::future::Future;
@@ -15,7 +16,7 @@ pub trait StandIn: Send {
 
 type Start = fn() -> std::io::Result<Box<dyn StandIn>>;
 
-/// Those of one runtime. There are at most as many as there were calls at the same time.
+/// Those of one runtime. There are at most as many as there were calls of `block_on` at the same time, and one more for `spawn`.
 #[derive(Default)]
 pub struct StandIns {
   start: OnceLock<Start>,
@@ -44,8 +45,27 @@ impl StandIns {
 
   fn take(&self) -> Taken<'_> {
     let free = self.lock().free.pop();
-    let start = || self.start.get().expect("set as the runtime starts")().expect("no thread or reactor for `Handle::block_on`");
-    Taken(self, Some(free.unwrap_or_else(start)))
+    Taken(self, Some(free.unwrap_or_else(|| self.start())))
+  }
+
+  fn start(&self) -> Box<dyn StandIn> {
+    self.start.get().expect("set as the runtime starts")().expect("no thread or reactor for a stand-in")
+  }
+
+  /// To a free one. If the runtime has ended, the task is cancelled.
+  pub(crate) fn spawn<F: Future<Output: Send + 'static> + Send + 'static>(&self, future: F) -> JoinHandle<F::Output> {
+    let mut state = self.lock();
+    if state.has_ended {
+      drop(state);
+      let shared = Shared::new();
+      drop(Joined::new(future, shared.clone()));
+      return shared.handle(None);
+    }
+    // All under the lock, so that `end` misses none. Dropping a new one here instead could panic, inside `block_on`.
+    if state.free.is_empty() {
+      state.free.push(self.start());
+    }
+    state.free[0].handle().spawn(future)
   }
 
   fn lock(&self) -> MutexGuard<'_, State> {

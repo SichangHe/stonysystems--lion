@@ -32,7 +32,7 @@ pub mod task {
   ///
   /// Tokio runs `f` on the current worker, and moves the other tasks off it. Lion runs it on a thread of its own, and the worker waits
   /// for that and runs nothing meanwhile. A socket of this worker that has to wait in `f` gives an error, as no event of it can come.
-  /// What is spawned in `Handle::block_on` there runs elsewhere.
+  /// What `f` spawns, also in `Handle::block_on`, runs elsewhere.
   ///
   /// Outside of any runtime, it just calls `f`.
   ///

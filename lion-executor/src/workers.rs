@@ -79,8 +79,12 @@ impl ExecutorHandle {
     workers.all().iter().any(|worker| worker.reactor.stands_still()).then_some(&workers.stand_ins)
   }
 
+  /// Inside `block_in_place` on a worker of that runtime, the task runs on a further thread, as for `block_on`, so the closure may wait for it.
   pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
-    self.next().spawn(future).0
+    match self.stand_ins() {
+      Some(stand_ins) => stand_ins.spawn(future),
+      None => self.next().spawn(future).0,
+    }
   }
 }
 

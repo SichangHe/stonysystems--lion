@@ -147,7 +147,8 @@ theorems:
   that is too weak. That test has its own copy of the worker's steps. `lion-utility/tests/sleep_and_wake.rs` runs the
   executor's, but rarely hits the few nanoseconds that matter.
 - **Several runtimes on one thread**: inside `block_on`, `lion::spawn`, timers and sockets use the runtime
-  that runs. Outside of any `block_on` they use the latest one that was built on the thread and still
+  that runs. In a closure of `spawn_blocking` or `block_in_place`, `lion::spawn` uses the runtime that called it, also if the closure has
+  built another one. Else, outside of any `block_on`, they use the latest one that was built on the thread and still
   lives. If nobody drives that one, what is spawned there does not run. `src/current.rs` does this in plain
   Rust. `lion-utility/tests/runtime_context.rs` tests it.
 - **In a runtime of several threads, a socket gets its worker when somebody first waits for it**, not when it is made:
@@ -330,10 +331,13 @@ theorems:
   one worker, for any task, it waits forever. The same holds for a task that blocks its worker in another way, as with `block_on` of a
   runtime of its own.
 - **`Handle::block_on` inside `block_in_place` uses a stand-in**: a further worker with its own thread, reactor and table, which the
-  runtime keeps and ends with itself. It gets the tasks and sockets of that call, so these work even if all workers wait in
-  `block_in_place`. They stay there after the call. A runtime has at most as many stand-ins as there were such calls at the same time. If a task
+  runtime keeps and ends with itself, or, if it is in use then, after that call. It gets the tasks and sockets of that call, so these work even
+  if all workers wait in `block_in_place`. They stay there after the call. What the closure gives to `Handle::spawn` or `lion::spawn` goes to one as
+  well; the first time, that starts a thread. A runtime has at most as many stand-ins as there were such calls at the same time, and one more. If a task
   that an earlier call has left there blocks its thread, those of the next call wait for it. `MultiRuntime::block_on` has no stand-in,
   nor has a `Handle::block_on` in `spawn_blocking` for which a closure in `block_in_place` waits: with all workers waiting, these can wait forever.
+  So can a task on a stand-in that itself calls `block_in_place` and there uses a handle that names the outer runtime, as that does not know
+  that its workers wait for this closure too. `Handle::current()` there names the stand-in, and works.
   `lion-executor/src/stand_in.rs`, plain Rust, does this; `lion/tests/handle.rs` tests it; nothing of it is proven.
 - **`Handle::current()` and `block_in_place` panic as Tokio's do**: the first outside of any runtime (`try_current` gives an error), the second in a
   runtime of one thread. Unlike Tokio's, `block_in_place` also panics in destructors that run as such a runtime is dropped.
@@ -720,7 +724,7 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 - The vtable functions behind the leaves above, and `block_on`.
 - `src/workers.rs`: which worker gets a new task or socket.
 - `src/local_set.rs`: `LocalSet`.
-- `src/stand_in.rs`: `Handle::block_on`, and the further workers for it.
+- `src/stand_in.rs`: `Handle::block_on`, and the further workers for it and for `Handle::spawn` in `block_in_place`.
 - `src/lib.rs`: `block_on_beside`, the `block_on` of a runtime of several threads.
 - `src/current.rs`: which runtime is the current one, also of `Handle::current`. It shares each reactor of the thread through an
   `Rc<RefCell<..>>`. A waker that is not Lion's own and uses a timer or socket inside a park panics.

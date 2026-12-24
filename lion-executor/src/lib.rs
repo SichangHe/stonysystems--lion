@@ -159,10 +159,17 @@ impl Drop for Runtime {
   }
 }
 
+/// In a closure of `spawn_blocking` or `block_in_place`, the same as `Handle::current().spawn`.
+///
 /// # Panics
 ///
 /// Without a current runtime.
 pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
+  if !is_inside_block_on() {
+    if let Ok(works_for) = ExecutorHandle::try_current() {
+      return works_for.spawn(future);
+    }
+  }
   spawn_with(|current| Ok(current.handle.next()), future)
 }
 

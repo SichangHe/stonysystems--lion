@@ -74,6 +74,83 @@ fn all_workers_may_wait_in_block_in_place() {
   }
 }
 
+/// As above, but the closure spawns by itself, or with the handle from outside in the inner `block_on`.
+#[test]
+fn what_the_closure_spawns_runs_while_all_workers_wait() {
+  for n_workers in [1, 2] {
+    in_time(move || {
+      let rt = MultiRuntime::new(n_workers).unwrap();
+      let all_wait = Arc::new(Barrier::new(n_workers));
+      let spawns: [fn(Handle) -> u8; 4] = [
+        |handle| { let task = handle.spawn(waits_for_its_tasks()); handle.block_on(task).unwrap() },
+        |handle| { let task = lion::spawn(waits_for_its_tasks()); handle.block_on(task).unwrap() },
+        |handle| handle.block_on(async { handle.spawn(waits_for_its_tasks()).await.unwrap() }),
+        |handle| {
+          let (tell, told) = mpsc::channel();
+          handle.spawn(async move { tell.send(waits_for_its_tasks().await).unwrap() });
+          told.recv().unwrap()
+        },
+      ];
+      for spawns in spawns {
+        let tasks: Vec<_> = (0..n_workers).map(|_| {
+          let all_wait = all_wait.clone();
+          rt.handle().spawn(async move {
+            let handle = Handle::current();
+            block_in_place(|| {
+              all_wait.wait();
+              let n = spawns(handle);
+              all_wait.wait();
+              n
+            })
+          })
+        }).collect();
+        rt.block_on(async { for task in tasks { assert_eq!(task.await.unwrap(), 7) } });
+      }
+    });
+  }
+}
+
+/// Neither a hang nor a panic, also inside `block_on`.
+#[test]
+fn what_the_closure_spawns_after_the_runtimes_end_is_cancelled() {
+  in_time(|| {
+    let rt = MultiRuntime::new(1).unwrap();
+    let (tell, told) = mpsc::channel();
+    let (tell_start, starts) = mpsc::channel();
+    drop(rt.handle().spawn(async move {
+      let handle = Handle::current();
+      block_in_place(|| {
+        let ends = handle.spawn(pending::<()>());
+        tell_start.send(()).unwrap();
+        while !ends.is_finished() { thread::sleep(Duration::from_millis(1)) }
+        let late = handle.spawn(async {});
+        tell.send(handle.block_on(late).unwrap_err().is_cancelled()).unwrap();
+        tell.send(handle.block_on(async { handle.spawn(async {}).await.unwrap_err().is_cancelled() })).unwrap();
+      })
+    }));
+    starts.recv().unwrap();
+    drop(rt);
+    assert_eq!(told.iter().collect::<Vec<_>>(), [true, true]);
+  });
+}
+
+#[test]
+fn spawn_works_in_spawn_blocking() {
+  in_time(|| {
+    let id = || async { yield_now().await; thread::current().id() };
+    let rt = MultiRuntime::new(1).unwrap();
+    let worker = rt.block_on(rt.handle().spawn(id())).unwrap();
+    let starts = move || {
+      // As `Handle::current`, it does not mean this one.
+      let _own = lion::Runtime::new().unwrap();
+      lion::spawn(id())
+    };
+    assert_eq!(rt.block_on(async { spawn_blocking(starts).await.unwrap().await.unwrap() }), worker);
+    let one = lion::Runtime::new().unwrap();
+    assert_eq!(one.block_on(async { spawn_blocking(starts).await.unwrap().await.unwrap() }), thread::current().id());
+  });
+}
+
 #[test]
 fn a_closure_in_the_closure_may_do_the_same() {
   in_time(|| {
@@ -183,7 +260,7 @@ fn a_thread_without_a_runtime_has_no_current_one() {
   // The threads that run closures are used again.
   one.block_on(async { for _ in 0..10 { spawn_blocking(|| drop(Handle::current())).await.unwrap() } });
   for _ in 0..10 {
-    one.block_on(spawn_blocking(|| assert!(Handle::try_current().is_err()))).unwrap();
+    one.block_on(spawn_blocking(|| assert!(Handle::try_current().is_err() && catch_unwind(|| lion::spawn(async {})).is_err()))).unwrap();
   }
 }
 
