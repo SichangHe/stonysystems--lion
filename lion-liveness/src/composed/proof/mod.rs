@@ -7,3 +7,4 @@ pub mod reactor_wakes;
 pub mod queue_wait;
 pub mod many_ticks;
 pub mod back_in_the_queue;
+pub mod next_poll;
