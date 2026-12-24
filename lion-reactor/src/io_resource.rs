@@ -131,7 +131,7 @@ impl Marked {
   /// `held` is what the lock of this resource had after the bits were set.
   proof fn new(event: IoEvent, tracked set: BitsSet, held: Held) -> (tracked r: Self)
     requires
-      set.of() == event.resource.resource().readiness.id(),
+      set.of() == event.resource.resource().readiness.word_id(),
       set.bits() == bits_of(event),
       held.inv(event.resource.resource().wakers_id()),
     ensures

@@ -12,6 +12,34 @@ pub tracked struct Word {
   var: GhostVar<u32>,
 }
 
+/// Shows that an event was counted.
+pub tracked struct Counted {
+  ghost of: Loc,
+}
+
+impl Counted {
+  pub closed spec fn of(self) -> Loc {
+    self.of
+  }
+}
+
+/// Shows that these bits, and no others with them, were set after an event was counted. Any thread
+/// may have cleared them since.
+pub tracked struct BitsSet {
+  ghost of: Loc,
+  ghost bits: u32,
+}
+
+impl BitsSet {
+  pub closed spec fn of(self) -> Loc {
+    self.of
+  }
+
+  pub closed spec fn bits(self) -> u32 {
+    self.bits
+  }
+}
+
 impl Word {
   pub closed spec fn wf(self) -> bool {
     self.auth.id() == self.var.id() && self.auth@ == self.var@
@@ -35,7 +63,7 @@ impl Word {
   }
 
   /// An event comes.
-  pub proof fn count(tracked &mut self, new: u32)
+  pub proof fn count(tracked &mut self, new: u32) -> (tracked counted: Counted)
     requires
       old(self).wf(),
       new as int == (old(self).value() + ONE_EVENT) % 0x1_0000_0000,
@@ -43,8 +71,10 @@ impl Word {
       final(self).wf(),
       final(self).id() == old(self).id(),
       final(self).value() == new,
+      counted.of() == old(self).id(),
   {
     self.auth.update(&mut self.var, new);
+    Counted { of: self.id() }
   }
 
   /// More bits, but no other count.
@@ -58,6 +88,23 @@ impl Word {
       final(self).value() == old(self).value() | bits,
   {
     self.auth.update(&mut self.var, self.auth@ | bits);
+  }
+
+  /// The bits of an event that was counted before.
+  pub proof fn set_of_event(tracked &mut self, bits: u32, tracked counted: &Counted) -> (tracked set: BitsSet)
+    requires
+      old(self).wf(),
+      bits < ONE_EVENT,
+      counted.of() == old(self).id(),
+    ensures
+      final(self).wf(),
+      final(self).id() == old(self).id(),
+      final(self).value() == old(self).value() | bits,
+      set.of() == old(self).id(),
+      set.bits() == bits,
+  {
+    self.set(bits);
+    BitsSet { of: self.id(), bits }
   }
 
   /// Takes one bit away. The OS had no more when it was asked after the word was `seen`, and no event was counted since.

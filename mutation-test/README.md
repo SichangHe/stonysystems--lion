@@ -69,7 +69,9 @@ A third found M37 to M42, where such a contract was missing or too weak.
 
 An attack on the reactor's proof found M43 and M44. Verus rejects them since `park` and `set_waker` promise more.
 M47 is of the same attack. Verus rejects it since `readiness/word.rs` says in which steps the word may change.
-Verus accepts M45 and M46, and always will: `tools/check_source.py`, which `ci.sh` and `run.sh` run first, rejects them.
+A review found M48 to M51, which it still accepted. Verus rejects M48 to M50 since only `Word` makes the proof that an event was counted and its bits set, and
+M51 since `park` says that it deregisters nothing.
+Verus accepts M45, M46 and M52, and always will: `tools/check_source.py`, which `ci.sh` and `run.sh` run first, rejects them.
 
 ## Expected output
 
