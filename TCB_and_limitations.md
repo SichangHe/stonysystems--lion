@@ -161,10 +161,6 @@ theorems:
   thread just then, and `std::sync::Mutex` does not promise who gets it next. That the worker gets it falls under
   the assumption that a tick ends, and that others get it under the one that each `Waking` is
   followed by its `Joined` in time.
-- **Two runtimes on one thread can mix up timers and sockets.** A timer or socket that was made in runtime A, but
-  is polled or dropped inside the `block_on` of B, acts on the timers and sockets of B, under a number
-  that may belong to another there. So tasks of B may wait forever. This fault is older than this branch. A
-  fix is being made.
 - **The top theorem is not on this branch.** The joined liveness theorem over executor, reactor and tasks
   fits the executor from before this queue, and its files are removed here. A version for exactly one
   worker is on branch `one-worker-theorem`. What this file says below about the theorem, its
@@ -464,9 +460,9 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 |---|---|---|---|
 | src/timer.rs:101 | `numbers_static` | semantic | a reference to the static counter that gives each wheel its number; its ghost constant is `numbers()`. Only because a spec cannot name a static. What the counter guarantees is proven with vstd's atomics |
 | src/wheel.rs:32 | `struct ExWaker` | view | tells Verus that `std::task::Waker` exists; opaque |
-| src/wheel.rs:3530 | `TimerWheel::slot_push` | semantic | exactly slot `[level][slot]` gains the entry at the end; all other slots/fields unchanged; structural_wf preserved; `level_counts[level]` exactly +1, other levels unchanged |
-| src/wheel.rs:3562 | `TimerWheel::slot_swap_remove` | semantic | returns element at `idx`; slot shrinks by 1 with swap-remove semantics; all other state unchanged; `level_counts[level]` exactly −1 |
-| src/wheel.rs:3608 | `TimerWheel::slot_drain` | semantic | returns exactly the old slot contents; slot becomes empty; all other state unchanged; `level_counts[level]` exactly −len |
+| src/wheel.rs:3532 | `TimerWheel::slot_push` | semantic | exactly slot `[level][slot]` gains the entry at the end; all other slots/fields unchanged; structural_wf preserved; `level_counts[level]` exactly +1, other levels unchanged |
+| src/wheel.rs:3564 | `TimerWheel::slot_swap_remove` | semantic | returns element at `idx`; slot shrinks by 1 with swap-remove semantics; all other state unchanged; `level_counts[level]` exactly −1 |
+| src/wheel.rs:3610 | `TimerWheel::slot_drain` | semantic | returns exactly the old slot contents; slot becomes empty; all other state unchanged; `level_counts[level]` exactly −len |
 | src/helpers.rs:5 | `wrapping_sub_u64` | semantic | if `a >= b` then result equals `a - b` (wrapping case unconstrained) |
 
 Everything about a timer's place, deadline and waker is verified (`timers_wf`): each entry has

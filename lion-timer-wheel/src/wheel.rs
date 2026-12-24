@@ -1893,6 +1893,8 @@ impl TimerWheel {
   // minimum guarantee rests on the verified cached_min_valid invariant (cached_min,
   // when Some, is the minimum) for the fast path, and scan_wheel_min for the
   // fallback.
+  // TODO: slow: nothing sets cached_min from None, so each sleep of the executor scans the
+  // wheel. Better: keep the result of the scan in cached_min.
   pub exec fn next_deadline(&self) -> (result: Option<u64>)
     requires self.full_wf(),
     ensures
