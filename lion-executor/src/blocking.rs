@@ -12,6 +12,15 @@
 //! ends. One that computes, or waits for a core, counts so only after `MAX_TURN`. If no closure ends, and all
 //! threads sleep, more and more are added. If no more may start, the spare runs closures itself.
 //!
+//! What this costs, against one thread for each closure or a fixed number of threads:
+//! - Each closure takes the lock and some bookkeeping, so empty ones are about a tenth slower.
+//!   TODO: a queue without a lock, or one for each core.
+//! - It takes some 20 ms until enough threads run for closures that sleep.
+//!   TODO: remember how many were useful before.
+//! - If other programs compete for the cores, few threads get a smaller part of them than many would. So then
+//!   there are up to `MAX_CROWD` threads for each core, but only after some `CROWD_TIME`s.
+//! - If more closures than cores compute for `MAX_TURN` or longer, the next one waits so long.
+//!
 //! Invariant, whenever the lock is free: for each waiting closure there is a worker that was started or
 //! woken and is not here yet, or the spare watches, or there can be no spare. In the last case no worker is
 //! idle, unless a thread could not be started. Then each push, and each worker that takes a closure, tries again; if all
@@ -41,6 +50,13 @@ const EPOCH: Duration = Duration::from_millis(5);
 const MAX_TURN: u64 = 20;
 /// About how many threads the spare asks the OS at once. That takes some microseconds for each.
 const MAX_ASKED: usize = 32;
+/// If closures wait for so long, but the process does not get most of the cores, other programs compete for them.
+/// Far longer than the steps in which the OS counts the time of threads that run, up to 4 ms.
+const CROWD_TIME: Duration = Duration::from_millis(20);
+/// Of the cores. Less if about three other programs compete for four cores. A server that alone fills its cores
+/// can fall to 0.8 for a moment, and more threads would then only slow its workers down.
+const MIN_SHARE: f64 = 0.65;
+const MAX_CROWD: usize = 4;
 /// On average. To ask the OS takes about 1 us, or 10 us if exactly.
 const MEASURE_EVERY: u32 = 64;
 /// While some waited, but not yet `MIN_WAITS`.
@@ -170,6 +186,8 @@ struct State {
   n_moves: u64,
   /// So many are active in any case. Doubles while the queue stands still.
   n_grow: usize,
+  /// As `n_grow`, but doubles while other programs seem to compete for the cores.
+  n_crowd: usize,
   /// Threads do not wait for more.
   is_closed: bool,
 }
@@ -331,7 +349,7 @@ impl Pool {
   }
 
   fn n_allowed(&self, state: &State) -> usize {
-    (self.config.n_eager + 1).max(state.n_useful).max(state.n_grow)
+    (self.config.n_eager + 1).max(state.n_useful).max(state.n_grow).max(state.n_crowd)
   }
 
   /// What to do so that the invariant holds. Counts it already.
@@ -465,7 +483,7 @@ impl Pool {
       }
       is_first = false;
       if state.tasks.is_empty() {
-        state.n_grow = 1;
+        (state.n_grow, state.n_crowd) = (1, 0);
       }
       if state.is_closed {
         state.n_threads -= 1;
@@ -495,6 +513,7 @@ impl Pool {
   fn watch<'a>(self: &'a Arc<Self>, mut state: MutexGuard<'a, State>) -> Option<MutexGuard<'a, State>> {
     let mut patience = PATIENCE;
     let mut in_epoch = Duration::ZERO;
+    let mut crowd_time = (Instant::now(), cpu_time(OfWhom::Process));
     state.n_grow = 1;
     loop {
       if state.tasks.is_empty() {
@@ -510,6 +529,7 @@ impl Pool {
           return None;
         }
         patience = PATIENCE;
+        crowd_time = (Instant::now(), cpu_time(OfWhom::Process));
       }
       let n_moves = state.n_moves;
       (state, _) = self
@@ -533,6 +553,15 @@ impl Pool {
       } else {
         patience = (2 * patience).min(MAX_PATIENCE);
         state.n_grow = 1;
+      }
+      let (start, cpu_start) = crowd_time;
+      let elapsed = start.elapsed();
+      if elapsed >= CROWD_TIME {
+        crowd_time = (Instant::now(), cpu_time(OfWhom::Process));
+        let n_cores = self.config.n_eager;
+        if crowd_time.1 - cpu_start < MIN_SHARE * n_cores as f64 * elapsed.as_secs_f64() {
+          state.n_crowd = (2 * state.n_crowd.max(n_cores)).min(MAX_CROWD * n_cores);
+        }
       }
       let mut steps = Vec::new();
       while let Some(step) = self.missing(&mut state) {
@@ -654,9 +683,9 @@ struct TimeSpent {
 fn measured<R>(f: impl FnOnce() -> R) -> R {
   let Some(is_exact) = MEASURE.take() else { return f() };
   let queued_before = if is_exact { time_queued() } else { None };
-  let (n_waits, start, cpu_start) = (n_waits(), Instant::now(), cpu_time());
+  let (n_waits, start, cpu_start) = (n_waits(), Instant::now(), cpu_time(OfWhom::Thread));
   let result = f();
-  let on_cpu = cpu_time() - cpu_start;
+  let on_cpu = cpu_time(OfWhom::Thread) - cpu_start;
   let elapsed = start.elapsed().as_secs_f64();
   let mut waited = if self::n_waits() > n_waits { elapsed - on_cpu } else { 0.0 };
   if let (Some(before), Some(after)) = (queued_before, queued_before.and_then(|_| time_queued())) {
@@ -680,12 +709,22 @@ fn time_queued() -> Option<f64> {
   Some(nanos as f64 * 1e-9)
 }
 
-/// Of this thread, in seconds.
+#[derive(Clone, Copy)]
+enum OfWhom {
+  Thread,
+  Process,
+}
+
+/// In seconds.
 #[cfg(all(target_os = "linux", not(miri)))]
-fn cpu_time() -> f64 {
+fn cpu_time(of: OfWhom) -> f64 {
+  let clock = match of {
+    OfWhom::Thread => libc::CLOCK_THREAD_CPUTIME_ID,
+    OfWhom::Process => libc::CLOCK_PROCESS_CPUTIME_ID,
+  };
   let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
   // SAFETY: it only writes to `time`.
-  unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+  unsafe { libc::clock_gettime(clock, &mut time) };
   time.tv_sec as f64 + time.tv_nsec as f64 * 1e-9
 }
 
@@ -706,7 +745,7 @@ fn time_queued() -> Option<f64> {
 }
 
 #[cfg(not(all(target_os = "linux", not(miri))))]
-fn cpu_time() -> f64 {
+fn cpu_time(_: OfWhom) -> f64 {
   0.0
 }
 
@@ -922,7 +961,7 @@ mod tests {
     state.workers.iter().flatten().filter(|worker| worker.does == Does::Block).count()
   }
 
-  /// More of them would only take turns on the cores.
+  /// More of them would only take turns on the cores, unless other programs compete for these.
   #[test]
   #[cfg_attr(not(target_os = "linux"), ignore)]
   #[cfg_attr(miri, ignore)]
@@ -932,15 +971,15 @@ mod tests {
     for _ in 0..200 {
       let tx = tx.clone();
       pool.push(Box::new(move || {
-        let start = cpu_time();
-        while cpu_time() - start < 2e-3 {}
+        let start = cpu_time(OfWhom::Thread);
+        while cpu_time(OfWhom::Thread) - start < 2e-3 {}
         tx.send(()).unwrap();
       }));
     }
     (0..200).for_each(|_| rx.recv_timeout(LONG).unwrap());
-    // The spare and 3 workers, and some more if other programs keep the machine busy.
+    // The spare and 3 workers, or 8 if other programs keep the machine busy, and some that finish a closure.
     let n_threads = pool.lock().n_threads;
-    assert!(n_threads <= 10, "{n_threads} threads");
+    assert!(n_threads <= 16, "{n_threads} threads");
   }
 
   /// As many as may be there at once, first blocked, then with closures that compute.
@@ -958,8 +997,8 @@ mod tests {
       let (n_active, tx) = (n_active.clone(), tx.clone());
       pool.push(Box::new(move || {
         let n = n_active.fetch_add(1, SeqCst) + 1;
-        let start = cpu_time();
-        while !cfg!(miri) && cpu_time() - start < 2e-4 {}
+        let start = cpu_time(OfWhom::Thread);
+        while !cfg!(miri) && cpu_time(OfWhom::Thread) - start < 2e-4 {}
         n_active.fetch_sub(1, SeqCst);
         tx.send(n).unwrap();
       }));
@@ -968,7 +1007,7 @@ mod tests {
     ended.recv_timeout(LONG).unwrap();
     let most: Vec<_> = (0..n_closures).map(|_| rx.recv_timeout(LONG).unwrap()).skip(n_closures / 2).collect();
     let most = most.into_iter().max().unwrap();
-    assert!(cfg!(any(miri, not(target_os = "linux"))) || most <= 10, "{most} at once");
+    assert!(cfg!(any(miri, not(target_os = "linux"))) || most <= 16, "{most} at once");
   }
 
   /// Threads that start slowly are no reason to start more.
@@ -989,14 +1028,14 @@ mod tests {
     for _ in 0..200 {
       let tx = tx.clone();
       pool.push(Box::new(move || {
-        let start = cpu_time();
-        while cpu_time() - start < 1e-3 {}
+        let start = cpu_time(OfWhom::Thread);
+        while cpu_time(OfWhom::Thread) - start < 1e-3 {}
         tx.send(()).unwrap();
       }));
     }
     (0..200).for_each(|_| rx.recv_timeout(LONG).unwrap());
     let n_threads = pool.lock().n_threads;
-    assert!(n_threads <= 10, "{n_threads} threads");
+    assert!(n_threads <= 16, "{n_threads} threads");
   }
 
   /// Else a closure that waits so for a later one would hang.
