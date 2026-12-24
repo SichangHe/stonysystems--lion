@@ -61,6 +61,11 @@ A second review found M22 and M23. Verus rejects them since the bits are in a mo
 M24 and M25 are in the semaphore. Verus accepted both before, and rejects them since the semaphore says who leaves its line, and
 returns a receipt for the wakers that it called. A review found M26, which a first version of that receipt would have accepted.
 
+An attack on the proofs found M27 to M30. Verus accepted all four before. It rejects M27 and M28 since `Executor::tick` promises
+one whole tick, and M29 and M30 since only a closed queue says that its executor is gone. Verus still accepts three others:
+a push that never unlocks the queue, one that locks it twice, and a park that never runs the reactor (see
+TCB_and_limitations.md).
+
 ## Expected output
 
 Traceability matrix:

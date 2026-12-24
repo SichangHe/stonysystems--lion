@@ -1,0 +1,14 @@
+diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
+index da564f2..71c4129 100644
+--- a/lion-executor/src/types/queues.rs
++++ b/lion-executor/src/types/queues.rs
+@@ -677,7 +677,8 @@ impl WokenQueue {
+       },
+   {
+     let mut locked = self.lock();
+-    if locked.is_closed() {
++    // M30: every new task is refused
++    if true {
+       let gone = locked.gone();
+       locked.unlock();
+       return Err((new, gone));

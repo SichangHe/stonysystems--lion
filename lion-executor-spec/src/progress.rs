@@ -1,8 +1,13 @@
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
 use crate::invariants::fifo_task_selection::fifo_task_selection;
+#[cfg(verus_keep_ghost)]
 use crate::invariants::tick_has_all_turns::{finds_what_waits, tick_has_all_turns};
+#[cfg(verus_keep_ghost)]
 use crate::invariants::tick_has_park::tick_has_park;
+#[cfg(verus_keep_ghost)]
 use crate::invariants::tick_polls_if_runnable::tick_polls_if_runnable;
+#[cfg(verus_keep_ghost)]
 use crate::invariants::valid_task_polling::valid_task_polling;
 use crate::log::*;
 use lion_framework_spec::action_safety::*;

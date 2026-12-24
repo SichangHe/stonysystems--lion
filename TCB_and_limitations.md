@@ -297,7 +297,8 @@ theorems:
   park, any thread for each task it adds. No user code runs while it is held, only a few steps. But the system may stop a
   thread just then, and `std::sync::Mutex` does not promise who gets it next. That the worker gets it falls under
   the assumption that a tick ends, and that others get it under the one that each `Waking` is
-  followed by its `Joined` in time.
+  followed by its `Joined` in time. Nothing proves that who takes the lock gives it back, or does not take it twice: Verus
+  accepts both faults. `Mutex::lock` promises only what holds if it returns.
 - **The top theorem is stated but not proven.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
   of workers (`every_task_finishes`). Nothing may rely on it yet. Proven so far: that its assumptions
   do not contradict each other (three whole runs: `the_assumptions_can_hold` with one timer,
@@ -305,9 +306,10 @@ theorems:
   up before the task joins, and `the_assumptions_can_hold_for_a_server`, where the future of `block_on` accepts connections
   and spawns a task for each), the wait in the queue, from the log of the queue on: a task that is in the queue, or on its way there after a
   `Waking`, is polled in time (`composed/proof/queue_place.rs`, `queue_wait.rs`), and that a
-  task that waits for a timer or a socket has its waker called in time (`composed/proof/reactor_wakes.rs`). Not proven:
-  that `Executor::tick` appends a whole tick to the log, so that it polls tasks at all (its contract also holds of a tick that does
-  nothing), that the called waker puts the task into its queue (assumed), and the induction over the polls. The theorem
+  task that waits for a timer or a socket has its waker called in time (`composed/proof/reactor_wakes.rs`). Also proven, of the
+  code: each `Executor::tick` appends one whole tick to the log, so it polls the tasks that wait until its turns are used up
+  or the queue is empty. Not proven: that `block_on`, in plain Rust, calls `tick` again and again, that a park runs the reactor
+  (a park that skips it and still logs `Park` passes), that the called waker puts the task into its queue (assumed), and the induction over the polls. The theorem
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
   below about the theorem, its assumptions and its environment is about the version before. What the new statement assumes
   is marked ASSUMED in that file. Known limits:
