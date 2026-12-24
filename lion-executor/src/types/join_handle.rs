@@ -106,6 +106,10 @@ enum Stage<T> {
 const STARTED: u8 = 1;
 const ABORTED: u8 = 2;
 
+/// TODO: slow: spawning and joining an empty task takes 124 ns instead of 74 in batches of 100, and 169 instead of 129
+/// one at a time. A guess, not measured: the waker in the `JoinHandle` keeps the memory of a finished task, so the next
+/// one cannot reuse it. To try: give that waker up when the task ends, or put this and the task in one allocation.
+///
 /// What a task and its handles share. An output is here only while the `JoinHandle` exists, so
 /// the output never goes to a thread that the `JoinHandle` could not go to.
 pub(crate) struct Shared<T> {
