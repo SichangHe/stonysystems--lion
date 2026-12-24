@@ -44,11 +44,6 @@ impl TaskRef {
   }
 
   #[inline(always)]
-  pub(super) fn into_raw(self) -> *mut TaskHeader {
-    std::mem::ManuallyDrop::new(self).ptr
-  }
-
-  #[inline(always)]
   fn header(&self) -> &TaskHeader {
     // SAFETY: this has a reference.
     unsafe { &*self.ptr }
@@ -93,7 +88,7 @@ impl TaskRef {
         }
         _ => return,
       }
-      waiting.tasks.push_back(self.clone().into_raw());
+      waiting.tasks.push_back(self.ptr);
       drop(waiting);
       return header.ctx.tell();
     }
@@ -133,41 +128,38 @@ impl Drop for LiveTask {
   }
 }
 
-/// A new task. It has two references: for the queue, and for the live task list later.
-pub struct NewTask {
-  task: TaskRef,
-  live: LiveTask,
-}
+/// A new task. Its one reference is that of the live task list, which it joins later.
+pub struct NewTask(LiveTask);
 
 impl NewTask {
   pub fn new<F: Future<Output = ()> + Send + 'static>(future: F, ctx: Arc<WakeCtx>) -> Self {
-    let ptr = allocate(future, ctx, AtomicU64::new(WORKER as u64), 2);
-    NewTask { task: TaskRef { ptr }, live: LiveTask(TaskRef { ptr }) }
+    let ptr = allocate(future, ctx, AtomicU64::new(WORKER as u64), 1);
+    NewTask(LiveTask(TaskRef { ptr }))
   }
 
   pub fn task(&self) -> &TaskRef {
-    &self.task
+    &self.0.0
   }
 
-  /// For the queue: stands for both references.
+  /// For the queue: stands for the reference.
   pub(super) fn into_raw(self) -> *mut TaskHeader {
-    std::mem::forget(self.live);
-    self.task.into_raw()
+    std::mem::ManuallyDrop::new(self).0.0.ptr
   }
 
   /// Turns the task into a stand-in for `block_on`'s future: it can be woken and can yield,
   /// but never polled or queued.
   pub fn into_block_on(self) -> TaskRef {
-    self.task.header().word.store(BLOCK_ON as u64, Ordering::Release);
-    self.task
+    let task = self.0.0.clone();
+    task.header().word.store(BLOCK_ON as u64, Ordering::Release);
+    task
   }
 }
 
-/// How the last poll went that is not ended yet.
+/// How the last poll went that is not ended yet. The task is in the live task list until then.
 pub enum LastPoll {
-  Pending { task: TaskRef, woke_itself: bool },
+  Pending { task: Polling, woke_itself: bool },
   /// Its future is dropped already.
-  Finished(TaskRef),
+  Finished(Polling),
 }
 
 /// The accepted, unfinished tasks of one worker, and its last poll. `shut_down` must take them out:
@@ -179,7 +171,10 @@ pub struct LiveTasks {
 }
 
 /// To be dropped once the lock is released.
-type Rest = Option<(TaskRef, Option<TaskRef>)>;
+type Rest = Option<TaskRef>;
+
+/// The task being polled, or polled last. The live task list has its reference, so this one is not counted.
+type Polling = std::mem::ManuallyDrop<TaskRef>;
 
 impl LiveTasks {
   pub fn new() -> Self {
@@ -195,17 +190,15 @@ impl LiveTasks {
         let flags = unsafe { &mut *task.header().flags.get() };
         if woke_itself || *flags == RUNNING_WOKEN {
           *flags = QUEUED;
-          waiting.tasks.push_back(task.into_raw());
-          None
+          waiting.tasks.push_back(task.ptr);
         } else {
           *flags = IDLE;
-          Some((task, None))
         }
+        None
       }
       LastPoll::Finished(task) => {
         task.header().word.store(DONE as u64, Ordering::Release);
-        let live = self.remove(&task);
-        Some((task, Some(live)))
+        Some(self.remove(&task))
       }
     }
   }
@@ -224,12 +217,12 @@ impl LiveTasks {
 
   /// Ends the last poll and takes out the next task, in one hold.
   #[inline(always)]
-  pub fn next(&mut self, ctx: &WakeCtx) -> Option<TaskRef> {
+  pub fn next(&mut self, ctx: &WakeCtx) -> Option<Polling> {
     let mut waiting = ctx.queue().lock();
     let rest = self.end_poll(&mut waiting);
     let next = waiting.tasks.pop_front();
     if let Some(ptr) = next {
-      // SAFETY: under the owner's lock, and the queue has a reference.
+      // SAFETY: under the owner's lock, and a task in the queue lives.
       unsafe {
         let header = &*ptr;
         let flags = &mut *header.flags.get();
@@ -242,7 +235,7 @@ impl LiveTasks {
     }
     drop(waiting);
     drop(rest);
-    next.map(TaskRef::from_raw)
+    next.map(|ptr| Polling::new(TaskRef { ptr }))
   }
 
   /// Ends the last poll. Whether a task waits.
@@ -261,7 +254,7 @@ impl LiveTasks {
 
   /// Polls the task that `next` gave. If it panicked, the caller must `settle` and then continue the panic.
   #[inline(always)]
-  pub fn poll(&mut self, task: TaskRef) -> Option<PanicPayload> {
+  pub fn poll(&mut self, task: Polling) -> Option<PanicPayload> {
     // SAFETY: only the worker polls, and only a task that `next` took out.
     let (is_finished, woke_itself, panic) = unsafe { poll_future(&task) };
     if !is_finished {
@@ -286,9 +279,8 @@ impl LiveTasks {
     // Nobody else touches the flags from here on: a wake finds the queue closed.
     let mut all: Vec<_> = std::mem::take(&mut self.tasks).into_iter().map(|ptr| LiveTask(TaskRef { ptr })).collect();
     while let Some(ptr) = queue.pop_front() {
-      let task = TaskRef { ptr };
-      // SAFETY: see above.
-      if unsafe { *task.header().flags.get() } == NEW {
+      // SAFETY: see above. The task lives: `all` has it, or it is new.
+      if unsafe { *(*ptr).flags.get() } == NEW {
         all.push(LiveTask(TaskRef { ptr }));
       }
     }

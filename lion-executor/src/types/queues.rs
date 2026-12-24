@@ -11,7 +11,7 @@ pub struct WokenQueue {
 }
 
 pub struct Waiting {
-  /// Each stands for one reference.
+  /// The live task list has them too, and its reference. A new task is only here, and brings its own.
   pub(super) tasks: VecDeque<*mut TaskHeader>,
   pub(super) closed: bool,
 }
@@ -38,7 +38,7 @@ impl WokenQueue {
       return Err(new);
     }
     let ptr = new.into_raw();
-    // SAFETY: the queue has a reference now.
+    // SAFETY: the queue has the task now.
     debug_assert!(unsafe { *(*ptr).flags.get() } == NEW);
     waiting.tasks.push_back(ptr);
     Ok(())
