@@ -69,9 +69,11 @@ fn pair() -> (TcpStream, std::net::TcpStream) {
 /// Once told, does `f` after a pause.
 fn later(moved: mpsc::Receiver<()>, f: impl FnOnce() + Send + 'static) {
   drop(thread::spawn(move || {
-    moved.recv_timeout(BOUND).unwrap();
-    thread::sleep(SHORT);
-    f();
+    // Else the task has failed.
+    if moved.recv_timeout(BOUND).is_ok() {
+      thread::sleep(SHORT);
+      f();
+    }
   }));
 }
 
@@ -168,7 +170,7 @@ impl ReadByte for TcpStream {
 
 #[test]
 fn a_socket_of_the_old_worker_can_be_written() {
-  const N: usize = if cfg!(miri) { 1 << 20 } else { 1 << 24 };
+  const N: usize = 1 << 24;
   for n in [1, 2] {
     on_worker(3, async move {
       let (mut ours, mut theirs) = pair();
@@ -192,9 +194,10 @@ fn a_socket_of_the_old_worker_can_be_written() {
 #[test]
 fn a_socket_that_is_not_polled_again_wakes() {
   on_worker(3, async {
-    let (mut ours, mut theirs) = pair();
+    let (mut ours, theirs) = pair();
     let (moved, is_moved) = mpsc::channel::<()>();
-    later(is_moved, move || { theirs.write_all(b"x").unwrap(); thread::sleep(BOUND) });
+    let mut client = theirs.try_clone().unwrap();
+    later(is_moved, move || client.write_all(b"x").unwrap());
     let mut all: FuturesUnordered<BoxFuture<'static, u8>> = FuturesUnordered::new();
     all.push(Box::pin(async move { ours.read_u8_().await }));
     all.push(Box::pin(async move { hop().await; hop().await; moved.send(()).unwrap(); 0 }));

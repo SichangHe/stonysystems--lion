@@ -16,7 +16,7 @@ mod tests {
   /// The workers of one runtime, all on this thread. None steals by itself.
   fn workers(n: usize) -> Vec<(Executor, InnerHandle)> {
     let (reactors, interrupts): (Vec<_>, Vec<_>) = (0..n).map(|_| new_reactor().unwrap()).unzip();
-    let seats = Seat::for_all(interrupts).unwrap();
+    let seats = Seat::for_all(interrupts, 0).unwrap();
     reactors.into_iter().zip(seats).map(|(reactor, seat)| {
       let handle = InnerHandle::new(seat.me().clone());
       (Executor::new(reactor, seat, RuntimeConfig { steal_limit: 0, ..RuntimeConfig::default() }), handle)

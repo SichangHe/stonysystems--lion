@@ -59,7 +59,11 @@ In between, the tasks are in a `Loot`. It also holds the thief's `seen` token, w
 not hold before the tasks are down.
 
 A worker may steal only if it found its queue empty since its last steal (`Seen::found_empty`). `next_turn` tries it when
-`next_task` finds nothing. No runtime does it yet: only tests set `Executor::steal_from`.
+`next_task` finds nothing: `Executor::steal` asks all other workers, from a random one on, until one has tasks. It takes at most
+`steal_limit` of them. The space for that many is there before any lock is taken, up to 1024.
+
+Before a sleep, after the worker has raised its flag, `park` looks at all other queues once more (`sees_loot`). If one has a task, it does not sleep.
+A task that comes to another queue after this look does not end the sleep.
 
 Every task has a reference to one table of all workers of its runtime (`src/types/table.rs`), so that a wake finds the owner's queue
 by its number. Proven, without anything trusted: number i in the table is worker i, and all workers take their task IDs from one source.

@@ -189,8 +189,8 @@ impl Seat {
   }
 
   /// The seats of a new runtime, in order. `None` if a `u16` cannot number them. NOT PROVEN: that worker i gets `interrupts[i]`. With a wrong
-  /// one, a wake may wait until the sleep of up to 100 ms ends by itself. `lion/tests/wakes_end_sleeps.rs` tests that.
-  pub fn for_all(interrupts: Vec<InterruptHandle>) -> (r: Option<Vec<Seat>>)
+  /// one, a wake may wait until the sleep of up to 100 ms ends by itself. `lion/tests/wakes_end_sleeps.rs` tests that. Each queue gets space for `room` tasks.
+  pub fn for_all(interrupts: Vec<InterruptHandle>, room: usize) -> (r: Option<Vec<Seat>>)
     ensures
       r is Some <==> interrupts@.len() <= 0x1_0000,
       r matches Some(seats) ==> seats@.len() == interrupts@.len()
@@ -210,7 +210,7 @@ impl Seat {
           ids.worker == j && ids.tasks == source.id() && tokens@[j]@.wf(ids)
         },
     {
-      let (ctx, own) = WakeCtx::new(interrupts[i].clone(), i as u16, Tracked(&source));
+      let (ctx, own) = WakeCtx::new(interrupts[i].clone(), i as u16, room, Tracked(&source));
       workers.push(Arc::new(ctx));
       tokens.push(own);
     }

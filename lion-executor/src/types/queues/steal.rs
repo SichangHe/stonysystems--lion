@@ -176,7 +176,8 @@ impl Guarded {
 
 impl Locked<'_> {
   /// `me` takes half of what waits here, rounded up, but at most `limit` tasks, and always the first. `buf` gets them in order, and
-  /// needs the space already, as this holds the lock. Gives `seen` back if nothing is here.
+  /// needs the space already, as this holds the lock. Gives `seen` back if nothing is here,
+  /// or if the first task was stolen 2^45 - 1 times.
   pub fn steal_first(
     &mut self,
     me: &WorkerRef,

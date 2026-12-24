@@ -1,5 +1,6 @@
 //! Which executor gets a new task, or a socket.
 
+use crate::config::RuntimeConfig;
 use crate::current::with_current;
 use crate::handle::InnerHandle;
 use crate::types::{JoinHandle, Seat};
@@ -30,6 +31,8 @@ pub struct Workers {
 pub struct Newcomer {
   pub(crate) interrupt: InterruptHandle,
   pub(crate) reactor: ReactorId,
+  /// The same for all of them.
+  pub(crate) config: RuntimeConfig,
 }
 
 pub struct Worker {
@@ -40,8 +43,9 @@ pub struct Worker {
 impl Workers {
   /// To be called once. Gives each worker its seat, in the same order.
   pub fn start(&self, all: Vec<Newcomer>) -> Vec<Seat> {
+    let room = all.first().map_or(0, |new| new.config.room_for_loot(all.len()));
     let (interrupts, reactors): (Vec<_>, Vec<_>) = all.into_iter().map(|new| (new.interrupt, new.reactor)).unzip();
-    let seats = Seat::for_all(interrupts).expect("too many workers");
+    let seats = Seat::for_all(interrupts, room).expect("too many workers");
     let worker = |(seat, reactor): (&Seat, ReactorId)| Worker { executor: InnerHandle::new(seat.me().clone()), reactor };
     let all: Box<[Worker]> = seats.iter().zip(reactors).map(worker).collect();
     assert!(!all.is_empty() && self.all.set(all).is_ok(), "started twice, or without a worker");

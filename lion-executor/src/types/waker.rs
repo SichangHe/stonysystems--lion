@@ -59,14 +59,15 @@ impl WakeCtx {
     WakeCtx { interrupt, thread_id: OnceLock::new(), queue, block_on_woken: AtomicBool::new(false) }
   }
 
-  /// The context of a new worker, with what its executor owns. `source` names the tasks of the whole runtime.
-  pub fn new(interrupt: InterruptHandle, worker: u16, Tracked(source): Tracked<&IdSource>) -> (r: (Self, Tracked<ExecutorTokens>))
+  /// The context of a new worker, with what its executor owns. `source` names the tasks of the whole runtime. Its queue gets
+  /// space for `room` tasks.
+  pub fn new(interrupt: InterruptHandle, worker: u16, room: usize, Tracked(source): Tracked<&IdSource>) -> (r: (Self, Tracked<ExecutorTokens>))
     ensures
       r.1@.wf(r.0.ids()),
       r.0.ids().worker == worker && r.0.ids().tasks == source.id(),
   {
     let tracked ids = source.new_log();
-    let (queue, Tracked(seen), Tracked(sleep)) = QueueParts::new(Ghost(ids.id()));
+    let (queue, Tracked(seen), Tracked(sleep)) = QueueParts::new(Ghost(ids.id()), room);
     let ghost ctx_ids = CtxIds {
       worker: worker as WorkerId,
       queue: queue.ids(),

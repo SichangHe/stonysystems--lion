@@ -376,7 +376,8 @@ impl QueueParts {
     &&& self.log@.id() == self.ids().sm
   }
 
-  pub fn new(ids: Ghost<InstanceId>) -> (r: (Self, Tracked<QueueSm::seen>, Tracked<SleepToken>))
+  /// With space for `room` tasks.
+  pub fn new(ids: Ghost<InstanceId>, room: usize) -> (r: (Self, Tracked<QueueSm::seen>, Tracked<SleepToken>))
     ensures
       r.0.wf(),
       r.0.tasks() == ids@,
@@ -385,8 +386,8 @@ impl QueueParts {
       r.2@.id() == r.0.ids().sm,
       r.2@@ == (Sleep { stage: SleepStage::Awake, n_over: 0 }),
   {
-    let (tasks, Tracked(tasks_perm)) = PCell::new(Vec::new());
-    let (ptrs, Tracked(ptrs_perm)) = PCell::new(VecDeque::new());
+    let (tasks, Tracked(tasks_perm)) = PCell::new(Vec::with_capacity(room));
+    let (ptrs, Tracked(ptrs_perm)) = PCell::new(VecDeque::with_capacity(room));
     let (closed, Tracked(closed_perm)) = PCell::new(false);
     let tracked (names, _) = TaskSet::new(Set::empty());
     let tracked (Tracked(sm), Tracked(log), Tracked(queue), Tracked(live), Tracked(news), Tracked(polling), Tracked(seen), _, _, Tracked(sleep)) =

@@ -72,7 +72,8 @@ impl Executor {
     &&& whole.inv() && whole.found_empty()
   }
 
-  /// The first hold. TODO: slow: it touches each task that it takes, about two cache misses each. Not measured yet. `None` if that worker's queue is empty, or if there is no such worker or it is this one.
+  /// The first hold. TODO: slow: it touches each task that it takes, about two cache misses each. Not measured yet. `None` if
+  /// that worker's queue is empty or its first task was stolen too often, or if there is no such worker or it is this one.
   pub fn take_loot(&mut self, victim: u16) -> (r: Option<Tracked<Loot>>)
     requires
       old(self).inv() && old(self).found_empty(),

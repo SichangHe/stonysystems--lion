@@ -71,7 +71,7 @@ impl Runtime {
   /// A runtime of this thread alone.
   fn with_config(config: RuntimeConfig, build: fn(Entry) -> Built) -> std::io::Result<Self> {
     let (reactor, interrupt) = new_reactor()?;
-    let seat = Seat::for_all(vec![interrupt]).and_then(|mut seats| seats.pop()).expect("one seat");
+    let seat = Seat::for_all(vec![interrupt], 0).and_then(|mut seats| seats.pop()).expect("one seat");
     Ok(Self::at(seat, reactor, config, None, build))
   }
 
@@ -254,7 +254,7 @@ impl RuntimeBuilder {
   /// second to `Workers::start`.
   pub fn start_worker(self) -> std::io::Result<(StartingWorker, Newcomer)> {
     let (reactor, interrupt) = new_reactor()?;
-    let newcomer = Newcomer { interrupt, reactor: ReactorId::of(&reactor) };
+    let newcomer = Newcomer { interrupt, reactor: ReactorId::of(&reactor), config: self.config };
     Ok((StartingWorker { reactor, config: self.config }, newcomer))
   }
 

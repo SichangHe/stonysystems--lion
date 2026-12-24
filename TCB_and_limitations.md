@@ -33,7 +33,7 @@ lion-timer-wheel 6, lion-slab 4, lion-utility 14. By trust kind: 42 `semantic`,
 17 `ghost-log`, 36 `raw`, 25 `view` (definitions in §3). The ghost-log family of
 lion-reactor is macro-generated, so a raw grep undercounts (109 attribute lines for 120
 items); the §3 tables plus the macro-invocation list are the authoritative
-inventory. lion-executor writes its log in verified code. Beyond these: one axiom and the plain-Rust glue of
+inventory. lion-executor writes its log in verified code. Beyond these: the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
 Slab::get_mut` — safe bounds-checked code, external only because Verus cannot
 express `&mut` returns), and the pinned Verus toolchain (`setup.sh`,
@@ -138,12 +138,34 @@ theorems:
   both. Proven: thief and victim are two different workers of one runtime; the thief found its own queue empty since its last steal, and
   in the same tick; it takes half of the victim's queue, rounded up, or less, and always the first tasks; it can neither poll, look into
   its queue nor steal again before it has put all of them down, so none is lost; the first goes to its poll, the others to the front; the log of
-  each queue gets its entry in the hold in which the tasks go or come, and the thief's entry names the worker that was robbed. What the thief's
-  entry says is copied to the worker's log in the same hold. Not covered:
-  - That a steal takes as many as it could. It stops early at a task that was stolen 2^45 - 1 times, or if there is a limit on the tasks per
-    steal (`STEAL_LIMIT`).
+  each queue gets its entry in the hold in which the tasks go or come, and the thief's entry names the worker that was robbed. Not covered:
+  - That a steal takes as many as it could, nor that it takes any task. It stops early at the limit (`steal_limit`, 128 unless the builder says
+    otherwise) and at a task that was stolen 2^45 - 1 times.
+  - That a worker without tasks tries to steal, and whom it asks. `Executor::steal` asks all others once, from a random one on, each under
+    its lock. Before a sleep `Executor::park` asks all once more. If one has a task, it does not sleep. Tested in
+    `steal_tests.rs` and `lion/tests/stealing.rs`.
+  - **That a sleeping worker learns of a task that comes to another queue later.** Nobody tells it yet, so such a task may wait up to 100 ms
+    for a thief, or until its own worker is free.
   - That the logs of thief and victim name the same tasks. Each is proven of the tasks in the thief's hands (`Loot`), but no rule links both logs.
-  - No runtime steals yet: `Executor::steal_from` is set only by tests.
+  - **What the theorem about steals (`lion-liveness/src/stealing/spec/steps.rs`) says of the steps of the code, and is not proven of the code.**
+    All else in that file is proven of it.
+    - `PutsDown`: that the worker's own log gets its `StolenFrom` in the same hold as the log of its queue. By reading: `put_loot`.
+      Proven is that it comes before all else that the worker logs.
+    - `may_log`: that a poll or `FoundEmpty` gets into the worker's log in the hold that ends the poll or finds nothing. By reading: `next_task`.
+    - `Steals`, `PutsDown`: that both logs name the same tasks, as said above.
+    - `Other`: that the steps of all workers form one sequence. Each queue and its log change together under its lock, but nothing has all logs.
+    - `may_log`: that a tick begins only after the last one has ended. True of `Executor::tick` unless a panic ends it.
+    - `only_grows`: that the logs of reactor and tasks only grow rests on trusted functions, and that `events` ties a task's log to
+      the reactor's is assumed. These logs are in three crates.
+    - `worker_ok`: that the rules about whole ticks hold in the middle of a tick, too, and that one tick is one park in the reactor's log.
+    - `keeps_the_rules`: that `tick` is called with what it requires. The loop in `block_on` is plain Rust.
+- **A task that blocks its thread holds up timers and sockets of tasks that have left.** A timer or socket stays with the reactor of
+  its worker. The other tasks of a blocked worker can be stolen. But one that waits for a timer or socket of that worker, wherever it is now, is not
+  woken before the worker goes on. Without steals this happens only to tasks of the blocked worker.
+- **Tasks of `spawn_local` and of a `LocalSet` never move.** A steal is proven to be between two workers of one table. Such tasks are only
+  spawned in runtimes whose table has one worker: that of one thread, and the one that each `block_on` of a runtime of several
+  threads has for its own thread. On a worker of several, both panic (`NO_LOCAL_TASK`). That they do is plain Rust, tested in
+  `lion/tests/spawn_local.rs` and `lion/tests/stealing.rs`.
 - **Wakes of `block_on`'s own future** go through a flag (`WakeCtx::wake_block_on`), as that future is no
   task. Proven is only that the worker does not wait in a park in which it found that flag set. Verus accepts code that
   never sets it; `lion-utility/tests/block_on_wake.rs` catches that. A wake that is missed costs a sleep of up to
@@ -395,13 +417,13 @@ theorems:
   the assumption that a tick ends. That others get it falls under those that a called waker, or somebody else's wake, puts the task
   into the queue in time (`called_wakers_wake`, `somebody_wakes_in_time`). The wait comes before `Joined`.
   When an executor goes away, it holds the lock until all its tasks are marked as done, however many there are.
-- **A second theorem, for workers that steal, is PLANNED code only.** `lion-liveness/src/stealing/spec/theorem.rs` says it and
-  `stealing/proof/every_task_finishes.rs` proves it, for a task that may itself be stolen, any number of times. No runtime steals yet, and
-  that the code will do only the steps in `stealing/spec/steps.rs` is still to be proven of it. It counts the ticks of the worker that
+- **A second theorem, for workers that steal, is not joined to the code yet.** `lion-liveness/src/stealing/spec/theorem.rs` says it and
+  `stealing/proof/every_task_finishes.rs` proves it, for a task that may itself be stolen, any number of times. It is about
+  the steps in `stealing/spec/steps.rs`. What is not proven of the code there is listed above, under "What the proof about steals covers". It counts the ticks of the worker that
   owns the task at that moment. If this worker hangs, the theorem says nothing of the task. It needs one source of task IDs for all
   workers, which `Seat::for_all` in lion-executor makes. What it assumes is in `stealing/spec/assumptions.rs`.
   - **A tick may also end with a logged steal.** Proven of a tick that begins with a task in the queue is only that it polls
-    something, or that its log names a steal from this worker. No runtime steals today, so no log does: that is known by reading.
+    something, or that its log names a steal from this worker.
   - **Assumed, not proven: that a task which waits for a socket of another worker is woken in time.** After a steal this is the usual case.
     It falls under the assumption for waits for another task or thread (`somebody_wakes_in_time`). So it is assumed of Lion's own code,
     too: that worker goes on, hears that the socket is ready, and wakes all in the socket's list (`Waiters`). Only tests check it
@@ -418,7 +440,7 @@ theorems:
   runs show it: `the_assumptions_can_hold` with one timer,
   `the_assumptions_can_hold_with_a_socket` with a socket, a timeout dropped early, and a wake by another
   thread, and `the_assumptions_can_hold_for_a_server`, where the future of `block_on` accepts connections
-  and spawns a task for each. That a called waker puts the task into its queue in time is assumed. That a
+  and spawns a task for each. There a connection is registered as it is accepted; in the code, when its task first waits for it. That a called waker puts the task into its queue in time is assumed. That a
   woken task joins only the queue that it was spawned into is proven at the code (`WokenQueue::wake` in lion-executor),
   and is no part of the theorem. The theorem
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
@@ -437,14 +459,16 @@ theorems:
     checked by reading the code and against the statement, not proven. `SleepKernel` gives the utility log
     `result: true` in each case, also for a timer that had fired. The rules ignore that field.
   - **A socket or sleep waited for on another worker than its own.** The wait has no event in the right reactor, so the
-    theorem says nothing about the task while it waits so. Other tasks are not affected. So a server whose connections go to
-    tasks of other workers works, but these tasks are not covered. The same holds for a socket of another runtime on the
+    theorem says nothing about the task while it waits so. Other tasks are not affected. A connection of
+    a server belongs to the worker whose task first waits for it, so this is about tasks that wait for a socket later than a task of another
+    worker, or than somebody outside of the workers, as in `block_on`. They work, but are not covered. The same holds for a socket of another runtime on the
     same thread.
   - **Wakers without a log entry are not covered.** These are the wakers in the list of a socket (`set_waker_elsewhere`, see the
     top of this file). They have a place of their own, so they never replace the waker that the log shows, and the tasks
     whose waker it shows stay covered.
   - A sleep that is dropped outside of all runtimes, or by a waker inside a park, has no event for the drop. The theorem says
-    nothing about the task whose log has that drop. The timer stays until its time.
+    nothing about the task whose log has that drop. The timer stays until its time, unless it goes back to its reactor (§2). Then the event
+    comes later, before that reactor's next park. No assumption asks for it earlier, as a task only waits for timers of its last poll.
 - **The top theorem (before) is a bounded, filtered (□env ⇒ ◇goal) statement** (theorem statement scope): it quantifies
   over runs that maintain the environment assumptions at every state, and does not
   itself assert such runs exist from every qualifying state. Non-vacuity is
@@ -461,7 +485,7 @@ theorems:
   waker's code). In lion-executor it is proven for wakes from any thread: whoever wakes an idle task puts
   it at the back of the queue, and the log of the queue gets its `Joined` in the same hold. The worker copies
   that log to its own whenever it looks, so its log has the same events in the same order.
-  Only the worker takes tasks out. `Executor::park` sleeps at most once, and what joined before the look that follows
+  Only the worker takes tasks out for a poll. Others may steal the first ones, which both logs show. `Executor::park` sleeps at most once, and what joined before the look that follows
   the sleep is in the worker's log right after `Park`. Trusted: `park_raw` sleeps once. The log does not tell wakes in the sleep from those just before it. The two
   crates share only the logs. The theorem before assumed:
   - `fired_wake_queued_step` (every step): if a timer or io that a pending task waits for has
@@ -551,8 +575,8 @@ file:line is the `reactor_log_action!` invocation site —
 the single external_body attribute lives in the macro body (reactor ext.rs:27,
 only lion-reactor has such a macro), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
-of this, `grep -rn "verifier::external_body"` is auxiliary only (122 attribute
-lines stand for the 133 items); the AUTHORITATIVE inventory is these tables plus
+of this, `grep -rn "verifier::external_body"` is auxiliary only (121 attribute
+lines stand for the 132 items); the AUTHORITATIVE inventory is these tables plus
 the two macro-invocation lists. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -569,7 +593,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 133 items = 50 semantic + 17 ghost-log + 39 raw + 27 view.
+Tally: 132 items = 49 semantic + 17 ghost-log + 39 raw + 27 view.
 
 **A trusted function must not promise the impossible.** If wrong code can call it at a moment when it does, Verus accepts anything after the call, even
 `assert(false)`. An attack found five that did, one line away from today's code, so they now require more. None promises more than before.
@@ -698,13 +722,13 @@ invariants, which every function of `Reactor` keeps:
 | src/types/task_raw.rs:248 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop` |
 | src/types/waker.rs:32 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> table -> context -> queue -> task; uninterpreted `ids`: the worker's number, and which queue, log and sets are its own |
 | src/types/waker.rs:48 | `WakeCtx::from_parts` | semantic | the context carries the IDs given |
-| src/types/waker.rs:80 | `WakeCtx::queue` | semantic | returns the queue that the IDs name; does not unwind |
-| src/types/waker.rs:91 | `WakeCtx::wake_block_on` | raw | no ensures: sets the flag for a wake of `block_on`'s own future, and ends the sleep if called on another thread |
-| src/types/waker.rs:102 | `WakeCtx::take_block_on_woken` | raw | no ensures: takes that flag |
-| src/types/waker.rs:109 | `WakeCtx::will_sleep` | semantic | notes the worker's thread, whose own wakes end no sleep, and raises the flag of the interrupt. The only way to the stage `AboutToSleep`, with nothing looked at yet |
-| src/types/waker.rs:126 | `WakeCtx::block_on_woken_before_sleep` | semantic | `take_block_on_woken`; the sleep token gets what it returns |
-| src/types/waker.rs:143 | `WakeCtx::awake` | raw | no ensures: lowers the flag of the interrupt. Requires that the worker will not wait before it raises the flag again |
-| src/types/waker.rs:155 | `WakeCtx::tell` | semantic | ends the sleep of the worker, unless this is its thread. Takes the proof that a task joined, and hands out one (`Told`) that the worker was told of it |
+| src/types/waker.rs:81 | `WakeCtx::queue` | semantic | returns the queue that the IDs name; does not unwind |
+| src/types/waker.rs:92 | `WakeCtx::wake_block_on` | raw | no ensures: sets the flag for a wake of `block_on`'s own future, and ends the sleep if called on another thread |
+| src/types/waker.rs:103 | `WakeCtx::take_block_on_woken` | raw | no ensures: takes that flag |
+| src/types/waker.rs:110 | `WakeCtx::will_sleep` | semantic | notes the worker's thread, whose own wakes end no sleep, and raises the flag of the interrupt. The only way to the stage `AboutToSleep`, with nothing looked at yet |
+| src/types/waker.rs:127 | `WakeCtx::block_on_woken_before_sleep` | semantic | `take_block_on_woken`; the sleep token gets what it returns |
+| src/types/waker.rs:144 | `WakeCtx::awake` | raw | no ensures: lowers the flag of the interrupt. Requires that the worker will not wait before it raises the flag again |
+| src/types/waker.rs:156 | `WakeCtx::tell` | semantic | ends the sleep of the worker, unless this is its thread. Takes the proof that a task joined, and hands out one (`Told`) that the worker was told of it |
 | src/executor/ext.rs:50 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
 | src/executor/ext.rs:62 | `Executor::flush_dropped_timers` | raw | ensures only that nothing but the reactor changes — takes the last dropped timer out of the wheel and drops its waker, which may run any code |
 | src/executor/ext.rs:73 | `Executor::park_raw` | semantic | the reactor's park, once: up to 100 ms if `wait`, else not at all. Requires the stage for that, and ensures that it needs a new look to wait again. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the queue. Verified code logs the park |
