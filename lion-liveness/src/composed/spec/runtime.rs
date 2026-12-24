@@ -28,9 +28,9 @@ pub ghost struct WorkerLogs {
   pub reactor: ReactorLog,
   /// What each task of this worker did in its polls.
   pub tasks: Map<TaskId, TaskLog>,
-  /// The same for futures that are no tasks but use the reactor too, such as that of `block_on`. Under numbers that no
-  /// task has.
-  pub others: Map<TaskId, TaskLog>,
+  /// Which event in this reactor's log came from operation i of a task: `events[(tid, i)]`. Only operations on timers and
+  /// sockets have one, and only if they went to this reactor.
+  pub events: Map<(TaskId, int), int>,
 }
 
 /// Numbers that stay the same all along a run. The theorem holds for any of them.
@@ -63,12 +63,9 @@ impl RuntimeState {
   /// What worker w sees of itself, its reactor, and its tasks.
   pub open spec fn view(self, w: Wid) -> WorkerView {
     let l = self.workers[w];
-    WorkerView { executor_log: l.worker, reactor_log: l.reactor, task_logs: l.tasks, limits: self.limits }
-  }
-
-  /// The same with all futures that use w's reactor, also those that are no tasks.
-  pub open spec fn view_with_others(self, w: Wid) -> WorkerView {
-    WorkerView { task_logs: self.workers[w].tasks.union_prefer_right(self.workers[w].others), ..self.view(w) }
+    WorkerView {
+      executor_log: l.worker, reactor_log: l.reactor, task_logs: l.tasks, events: l.events, limits: self.limits,
+    }
   }
 }
 

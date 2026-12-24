@@ -28,7 +28,7 @@ use crate::reactor::{
 };
 use crate::reactor::spec::{events as re, log as rl, types::*};
 #[cfg(verus_keep_ghost)]
-use crate::utilities::invariants::{resource_ownership::*, wakeup_guarantee::*};
+use crate::utilities::invariants::wakeup_guarantee::*;
 use crate::utilities::spec::{events as ue, log as ul};
 
 // A second run that keeps to everything that the theorem assumes. Here the task waits for a socket with a timeout, and
@@ -182,13 +182,23 @@ pub open spec fn task_len_after(n: nat) -> int {
 
 pub open spec fn task_after(n: nat) -> ul::Log { three_polls().take(task_len_after(n)) }
 
+/// The event of the reactor for operation i of the task.
+pub open spec fn event_of(i: int) -> int {
+  if i == 1 { 1 } else if i == 2 { 4 } else if i == 3 { 5 } else if i == 6 { 16 } else { 18 }
+}
+
+pub open spec fn events_after(tid: TaskId, n: nat) -> Map<(TaskId, int), int> {
+  let first = Map::empty().insert((tid, 1int), 1int).insert((tid, 2int), 4int).insert((tid, 3int), 5int);
+  if n == 0 { Map::empty() } else if n == 1 { first } else { first.insert((tid, 6int), 16int).insert((tid, 7int), 18int) }
+}
+
 pub open spec fn worker_logs_after(tid: TaskId, n: nat) -> WorkerLogs {
   WorkerLogs {
     queue: queue_events(tid, queue_len_after(n)),
     worker: worker_after(tid, n),
     reactor: rounds_after(n),
     tasks: if n == 0 { Map::empty() } else { Map::empty().insert(tid, task_after(n)) },
-    others: Map::empty(),
+    events: events_after(tid, n),
   }
 }
 
@@ -481,7 +491,6 @@ proof fn what_is_at(l: rl::Log, k: int, i: int)
     rl::io_syscall_deregistered_at(l, i) <==> k == 20 && i == 18,
     rl::is_inbound_deregister_io_end_at(l, i) <==> k == 20 && i == 19,
     rl::is_get_current_time_at(l, i) ==> l[i] == clock_shows(1),
-    0 <= i < l.len() ==> (is_task_initiated_reactor_event(l[i]) <==> i == 1 || i == 4 || i == 5 || i == 16 || i == 18),
 {
   if 0 <= i < k {
     assert(l[i] == two_rounds()[i]);
@@ -810,26 +819,12 @@ proof fn task_rules(n: nat)
     task_does(n, i);
     if i == 4 {
       assert(ul::in_current_poll_cycle(l, 2, 4) && ue::is_succ_set_waker(l[2]));
-      assert(ul::has_waker_set_in_current_poll(l, 5, 4));
-      assert(ue::is_register_io(l[1]));
-      assert(ul::is_io_active(l, 5, 4)) by {
-        assert forall |j: int| 0 <= j < 4 implies !ue::is_deregister_io(#[trigger] l[j]) by { task_does(n, j); }
-      }
+      task_does(n, 2);
+      task_does(n, 3);
+      task_does(n, 4);
+      assert(ul::waits_for_socket(l, 2, true, 4));
     } else {
       assert(ul::in_current_poll_cycle(l, 8, 9) && ue::is_pass_waker(l[8]));
-    }
-  }
-  let own = resource_ownership();
-  assert forall |i: int| #[trigger] (own.acceptance)(l, i) implies (own.validity)(l, i) by {
-    task_does(n, i);
-    assert(ue::is_register_io(l[1]));
-    if i == 2 {
-      assert(io_active_before(l, 5, 2));
-    } else if i == 6 {
-      assert(ue::is_register_timer(l[3]));
-      assert forall |j: int| 0 <= j < 6 implies !ue::is_deregister_timer(#[trigger] l[j]) by { task_does(n, j); }
-    } else {
-      assert forall |j: int| 0 <= j < 7 implies !ue::is_deregister_io(#[trigger] l[j]) by { task_does(n, j); }
     }
   }
 }
@@ -842,10 +837,8 @@ proof fn no_timer_nor_socket(n: nat)
     ({
       let l = task_after(n);
       let last = l.len() - 1;
-      &&& forall |i: int| ul::in_current_poll_cycle(l, i, last) && 0 <= i < l.len() ==>
-            !ue::is_register_timer(#[trigger] l[i]) && !ue::is_set_waker(l[i])
-      &&& forall |rid: ue::RID| !#[trigger] ul::has_waker_set_in_current_poll(l, rid, last)
-      &&& forall |rid: ue::RID| !#[trigger] ul::has_timer_registered_in_current_poll(l, rid, last)
+      &&& forall |t: int| !#[trigger] ul::waits_for_timer(l, t, last)
+      &&& forall |t: int, reading: bool| !#[trigger] ul::waits_for_socket(l, t, reading, last)
     }),
 {
   let l = task_after(n);
@@ -871,115 +864,26 @@ proof fn never_yields(n: nat)
 
 // === The task's log and the reactor's fit together ===
 
-/// The event of the reactor for operation i of the task.
-spec fn event_of(i: int) -> int {
-  if i == 1 { 1 } else if i == 2 { 4 } else if i == 3 { 5 } else if i == 6 { 16 } else { 18 }
-}
-
 #[verifier::rlimit(60)]
-proof fn matches_only(n: nat, i: int, j: int)
-  requires
-    n >= 1,
-    0 <= i < task_after(n).len(),
-    0 <= j < rounds_after(n).len(),
-  ensures
-    succ_reactor_event_matches_task_operation(rounds_after(n)[j], task_after(n)[i])
-      <==> is_reactor_operation(task_after(n)[i]) && j == event_of(i),
-{
-  rounds_rules(n);
-  task_does(n, i);
-  what_is_at(rounds_after(n), k_after(n), j);
-  if j < k_after(n) { assert(rounds_after(n)[j] == two_rounds()[j]); }
-}
-
-/// The operation of the task for each event that a task caused.
-proof fn event_has_operation(n: nat, j: int) -> (i: int)
-  requires
-    n >= 1,
-    0 <= j < rounds_after(n).len(),
-    is_task_initiated_reactor_event(rounds_after(n)[j]),
-  ensures
-    0 <= i < task_after(n).len(),
-    n >= 2 && j >= 10 ==> i >= 5,
-    succ_reactor_event_matches_task_operation(rounds_after(n)[j], task_after(n)[i]),
-{
-  rounds_rules(n);
-  what_is_at(rounds_after(n), k_after(n), j);
-  let i = if j == 1 { 1int } else if j == 4 { 2 } else if j == 5 { 3 } else if j == 16 { 6 } else { 7 };
-  task_does(n, i);
-  matches_only(n, i, j);
-  i
-}
-
-#[verifier::rlimit(100)]
 proof fn task_and_reactor_fit(tid: TaskId, limits: Limits, n: nat)
   requires
     n >= 1,
   ensures
-    action_mediation_state(after(tid, limits, n).view_with_others(1)),
+    operations_have_events(after(tid, limits, n).view(1), tid),
 {
-  let st = after(tid, limits, n);
-  let s = st.view_with_others(1);
-  assert(st.workers[1] == worker_logs_after(tid, n));
-  assert(s.task_logs =~= Map::empty().insert(tid, task_after(n)));
+  let s = after(tid, limits, n).view(1);
+  assert(after(tid, limits, n).workers[1] == worker_logs_after(tid, n));
   let t = s.task_logs[tid];
-  let r = s.reactor_log;
-  assert(t == task_after(n) && r == rounds_after(n));
+  assert(t == task_after(n) && s.reactor_log == rounds_after(n));
   rounds_rules(n);
-  assert forall |i: int, j: int| #![trigger succ_reactor_event_matches_task_operation(r[j], t[i])]
-    0 <= i < t.len() && 0 <= j < r.len() implies
-    (succ_reactor_event_matches_task_operation(r[j], t[i]) <==> is_reactor_operation(t[i]) && j == event_of(i)) by {
-    matches_only(n, i, j);
-  }
-  assert forall |i: int| 0 <= i < t.len() && is_reactor_operation(#[trigger] t[i]) implies
-    0 <= event_of(i) < r.len() && succ_reactor_event_matches_task_operation(r[event_of(i)], t[i])
-      && (i == 1 || i == 2 || i == 3 || i == 6 || i == 7) by {
+  assert forall |i: int| 0 <= i < t.len() && is_reactor_operation(#[trigger] t[i]) implies {
+    &&& s.events.contains_key((tid, i)) && s.events[(tid, i)] == event_of(i)
+    &&& 0 <= event_of(i) < s.reactor_log.len()
+    &&& is_event_of(s.reactor_log[event_of(i)], t[i])
+  } by {
     task_does(n, i);
-    matches_only(n, i, event_of(i));
-  }
-  assert forall |j: int| 0 <= j < r.len() && is_task_initiated_reactor_event(#[trigger] r[j]) implies
-    exists |u: TaskId, i: int| s.task_logs.contains_key(u) && 0 <= i < s.task_logs[u].len()
-      && succ_reactor_event_matches_task_operation(r[j], s.task_logs[u][i]) by {
-    let i = event_has_operation(n, j);
-    assert(s.task_logs.contains_key(tid) && succ_reactor_event_matches_task_operation(r[j], s.task_logs[tid][i]));
-  }
-  assert(reactor_registration_to_task_exists(s)) by {
-    assert forall |j: int| #![trigger r[j]] 0 <= j < r.len()
-      && (re::is_succ_register_timer(r[j]) || re::is_succ_io_syscall_register(r[j])) implies
-      is_task_initiated_reactor_event(r[j]) by { }
-  }
-  intro_monotonic_task_reactor_alignment(s);
-  assert(succ_deregister_by_owner(s)) by { reveal(succ_deregister_by_owner); }
-  assert(succ_deregister_io_by_owner(s)) by { reveal(succ_deregister_io_by_owner); }
-  assert(deregister_matches_own_registration(s)) by {
-    reveal(deregister_matches_own_registration);
-    assert forall |a: int, b: int, ra: int, rb: int| #![auto]
-      0 <= a < b && b < t.len() && ue::is_register_timer(t[a]) && ue::is_deregister_timer(t[b])
-        && 0 <= ra < r.len() && 0 <= rb < r.len()
-        && succ_reactor_event_matches_task_operation(r[ra], t[a])
-        && succ_reactor_event_matches_task_operation(r[rb], t[b]) implies rl::timer_active_at(r, ra, rb) by {
-      task_does(n, a);
-      task_does(n, b);
-      what_is_at(r, k_after(n), 5);
-      assert(r[5] == two_rounds()[5]);
-      assert forall |j: int| 5 < j < 16 implies !#[trigger] rl::timer_retired_at(r, 7, j) by {
-        what_is_at(r, k_after(n), j);
-        if j == 14 { assert(r[14] == two_rounds()[14]); }
-        rl::not_timer_retired(r, 7, j);
-      }
-    }
-  }
-  assert(deregister_io_matches_own_registration(s)) by {
-    reveal(deregister_io_matches_own_registration);
-    assert forall |a: int, b: int, ra: int, rb: int| #![auto]
-      0 <= a < b && b < t.len() && ue::is_register_io(t[a]) && ue::is_deregister_io(t[b])
-        && 0 <= ra < r.len() && 0 <= rb < r.len()
-        && succ_reactor_event_matches_task_operation(r[ra], t[a])
-        && succ_reactor_event_matches_task_operation(r[rb], t[b]) implies rl::io_syscall_active_at(r, ra, rb) by {
-      task_does(n, a);
-      task_does(n, b);
-      assert forall |j: int| 1 < j < 18 implies !rl::io_syscall_deregistered_at(r, j) by { what_is_at(r, k_after(n), j); }
-    }
+    what_is_at(rounds_after(n), k_after(n), event_of(i));
+    assert(rounds_after(n)[event_of(i)] == two_rounds()[event_of(i)]);
   }
 }
 
@@ -1104,16 +1008,14 @@ proof fn timers_and_sockets_ok(tid: TaskId, limits: Limits, n: nat)
     looks_counted(r, 9);
     looks_counted(r, 10);
     reveal_with_fuel(count_poll_events_in_range, 7);
-    last_waker_is(r, k, 10);
-    assert forall |j: int| !rl::io_syscall_deregistered_at(r, j) && !rl::is_succ_deregister_timer_at(r, j) by {
-      what_is_at(r, k, j);
-    }
-    assert forall |reg: int| #[trigger] is_timer_of(v, tid, reg) implies reg == 5 by { what_is_at(r, k, reg); }
-    assert forall |rid: ResourceIdView| #[trigger] is_awaited_by(v, tid, rid) implies rid == 5 by {
-      let t = v.task_logs[tid];
-      let j = choose |j: int| #![trigger t[j]] ul::in_current_poll_cycle(t, j, t.len() - 1) && ue::is_succ_set_waker(t[j])
-        && ue::get_resource_id(t[j]) == Some(rid);
-      task_does(n, j);
+    assert forall |j: int| !rl::io_syscall_deregistered_at(r, j) && !rl::is_succ_deregister_timer_at(r, j)
+      && (rl::is_succ_set_waker_at(r, j) ==> j == 4) by { what_is_at(r, k, j); }
+    assert(nobody_else_touched(r, 4, true));
+    assert(v.events[(tid, 2)] == 4 && v.events[(tid, 3)] == 5);
+    let t = v.task_logs[tid];
+    assert forall |i: int| #[trigger] ul::waits_for_timer(t, i, t.len() - 1) implies i == 3 by { task_does(n, i); }
+    assert forall |i: int, reading: bool| #[trigger] ul::waits_for_socket(t, i, reading, t.len() - 1) implies i == 2 && reading by {
+      task_does(n, i);
     }
   }
 }
@@ -1125,6 +1027,7 @@ proof fn this_state_is_ok(tid: TaskId, limits: Limits, n: nat)
     enough_for_this_run(limits),
   ensures
     runtime_ok(after(tid, limits, n), 1),
+    task_logs_fit(after(tid, limits, n), 1, tid),
     environment_ok(after(tid, limits, n), 1, tid),
 {
   let s = after(tid, limits, n);
@@ -1142,7 +1045,7 @@ proof fn this_state_is_ok(tid: TaskId, limits: Limits, n: nat)
   others_are_in_time(tid, limits, n);
   timers_and_sockets_ok(tid, limits, n);
   assert(copy_is_right(l)) by { assert(copied(l.worker) =~= l.queue.subrange(0, seen_after(n))); }
-  assert(observation_consistency_state(v)) by {
+  assert(last_poll_fits(v, tid)) by {
     assert(v.task_logs.contains_key(tid));
     if n < 6 { task_does(n, task_len_after(n) - 1); }
   }
@@ -1162,7 +1065,6 @@ proof fn nobody_called_the_waker(tid: TaskId, limits: Limits, n: nat)
   if 1 <= n < 6 {
     never_yields(n);
     rounds_rules(n);
-    reveal(reactor_wake_arrival);
     if n == 1 {
       assert forall |i: int| !rl::is_wake_task_at(v.reactor_log, i) by { what_is_at(v.reactor_log, 10, i); }
     } else {
@@ -1171,59 +1073,36 @@ proof fn nobody_called_the_waker(tid: TaskId, limits: Limits, n: nat)
   }
 }
 
-#[verifier::rlimit(100)]
+#[verifier::rlimit(60)]
 proof fn these_logs_grow_together(tid: TaskId, limits: Limits, n: nat)
   requires
     n >= 1,
   ensures
-    action_mediation_step(after(tid, limits, (n - 1) as nat).view_with_others(1), after(tid, limits, n).view_with_others(1)),
-    observation_consistency_step(after(tid, limits, (n - 1) as nat).view(1), after(tid, limits, n).view(1)),
+    ({
+      let (s, s2) = (after(tid, limits, (n - 1) as nat).view(1), after(tid, limits, n).view(1));
+      new_operations_have_new_events(s, s2, tid) && grows_when_polled(s, s2, tid)
+    }),
 {
   let before = (n - 1) as nat;
   let (a, b) = (after(tid, limits, before), after(tid, limits, n));
-  let (s, s2) = (a.view_with_others(1), b.view_with_others(1));
   assert(a.workers[1] == worker_logs_after(tid, before) && b.workers[1] == worker_logs_after(tid, n));
-  assert(s.task_logs =~= a.workers[1].tasks);
-  assert(s2.task_logs =~= b.workers[1].tasks);
-  let t = s2.task_logs[tid];
-  let r = s2.reactor_log;
-  let (old_t, old_r) = (if n == 1 { 0 } else { task_len_after(before) }, s.reactor_log.len() as int);
+  let t = b.workers[1].tasks[tid];
   rounds_rules(before);
-  rounds_rules(n);
   worker_rules(tid, before, 1);
   worker_rules(tid, n, 1);
   task_does(n, 0);
   task_does(before, 0);
   assert forall |i: int| 0 <= i < t.len() && is_reactor_operation(#[trigger] t[i]) implies
-    0 <= event_of(i) < r.len() && succ_reactor_event_matches_task_operation(r[event_of(i)], t[i])
-      && (i >= old_t <==> event_of(i) >= old_r) by {
-    task_does(n, i);
-    matches_only(n, i, event_of(i));
-  }
-  assert forall |i: int, j: int| #![trigger succ_reactor_event_matches_task_operation(r[j], t[i])]
-    0 <= i < t.len() && 0 <= j < r.len() && succ_reactor_event_matches_task_operation(r[j], t[i]) implies
-    is_reactor_operation(t[i]) && j == event_of(i) && (i == 1 || i == 2 || i == 3 || i == 6 || i == 7) by {
-    matches_only(n, i, j);
-    task_does(n, i);
-  }
-  assert forall |j: int| old_r <= j < r.len() && is_task_initiated_reactor_event(#[trigger] r[j]) implies
-    exists |u: TaskId, i: int| s2.task_logs.contains_key(u) && old_t <= i < s2.task_logs[u].len() && u == tid
-      && succ_reactor_event_matches_task_operation(r[j], s2.task_logs[u][i]) by {
-    what_is_at(r, k_after(n), j);
-    let i = event_has_operation(n, j);
-    assert(s2.task_logs.contains_key(tid) && succ_reactor_event_matches_task_operation(r[j], s2.task_logs[tid][i]));
-  }
+    (i == 1 || i == 2 || i == 3 || i == 6 || i == 7) && b.workers[1].events[(tid, i)] == event_of(i) by { task_does(n, i); }
   // Ticks 1, 2 and 6 have a poll.
-  let (l, l2) = (s.executor_log, s2.executor_log);
-  assert forall |i: int, u: TaskId| #![trigger l2[i], s2.task_logs[u]]
-    l.len() <= i < l2.len() && is_poll_task_for_id_at(l2, i, u) implies
-    u == tid && (n == 1 && i == 2 || n == 2 && i == 12 || n == 6 && i == 33) by {
+  let l2 = b.workers[1].worker;
+  if has_poll_task_for_id_after(l2, tid, a.workers[1].worker.len() as int) {
+    let i = choose |i: int| #![trigger l2[i]] a.workers[1].worker.len() <= i < l2.len() && is_poll_task_for_id_at(l2, i, tid);
     assert(is_poll_task_at(l2, i));
   }
   if n == 1 { assert(is_poll_task_for_id_at(l2, 2, tid) && l2[2] == l2[2]); }
   if n == 2 { assert(is_poll_task_for_id_at(l2, 12, tid) && l2[12] == l2[12]); }
   if n == 6 { assert(is_poll_task_for_id_at(l2, 33, tid) && l2[33] == l2[33]); }
-  task_does(n, t.len() - 1);
 }
 
 #[verifier::rlimit(60)]
@@ -1232,7 +1111,7 @@ proof fn one_step_of_this_run(tid: TaskId, limits: Limits, n: nat)
     n >= 1,
     enough_for_this_run(limits),
   ensures
-    one_tick_of(after(tid, limits, (n - 1) as nat), after(tid, limits, n), 1),
+    one_tick_of(after(tid, limits, (n - 1) as nat), after(tid, limits, n), 1, tid),
 {
   let before = (n - 1) as nat;
   let (s, s2) = (after(tid, limits, before), after(tid, limits, n));
@@ -1255,7 +1134,7 @@ proof fn one_step_of_this_run(tid: TaskId, limits: Limits, n: nat)
       if v == 0 { assert(s.workers[0] == s2.workers[0]); }
     }
   }
-  assert(called_wakers_wake(s, s2, 1)) by {
+  assert(called_wakers_wake(s, s2, 1, tid)) by {
     all_belongs_to_worker_1(tid, limits, before);
     nobody_called_the_waker(tid, limits, before);
   }
@@ -1271,7 +1150,7 @@ pub proof fn this_run_of_any_length(tid: TaskId, limits: Limits, n: nat)
   decreases n,
 {
   let start = two_workers(tid, limits);
-  let step = |a: RuntimeState, b: RuntimeState| one_tick_of(a, b, 1);
+  let step = |a: RuntimeState, b: RuntimeState| one_tick_of(a, b, 1, tid);
   let env = |a: RuntimeState, t: TaskId| environment_ok(a, 1, t);
   if n == 0 {
     assert(queue_events(tid, 1) =~= start.workers[1].queue);

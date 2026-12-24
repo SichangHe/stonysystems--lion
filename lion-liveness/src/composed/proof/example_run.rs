@@ -28,7 +28,7 @@ use crate::reactor::{
 };
 use crate::reactor::spec::{events as re, log as rl, types::IoResultView};
 #[cfg(verus_keep_ghost)]
-use crate::utilities::invariants::{resource_ownership::*, wakeup_guarantee::*};
+use crate::utilities::invariants::wakeup_guarantee::*;
 use crate::utilities::spec::{events as ue, log as ul};
 
 // A whole run that keeps to everything that the theorem assumes. So the assumptions do not contradict each other.
@@ -162,7 +162,7 @@ pub open spec fn logs_after(tid: TaskId, n: nat) -> WorkerLogs {
     worker: worker_log(tid, n),
     reactor: reactor_after(n),
     tasks: tasks_after(tid, n),
-    others: Map::empty(),
+    events: if n == 0 { Map::empty() } else { Map::empty().insert((tid, 1int), 0int) },
   }
 }
 
@@ -667,7 +667,6 @@ proof fn plain_flags(l: rl::Log, i: int)
     !rl::is_inbound_register_io_end_at(l, i),
     !rl::is_inbound_deregister_io_end_at(l, i),
     rl::is_wake_task_at(l, i) ==> l[i] == timer_wake() && i > 0,
-    0 <= i < l.len() ==> (is_task_initiated_reactor_event(l[i]) <==> i == 0),
 {
   if 1 <= i < l.len() { assert(is_plain(l[i])); }
 }
@@ -893,7 +892,7 @@ proof fn task_log_rules(l: ul::Log)
     assert(l[0] == first_poll()[0] && l[2] == first_poll()[2]);
     reveal_with_fuel(ul::find_last_poll_begin, 4);
     assert(ul::in_current_poll_cycle(l, 1, 2));
-    assert(ul::has_timer_registered_in_current_poll(l, 7, 2));
+    assert(ul::waits_for_timer(l, 1, 2));
   }
   let last = l.len() - 1;
   if ul::has_pass_waker_in_current_poll(l, last) {
@@ -941,40 +940,6 @@ proof fn only_one_owned(tid: TaskId, limits: Limits, n: nat)
   assert(s.workers[1].queue[0] == joined(tid, How::Spawned));
 }
 
-#[verifier::rlimit(60)]
-proof fn logs_fit(tid: TaskId, limits: Limits, n: nat)
-  requires
-    n >= 1,
-  ensures
-    action_mediation_state(state_after(tid, limits, n).view_with_others(1)),
-    observation_consistency_state(state_after(tid, limits, n).view(1)),
-{
-  let st = state_after(tid, limits, n);
-  let s = st.view_with_others(1);
-  assert(st.workers[1] == logs_after(tid, n));
-  assert(s.task_logs =~= tasks_after(tid, n));
-  let t = s.task_logs[tid];
-  let r = s.reactor_log;
-  task_events(t);
-  reactor_log_rules(n);
-  worker_log_rules(tid, n, 1);
-  assert forall |i: int| 0 <= i < r.len() implies
-    (is_task_initiated_reactor_event(#[trigger] r[i]) <==> i == 0) && !re::is_succ_deregister_timer(r[i])
-      && !re::is_io_syscall_deregister(r[i]) by { plain_flags(r, i); }
-  assert(succ_reactor_event_matches_task_operation(r[0], t[1]));
-  assert(re::is_succ_register_timer(r[0]));
-  assert forall |j: int| #![trigger r[j]] 0 <= j < r.len()
-    && (re::is_succ_register_timer(r[j]) || re::is_succ_io_syscall_register(r[j])) implies j == 0 by {
-    assert(is_task_initiated_reactor_event(r[j]));
-  }
-  monotonic_alignment_holds_no_two_ops(s);
-  reveal(succ_deregister_by_owner);
-  reveal(succ_deregister_io_by_owner);
-  reveal(deregister_matches_own_registration);
-  reveal(deregister_io_matches_own_registration);
-  polls_fit(tid, limits, n);
-}
-
 proof fn last_poll_facts(tid: TaskId, n: nat)
   ensures
     n == 0 ==> !has_poll_for_id(worker_log(tid, n), tid),
@@ -1002,30 +967,20 @@ proof fn last_poll_facts(tid: TaskId, n: nat)
   }
 }
 
-proof fn polls_fit(tid: TaskId, limits: Limits, n: nat)
+/// The only operation of the task made the first event of the reactor.
+proof fn logs_fit(tid: TaskId, limits: Limits, n: nat)
   requires
     n >= 1,
   ensures
-    observation_consistency_state(state_after(tid, limits, n).view(1)),
+    task_logs_fit(state_after(tid, limits, n), 1, tid),
 {
-  hide(worker_log);
-  let st = state_after(tid, limits, n);
-  let s = st.view(1);
-  assert(st.workers[1] == logs_after(tid, n));
+  let s = state_after(tid, limits, n);
+  assert(s.workers[1] == logs_after(tid, n));
+  let t = s.workers[1].tasks[tid];
+  task_events(t);
+  task_log_rules(t);
+  reactor_log_rules(n);
   last_poll_facts(tid, n);
-  assert(pending_poll_inv(s)) by {
-    assert forall |t: TaskId| #![trigger s.task_logs[t]] s.task_logs.contains_key(t)
-      && last_poll_is_pending(s.executor_log, t) implies task_log_ends_with_pending(s.task_logs[t]) by {
-      assert(t == tid && n < 3);
-      task_events(first_poll());
-    }
-  }
-  assert(polled_task_has_log_inv(s)) by {
-    assert(s.task_logs.contains_key(tid));
-    assert forall |t: TaskId| #[trigger] has_poll_for_id(s.executor_log, t) implies s.task_logs.contains_key(t) by {
-      assert(t == tid);
-    }
-  }
 }
 
 #[verifier::rlimit(60)]
@@ -1051,20 +1006,10 @@ proof fn state_is_ok(tid: TaskId, limits: Limits, n: nat)
   task_log_rules(t);
   task_events(t);
   last_poll_facts(tid, n);
-  assert(timers_behave(v, tid)) by {
-    assert forall |reg: int| #[trigger] is_timer_of(v, tid, reg) implies ({
-      &&& wake_on_expired::timer_not_deregistered_through(v.reactor_log, reg, v.reactor_log.len() as int)
-      &&& crate::reactor::proof::timer_liveness::deadline_comes_within(v.reactor_log, reg, limits.max_timer_rounds)
-    }) by {
-      plain_flags(v.reactor_log, reg);
-      deadline_comes(n, limits.max_timer_rounds);
-      assert forall |j: int| reg < j < v.reactor_log.len() implies !#[trigger] rl::is_succ_deregister_timer_at(v.reactor_log, j) by {
-        plain_flags(v.reactor_log, j);
-      }
-    }
-  }
-  assert(sockets_behave(v, tid)) by {
-    assert forall |rid: crate::reactor::spec::types::ResourceIdView| !#[trigger] is_awaited_by(v, tid, rid) by { }
+  if n < 3 {
+    let r = v.reactor_log;
+    deadline_comes(n, limits.max_timer_rounds);
+    assert forall |j: int| 0 < j < r.len() implies !#[trigger] rl::is_succ_deregister_timer_at(r, j) by { plain_flags(r, j); }
   }
 }
 
@@ -1082,7 +1027,6 @@ proof fn reactor_did_not_wake(tid: TaskId, limits: Limits, n: nat)
   assert(s.workers[1] == logs_after(tid, n));
   task_events(first_poll());
   reactor_log_rules(n);
-  reveal(reactor_wake_arrival);
   assert forall |i: int| !rl::is_wake_task_at(v.reactor_log, i) by { plain_flags(v.reactor_log, i); }
   let last = v.task_logs[tid].len() - 1;
   if ul::has_defer_in_current_poll(v.task_logs[tid], last) {
@@ -1092,38 +1036,25 @@ proof fn reactor_did_not_wake(tid: TaskId, limits: Limits, n: nat)
   }
 }
 
-#[verifier::rlimit(100)]
 proof fn logs_grow_together(tid: TaskId, limits: Limits, n: nat)
   requires
     n >= 1,
   ensures
-    action_mediation_step(
-      state_after(tid, limits, (n - 1) as nat).view_with_others(1), state_after(tid, limits, n).view_with_others(1)),
-    observation_consistency_step(state_after(tid, limits, (n - 1) as nat).view(1), state_after(tid, limits, n).view(1)),
+    ({
+      let (s, s2) = (state_after(tid, limits, (n - 1) as nat).view(1), state_after(tid, limits, n).view(1));
+      new_operations_have_new_events(s, s2, tid) && grows_when_polled(s, s2, tid)
+    }),
 {
   let before = (n - 1) as nat;
   let (a, b) = (state_after(tid, limits, before), state_after(tid, limits, n));
-  let (s, s2) = (a.view_with_others(1), b.view_with_others(1));
   assert(a.workers[1] == logs_after(tid, before) && b.workers[1] == logs_after(tid, n));
-  assert(s.task_logs =~= tasks_after(tid, before));
-  assert(s2.task_logs =~= tasks_after(tid, n));
-  let t = s2.task_logs[tid];
-  let r = s2.reactor_log;
-  task_events(t);
-  reactor_log_rules(before);
-  reactor_log_rules(n);
+  task_events(b.workers[1].tasks[tid]);
   worker_log_rules(tid, before, 1);
   worker_log_rules(tid, n, 1);
-  last_poll_facts(tid, n);
-  assert forall |i: int| 0 <= i < r.len() implies (is_task_initiated_reactor_event(#[trigger] r[i]) <==> i == 0) by {
-    plain_flags(r, i);
-  }
-  assert(succ_reactor_event_matches_task_operation(r[0], t[1]));
-  if n == 1 { assert(is_new_task_operation(s, s2, tid, 1)); }
+  let l2 = b.workers[1].worker;
   // Only the first and the third tick have a poll.
-  let (l, l2) = (s.executor_log, s2.executor_log);
-  assert forall |i: int, u: TaskId| #![trigger l2[i], s2.task_logs[u]]
-    l.len() <= i < l2.len() && is_poll_task_for_id_at(l2, i, u) implies u == tid && (n == 1 && i == 2 || n == 3 && i == 17) by {
+  if has_poll_task_for_id_after(l2, tid, a.workers[1].worker.len() as int) {
+    let i = choose |i: int| #![trigger l2[i]] a.workers[1].worker.len() <= i < l2.len() && is_poll_task_for_id_at(l2, i, tid);
     assert(is_poll_task_at(l2, i));
   }
   if n == 1 { assert(is_poll_task_for_id_at(l2, 2, tid) && l2[2] == l2[2]); }
@@ -1136,7 +1067,7 @@ proof fn one_step(tid: TaskId, limits: Limits, n: nat)
     n >= 1,
     enough_for_the_run(limits),
   ensures
-    one_tick_of(state_after(tid, limits, (n - 1) as nat), state_after(tid, limits, n), 1),
+    one_tick_of(state_after(tid, limits, (n - 1) as nat), state_after(tid, limits, n), 1, tid),
 {
   let before = (n - 1) as nat;
   let (s, s2) = (state_after(tid, limits, before), state_after(tid, limits, n));
@@ -1149,6 +1080,7 @@ proof fn one_step(tid: TaskId, limits: Limits, n: nat)
   reactor_log_rules(before);
   reactor_log_grows(n);
   logs_grow_together(tid, limits, n);
+  logs_fit(tid, limits, n);
   assert(l.queue.is_prefix_of(l2.queue)) by { assert(l.queue =~= l2.queue.subrange(0, l.queue.len() as int)); }
   assert(task_logs_grow(l.tasks, l2.tasks));
   assert(logs_grow(s, s2)) by {
@@ -1156,7 +1088,7 @@ proof fn one_step(tid: TaskId, limits: Limits, n: nat)
       if v == 0 { assert(s.workers[0] == s2.workers[0]); }
     }
   }
-  assert(called_wakers_wake(s, s2, 1)) by {
+  assert(called_wakers_wake(s, s2, 1, tid)) by {
     only_one_owned(tid, limits, before);
     last_poll_facts(tid, before);
     if 1 <= before < 3 { reactor_did_not_wake(tid, limits, before); }
@@ -1173,7 +1105,7 @@ pub proof fn a_run_of_any_length(tid: TaskId, limits: Limits, n: nat)
   decreases n,
 {
   let start = two_workers(tid, limits);
-  let step = |a: RuntimeState, b: RuntimeState| one_tick_of(a, b, 1);
+  let step = |a: RuntimeState, b: RuntimeState| one_tick_of(a, b, 1, tid);
   let env = |a: RuntimeState, t: TaskId| environment_ok(a, 1, t);
   if n == 0 {
     assert(logs_after(tid, 0) == start.workers[1]);

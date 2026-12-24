@@ -22,7 +22,7 @@ pub open spec fn two_workers(tid: TaskId, limits: Limits) -> RuntimeState {
     worker: seq![],
     reactor: seq![],
     tasks: Map::empty(),
-    others: Map::empty(),
+    events: Map::empty(),
   };
   RuntimeState {
     workers: seq![
@@ -49,16 +49,7 @@ pub proof fn theorem_has_a_start(tid: TaskId, limits: Limits)
   assert(waiting(l) =~= seq![tid]);
   assert(owns(s, 1, tid));
   assert(copied(l.worker) =~= seq![]);
-  let all = s.view_with_others(1);
-  assert(all.task_logs =~= Map::empty());
   assert(crate::reactor::invariants::reactor_inv(l.reactor));
-  assert(action_mediation_state(all)) by {
-    monotonic_alignment_holds_empty(all);
-    reveal(succ_deregister_by_owner);
-    reveal(succ_deregister_io_by_owner);
-    reveal(deregister_matches_own_registration);
-    reveal(deregister_io_matches_own_registration);
-  }
 }
 
 }

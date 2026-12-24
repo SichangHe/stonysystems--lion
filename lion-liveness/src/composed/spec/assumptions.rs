@@ -1,14 +1,16 @@
 use vstd::prelude::*;
 use crate::composed::spec::state::*;
 use crate::composed::spec::types::*;
-use crate::reactor::spec::log as reactor_log;
-use crate::reactor::spec::events::*;
+use crate::composed::spec::wakes::*;
 use crate::executor::spec::log as executor_log;
-use crate::reactor::spec::types::ResourceIdView;
 #[cfg(verus_keep_ghost)]
-use crate::reactor::contracts::bounded_io_wakeup::*;
+use crate::reactor::contracts::bounded_io_wakeup::count_poll_events_in_range;
+#[cfg(verus_keep_ghost)]
+use crate::reactor::invariants::wake_on_expired::timer_not_deregistered_through;
 #[cfg(verus_keep_ghost)]
 use crate::reactor::proof::timer_liveness::deadline_comes_within;
+use crate::reactor::spec::{events as re, log as rl};
+use crate::utilities::spec::log as task_log;
 
 verus! {
 
@@ -31,91 +33,58 @@ pub open spec fn task_polled_to_ready(l: executor_log::Log, tid: TaskId) -> bool
     executor_log::is_poll_ready_for_id_at(l, i, tid)
 }
 
-pub open spec fn is_task_pending_at(s: WorkerView, tid: TaskId, i: int) -> bool {
-  0 <= i < s.executor_log.len() &&
-  executor_log::is_poll_pending_for_id_at(s.executor_log, i, tid)
-}
-
-// t4b (reuse-tolerant A4'): a reactor register-timer index is "current-poll-owned"
-// if SOME task's CURRENT poll registered a timer matched (action-mediation) by that
-// reactor event. Opaque to bound SMT (the ∃ over (tid,t) is revealed only where a
-// concrete owner is supplied).
-#[verifier::opaque]
-pub open spec fn timer_reg_current_poll_owned(s: WorkerView, reg_idx: int) -> bool {
-  exists |tid: TaskId, t: int|
-    #![trigger s.task_logs[tid][t]]
-    s.task_logs.contains_key(tid) &&
-    0 <= t < s.task_logs[tid].len() &&
-    crate::utilities::spec::events::is_register_timer(s.task_logs[tid][t]) &&
-    crate::utilities::spec::log::in_current_poll_cycle(
-      s.task_logs[tid], t, (s.task_logs[tid].len() - 1) as int) &&
-    crate::composed::spec::alignment::succ_reactor_event_matches_task_operation(
-      s.reactor_log[reg_idx], s.task_logs[tid][t])
-}
-
-// === Carried over from the proof module of the theorem for one worker ===
-
 /// tid is finished after so many polls.
 pub open spec fn finishes_within(s: WorkerView, tid: TaskId, max_polls: nat) -> bool {
   count_polls_for_tid(s.executor_log, tid) >= max_polls ==> task_polled_to_ready(s.executor_log, tid)
 }
 
-/// If the reactor asked for events n times since the last waker for rid, and rid was not taken away
-/// meanwhile, then an event came that fits.
-pub open spec fn io_ready_forward_here(l: reactor_log::Log, rid: ResourceIdView, n: nat) -> bool {
-  let sw_idx = find_last_set_waker_for_rid(l, rid, l.len() as int);
-  (sw_idx >= 0 &&
-   count_poll_events_in_range(l, sw_idx, l.len() as int) >= n &&
-   !(exists |j: int|
-       sw_idx < j < l.len() &&
-       #[trigger] reactor_log::io_syscall_deregistered_at(l, j) &&
-       get_io_syscall_deregister_rid(l[j]) == rid))
-  ==> has_io_event_ready_matching_interest_after(l, rid, get_set_waker_interest(l[sw_idx]), sw_idx)
-}
-
-/// The timer that the reactor registered at reg_idx is one that tid set in its latest poll and still held at the end
-/// of that poll. It may set one and drop it again in the same poll: a sleep that is polled twice, or a timeout that is
-/// given up.
-pub open spec fn is_timer_of(s: WorkerView, tid: TaskId, reg_idx: int) -> bool {
-  &&& 0 <= reg_idx < s.reactor_log.len()
-  &&& reactor_log::is_succ_register_timer_at(s.reactor_log, reg_idx)
-  &&& s.task_logs.contains_key(tid)
-  &&& exists |t: int|
-        #![trigger s.task_logs[tid][t]]
-        0 <= t < s.task_logs[tid].len()
-          && crate::utilities::spec::events::is_register_timer(s.task_logs[tid][t])
-          && crate::utilities::spec::log::in_current_poll_cycle(
-            s.task_logs[tid], t, (s.task_logs[tid].len() - 1) as int)
-          && !crate::utilities::spec::log::timer_deregistered_after_in_poll(
-            s.task_logs[tid], get_register_timer_rid(s.reactor_log[reg_idx]), t, (s.task_logs[tid].len() - 1) as int)
-          && crate::composed::spec::alignment::succ_reactor_event_matches_task_operation(
-            s.reactor_log[reg_idx], s.task_logs[tid][t])
-}
-
-/// tid waits for the socket rid.
-pub open spec fn is_awaited_by(s: WorkerView, tid: TaskId, rid: ResourceIdView) -> bool {
-  let last = (s.task_logs[tid].len() - 1) as int;
-  &&& s.task_logs.contains_key(tid)
-  &&& crate::utilities::spec::log::is_io_active(s.task_logs[tid], rid, last)
-  &&& crate::utilities::spec::log::has_waker_set_in_current_poll(s.task_logs[tid], rid, last)
-  &&& executor_log::last_poll_is_pending(s.executor_log, tid)
-}
-
-/// The timers that tid waits for stay, and their time comes within `max_timer_rounds`.
+/// While tid waits for a timer, nobody takes the timer away, and its time comes within `max_timer_rounds`. Once the timer
+/// has woken tid, nothing is asked any more: its number may go to another timer.
 pub open spec fn timers_behave(s: WorkerView, tid: TaskId) -> bool {
-  forall |reg_idx: int| #[trigger] is_timer_of(s, tid, reg_idx) ==> {
-    &&& crate::reactor::invariants::wake_on_expired::timer_not_deregistered_through(
-      s.reactor_log, reg_idx, s.reactor_log.len() as int)
-    &&& deadline_comes_within(s.reactor_log, reg_idx, s.limits.max_timer_rounds)
-  }
+  let l = s.reactor_log;
+  let log = s.task_logs[tid];
+  s.task_logs.contains_key(tid) && executor_log::last_poll_is_pending(s.executor_log, tid) ==>
+    forall |t: int| #[trigger] task_log::waits_for_timer(log, t, log.len() - 1) ==> {
+      let r = s.events[(tid, t)];
+      ||| timer_waker_called(l, r)
+      ||| timer_not_deregistered_through(l, r, l.len() as int) && deadline_comes_within(l, r, s.limits.max_timer_rounds)
+    }
 }
 
-/// The sockets that tid waits for stay registered, and get ready in time.
+/// Since r, nobody has dropped the socket, nor set another waker for the same direction. Whoever it is: another task, the
+/// future of `block_on`, or code outside of any task.
+pub open spec fn nobody_else_touched(l: rl::Log, r: int, reading: bool) -> bool {
+  let rid = re::get_set_waker_rid(l[r]);
+  forall |j: int| #![trigger l[j]] r < j < l.len() ==>
+    !(rl::io_syscall_deregistered_at(l, j) && re::get_io_syscall_deregister_rid(l[j]) == rid)
+      && !(rl::is_succ_set_waker_at(l, j) && re::get_set_waker_rid(l[j]) == rid && is_for(l[j], reading))
+}
+
+/// The waker is for reading, or for writing.
+pub open spec fn is_for(e: re::ReactorEvent, reading: bool) -> bool {
+  if reading { re::get_set_waker_interest(e).0 } else { re::get_set_waker_interest(e).1 }
+}
+
+/// Since r, the system has said that the socket can be read, or written.
+pub open spec fn got_ready_since(l: rl::Log, r: int, reading: bool) -> bool {
+  exists |i: int| #![trigger l[i]]
+    r < i < l.len() && rl::is_io_event_ready_at(l, i) && re::get_io_event(l[i]).resource_id == re::get_set_waker_rid(l[r])
+      && if reading { re::get_io_event(l[i]).readable } else { re::get_io_event(l[i]).writable }
+}
+
+/// While tid waits for a socket, nobody else touches that direction of it, and the socket gets ready after the reactor asked
+/// `max_io_rounds` times. Once the socket has woken tid, nothing is asked any more. Of sockets that tid does not wait for,
+/// nothing is asked at all. One task may read while another one writes.
 pub open spec fn sockets_behave(s: WorkerView, tid: TaskId) -> bool {
-  forall |rid: ResourceIdView| #[trigger] is_awaited_by(s, tid, rid) ==> {
-    &&& io_remains_active_assumption(s.reactor_log, rid)
-    &&& io_ready_forward_here(s.reactor_log, rid, s.limits.max_io_rounds)
-  }
+  let l = s.reactor_log;
+  let log = s.task_logs[tid];
+  s.task_logs.contains_key(tid) && executor_log::last_poll_is_pending(s.executor_log, tid) ==>
+    forall |t: int, reading: bool| #[trigger] task_log::waits_for_socket(log, t, reading, log.len() - 1) ==> {
+      let r = s.events[(tid, t)];
+      ||| socket_waker_called(l, r)
+      ||| nobody_else_touched(l, r, reading)
+            && (count_poll_events_in_range(l, r, l.len() as int) >= s.limits.max_io_rounds ==> got_ready_since(l, r, reading))
+    }
 }
 
 /// What is assumed of tid itself, and of its timers and sockets. Nothing of those of other tasks: a
