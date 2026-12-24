@@ -79,7 +79,8 @@ pub open spec fn one_tick_of(s: RuntimeState, s2: RuntimeState, w: Wid) -> bool 
   &&& logs_grow(s, s2)
   &&& runtime_ok(s2, w)
   &&& executor_progress(s.workers[w].worker, s2.workers[w].worker, s.limits.per_tick)
-  // TO PROVE in lion-executor: the worker looks at its queue in every tick, so it copies all that was there before.
+  // PROVEN in lion-executor (`Executor::tick`): the worker looks at its queue in every tick, so it copies all that was
+  // there before.
   &&& s.workers[w].queue.is_prefix_of(copied(s2.workers[w].worker))
   // ASSUMED, as in the theorem for one worker: w's reactor does one round. The code calls it once in each tick, but no
   // proof links the logs of the two crates.

@@ -21,6 +21,7 @@ impl Executor {
     ensures
       final(self).inv(),
       final(self).event_interval == old(self).event_interval,
+      final(self).wake_ctx.ids() == old(self).wake_ctx.ids(),
       final(self).log@ == old(self).log@.push(final(self).log@.last()),
       is_poll_task(final(self).log@.last()),
   {
