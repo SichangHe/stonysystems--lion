@@ -124,7 +124,7 @@ macro_rules! stream_methods {
           let n = read_into(buf, |buf| socket.read(buf))?;
           if 0 < n && n < len {
             // There is no more, so the next read need not find that out.
-            crate::net::io::clear(IoMethod::Read, seen);
+            seen.map(|seen| crate::net::io::clear(IoMethod::Read, seen));
           }
           Ok(())
         })
@@ -139,7 +139,7 @@ macro_rules! stream_methods {
         self.io.poll(cx, POLLER, IoMethod::Write, |socket, seen| {
           let n = write(socket)?;
           if 0 < n && n < len {
-            crate::net::io::clear(IoMethod::Write, seen);
+            seen.map(|seen| crate::net::io::clear(IoMethod::Write, seen));
           }
           Ok(n)
         })

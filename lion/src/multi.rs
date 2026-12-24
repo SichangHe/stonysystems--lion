@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use lion_executor::{Runtime, ExecutorHandle, JoinHandle};
+use lion_executor::{ExecutorHandle, JoinHandle, Role, Runtime, RuntimeBuilder};
 use std::future::Future;
 use lion_utility_verified::sync::oneshot;
 
@@ -50,7 +50,7 @@ impl MultiRuntime {
   pub fn new(num_threads: usize) -> std::io::Result<Self> {
     assert!(num_threads >= 1, "need at least 1 thread");
 
-    let main_runtime = Runtime::new()?;
+    let main_runtime = RuntimeBuilder::new().role(Role::Worker).build()?;
     let mut handles = vec![main_runtime.handle().clone()];
 
     let mut shutdown_txs = Vec::with_capacity(num_threads - 1);
@@ -64,7 +64,7 @@ impl MultiRuntime {
       let (tx, rx) = std::sync::mpsc::channel::<ExecutorHandle>();
 
       let worker = thread::spawn(move || {
-        let rt = Runtime::new().expect("failed to create worker runtime");
+        let rt = RuntimeBuilder::new().role(Role::Worker).build().expect("failed to create worker runtime");
         tx.send(rt.handle().clone()).unwrap();
         let _ = rt.block_on(shutdown_rx);
       });

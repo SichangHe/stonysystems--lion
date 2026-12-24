@@ -14,7 +14,7 @@ use crate::types::{
   Source,
 };
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use mio::unix::SourceFd;
 use vstd::prelude::*;
@@ -26,6 +26,8 @@ verus! {
 pub struct IoDriver {
   registry: mio::Registry,
   registered: Mutex<Registered>,
+  /// A `Role`.
+  role: AtomicU8,
 }
 
 /// The resource that an event is for.
@@ -119,6 +121,7 @@ impl Registrations {
     let driver = Arc::new(IoDriver {
       registry: poll.registry().try_clone()?,
       registered: Mutex::default(),
+      role: AtomicU8::new(Role::Alone as u8),
     });
     let waker = mio::Waker::new(poll.registry(), INTERRUPT)?;
     let interrupt_handle = InterruptHandle { inner: InterruptHandleInner::new(waker) };
@@ -161,6 +164,34 @@ fn interest_to_mio(interest: Interest) -> mio::Interest {
     (true, false) => mio::Interest::READABLE,
     (false, true) => mio::Interest::WRITABLE,
     (false, false) => mio::Interest::READABLE,
+  }
+}
+
+/// What a reactor's thread is in its runtime. TRIAL: not for merging.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Role {
+  /// The runtime has one thread.
+  Alone,
+  /// Of several threads, one that polls only while somebody is inside `block_on`.
+  Caller,
+  /// Of several threads, one that always polls.
+  Worker,
+}
+
+impl IoDriver {
+  pub(crate) fn role(&self) -> Role {
+    match self.role.load(Ordering::Relaxed) {
+      0 => Role::Alone,
+      1 => Role::Caller,
+      _ => Role::Worker,
+    }
+  }
+}
+
+impl crate::reactor::Reactor {
+  pub fn set_role(&self, role: Role) {
+    self.registrations.driver.role.store(role as u8, Ordering::Relaxed);
   }
 }
 

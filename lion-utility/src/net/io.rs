@@ -7,11 +7,11 @@ pub(crate) use crate::net::waiters::POLLER;
 use crate::net::waiters::{Waiter, Waiters};
 use bytes::BufMut;
 use lion_executor::{coop, tls::is_own_waker};
-use lion_reactor::{IoResource, IoResult, OsSource, ReactorHandle, Registration, Seen};
+use lion_reactor::{IoResource, IoResult, OsSource, ReactorHandle, Registration, Role, Seen};
 use std::future::poll_fn;
 use std::io::{ErrorKind, Result};
 use std::mem::MaybeUninit;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{ready, Context, Poll, Waker};
 use tokio::io::{Interest, Ready};
 
@@ -24,7 +24,12 @@ const STANDS_STILL: &str = "the thread that gets this socket's events waits in `
 pub(crate) struct Io<S: OsSource> {
   /// `None` only once `into_source` took it.
   source: Option<S>,
-  resource: Arc<IoResource>,
+  /// What it was registered with first. In a runtime of several threads, that is where a task first had to wait
+  /// for it, and `None` until then. TRIAL: not for merging.
+  first: OnceLock<Arc<IoResource>>,
+  /// What it was registered with instead, by a thread that polls always, or longer. It moves only once.
+  moved: OnceLock<Arc<IoResource>>,
+  interest: lion_reactor::Interest,
   /// Locked so that tasks on different threads may share the socket.
   state: Mutex<State>,
   readers: Arc<Waiters>,
@@ -32,9 +37,9 @@ pub(crate) struct Io<S: OsSource> {
 }
 
 struct State {
-  /// Records each poll.
-  kernel: IoKernel,
-  /// Of `resource`. `None` only once the source is deregistered.
+  /// Records each poll, once there is a registration.
+  kernel: Option<IoKernel>,
+  /// Of the current resource. `None` before the first, and once the source is deregistered.
   registration: Option<Registration>,
 }
 
@@ -69,7 +74,7 @@ pub(crate) fn read_into<B: BufMut + ?Sized>(buf: &mut B, read: impl FnOnce(&mut 
 
 impl State {
   fn new(registration: Registration) -> Self {
-    State { kernel: IoKernel::new(registration.id().0), registration: Some(registration) }
+    State { kernel: Some(IoKernel::new(registration.id().0)), registration: Some(registration) }
   }
 }
 
@@ -80,16 +85,66 @@ impl<S: OsSource> Io<S> {
       return Err((source, e));
     }
     let interest = lion_reactor::Interest { readable: interest.is_readable(), writable: interest.is_writable() };
-    match ReactorHandle::new().register_io_resource(&source, interest) {
-      IoResult::Ok(registration) => Ok(Io {
-        source: Some(source),
-        resource: registration.clone(),
-        state: Mutex::new(State::new(registration)),
-        readers: Arc::default(),
-        writers: Arc::default(),
-      }),
-      IoResult::Err(e) => Err((source, e.into())),
+    let io = Io {
+      source: Some(source),
+      first: OnceLock::new(),
+      moved: OnceLock::new(),
+      interest,
+      state: Mutex::new(State { kernel: None, registration: None }),
+      readers: Arc::default(),
+      writers: Arc::default(),
+    };
+    if matches!(ReactorHandle::role(), Some(Role::Caller | Role::Worker)) {
+      return Ok(io);
     }
+    match io.register() {
+      Ok(_) => Ok(io),
+      Err(e) => Err((io.into_source().0, e)),
+    }
+  }
+
+  /// Registers the source here, unless it is registered. Returns whether this did it.
+  fn register(&self) -> Result<bool> {
+    if self.first.get().is_some() {
+      return Ok(false);
+    }
+    let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+    if self.first.get().is_some() {
+      return Ok(false);
+    }
+    match ReactorHandle::new().register_io_resource(self.source(), self.interest) {
+      IoResult::Ok(registration) => {
+        let _ = self.first.set(registration.clone());
+        *state = State::new(registration);
+        Ok(true)
+      }
+      IoResult::Err(e) => Err(e.into()),
+    }
+  }
+
+  /// Registers the source here instead of where it is. If that fails, all stays as it is. The OS reports to the new
+  /// reactor what is there already, and the new resource starts as ready, so nothing is lost.
+  ///
+  /// Who waits is woken to look at the new resource. Who is just about to wait for the old one either has stored its
+  /// waker before `leave` reads it, or sees `moved` after: see `suspend`.
+  fn move_here(&self) {
+    let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+    if self.moved.get().is_some() {
+      return;
+    }
+    let IoResult::Ok(registration) = ReactorHandle::new().register_io_resource(self.source(), self.interest) else {
+      return;
+    };
+    let _ = self.moved.set(registration.clone());
+    let old = std::mem::replace(&mut *state, State::new(registration));
+    drop(state);
+    if let Some(old) = old.registration {
+      old.leave(self.source());
+    }
+  }
+
+  fn current(&self) -> Option<&Arc<IoResource>> {
+    self.moved.get().or_else(|| self.first.get())
   }
 
   pub(crate) fn new(source: S, interest: Interest) -> Result<Self> {
@@ -112,7 +167,7 @@ impl<S: OsSource> Io<S> {
   fn deregister(&mut self, source: &S) -> Result<()> {
     let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
     let Some(registration) = state.registration.take() else { return Ok(()) };
-    state.kernel.drop_step();
+    state.kernel.as_mut().map(|kernel| kernel.drop_step());
     match registration.deregister(source) {
       IoResult::Ok(()) => Ok(()),
       IoResult::Err(e) => Err(e.into()),
@@ -126,9 +181,9 @@ impl<S: OsSource> Io<S> {
     }
   }
 
-  /// The one place where a socket waits. `operation` runs only if the source is ready; if it
+  /// The first place where a socket waits. `operation` runs only if the source is ready; if it
   /// would block, or the source is not ready, the waiter `key` is woken at the next event. It gets
-  /// the look from before it ran, to clear.
+  /// the look from before it ran, to clear, or `None` if the source is not registered yet.
   ///
   /// Where it would wait for a socket whose runtime has ended, or whose thread waits for this one, it gives an
   /// error: nothing would wake it.
@@ -138,7 +193,7 @@ impl<S: OsSource> Io<S> {
     cx: &mut Context<'_>,
     key: usize,
     method: IoMethod,
-    operation: impl FnOnce(&S, Seen<'a>) -> Result<T>,
+    operation: impl FnOnce(&S, Option<Seen<'a>>) -> Result<T>,
   ) -> Poll<Result<T>> {
     let cost = match method {
       // So that a burst of connections is not split over turns.
@@ -146,40 +201,81 @@ impl<S: OsSource> Io<S> {
       IoMethod::Read | IoMethod::Write => coop::SYSTEM_CALL,
     };
     coop::limited(cx, cost, |cx| {
-      let seen = self.resource.look();
+      let Some(resource) = self.current() else { return self.poll_first(cx, key, method, operation) };
+      let seen = resource.look();
       let was_ready = match method {
         IoMethod::Read | IoMethod::Accept => seen.is_readable(),
         IoMethod::Write => seen.is_writable(),
       };
-      let result = was_ready.then(|| operation(self.source(), seen));
+      let result = was_ready.then(|| operation(self.source(), Some(seen)));
       let would_block = matches!(&result, Some(Err(e)) if e.kind() == ErrorKind::WouldBlock);
       if would_block {
         clear(method, seen);
       }
       let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-      let action = state.kernel.poll_step(method, was_ready, would_block);
+      let action = state.kernel.as_mut().map_or(IoAction::Arm, |kernel| kernel.poll_step(method, was_ready, would_block));
       drop(state);
       match (action, result) {
         (IoAction::Complete, Some(result)) => {
           self.waiters(method).done(key, cx.waker());
           Poll::Ready(result)
         }
-        _ => {
-          let interest = match method {
-            IoMethod::Read | IoMethod::Accept => lion_reactor::Interest::READABLE,
-            IoMethod::Write => lion_reactor::Interest::WRITABLE,
-          };
-          self.wait(key, method, interest, seen, cx.waker().clone());
-          if seen.resource().is_abandoned() {
-            return Poll::Ready(Err(std::io::Error::other(ENDED)));
-          }
-          if ReactorHandle::new().stands_still(seen.resource()) {
-            return Poll::Ready(Err(std::io::Error::new(ErrorKind::Unsupported, STANDS_STILL)));
-          }
-          Poll::Pending
-        }
+        _ => self.suspend(cx, key, method, seen),
       }
     })
+  }
+
+  /// Before the source is registered. If `operation` would block, the current reactor gets the source, and the task waits.
+  /// The OS reports to it at once what came since, so `clear` loses nothing.
+  fn poll_first<'a, T>(
+    &'a self,
+    cx: &mut Context<'_>,
+    key: usize,
+    method: IoMethod,
+    operation: impl FnOnce(&S, Option<Seen<'a>>) -> Result<T>,
+  ) -> Poll<Result<T>> {
+    let result = operation(self.source(), None);
+    if !matches!(&result, Err(e) if e.kind() == ErrorKind::WouldBlock) {
+      return Poll::Ready(result);
+    }
+    match self.register() {
+      Err(e) => return Poll::Ready(Err(e)),
+      // Another thread did it meanwhile, so an event may be over already: looks again.
+      Ok(false) => {
+        cx.waker().wake_by_ref();
+        return Poll::Pending;
+      }
+      Ok(true) => {}
+    }
+    let seen = self.first.get().expect("just registered").look();
+    clear(method, seen);
+    let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = state.kernel.as_mut().map(|kernel| kernel.poll_step(method, true, true));
+    drop(state);
+    self.suspend(cx, key, method, seen)
+  }
+
+  fn suspend<T>(&self, cx: &mut Context<'_>, key: usize, method: IoMethod, seen: Seen<'_>) -> Poll<Result<T>> {
+    let interest = match method {
+      IoMethod::Read | IoMethod::Accept => lion_reactor::Interest::READABLE,
+      IoMethod::Write => lion_reactor::Interest::WRITABLE,
+    };
+    self.wait(key, method, interest, seen, cx.waker().clone());
+    if self.moved.get().is_none() && ReactorHandle::is_better_than_that_of(seen.resource()) {
+      self.move_here();
+    }
+    // After the waker was stored: see `move_here`.
+    if !self.current().is_some_and(|now| std::ptr::eq(now.as_ref(), seen.resource())) {
+      cx.waker().wake_by_ref();
+      return Poll::Pending;
+    }
+    if seen.resource().is_abandoned() {
+      return Poll::Ready(Err(std::io::Error::other(ENDED)));
+    }
+    if ReactorHandle::new().stands_still(seen.resource()) {
+      return Poll::Ready(Err(std::io::Error::new(ErrorKind::Unsupported, STANDS_STILL)));
+    }
+    Poll::Pending
   }
 
   /// Has `waker` called at the next event. Calls it at once if an event came since `seen`: another thread can have
@@ -205,6 +301,8 @@ impl<S: OsSource> Io<S> {
   }
 
   pub(crate) fn poll_ready(&self, cx: &mut Context<'_>, key: usize, method: IoMethod) -> Poll<Result<()>> {
+    // Whether it is ready is known only once it is registered.
+    self.register()?;
     self.poll(cx, key, method, |_, _| Ok(()))
   }
 
@@ -224,12 +322,13 @@ impl<S: OsSource> Io<S> {
 
   /// Until one direction of `interest` is ready. The keys are for reading and writing.
   fn poll_one(&self, cx: &mut Context<'_>, interest: Interest, [reader, writer]: [usize; 2]) -> Poll<Result<Seen<'_>>> {
+    self.register()?;
     let mut result = Poll::Pending;
     if interest.is_readable() {
-      result = self.poll(cx, reader, IoMethod::Read, |_, seen| Ok(seen));
+      result = self.poll(cx, reader, IoMethod::Read, |_, seen| Ok(seen.expect("registered")));
     }
     if interest.is_writable() && result.is_pending() {
-      result = self.poll(cx, writer, IoMethod::Write, |_, seen| Ok(seen));
+      result = self.poll(cx, writer, IoMethod::Write, |_, seen| Ok(seen.expect("registered")));
     }
     result
   }
@@ -246,7 +345,11 @@ impl<S: OsSource> Io<S> {
 
   /// `WouldBlock` without running `operation` if no direction of `interest` is ready.
   pub(crate) fn try_io<T>(&self, interest: Interest, operation: impl FnOnce(&S) -> Result<T>) -> Result<T> {
-    Self::attempt(self.resource.look(), interest, || operation(self.source()))
+    let Some(resource) = self.current() else {
+      check(interest)?;
+      return operation(self.source());
+    };
+    Self::attempt(resource.look(), interest, || operation(self.source()))
   }
 
   fn attempt<T>(seen: Seen<'_>, interest: Interest, operation: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -594,7 +697,7 @@ mod tests {
       let ((looked, has_looked), (go_on, may_go_on)) = (mpsc::channel(), mpsc::channel());
       let io2 = io.clone();
       let other = thread::spawn(move || {
-        let read = |_: &_, _: Seen<'_>| {
+        let read = |_: &_, _: Option<Seen<'_>>| {
           looked.send(()).unwrap();
           may_go_on.recv().unwrap();
           Ok(())
@@ -622,7 +725,7 @@ mod tests {
       let n = Arc::new(AtomicUsize::new(0));
       let n1 = n.clone();
       let mut other = Some(move |waker: Waker| thread::spawn(move || {
-        let read = |_: &_, _: Seen<'_>| {
+        let read = |_: &_, _: Option<Seen<'_>>| {
           looked.send(()).unwrap();
           may_go_on.recv().unwrap();
           Ok(())
@@ -876,7 +979,7 @@ mod tests {
       let waker = count.clone().into();
       runtime.block_on(async {
         let mut cx = Context::from_waker(&waker);
-        let nothing = |_: &_, _: Seen<'_>| -> Result<()> { Err(ErrorKind::WouldBlock.into()) };
+        let nothing = |_: &_, _: Option<Seen<'_>>| -> Result<()> { Err(ErrorKind::WouldBlock.into()) };
         assert!(io.poll(&mut cx, POLLER, IoMethod::Read, nothing).is_pending());
       });
       assert_eq!(count.get(), 0);
@@ -885,7 +988,7 @@ mod tests {
 
   impl Io<UnixStream> {
     async fn poll_until_closed(&self) {
-      while !self.resource.look().is_read_closed() {
+      while !self.current().unwrap().look().is_read_closed() {
         lion_executor::spawn_blocking(|| ()).await.unwrap();
       }
     }

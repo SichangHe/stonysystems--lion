@@ -61,6 +61,10 @@ impl Built {
     Built(entry)
   }
 
+  pub(crate) fn reactor(&self) -> &Rc<RefCell<Reactor>> {
+    &self.0.reactor
+  }
+
   /// Until the guard is dropped, this runtime is the current one.
   pub(crate) fn enter(&self) -> Entered<'_> {
     change(|entries| entries.running.push(self.0.clone()));

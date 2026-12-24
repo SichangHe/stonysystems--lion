@@ -1,7 +1,7 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::reactor::Reactor;
-use crate::io_driver::IoDriver;
+use crate::io_driver::{IoDriver, Role};
 use crate::reactor::enter::with_current_reactor;
 use crate::io_resource::{IoResource, Seen};
 use crate::types::{Instant, Interest, IoError, IoResult, OsSource, ResourceId, Source, Waker};
@@ -91,6 +91,15 @@ impl Registration {
   }
 }
 
+impl Registration {
+  /// As `deregister`, for a source that is registered with another reactor now. Wakes who waits here, for good.
+  pub fn leave(self, source: &impl OsSource) {
+    let resource = self.resource.clone();
+    let _ = self.deregister(source);
+    resource.abandon();
+  }
+}
+
 #[derive(Copy, Clone)]
 pub struct ReactorHandle;
 
@@ -114,6 +123,20 @@ impl ReactorHandle {
     match result.expect(NO_REACTOR) {
       IoResult::Ok(resource) => IoResult::Ok(Registration { resource, fd: source.fd }),
       IoResult::Err(e) => IoResult::Err(e),
+    }
+  }
+
+  /// `None` without a current reactor.
+  pub fn role() -> Option<Role> {
+    with_current_reactor(|reactor| reactor.registrations.driver().role())
+  }
+
+  /// Whether a socket should leave the reactor of `resource` for the current one: that one is polled always, or longer.
+  pub fn is_better_than_that_of(resource: &IoResource) -> bool {
+    match Self::role() {
+      Some(Role::Worker) => resource.driver().role() != Role::Worker,
+      Some(Role::Caller) => resource.is_abandoned() && resource.driver().role() == Role::Alone,
+      _ => false,
     }
   }
 

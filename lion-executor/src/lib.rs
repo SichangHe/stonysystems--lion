@@ -130,15 +130,18 @@ pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static
 pub use types::JoinHandle;
 pub use types::join_handle::{contain, AbortHandle, Id, JoinError};
 pub use blocking::spawn_blocking;
+pub use lion_reactor::Role;
 
 pub struct RuntimeBuilder {
   config: RuntimeConfig,
+  role: Role,
 }
 
 impl RuntimeBuilder {
   pub fn new() -> Self {
   Self {
     config: RuntimeConfig::default(),
+    role: Role::Alone,
   }
   }
 
@@ -148,8 +151,16 @@ impl RuntimeBuilder {
   self
   }
 
+  /// TRIAL: not for merging.
+  pub fn role(mut self, role: Role) -> Self {
+  self.role = role;
+  self
+  }
+
   pub fn build(self) -> std::io::Result<Runtime> {
-  Runtime::with_config(self.config)
+  let runtime = Runtime::with_config(self.config)?;
+  runtime.built.reactor().borrow().set_role(self.role);
+  Ok(runtime)
   }
 }
 
