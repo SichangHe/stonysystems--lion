@@ -7,21 +7,10 @@ use crate::executor::spec::log as executor_log;
 use crate::reactor::spec::types::ResourceIdView;
 #[cfg(verus_keep_ghost)]
 use crate::reactor::contracts::bounded_io_wakeup::*;
+#[cfg(verus_keep_ghost)]
+use crate::reactor::proof::timer_liveness::deadline_comes_within;
 
 verus! {
-
-// CLOCK-GRANULARITY IDEALIZATION (disclosed in TCB_and_limitations.md §2): the
-// model's clock is strictly monotone — every GetCurrentTime observes a FRESH
-// timestamp. The implementation clock (get_current_time_action) is millisecond-
-// granularity and only non-strictly clamped (result >= wheel.elapsed), so a run
-// with two reads in the same millisecond falls outside this env clause and thus
-// outside the theorem domain. Strictness is load-bearing: the timer bound
-// derivation counts time reads as progress toward the deadline
-// (timeout_existence.rs); weakening to non-decreasing would need a new
-// time-advance-per-park assumption shape as the progress source.
-// The definition lives in lion-reactor-spec (single source; re-exported here so
-// the env core and the reactor-side proofs provably use the same spec fn).
-pub use crate::reactor::timestamps_strictly_increasing;
 
 pub open spec fn count_polls_for_tid(l: executor_log::Log, tid: TaskId) -> nat
   decreases l.len()
@@ -108,14 +97,12 @@ pub open spec fn is_awaited_by(s: WorkerView, tid: TaskId, rid: ResourceIdView) 
   &&& executor_log::last_poll_is_pending(s.executor_log, tid)
 }
 
-/// The timers of tid are not too long, and stay as long as tid waits for them.
+/// The timers that tid waits for stay, and their time comes within `max_timer_rounds`.
 pub open spec fn timers_behave(s: WorkerView, tid: TaskId) -> bool {
   forall |reg_idx: int| #[trigger] is_timer_of(s, tid, reg_idx) ==> {
     &&& crate::reactor::invariants::wake_on_expired::timer_not_deregistered_through(
       s.reactor_log, reg_idx, s.reactor_log.len() as int)
-    &&& crate::reactor::proof::round_extension::compute_bound(
-      get_register_timer_deadline(s.reactor_log[reg_idx]),
-      reactor_log::max_timestamp_up_to(s.reactor_log, (reg_idx + 1) as int)) <= s.limits.max_timer_rounds
+    &&& deadline_comes_within(s.reactor_log, reg_idx, s.limits.max_timer_rounds)
   }
 }
 
@@ -127,11 +114,9 @@ pub open spec fn sockets_behave(s: WorkerView, tid: TaskId) -> bool {
   }
 }
 
-/// What is assumed of the clock, of tid itself, and of its timers and sockets. Nothing of those of other tasks: a
+/// What is assumed of tid itself, and of its timers and sockets. Nothing of those of other tasks: a
 /// connection that stays idle for hours does not matter to tid.
 pub open spec fn timers_sockets_and_task_behave(s: WorkerView, tid: TaskId) -> bool {
-  &&& timestamps_strictly_increasing(s.reactor_log)
-  &&& crate::reactor::timestamps_positive(s.reactor_log)
   &&& timers_behave(s, tid)
   &&& sockets_behave(s, tid)
   &&& finishes_within(s, tid, s.limits.max_polls)
