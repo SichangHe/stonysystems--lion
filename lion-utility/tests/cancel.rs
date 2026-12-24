@@ -214,3 +214,34 @@ fn dropped_notified_leaves_the_kept_notification() {
   let mut b = Box::pin(notify.notified());
   assert!(poll_once(&mut b).is_ready(), "the kept notification is gone");
 }
+
+// The ID of one that was sent away, but did not look, must not come again: else its leaving takes the new one out of the line.
+#[test]
+fn who_was_sent_away_does_not_take_the_next_one_along() {
+  let notify = Notify::new();
+  let mut old = Box::pin(notify.notified());
+  assert!(poll_once(&mut old).is_pending());
+  notify.notify_waiters();
+  let mut new = Box::pin(notify.notified());
+  assert!(poll_once(&mut new).is_pending());
+  assert!(poll_once(&mut old).is_ready(), "notify_waiters did not reach the old one");
+  notify.notify_one();
+  assert!(poll_once(&mut new).is_ready(), "the one that waits was not served");
+}
+
+// The same, after another one came and left, so that the line was empty again.
+#[test]
+fn who_leaves_an_empty_line_does_not_make_ids_come_again() {
+  let notify = Notify::new();
+  let mut old = Box::pin(notify.notified());
+  assert!(poll_once(&mut old).is_pending());
+  notify.notify_waiters();
+  let mut other = Box::pin(notify.notified());
+  assert!(poll_once(&mut other).is_pending());
+  drop(other);
+  let mut new = Box::pin(notify.notified());
+  assert!(poll_once(&mut new).is_pending());
+  assert!(poll_once(&mut old).is_ready(), "notify_waiters did not reach the old one");
+  notify.notify_one();
+  assert!(poll_once(&mut new).is_ready(), "the one that waits was not served");
+}

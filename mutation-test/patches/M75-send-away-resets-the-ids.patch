@@ -1,0 +1,12 @@
+--- a/lion-utility/src/sync/queue.rs
++++ b/lion-utility/src/sync/queue.rs
+@@ -680,6 +680,9 @@
+         }
+       }
+     }
++    if self.waiters.len() == 0 {
++      self.next_id = 0;
++    }
+     wakers
+   }
+ 

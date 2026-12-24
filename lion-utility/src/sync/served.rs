@@ -13,7 +13,8 @@
 //!
 //! Argued, not proven:
 //! - The lock lets in one at a time. So each finds what the last one left, and what the lock holds forms a run.
-//! - No two waiters have the same ID. In the line this is proven, but not that only one `Acquire` holds each ID.
+//! - No two waiters have the same ID. Proven is that no two steps under the lock give the same one (`ids_are_given_once`), but not that only one
+//!   `Acquire` holds what a step gave.
 //! - A dropped `Acquire` leaves the line: its `Drop` is plain Rust.
 //!
 //! `Lock::with` asks each caller to make one of the moves below (`State::may_become`). Verus checks all callers there are, which are in
@@ -130,6 +131,14 @@ impl Run {
     match (self.step)(t) {
       Move::Poll(waits, _, _) => waits == Some(id),
       Move::Leave(left, _) => left == id,
+      _ => false,
+    }
+  }
+
+  /// At `t` somebody joins the line, and gets this ID.
+  pub(super) open spec fn gives_id(self, id: u64, t: nat) -> bool {
+    match (self.step)(t) {
+      Move::Poll(waits, _, Step::Waits(new)) => waits is None && new == id,
       _ => false,
     }
   }
@@ -425,6 +434,29 @@ proof fn lemma_move_poll(s: State, z: State, id: PermitsId, polls: Option<u64>, 
     (None, Step::Has(_)) => {}
     _ => {}
   }
+}
+
+proof fn lemma_ids_grow(r: Run, i: nat, t: nat)
+  requires r.valid() && i <= t,
+  ensures (r.state)(i).queue.next_id() <= (r.state)(t).queue.next_id(),
+  decreases t - i,
+{
+  if i < t {
+    let k = (t - 1) as nat;
+    lemma_ids_grow(r, i, k);
+    assert(moved((r.state)(k), (r.state)(k + 1), (r.step)(k)));
+  }
+}
+
+/// **No ID is given twice**, also not after the one that had it is gone.
+pub(super) proof fn ids_are_given_once(r: Run, i: nat, t: nat, id: u64)
+  requires r.valid() && r.gives_id(id, i) && r.gives_id(id, t),
+  ensures i == t,
+{
+  assert(moved((r.state)(i), (r.state)(i + 1), (r.step)(i)));
+  assert(moved((r.state)(t), (r.state)(t + 1), (r.step)(t)));
+  if i < t { lemma_ids_grow(r, i + 1, t); }
+  if t < i { lemma_ids_grow(r, t + 1, i); }
 }
 
 /// `f` is the first that waits.

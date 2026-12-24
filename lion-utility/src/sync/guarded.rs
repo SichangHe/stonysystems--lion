@@ -42,6 +42,7 @@ impl<T: Invariant> Lock<T> {
 
   /// `f` must not run the user's code, which Verus does not check: it may take this lock again, or
   /// panic in the middle of a change. A waker's `clone`, `drop` and `wake` are the user's code.
+  /// Nor may `f` take this lock itself: Verus does not notice.
   #[verifier::external_body]
   #[inline(always)]
   pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> (r: R)

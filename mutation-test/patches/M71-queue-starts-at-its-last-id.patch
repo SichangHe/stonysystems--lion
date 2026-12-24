@@ -1,0 +1,11 @@
+--- a/lion-utility/src/sync/queue.rs
++++ b/lion-utility/src/sync/queue.rs
+@@ -352,7 +352,7 @@
+   pub(crate) const fn new(gives: Ghost<spec_fn(u64, G) -> bool>) -> (r: Self)
+     ensures r.wf() && r.gives() == gives@ && !r.has_permit() && r.next() is None && r.line().len() == 0 && r.next_id() == 0,
+   {
+-    Queue { waiters: VecDeque::new(), first: 0, has_permit: false, next_id: 0, gives }
++    Queue { waiters: VecDeque::new(), first: 0, has_permit: false, next_id: u64::MAX - 1, gives }
+   }
+ 
+   #[inline]

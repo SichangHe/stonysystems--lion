@@ -134,16 +134,21 @@ spec fn stocked(before: State, after: State, n: int) -> bool {
   before.stock() + n <= u64::MAX ==> after.stock() == before.stock() + n
 }
 
+/// The next one in the line gets the same ID in both. So whoever makes this step gives none.
+spec fn same_ids(before: State, after: State) -> bool {
+  after.queue.next_id() == before.queue.next_id()
+}
+
 /// `n` permits came. Some who waited were served, with their wakers in `wakers`. Nobody left.
 spec fn served(before: State, after: State, n: int, wakers: Seq<Waker>) -> bool {
-  &&& stocked(before, after, n)
+  &&& stocked(before, after, n) && same_ids(before, after)
   &&& after.is_closed == before.is_closed && woken(before.queue.line(), after.queue.line(), wakers)
 }
 
 /// The waiter `id` left, if it was there, and nobody else. What it got but did not see is given back. Then some were served, with their wakers in `wakers`.
 spec fn left(before: State, after: State, id: u64, wakers: Seq<Waker>) -> bool {
   let (line, line_after) = (before.queue.line(), after.queue.line());
-  &&& after.is_closed == before.is_closed && stocked(before, after, 0)
+  &&& after.is_closed == before.is_closed && stocked(before, after, 0) && same_ids(before, after)
   &&& is_in(line, id) ==> exists |i: int| #[trigger] is_at(line, i, id) && woken(line.remove(i), line_after, wakers)
   &&& !is_in(line, id) ==> woken(line, line_after, wakers)
 }
@@ -151,7 +156,7 @@ spec fn left(before: State, after: State, id: u64, wakers: Seq<Waker>) -> bool {
 /// All who waited were sent away, with their wakers in `wakers`. Who was served, but did not look, stays.
 spec fn closed(before: State, after: State, wakers: Seq<Waker>) -> bool {
   let (line, line_after) = (before.queue.line(), after.queue.line());
-  &&& after.is_closed && after.stock() == before.stock()
+  &&& after.is_closed && after.stock() == before.stock() && same_ids(before, after)
   &&& forall |i: int| 0 <= i < line_after.len() ==> (#[trigger] line_after[i]).turn is Served && line.contains(line_after[i])
   &&& forall |i: int| 0 <= i < line.len() ==> match #[trigger] line[i].turn {
     Turn::Waits(waker) => wakers.contains(waker),
@@ -163,11 +168,14 @@ spec fn waiting(id: u64, n: u64, waker: Waker) -> Waiter<Grant> {
   Waiter { id, n, turn: Turn::Waits(waker) }
 }
 
-/// What a poll of `Acquire` does to the line: nobody else leaves, and a grant is that of the waiter `waits`.
+/// What a poll of `Acquire` does to the line: nobody else leaves, and a grant is that of the waiter `waits`. Who joins the line gets an ID that
+/// nobody had before. `UsedUp` is said only if there are no more.
 spec fn polled(before: State, after: State, waits: Option<u64>, n: u32, step: Step) -> bool {
   let (line, line_after) = (before.queue.line(), after.queue.line());
   &&& after.is_closed == before.is_closed
   &&& after.stock() == before.stock() - if let Step::Has(grant) = step { grant.n() as int } else { 0 }
+  &&& after.queue.next_id() == before.queue.next_id() + if waits is None && step is Waits { 1int } else { 0 }
+  &&& step is UsedUp ==> waits is None && before.queue.is_used_up()
   &&& match (waits, step) {
     (Some(id), Step::Has(grant)) => exists |i: int| #[trigger] is_at(line, i, id)
       && line[i].turn == Turn::Served(grant) && line_after == line.remove(i),
@@ -175,7 +183,7 @@ spec fn polled(before: State, after: State, waits: Option<u64>, n: u32, step: St
       && (line_after == line || exists |waker: Waker|
         line_after == line.update(i, #[trigger] waiting(id, line[i].n, waker))),
     (Some(id), Step::Closed) => !is_in(line, id) && line_after == line,
-    (None, Step::Waits(id)) => !is_in(line, id) && exists |waker: Waker|
+    (None, Step::Waits(id)) => id == before.queue.next_id() && !is_in(line, id) && exists |waker: Waker|
       line_after == line.push(#[trigger] waiting(id, n as u64, waker)),
     (None, Step::Closed) => before.is_closed && line_after == line,
     (None, Step::Has(grant)) => line_after == line && grant.n() == n && (n > 0 ==> before.queue.next() is None),
@@ -300,13 +308,14 @@ impl State {
     (self.queue.serve_all(&mut self.permits), waker)
   }
 
-  /// `Err` if there would be more than `Semaphore::MAX_PERMITS`.
+  /// `Err` if there would be more than `Semaphore::MAX_PERMITS` free ones, and only then.
   fn add(&mut self, n: usize) -> (r: Result<Option<Wakers>, ()>)
     requires old(self).inv(old(self).permits.id()) && old(self).permits.id().limit is None,
     ensures
       final(self).inv(old(self).permits.id()),
       r matches Ok(wakers) ==> served(*old(self), *final(self), n as int, all_of(wakers)),
       r is Err ==> *final(self) == *old(self),
+      r is Err <==> old(self).permits.free() + n > MAX_PERMITS,
   {
     if self.permits.free() > MAX_PERMITS as u64 || n as u64 > MAX_PERMITS as u64 - self.permits.free() {
       return Err(());
@@ -383,6 +392,12 @@ impl Semaphore {
         TryAcquireError::Closed => before.is_closed,
         TryAcquireError::NoPermits => n > before.permits.free() || n > 0 && before.queue.next() is Some,
       }
+  }
+
+  /// With `n` more there would be more than `MAX_PERMITS` free ones. So none were added, and nothing changed.
+  spec fn has_refused_to_add(&self, n: int) -> bool {
+    exists |before: State, after: State| #[trigger] self.state.has_changed(before, after) && moved(before, after, Move::Look)
+      && before.permits.free() + n > MAX_PERMITS
   }
 
   /// A poll for `n` permits, by `waits` if it was in the line already, came to `step`.
@@ -557,7 +572,7 @@ impl Semaphore {
     ensures
       r matches Ok(called) ==> exists |before: State, after: State|
         #[trigger] self.state.has_changed(before, after) && served(before, after, n as int, called_by(called@)),
-      r is Err ==> self.has_looked(),
+      r is Err ==> self.has_refused_to_add(n as int),
   {
     let ghost id = self.id();
     let wakers = self.state.with(|state: &mut State| -> (r: Result<Option<Wakers>, ()>)
@@ -565,6 +580,7 @@ impl Semaphore {
       ensures
         final(state).inv(id),
         moved(*old(state), *final(state), if let Ok(wakers) = r { Move::Come(n as int, all_of(wakers)) } else { Move::Look }),
+        r is Err ==> old(state).permits.free() + n > MAX_PERMITS,
       { state.add(n) })?;
     Ok(wake(wakers))
   }

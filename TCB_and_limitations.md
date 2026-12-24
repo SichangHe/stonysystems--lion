@@ -386,7 +386,8 @@ theorems:
   deadline); weakening it to non-decreasing would require a replacement
   progress source (e.g. a time-advances-across-park clause) and is left as
   future work.
-- **All loops that Verus reads are proven to end, except one.** Trusted and plain Rust is not read.
+- **All loops that Verus reads are proven to end, except one.** Trusted and plain Rust is not read. This does not cover the code that a
+  drop at the end of a scope runs, nor a wait for a lock (see the semaphore's part below).
 - **One loop is not proven to end**: that of `Readiness::clear` (`lion-reactor/src/readiness.rs`), which each read or write of a socket
   calls that finds nothing. It is argued only, and Verus accepts a `clear` that never returns. The loop
   tries to take one bit out of the socket's word, and tries again if another thread changed the word
@@ -680,18 +681,18 @@ so its behavior is still invisible to verification.
 |---|---|---|---|
 | src/sync/guarded.rs:25 | `struct Lock` | view | `std::sync::Mutex` with an invariant; vstd has none |
 | src/sync/guarded.rs:35 | `Lock::new` | semantic | requires the invariant |
-| src/sync/guarded.rs:45 | `Lock::with` | semantic | runs a closure on the contents, which satisfy the invariant; Verus checks that the closure keeps it, and changes the contents only as `Invariant::may_become` allows. Also says that the contents have changed so at some time (`has_changed`, uninterpreted). Trusted: the closure runs none of the user's code (a waker's `clone`, `drop` and `wake` are), which may take the lock again or panic. `tests/waker_code.rs` tests it |
-| src/sync/guarded.rs:68 | `struct Data` | view | a mutex's data. Not a `PCell`: then an `Arc<Mutex<[u8; 3]>>` would not turn into an `Arc<Mutex<[u8]>>` |
-| src/sync/guarded.rs:73 | `Data::new` | semantic | belongs to the semaphore that it is told |
-| src/sync/guarded.rs:89 | `Data::whole` | semantic | a pointer to the data, of the same semaphore |
-| src/sync/guarded.rs:107 | `struct Part` | view | a raw pointer to a part of a `Data`. Trusted: whoever has it keeps the mutex alive and in its place |
-| src/sync/guarded.rs:115 | `Part::get` | raw | no ensures; requires the only permit of the part's semaphore |
-| src/sync/guarded.rs:124 | `Part::get_mut` | semantic | the same, borrowed exclusively; leaves the permit as it is |
-| src/sync/guarded.rs:137 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
+| src/sync/guarded.rs:46 | `Lock::with` | semantic | runs a closure on the contents, which satisfy the invariant; Verus checks that the closure keeps it, and changes the contents only as `Invariant::may_become` allows. Also says that the contents have changed so at some time (`has_changed`, uninterpreted). Trusted: the closure runs none of the user's code (a waker's `clone`, `drop` and `wake` are), which may take the lock again or panic; and it does not take the same lock again itself, which Verus does not notice. `tests/waker_code.rs` tests it |
+| src/sync/guarded.rs:69 | `struct Data` | view | a mutex's data. Not a `PCell`: then an `Arc<Mutex<[u8; 3]>>` would not turn into an `Arc<Mutex<[u8]>>` |
+| src/sync/guarded.rs:74 | `Data::new` | semantic | belongs to the semaphore that it is told |
+| src/sync/guarded.rs:90 | `Data::whole` | semantic | a pointer to the data, of the same semaphore |
+| src/sync/guarded.rs:108 | `struct Part` | view | a raw pointer to a part of a `Data`. Trusted: whoever has it keeps the mutex alive and in its place |
+| src/sync/guarded.rs:116 | `Part::get` | raw | no ensures; requires the only permit of the part's semaphore |
+| src/sync/guarded.rs:125 | `Part::get_mut` | semantic | the same, borrowed exclusively; leaves the permit as it is |
+| src/sync/guarded.rs:138 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
 | src/sync/queue.rs:235 | `clone_waker` | raw | no ensures |
 | src/sync/queue.rs:242 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
-| src/sync/queue.rs:726 | `Wakers::wake` | semantic | calls each of the wakers, and gives a `Called` that says so. If one panics, it calls the rest before the panic goes on, which `tests/waker_panics.rs` tests |
-| src/sync/semaphore.rs:612 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
+| src/sync/queue.rs:737 | `Wakers::wake` | semantic | calls each of the wakers, and gives a `Called` that says so. If one panics, it calls the rest before the panic goes on, which `tests/waker_panics.rs` tests |
+| src/sync/semaphore.rs:628 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
 
 Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
 trust-free: most of the crate is whole-module trusted glue. See the
@@ -803,13 +804,25 @@ what the lock holds forms such a run is argued: it lets in one at a time. The th
 
 Three points of it are argued, not proven:
 - the lock lets in one at a time, so each finds what the last one left, and what the lock holds forms a run;
-- no two waiters have the same ID. Under the lock it is proven that the IDs in the line are distinct, but not that only one `Acquire` holds each;
+- no two waiters have the same ID. Under the lock it is proven that the IDs in the line are distinct, and that no two steps give the same ID, also
+  after the one that had it is gone (`ids_are_given_once`). Not proven is that only one `Acquire` holds what a step gave;
 - a dropped `Acquire` leaves the line: its `Drop` is plain Rust.
 
 `Lock::with` asks two things of whoever calls it: that the closure keeps the invariant, and that it makes one of the moves. Verus checks
 this for each caller there is: 10 calls, all in `sync/semaphore.rs` inside `verus!`, none in a function that Verus skips. The lock is
 private to that file. Plain Rust in the same file could call `with` unchecked; none does. That the closure runs none of the user's code is asked too, but
 not checked (§3).
+
+**Not promised, and Verus accepts code that breaks it:**
+- How a new semaphore starts. `Semaphore::new`, `const_new` and a mutex's semaphore say only what the most permits are (`limit`), not that the
+  semaphore is open, that it has the `n` free permits asked for, that its line is empty, or that no ID is used yet. A mutex that is born closed would verify, and so would a semaphore with one ID left, where the
+  second wait panics. The start is not a step, so
+  nothing said here of steps covers it. To promise it, the trusted `Lock::new` would have to say what the lock first holds: one more trusted line.
+  How a `Queue` from `Queue::new` starts is proven: empty, without a stored permit, and with the ID 0 next.
+- That a closure in `Lock::with` does not take the same lock again. If it does, the call never returns, or panics, also if all it runs is Lion's own verified code. Today no closure
+  does. To check it, `with` would have to ask for a key that the closure does not have, and who may make a key would be new trust.
+- What a drop at the end of a scope runs. Verus does not see that call, so it accepts a `Permit::give_back` that makes a permit and drops it, which calls
+  `give_back` again without end.
 
 Which move a function makes is what its contract says. `may_become` alone allows any, so a new function could throw away free permits, as
 `forget_permits` does; today's `is_closed`, `available_permits` and `forget` promise a step that does not (`has_looked`), though not that it was the only one.
@@ -819,11 +832,13 @@ Which move a function makes is what its contract says. `may_become` alone allows
 - `Semaphore::poll`, `poll_waiting`: the answer is one that a poll for this number and ID came to, or `try_take`. The one other case: a poll got a
   wrong number, gave it back, and the answer is `Closed` (`may_say`).
 - `Semaphore::give_back`, `leave`, `try_add`, `send_away`: such a step took place, and the wakers of one such step were called. If `try_add` fails, a step changed
-  neither the line nor the free permits.
+  neither the line nor the free permits, and found that there would be more than `MAX_PERMITS` free ones (`has_refused_to_add`). So `try_add` fails only then.
+  `add_permits`, plain Rust, panics if it fails, and also if a waker that it calls panics.
 - `Semaphore::forget`, `available_permits`, `is_closed`: a step changed neither the line nor the free permits (`has_looked`).
 - `Acquire::new`: it holds the number and the owner that it was given, and no ID.
 - `Acquire::step`: it polls with its own number and ID. What it returns is an answer that `poll` may give: a permit is `Has`, with the
-  number asked for; while it waits it keeps the ID; an error is `Closed`, or the `Acquire` was done before; `None` is `UsedUp`.
+  number asked for; while it waits it keeps the ID; an error is `Closed`, or the `Acquire` was done before; `None` is `UsedUp`,
+  which a poll says only if the queue has given all its IDs.
 - `Permit::try_new`: a permit has the number asked for. An error is that of `try_take`.
 - `Permit::give_back`, which its `Drop` calls: a step gave back as many as the permit had, if that was not 0.
 - `Permit::forget`: a step of its semaphore changed neither the line nor the free permits.
@@ -838,8 +853,11 @@ also does not notice a grant that is dropped, except where a contract above rule
 **The queue** (`sync/queue.rs`) is verified, with its search: all waiters are in one line in order of their
 IDs, which are distinct; the first that waits is served (by `notify_last` the last), with what was given for its number, and its
 waker is handed out; who waits stays in the line until it is served, leaves or all are sent away. The invariant
-under the semaphore's lock says that nobody waits for permits that are there. After 2^64 waits in one
-queue there are no more IDs, and the next wait panics (580 years at one per ns).
+under the semaphore's lock says that nobody waits for permits that are there. In a queue from `Queue::new` the first ID is 0, each that joins the line gets the next one,
+and nothing else changes which is next, so none comes twice in one queue. After 2^64 - 1 waits in one
+queue there are no more IDs, and only then `park` gives no ID, and the wait panics (580 years at one per ns).
+All this holds for `Notify` and `mpsc` only if they keep what the queue asks for (`requires`), for example that nobody parks while a permit is stored, and
+if they never put a new queue in the place of the old one. Verus does not check this, as they are plain Rust. By reading, none of the two replaces its queue.
 Not proven: that `Notify` and `mpsc`, in plain Rust, wake each waker that is handed out (the semaphore must, see
 above), that the call of a waker reaches its task, and that `poll` replaces an old waker, as `Waker::will_wake` has no
 specification. `tests/waker_code.rs` tests this.

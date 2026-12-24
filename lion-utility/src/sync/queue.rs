@@ -314,9 +314,14 @@ impl<G> Queue<G> {
     (self.waiters@.len() - self.first) as nat
   }
 
+  /// The ID that the next one in the line gets. Only `park` changes it, so no ID is given twice.
+  pub(crate) closed spec fn next_id(self) -> u64 {
+    self.next_id
+  }
+
   /// Whether there are no more IDs.
-  pub(crate) closed spec fn is_used_up(self) -> bool {
-    self.next_id == u64::MAX
+  pub(crate) open spec fn is_used_up(self) -> bool {
+    self.next_id() == u64::MAX
   }
 
   pub(crate) proof fn lemma_distinct(self)
@@ -345,7 +350,7 @@ impl<G> Queue<G> {
   }
 
   pub(crate) const fn new(gives: Ghost<spec_fn(u64, G) -> bool>) -> (r: Self)
-    ensures r.wf() && r.gives() == gives@ && !r.has_permit() && r.next() is None && r.line().len() == 0,
+    ensures r.wf() && r.gives() == gives@ && !r.has_permit() && r.next() is None && r.line().len() == 0 && r.next_id() == 0,
   {
     Queue { waiters: VecDeque::new(), first: 0, has_permit: false, next_id: 0, gives }
   }
@@ -368,6 +373,7 @@ impl<G> Queue<G> {
       r is Err <==> old(self).is_used_up(),
       r matches Err(back) ==> back == waker && *final(self) == *old(self),
       r matches Ok(id) ==> {
+        &&& id == old(self).next_id() && final(self).next_id() == id + 1
         &&& !is_in(old(self).line(), id)
         &&& final(self).line() == old(self).line().push(Waiter { id, n, turn: Turn::Waits(waker) })
         &&& final(self).next() == if old(self).next() is Some { old(self).next() } else { Some(n) }
@@ -387,7 +393,7 @@ impl<G> Queue<G> {
   pub(crate) fn poll(&mut self, id: u64, waker: &Waker, own: &mut Option<Waker>) -> (r: Look<G>)
     requires old(self).wf(),
     ensures
-      final(self).wf() && final(self).gives() == old(self).gives(),
+      final(self).wf() && final(self).gives() == old(self).gives() && final(self).next_id() == old(self).next_id(),
       final(self).has_permit() == old(self).has_permit() && final(self).next() == old(self).next(),
       match r {
         Look::Ready(None) => !is_in(old(self).line(), id) && final(self).line() == old(self).line(),
@@ -438,7 +444,7 @@ impl<G> Queue<G> {
   pub(crate) fn leave(&mut self, id: u64) -> (r: (Option<G>, Option<Waker>))
     requires old(self).wf(),
     ensures
-      final(self).wf() && final(self).gives() == old(self).gives(),
+      final(self).wf() && final(self).gives() == old(self).gives() && final(self).next_id() == old(self).next_id(),
       final(self).has_permit() == old(self).has_permit(),
       is_in(old(self).line(), id) ==> exists |i: int| {
         &&& #[trigger] is_at(old(self).line(), i, id) && final(self).line() == old(self).line().remove(i)
@@ -487,6 +493,7 @@ impl<G> Queue<G> {
       old(self).gives@(old(self).waiters@[position as int].n, given),
     ensures
       final(self).wf() && final(self).gives == old(self).gives && final(self).has_permit == old(self).has_permit,
+      final(self).next_id == old(self).next_id,
       r == Some(old(self).waiters@[position as int].turn->Waits_0),
       final(self).waiters@ == old(self).waiters@.update(position as int, Waiter {
         turn: Turn::Served(given), ..old(self).waiters@[position as int] }),
@@ -505,7 +512,7 @@ impl<G> Queue<G> {
   pub(crate) fn serve<S: Gives<G>>(&mut self, source: &mut S) -> (r: Option<Waker>)
     requires old(self).wf() && old(source).is_whole() && old(source).gives() == old(self).gives(),
     ensures
-      final(self).wf() && final(self).gives() == old(self).gives(),
+      final(self).wf() && final(self).gives() == old(self).gives() && final(self).next_id() == old(self).next_id(),
       final(self).has_permit() == old(self).has_permit(),
       final(source).is_whole() && final(source).gives() == old(source).gives(),
       final(source).source() == old(source).source(),
@@ -540,7 +547,7 @@ impl<G> Queue<G> {
   pub(crate) fn serve_all<S: Gives<G>>(&mut self, source: &mut S) -> (r: Option<Wakers>)
     requires old(self).wf() && old(source).is_whole() && old(source).gives() == old(self).gives(),
     ensures
-      final(self).wf() && final(self).gives() == old(self).gives(),
+      final(self).wf() && final(self).gives() == old(self).gives() && final(self).next_id() == old(self).next_id(),
       final(self).has_permit() == old(self).has_permit(),
       final(source).is_whole() && final(source).gives() == old(source).gives(),
       final(source).source() == old(source).source(),
@@ -555,7 +562,7 @@ impl<G> Queue<G> {
   fn serve_waiting<S: Gives<G>>(&mut self, source: &mut S) -> (r: Option<Wakers>)
     requires old(self).wf() && old(source).is_whole() && old(source).gives() == old(self).gives(),
     ensures
-      final(self).wf() && final(self).gives() == old(self).gives(),
+      final(self).wf() && final(self).gives() == old(self).gives() && final(self).next_id() == old(self).next_id(),
       final(self).has_permit() == old(self).has_permit(),
       final(source).is_whole() && final(source).gives() == old(source).gives(),
       final(source).source() == old(source).source(),
@@ -576,6 +583,7 @@ impl<G> Queue<G> {
     loop
       invariant
         self.wf() && self.gives() == old(self).gives() && self.has_permit() == old(self).has_permit(),
+        self.next_id() == old(self).next_id(),
         source.is_whole() && source.gives() == old(source).gives(),
         source.gives() == self.gives() && source.source() == old(source).source(),
         woken(old(self).line(), self.line(), seq![first] + rest@),
@@ -601,7 +609,7 @@ impl<G> Queue<G> {
   pub(crate) fn serve_last(&mut self, given: G) -> (r: Option<Waker>)
     requires old(self).wf() && forall |n: u64| #[trigger] old(self).gives()(n, given),
     ensures
-      final(self).wf() && final(self).gives() == old(self).gives(),
+      final(self).wf() && final(self).gives() == old(self).gives() && final(self).next_id() == old(self).next_id(),
       final(self).has_permit() == old(self).has_permit(),
       r is None ==> final(self).line() == old(self).line() && old(self).next() is None,
       r matches Some(waker) ==> exists |i: int| {
@@ -632,7 +640,7 @@ impl<G> Queue<G> {
   pub(crate) fn send_away(&mut self) -> (r: Wakers)
     requires old(self).wf(),
     ensures
-      final(self).wf() && final(self).gives() == old(self).gives(),
+      final(self).wf() && final(self).gives() == old(self).gives() && final(self).next_id() == old(self).next_id(),
       final(self).has_permit() == old(self).has_permit(),
       final(self).next() is None,
       n_unseen(final(self).line()) == n_unseen(old(self).line()),
@@ -649,6 +657,7 @@ impl<G> Queue<G> {
         wakers.first is None ==> wakers.rest@.len() == 0,
         n_unseen(self.line()) == n_unseen(old(self).line()),
         self.wf() && self.gives() == old(self).gives() && self.has_permit() == old(self).has_permit(),
+        self.next_id() == old(self).next_id(),
         forall |i: int| 0 <= i < old(self).line().len() ==> self.line().contains(#[trigger] old(self).line()[i])
           || old(self).line()[i].turn is Waits && wakers.all().contains(old(self).line()[i].turn->Waits_0),
         forall |i: int| 0 <= i < self.line().len() ==> old(self).line().contains(#[trigger] self.line()[i]),
@@ -679,6 +688,7 @@ impl<G> Queue<G> {
     requires old(self).wf(),
     ensures
       final(self).wf() && final(self).gives() == old(self).gives() && final(self).line() == old(self).line(),
+      final(self).next_id() == old(self).next_id(),
       final(self).has_permit() == (old(self).has_permit() || old(self).next() is None),
   {
     if self.is_empty() {
@@ -690,6 +700,7 @@ impl<G> Queue<G> {
     requires old(self).wf(),
     ensures
       final(self).wf() && final(self).gives() == old(self).gives() && final(self).line() == old(self).line(),
+      final(self).next_id() == old(self).next_id(),
       r == old(self).has_permit() && !final(self).has_permit(),
   {
     let has_permit = self.has_permit;
