@@ -22,6 +22,7 @@ impl Executor {
       // One sleep: nothing else ends a sleep.
       final(self).sleep@@.n_over == old(self).sleep@@.n_over + 1,
   {
+    self.flush_dropped_timers();
     // First say it, then look: whoever has work for this thread after the look ends the sleep.
     self.wake_ctx.will_sleep(Tracked(self.sleep.borrow_mut()));
     let locked = self.wake_ctx.queue().lock();

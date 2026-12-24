@@ -72,8 +72,19 @@ impl Executor {
     payload.resume()
   }
 
+  /// Before the last look for work, not after it: dropping a timer drops its waker, which may be
+  /// the last thing that wakes a task. That comes from this thread, so it ends no sleep.
+  #[verifier::external_body]
+  pub(super) fn flush_dropped_timers(&mut self)
+    ensures
+      *final(self) == (Executor { reactor: final(self).reactor, ..*old(self) }),
+  {
+    self.reactor.flush_pending_deregister();
+  }
+
   /// Raw sleep in the reactor, which wakes tasks meanwhile. Takes only the reactor, no claims.
-  /// `wait`: until something happens, or 100 ms pass. Only for `park_action`.
+  /// `wait`: until something happens, or 100 ms pass. Only for `park_action`. No code of the
+  /// user runs between `flush_dropped_timers` and this, so no dropped timer is left.
   #[verifier::external_body]
   fn park_raw(reactor: &mut Reactor, wait: bool, Tracked(sleep): Tracked<&mut SleepToken>)
     requires
@@ -83,7 +94,6 @@ impl Executor {
       final(sleep)@ == (Sleep { stage: SleepStage::Asleep { may_wait: false }, ..old(sleep)@ }),
   {
     let timeout = if wait { Duration::from_millis(100) } else { Duration::zero() };
-    reactor.flush_pending_deregister();
     reactor.park(Some(timeout));
   }
 
