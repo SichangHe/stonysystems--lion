@@ -124,12 +124,12 @@ fn a_spawn_ends_the_sleep() {
   stress(Work::Spawn, 3);
 }
 
-/// Only a worker that sleeps needs a system call. Counts the writes of the whole process.
+/// Only a worker that sleeps needs a system call. Counts the writes of the thread that spawns, as other tests of this process write too.
 #[test]
 #[cfg(target_os = "linux")]
 fn wakes_of_a_busy_worker_make_no_system_call() {
   fn n_writes() -> u64 {
-    let io = std::fs::read_to_string("/proc/self/io").unwrap();
+    let io = std::fs::read_to_string("/proc/thread-self/io").unwrap();
     io.lines().find_map(|l| l.strip_prefix("syscw: ")).unwrap().parse().unwrap()
   }
   let n_spawns = 100_000;
