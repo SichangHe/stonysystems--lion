@@ -174,6 +174,7 @@ theorems:
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
     than its reactor's can miss an event between the failed read and `set_waker`, and then
     sleeps forever.
+  - *Shown*: `JoinHandle::abort` does nothing: the task goes on.
   - *Only reasoned*: a socket holds one waker per direction, so of two tasks in `recv_from` or
     `accept` on one socket, the first is never woken.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped. Their memory
@@ -181,6 +182,10 @@ theorems:
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
     the next deadline. `park` also looks for due timers with the time from before its poll, so a
     timer that became due during the poll needs one more `park`.
+- **Memory errors in safe code, fixed** in cd9b122, c3e5a74, 849a2b4 and 0971dfe: a mutex guard that
+  threads shared though its data is not `Sync`, the counter of the blocking pool, sockets that two
+  threads use at once, and a second guard from a `lock()` that is polled again. The branch
+  `one-queue-arc` still has all four. It is a step in the history and stays as it is.
 - **What Miri does not run** (`cargo +nightly miri test`, with `-Zmiri-disable-isolation`). It has no UDP, so six tests
   are marked to be ignored there: `threads_share_a_udp_socket` in `lion-utility/tests/socket_races.rs`, `a_socket_dropped_in_another_runtime_silences_no_other`,
   `a_socket_polled_in_another_runtime_silences_no_other` and
@@ -516,7 +521,7 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
-| src/timer.rs:111 | `numbers_static` | semantic | a reference to the static counter that gives each wheel its number; its ghost constant is `numbers()`. Only because a spec cannot name a static. What the counter guarantees is proven with vstd's atomics |
+| src/timer.rs:114 | `numbers_static` | semantic | a reference to the static counter that gives each wheel its number; its ghost constant is `numbers()`. Only because a spec cannot name a static. What the counter guarantees is proven with vstd's atomics |
 | src/wheel.rs:32 | `struct ExWaker` | view | tells Verus that `std::task::Waker` exists; opaque |
 | src/wheel.rs:3558 | `TimerWheel::slot_push` | semantic | exactly slot `[level][slot]` gains the entry at the end; all other slots/fields unchanged; structural_wf preserved; `level_counts[level]` exactly +1, other levels unchanged |
 | src/wheel.rs:3590 | `TimerWheel::slot_swap_remove` | semantic | returns element at `idx`; slot shrinks by 1 with swap-remove semantics; all other state unchanged; `level_counts[level]` exactly −1 |
