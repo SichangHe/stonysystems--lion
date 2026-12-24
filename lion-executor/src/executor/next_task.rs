@@ -18,7 +18,7 @@ proof fn inv_after_pop(pre: Executor, post: Executor, entry: Entry)
     ({
       let queue = pre.seen@.value().queue;
       &&& queue.len() > 0 && queue[0] == entry
-      &&& post.seen@.value() == (Seen { log: pre.seen@.value().log, queue: queue.drop_first() })
+      &&& post.seen@.value() == (Seen { log: pre.seen@.value().log, queue: queue.drop_first(), over: pre.seen@.value().over })
     }),
     post == (Executor { live_tasks: post.live_tasks, turn: post.turn, seen: post.seen, ..pre }),
     post.parts_ok(),
@@ -85,6 +85,7 @@ impl Executor {
       old(self).inv(),
     ensures
       final(self).event_interval == old(self).event_interval,
+      final(self).wake_ctx.ids() == old(self).wake_ctx.ids(),
       old(self).queue().len() > 0 ==> ret is Some,
       match ret {
         Some(p) => final(self).is_live(p)

@@ -131,17 +131,6 @@ pub open spec fn has_entry(entries: Map<nat, QueueEntry>, k: CtxIds, ptr: *mut T
   entries.contains_key(r) && exists |e: Entry| #[trigger] entries[r].wf(k, ptr, e)
 }
 
-/// Shows that the queue was closed, so its executor went away. Only `WokenQueue::push_woken` makes one.
-pub tracked struct Gone {
-  ghost queue: InstanceId,
-}
-
-impl Gone {
-  pub closed spec fn queue(self) -> InstanceId {
-    self.queue
-  }
-}
-
 /// What the executor took out of the queue for a poll.
 pub enum Popped {
   Woken(Turn),
@@ -185,6 +174,8 @@ pub tracked struct Woken {
   pub tracked n_seen: QueueSm::n_seen,
   /// Here once the queue is closed. So whoever has it otherwise knows that it is open.
   pub tracked seen: Option<QueueSm::seen>,
+  /// Shows that the queue is closed, so its executor went away.
+  pub tracked gone: Option<QueueSm::closed>,
 }
 
 impl Woken {
@@ -218,6 +209,7 @@ impl Woken {
     &&& if *self.closed.value() {
       &&& self.ptrs().len() == 0 && self.set is None
       &&& self.seen matches Some(seen) && seen.instance_id() == k.queue.sm
+      &&& self.gone matches Some(gone) && gone.instance_id() == k.queue.sm
     } else {
       &&& self.set matches Some(set) && set.id() == k.queue.set
       &&& forall |r: nat| #[trigger] self.set->0@.contains(r) ==>
@@ -579,12 +571,12 @@ impl QueueParts {
     let (cell, Tracked(perm)) = PCell::new(VecDeque::new());
     let (closed, Tracked(closed_perm)) = PCell::new(false);
     let tracked (set, _) = TaskSet::new(Set::empty());
-    let tracked (Tracked(sm), Tracked(log), Tracked(queue), Tracked(n_seen), Tracked(seen), _, _, Tracked(sleep)) =
+    let tracked (Tracked(sm), Tracked(log), Tracked(queue), Tracked(n_seen), Tracked(seen), _, _, _, _, Tracked(sleep)) =
       QueueSm::Instance::initialize();
     let tracked sleep = SleepToken::new(sm.clone(), sleep);
     let tracked log = QueueLog::new(sm.clone(), log);
     let tracked tokens = Woken {
-      perm, closed: closed_perm, set: Some(set), entries: Map::tracked_empty(), sm, queue, n_seen, seen: None,
+      perm, closed: closed_perm, set: Some(set), entries: Map::tracked_empty(), sm, queue, n_seen, seen: None, gone: None,
     };
     (QueueParts { cell, closed, tokens: Tracked(tokens), log: Tracked(log) }, Tracked(seen), Tracked(sleep))
   }
@@ -625,6 +617,19 @@ impl WokenQueue {
     Tracked(self.log.borrow())
   }
 
+  /// What the log of the queue is now, for `Executor::tick`. Costs nothing at run time.
+  #[inline(always)]
+  pub fn note_log(&self) -> (r: Tracked<QueueSm::logged>)
+    ensures r@.instance_id() == self.key().queue.sm,
+  {
+    let Tracked(log) = self.log();
+    let tracked mut noted = None;
+    open_atomic_invariant!(log.inv() => l => {
+      proof { noted = Some(log.note(&l)); }
+    });
+    Tracked(noted.tracked_unwrap())
+  }
+
   /// Where a new task gets its ID.
   #[inline(always)]
   pub(super) fn ids(&self) -> (r: Tracked<&IdSource>)
@@ -661,20 +666,21 @@ impl WokenQueue {
     Locked { queue: self, held, tokens }
   }
 
-  /// Puts a new task at the back. Gives it back if the executor is gone.
-  pub fn push_new(&self, new: NewTask) -> (r: Result<Tracked<QueueSm::joined>, NewTask>)
+  /// Puts a new task at the back. Gives it back only if the executor is gone, and shows that it is.
+  pub fn push_new(&self, new: NewTask) -> (r: Result<Tracked<QueueSm::joined>, (NewTask, Tracked<QueueSm::closed>)>)
     requires
       self.key() == new.ctx_ids(),
     ensures
       match r {
         Ok(joined) => joined@.instance_id() == self.key().queue.sm,
-        Err(back) => back == new,
+        Err((back, gone)) => back == new && gone@.instance_id() == self.key().queue.sm,
       },
   {
     let mut locked = self.lock();
     if locked.is_closed() {
+      let gone = locked.gone();
       locked.unlock();
-      return Err(new);
+      return Err((new, gone));
     }
     let joined = locked.push_new(new);
     locked.unlock();
@@ -690,7 +696,7 @@ impl WokenQueue {
     Tracked(ticket): Tracked<TaskSm::ticket>,
     Tracked(member): Tracked<GhostSingleton<nat>>,
     Tracked(slot): Tracked<QueueSm::on_the_way>,
-  ) -> (r: Result<Tracked<QueueSm::joined>, Tracked<Gone>>)
+  ) -> (r: Result<Tracked<QueueSm::joined>, Tracked<QueueSm::closed>>)
     requires
       task.accepted(),
       self.key() == task.ctx_ids(),
@@ -701,13 +707,14 @@ impl WokenQueue {
       match r {
         Ok(joined) => joined@.instance_id() == self.key().queue.sm
           && joined@.value() == (Entry { addr: task@, id: task.id(), spawned: false }).joined(),
-        Err(gone) => gone@.queue() == self.key().queue.sm,
+        Err(gone) => gone@.instance_id() == self.key().queue.sm,
       },
   {
     let mut locked = self.lock();
     if locked.is_closed() {
+      let gone = locked.gone();
       locked.unlock();
-      return Err(Tracked(Gone { queue: self.key().queue.sm }));
+      return Err(gone);
     }
     proof { task.lemma_token(); }
     let (ptr, Tracked(token)) = task.into_parts();
@@ -904,6 +911,18 @@ impl Locked<'_> {
     *self.queue.closed.borrow(Tracked(&self.tokens.borrow().closed))
   }
 
+  /// Costs nothing at run time.
+  #[inline(always)]
+  fn gone(&self) -> (r: Tracked<QueueSm::closed>)
+    requires
+      self.wf(),
+      self.closed(),
+    ensures
+      r@.instance_id() == self.key().queue.sm,
+  {
+    Tracked(self.tokens.borrow().gone.tracked_borrow().clone())
+  }
+
   proof fn lemma_open(tracked &self, tracked seen: &mut QueueSm::seen)
     requires
       self.wf(),
@@ -976,7 +995,7 @@ impl Locked<'_> {
     self.len()
   }
 
-  /// `look` at the end of a sleep: sees all that came until now.
+  /// `look` at the end of a sleep: sees all that came until now, so also what was in the log earlier.
   #[inline(always)]
   pub fn look_after_sleep(
     &mut self,
@@ -984,6 +1003,7 @@ impl Locked<'_> {
     Tracked(seen): Tracked<&mut QueueSm::seen>,
     Tracked(ids): Tracked<&mut IdLog>,
     Tracked(sleep): Tracked<&mut SleepToken>,
+    Tracked(earlier): Tracked<&QueueSm::logged>,
   )
     requires
       old(self).wf(),
@@ -993,6 +1013,7 @@ impl Locked<'_> {
       old(seen).instance_id() == live.ids().queue.sm,
       old(sleep).id() == live.ids().queue.sm,
       old(sleep)@.stage is Asleep,
+      earlier.instance_id() == live.ids().queue.sm,
     ensures
       final(self).wf(),
       final(self).key() == old(self).key(),
@@ -1002,6 +1023,7 @@ impl Locked<'_> {
       looked(live, old(seen).value(), *old(ids), final(seen).value(), *final(ids)),
       final(sleep).id() == old(sleep).id(),
       final(sleep)@ == (Sleep { stage: SleepStage::Awake, n_over: old(sleep)@.n_over + 1 }),
+      earlier.element().is_prefix_of(final(seen).value().log),
   {
     proof { use_type_invariant(self.queue); }
     let Tracked(log) = self.queue.log();
@@ -1010,6 +1032,7 @@ impl Locked<'_> {
       proof {
         let tracked woken = self.tokens.borrow_mut();
         let before = *woken;
+        woken.sm.grew_since(earlier.element(), &log, earlier);
         woken.sm.now_extends_seen(&log, &woken.queue, seen);
         woken.sm.seen_agrees(&woken.queue, &woken.n_seen, seen);
         sleep.wake_up(&log, &woken.queue, &mut woken.n_seen, seen);
@@ -1044,7 +1067,7 @@ impl Locked<'_> {
         Some(p) => {
           let queue = old(seen).value().queue;
           &&& queue.len() > 0 && queue[0] == p.entry()
-          &&& final(seen).value() == (Seen { log: old(seen).value().log, queue: queue.drop_first() })
+          &&& final(seen).value() == (Seen { log: old(seen).value().log, queue: queue.drop_first(), over: old(seen).value().over })
           &&& match p {
             Popped::Woken(t) => t.ctx_ids() == live.ids()
               && t.holder() == Some(Place::Listed(final(turn).id()))
@@ -1266,10 +1289,11 @@ impl Locked<'_> {
       proof {
         let tracked woken = self.tokens.borrow_mut();
         // The queue keeps the executor's token, which gets a useless one.
-        let tracked (_, _, _, _, Tracked(mut other), _, _, _) = QueueSm::Instance::initialize();
+        let tracked (_, _, _, _, Tracked(mut other), _, _, _, _, _) = QueueSm::Instance::initialize();
         vstd::modes::tracked_swap(seen, &mut other);
-        woken.sm.take_all(&log, &mut woken.queue, &mut woken.n_seen, &mut other);
+        let tracked gone = woken.sm.take_all(&log, &mut woken.queue, &mut woken.n_seen, &mut other);
         woken.seen = Some(other);
+        woken.gone = Some(gone);
         vstd::modes::tracked_swap(&mut entries, &mut woken.entries);
       }
     });

@@ -1,23 +1,25 @@
 use std::future::Future;
 use std::sync::Arc;
 use crate::types::join_handle::{Joined, Shared};
-use crate::types::{waker_of, JoinHandle, NewTask, WakeCtx};
+use crate::types::{waker_of, JoinHandle, NewTask, QueueSm, WakeCtx};
 use vstd::prelude::*;
 
 verus! {
 
-/// Puts a new task at the back of the queue. If the executor is gone, gives it back: dropping its future
-/// can run any code.
-fn spawn(ctx: &WakeCtx, new: NewTask) -> (refused: Option<NewTask>)
+/// Puts a new task at the back of the queue. Gives it back only if the executor is gone, and shows that it is.
+/// Dropping its future can run any code.
+fn spawn(ctx: &WakeCtx, new: NewTask) -> (refused: Option<(NewTask, Tracked<QueueSm::closed>)>)
   requires
     new.ctx_ids() == ctx.ids(),
+  ensures
+    refused matches Some((back, gone)) ==> back == new && gone@.instance_id() == ctx.ids().queue.sm,
 {
   match ctx.queue().push_new(new) {
     Ok(joined) => {
       ctx.tell(joined);
       None
     },
-    Err(new) => Some(new),
+    Err(refused) => Some(refused),
   }
 }
 
@@ -41,7 +43,7 @@ impl InnerHandle {
     let task = NewTask::new(Joined::new(future, shared.clone()), self.ctx.clone());
     let waker = waker_of(task.task());
     shared.name_after(&waker);
-    let refused = spawn(&self.ctx, task);
+    let refused = spawn(&self.ctx, task).map(|(task, _gone)| task);
     (shared.handle(Some(waker)), refused)
   }
 }

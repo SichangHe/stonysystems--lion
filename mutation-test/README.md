@@ -68,7 +68,7 @@ A second review found M31 to M36: permits that get lost after the lock was left.
 A third found M37 to M42, where such a contract was missing or too weak.
 An attack on the proofs found M70 to M73, which Verus accepted: which ID the queue gives, where it starts, when a poll may say that there are no more, and when
 permits may not be added. M74 and M75 bring M70 back by another way. Verus rejects them since the queue says which ID is next, and since these errors say why.
-(M58 to M69 are for other branches.)
+(M58 to M69 are about the executor: see below.)
 
 An attack on the reactor's proof found M43 and M44. Verus rejects them since `park` and `set_waker` promise more.
 M47 is of the same attack. Verus rejects it since `readiness/word.rs` says in which steps the word may change.
@@ -77,6 +77,19 @@ M51 since `park` says that it deregisters nothing. Its second round found M57: `
 An attack on all of Lion found M53 to M56. Verus rejects M53 and M54 since the reactor's functions say what they log, and M55 and M56 since five trusted functions
 of the timer wheel and the slab require more. They need no `assert(false)`: it only shows that Verus believed anything there.
 Verus accepts M45, M46 and M52, and always will: `tools/check_source.py`, which `ci.sh` and `run.sh` run first, rejects them.
+
+An attack on the proofs found M58 to M60 and M68. Verus accepted all four before. It rejects M58 and M59 since `Executor::tick` promises
+one whole tick, and M60 and M68 since only a closed queue says that its executor is gone. Verus still accepts four others that we know of:
+a push that never unlocks the queue, one that locks it twice, a park that never runs the reactor, and a spawn that drops the
+task and reports success (see TCB_and_limitations.md).
+
+M61 to M64 are polls that did not happen: none at all, the receipt of another task's poll, the receipt of an earlier poll, and a
+poll that returns before its end. Verus accepted the first and the last before. It rejects all four since `Executor::tick` returns a
+receipt for each poll that it logs. M65 and M66 come from a review: they make the token of a closed queue while the queue is new,
+and then refuse each new task or drop each woken one. Verus accepted both until that token said that the executor is over.
+
+M67 also comes from an attack: the worker sleeps with tasks in its queue, on the look at another, empty queue. Verus accepted it
+before `park_raw` asked whose sleep token it gets.
 
 ## Expected output
 

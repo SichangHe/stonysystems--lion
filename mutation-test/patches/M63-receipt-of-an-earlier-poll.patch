@@ -1,0 +1,29 @@
+diff --git a/lion-executor/src/types/task.rs b/lion-executor/src/types/task.rs
+index 8f003b8..705d5b7 100644
+--- a/lion-executor/src/types/task.rs
++++ b/lion-executor/src/types/task.rs
+@@ -1265,6 +1265,16 @@ impl LiveTasks {
+     }
+     let (result, panic, Tracked(polled)) =
+       poll_future(&ticket.task, Tracked(&mut owner.future), Tracked(&owner.turn));
++    // M63: begins another turn, which forgets the wakes since, and shows the receipt of the turn before.
++    if let PollResult::Pending = result {
++      open_atomic_invariant!(shared.flags.borrow() => flags => {
++        let _ = header.flags.swap(Tracked(&mut flags.perm), RUNNING);
++        proof {
++          shared.sm.ticket_means_woken(ticket.holder(), &flags.state, ticket.token.borrow(), &flags.holder);
++          shared.sm.start_poll(&mut flags.state, &mut owner.turn);
++        }
++      });
++    }
+     match result {
+       PollResult::Ready(()) => {
+         let task = {
+@@ -1477,7 +1487,6 @@ impl Turn {
+       queue.key() == self.ctx_ids(),
+       old(seen).instance_id() == queue.key().queue.sm,
+       turn.instance_id() == self.task.ticket_issuer(),
+-      polled.ticket_issuer() == self.task.ticket_issuer() && polled.turn() == turn.value(),
+       self.holder() == Some(Place::Listed(old(set).id())),
+     ensures
+       final(set).id() == old(set).id(),

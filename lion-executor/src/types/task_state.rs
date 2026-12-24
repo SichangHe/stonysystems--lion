@@ -29,7 +29,6 @@ use vstd::thread::{IsThread, ThreadId};
 use vstd::tokens::{ElementToken, InstanceId, KeyValueToken};
 use super::task_raw::{FuturePerm, TaskHeader};
 use super::queue_state::QueueSm;
-use super::queues::Gone;
 use super::task::TaskRef;
 use lion_executor_spec::events::{How, Joined};
 use super::waker::{CtxIds, Told};
@@ -497,8 +496,8 @@ impl WakeNoted {
     WakeNoted { ticket_issuer: task.ticket_issuer() }
   }
 
-  pub proof fn gone(tracked gone: &Gone, task: &TaskRef) -> (tracked r: Self)
-    requires gone.queue() == task.ctx_ids().queue.sm,
+  pub proof fn gone(tracked gone: &QueueSm::closed, task: &TaskRef) -> (tracked r: Self)
+    requires gone.instance_id() == task.ctx_ids().queue.sm,
     ensures r.ticket_issuer() == task.ticket_issuer(),
   {
     WakeNoted { ticket_issuer: task.ticket_issuer() }

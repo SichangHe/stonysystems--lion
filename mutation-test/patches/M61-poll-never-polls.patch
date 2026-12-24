@@ -1,0 +1,16 @@
+diff --git a/lion-executor/src/types/task.rs b/lion-executor/src/types/task.rs
+index 8f003b8..09eae53 100644
+--- a/lion-executor/src/types/task.rs
++++ b/lion-executor/src/types/task.rs
+@@ -1263,8 +1263,9 @@ impl LiveTasks {
+     assert forall |j: int| 0 <= j < self.tasks@.len() && j != i implies self.owner_ok(j) by {
+       assert(old(self).owner_ok(j));
+     }
+-    let (result, panic, Tracked(polled)) =
+-      poll_future(&ticket.task, Tracked(&mut owner.future), Tracked(&owner.turn));
++    // M61: the future is never polled, and the caller is told that it is still pending.
++    let (result, panic): (PollResult<()>, Option<PanicPayload>) = (PollResult::Pending, None);
++    let tracked polled: Polled = proof_from_false();
+     match result {
+       PollResult::Ready(()) => {
+         let task = {

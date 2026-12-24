@@ -1,0 +1,26 @@
+diff --git a/lion-executor/src/executor/ext.rs b/lion-executor/src/executor/ext.rs
+index 51139f7..a21f0d7 100644
+--- a/lion-executor/src/executor/ext.rs
++++ b/lion-executor/src/executor/ext.rs
+@@ -117,6 +117,21 @@ impl Executor {
+       self.wake_ctx.awake(Tracked(self.sleep.borrow()));
+     } else {
+       self.wake_ctx.awake(Tracked(self.sleep.borrow()));
++      // M67: there is work. Looks at the empty queue of a second context instead, and then sleeps in
++      // this worker's reactor with the permission that this look gives.
++      if let lion_reactor::IoResult::Ok((_, handle)) = lion_reactor::Reactor::new() {
++        let (other, Tracked(tokens)) = crate::types::WakeCtx::new(handle);
++        let tracked mut other_sleep = tokens.sleep;
++        other.will_sleep(Tracked(&mut other_sleep));
++        let locked = other.queue().lock();
++        let n = locked.len_before_sleep(Tracked(&mut other_sleep));
++        locked.unlock();
++        let woken = other.block_on_woken_before_sleep(Tracked(&mut other_sleep));
++        if n == 0 && !woken {
++          proof { other_sleep.fall_asleep(true); }
++          Self::park_raw(&mut self.reactor, true, Ghost(self.wake_ctx.ids().queue.sm), Tracked(&mut other_sleep));
++        }
++      }
+       Self::park_raw(&mut self.reactor, false, Ghost(self.wake_ctx.ids().queue.sm), Tracked(self.sleep.borrow_mut()));
+     }
+   }

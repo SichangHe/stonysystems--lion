@@ -1,0 +1,176 @@
+diff --git a/lion-executor/src/executor/tick.rs b/lion-executor/src/executor/tick.rs
+index 6a47d2c..b1d874d 100644
+--- a/lion-executor/src/executor/tick.rs
++++ b/lion-executor/src/executor/tick.rs
+@@ -74,6 +74,103 @@ proof fn after_tick(l0: Log, l1: Log, l3: Log, l4: Log, l5: Log, l6: Log, per_ti
+   executor_inv_after_tick(l0, l6, per_tick, start, park, end);
+ }
+ 
++proof fn begin_of_prefix(a: Log, b: Log, i: int)
++  requires
++    -1 <= i < a.len() <= b.len(),
++    a =~= b.subrange(0, a.len() as int),
++  ensures
++    find_last_tick_begin(a, i) == find_last_tick_begin(b, i),
++    -1 <= find_last_tick_begin(a, i) <= i,
++  decreases i + 1,
++{
++  if i >= 0 {
++    assert(a[i] == b[i]);
++    begin_of_prefix(a, b, i - 1);
++  }
++}
++
++/// M59: events that are neither a tick's ends nor a poll keep all rules.
++proof fn after_no_tick(l0: Log, l1: Log, per_tick: nat)
++  requires
++    executor_inv(l0, per_tick),
++    steps_ok(l1),
++    l0.len() <= l1.len(),
++    l0 =~= l1.subrange(0, l0.len() as int),
++    forall |k: int| l0.len() <= k < l1.len() ==> is_park(#[trigger] l1[k]) || is_news(l1[k]),
++  ensures
++    executor_inv(l1, per_tick),
++{
++  assert forall |k: int| 0 <= k < l0.len() implies l0[k] == l1[k] by {
++    assert(l1.subrange(0, l0.len() as int)[k] == l1[k]);
++  }
++  eq_tick_has_park(l0);
++  eq_tick_polls_if_runnable(l0);
++  eq_poll_within_tick(l0);
++  assert(inv_tick_has_park(l1)) by {
++    assert forall |i: int| is_tick_end_at(l1, i) implies
++      exists |p: int| #![auto] 0 <= p < i && is_park_at(l1, p) && no_tick_begin_between(l1, p, i) by {
++      if i >= l0.len() { assert(is_park(l1[i]) || is_news(l1[i])); }
++      assert(is_tick_end_at(l0, i));
++      let p = choose |p: int| #![auto] 0 <= p < i && is_park_at(l0, p) && no_tick_begin_between(l0, p, i);
++      assert(is_park_at(l1, p));
++      assert forall |k: int| p < k <= i implies !is_tick_begin_at(l1, k) by {
++        assert(!is_tick_begin_at(l0, k));
++        assert(l0[k] == l1[k]);
++      }
++    }
++  }
++  assert(inv_poll_within_tick(l1)) by {
++    assert forall |i: int| is_poll_task_at(l1, i) implies
++      exists |tb: int| #![auto] 0 <= tb < i && is_tick_begin_at(l1, tb) && no_tick_begin_between(l1, tb, i) by {
++      if i >= l0.len() { assert(is_park(l1[i]) || is_news(l1[i])); }
++      assert(is_poll_task_at(l0, i));
++      let tb = choose |tb: int| #![auto] 0 <= tb < i && is_tick_begin_at(l0, tb) && no_tick_begin_between(l0, tb, i);
++      assert(is_tick_begin_at(l1, tb));
++      assert forall |k: int| tb < k <= i implies !is_tick_begin_at(l1, k) by {
++        assert(!is_tick_begin_at(l0, k));
++        assert(l0[k] == l1[k]);
++      }
++    }
++  }
++  assert(inv_tick_polls_if_runnable(l1)) by {
++    assert forall |i: int| is_tick_begin_at(l1, i) && has_live_entry(l1, i) implies
++      exists |j: int| #![auto] j > i && is_poll_task_at(l1, j) &&
++        (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(l1, k)) by {
++      if i >= l0.len() { assert(is_park(l1[i]) || is_news(l1[i])); }
++      assert(is_tick_begin_at(l0, i));
++      crate::spec::fifo_queue::has_live_entry_prefix(l0, l1, i);
++      let j = choose |j: int| #![auto] j > i && is_poll_task_at(l0, j) &&
++        (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(l0, k));
++      assert(is_poll_task_at(l1, j));
++      assert forall |k: int| i < k < j implies !#[trigger] is_tick_end_at(l1, k) by {
++        assert(!is_tick_end_at(l0, k));
++        assert(l0[k] == l1[k]);
++      }
++    }
++  }
++  eq_tick_has_park(l1);
++  eq_tick_polls_if_runnable(l1);
++  eq_poll_within_tick(l1);
++  let p = tick_has_all_turns(per_tick);
++  assert forall |i: int| #[trigger] (p.acceptance)(l1, i) implies (p.validity)(l1, i) by {
++    assert(is_tick_end_at(l1, i));
++    if i >= l0.len() { assert(is_park(l1[i]) || is_news(l1[i])); }
++    assert((p.acceptance)(l0, i));
++    begin_of_prefix(l0, l1, i);
++    let begin = find_last_tick_begin(l0, i);
++    if finds_empty_between(l0, begin, i) {
++      let q = choose |q: int| begin <= q < i && #[trigger] is_found_empty_at(l0, q);
++      assert(is_found_empty_at(l1, q));
++    } else if begin >= 0 {
++      count_polls(l0, begin, i);
++      count_polls(l1, begin, i);
++      assert(l0.take(i) =~= l1.take(i));
++      assert(l0.take(begin) =~= l1.take(begin));
++    }
++  }
++  steps_follow_rules(l1);
++}
++
+ proof fn parts_of_inv(e: Executor)
+   requires e.inv(),
+   ensures
+@@ -178,52 +275,29 @@ impl Executor {
+       has_receipts(final(self).log@, old(self).log@.len() as int, polls@),
+       earlier@.element().is_prefix_of(queue_log(final(self).log@)),
+   {
+-    hide(executor_inv);
+     hide(Executor::state_ok);
+     let ghost l0 = self.log@;
+-    self.tick_begin_action();
+-    let ghost l1 = self.log@;
+-    proof {
+-      inv_after_quiet_event(*old(self), *self, l1.last());
+-      after_push(l0, l1.last());
+-    }
+-
+-    let mut count: usize = 0;
+-    let ghost from = l0.len() as int;
+-    let tracked mut polls = Map::tracked_empty();
+-    self.poll_loop(&mut count, Ghost(from), Tracked(&mut polls));
+-    let ghost l3 = self.log@;
+-    let ghost polled = count > 0;
+-
++    // M59: no tick in the log and no poll. Only sleep and copy the queue's log.
+     self.park(Tracked(earlier.borrow()));
+-    let ghost l4 = self.log@;
+     proof {
+-      let l3p = l3.push(l4[l3.len() as int]);
+-      assert(l3 =~= l4.subrange(0, l3.len() as int)) by {
+-        assert forall |k: int| 0 <= k < l3.len() implies l3[k] == l4[k] by {
+-          assert(l3p[k] == l4.subrange(0, l3p.len() as int)[k]);
++      let l1 = self.log@;
++      parts_of_inv(*self);
++      let pk = l1[l0.len() as int];
++      after_push(l0, pk);
++      assert(grows_by(l0.push(pk), l1, is_prep()));
++      assert(l0 =~= l1.subrange(0, l0.len() as int)) by {
++        assert forall |k: int| 0 <= k < l0.len() implies l0[k] == l1[k] by {
++          assert(l0.push(pk) =~= l1.subrange(0, l0.len() as int + 1));
++          assert(l1.subrange(0, l0.len() as int + 1)[k] == l0.push(pk)[k]);
+         }
+       }
+-      assert forall |k: int| l3.len() <= k < l4.len() implies !is_poll_task(#[trigger] l4[k]) by {
+-        if k > l3.len() { assert(is_prep()(l4[k])); }
++      assert forall |k: int| l0.len() <= k < l1.len() implies is_park(#[trigger] l1[k]) || is_news(l1[k]) by {
++        if k > l0.len() { assert(is_prep()(l1[k])); }
+       }
+-      receipts_kept(l3, l4, from, polls);
+-    }
+-
+-    self.poll_loop(&mut count, Ghost(from), Tracked(&mut polls));
+-    let ghost l5 = self.log@;
+-    let ghost pre_end = *self;
+-
+-    self.tick_end_action();
+-    proof {
+-      inv_after_quiet_event(pre_end, *self, self.log@.last());
+-      parts_of_inv(*self);
+-      queue_log_grows(l4, l5);
+-      after_push(l5, self.log@.last());
+-      after_tick(l0, l1, l3, l4, l5, self.log@, self.event_interval as nat, polled);
+-      receipts_kept(l5, self.log@, from, polls);
++      after_no_tick(l0, l1, self.event_interval as nat);
++      receipts_kept(l0, l1, l0.len() as int, Map::empty());
+     }
+-    Tracked(polls)
++    Tracked(Map::tracked_empty())
+   }
+ }
+ 

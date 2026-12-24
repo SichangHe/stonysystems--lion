@@ -65,11 +65,13 @@ pub open spec fn joined_in(events: Seq<QueueEvent>) -> Seq<Joined>
 pub ghost struct Seen {
   pub log: Seq<QueueEvent>,
   pub queue: Seq<Entry>,
+  /// The executor went away.
+  pub over: bool,
 }
 
 impl Seen {
   pub open spec fn empty() -> Seen {
-    Seen { log: Seq::empty(), queue: Seq::empty() }
+    Seen { log: Seq::empty(), queue: Seq::empty(), over: false }
   }
 
   /// What came into the log after `old`.
@@ -85,6 +87,7 @@ impl Seen {
   /// Tasks only joined since `old`, and the log says which.
   pub open spec fn extends(self, old: Seen) -> bool {
     &&& self.log == old.log + self.news(old)
+    &&& self.over == old.over
     &&& self.queue == old.queue + self.fresh(old)
     &&& joined_in(self.news(old)) == joined_of(self.fresh(old))
     &&& forall |i: int| 0 <= i < self.news(old).len() ==> !(#[trigger] self.news(old)[i] is FoundEmpty)
@@ -132,6 +135,10 @@ QueueSm {
     #[sharding(map)] pub on_the_way: Map<nat, TID>,
     /// At this place in the log, this task joined.
     #[sharding(persistent_map)] pub joined: Map<nat, Joined>,
+    /// What the log was at some times before.
+    #[sharding(persistent_set)] pub logged: Set<Seq<QueueEvent>>,
+    /// Not empty once the executor went away. Only `take_all` gives out its token.
+    #[sharding(persistent_set)] pub closed: Set<()>,
     /// Held by the executor. It must go through all the stages for each sleep. It may wait only if it
     /// found nothing to do after it said that it will sleep.
     #[sharding(variable)] pub sleep: Sleep,
@@ -146,12 +153,23 @@ QueueSm {
     &&& forall |i: int| 0 <= i < self.log.len() ==> !(#[trigger] self.log[i] is FoundEmpty)
   }
 
+  /// Whoever shows `closed` shows that the executor's own state says so.
+  #[invariant]
+  pub fn closed_means_over(&self) -> bool {
+    self.closed.contains(()) ==> self.seen.over
+  }
+
   #[invariant]
   pub fn tokens_are_logged(&self) -> bool {
     &&& forall |i: nat| #[trigger] self.on_the_way.dom().contains(i) ==>
           i < self.log.len() && self.log[i as int] == QueueEvent::Waking(self.on_the_way[i])
     &&& forall |i: nat| #[trigger] self.joined.dom().contains(i) ==>
           i < self.log.len() && self.log[i as int] == QueueEvent::Joined(self.joined[i])
+  }
+
+  #[invariant]
+  pub fn log_only_grows(&self) -> bool {
+    forall |l: Seq<QueueEvent>| #[trigger] self.logged.contains(l) ==> l.is_prefix_of(self.log)
   }
 
   init! {
@@ -162,6 +180,8 @@ QueueSm {
       init seen = Seen::empty();
       init on_the_way = Map::empty();
       init joined = Map::empty();
+      init logged = Set::empty();
+      init closed = Set::empty();
       init sleep = Sleep { stage: SleepStage::Awake, n_over: 0 };
     }
   }
@@ -192,9 +212,16 @@ QueueSm {
     }
   }
 
+  /// Keeps what the log is now, to compare it with later ones.
+  transition! {
+    note_log() {
+      add logged (union)= set { pre.log };
+    }
+  }
+
   transition! {
     look() {
-      update seen = Seen { log: pre.log, queue: pre.queue };
+      update seen = Seen { log: pre.log, queue: pre.queue, over: pre.seen.over };
       update n_seen = pre.queue.len();
     }
   }
@@ -249,7 +276,7 @@ QueueSm {
     look_after_sleep() {
       require(pre.sleep.stage is Asleep);
       update sleep = Sleep { stage: SleepStage::Awake, n_over: pre.sleep.n_over + 1 };
-      update seen = Seen { log: pre.log, queue: pre.queue };
+      update seen = Seen { log: pre.log, queue: pre.queue, over: pre.seen.over };
       update n_seen = pre.queue.len();
     }
   }
@@ -258,16 +285,17 @@ QueueSm {
     take_first() {
       require(pre.n_seen > 0);
       update queue = pre.queue.drop_first();
-      update seen = Seen { log: pre.seen.log, queue: pre.seen.queue.drop_first() };
+      update seen = Seen { log: pre.seen.log, queue: pre.seen.queue.drop_first(), over: pre.seen.over };
       update n_seen = (pre.n_seen - 1) as nat;
     }
   }
 
-  /// For an executor that goes away.
+  /// For an executor that goes away. Needs `seen`, which only the executor has.
   transition! {
     take_all() {
+      add closed (union)= set { () };
       update queue = Seq::empty();
-      update seen = Seen { log: pre.log, queue: Seq::empty() };
+      update seen = Seen { log: pre.log, queue: Seq::empty(), over: true };
       update n_seen = 0;
     }
   }
@@ -280,6 +308,13 @@ QueueSm {
   }
 
   property! {
+    grew_since(l: Seq<QueueEvent>) {
+      have logged >= set { l };
+      assert(l.is_prefix_of(pre.log));
+    }
+  }
+
+  property! {
     count_is_bounded() {
       assert(pre.n_seen <= pre.queue.len());
     }
@@ -287,8 +322,8 @@ QueueSm {
 
   property! {
     now_extends_seen() {
-      assert((Seen { log: pre.log, queue: pre.queue }).extends(pre.seen)) by {
-        let now = Seen { log: pre.log, queue: pre.queue };
+      assert((Seen { log: pre.log, queue: pre.queue, over: pre.seen.over }).extends(pre.seen)) by {
+        let now = Seen { log: pre.log, queue: pre.queue, over: pre.seen.over };
         assert(now.log =~= pre.seen.log + now.news(pre.seen));
         assert(now.queue =~= pre.seen.queue + now.fresh(pre.seen));
       };
@@ -306,6 +341,7 @@ QueueSm {
   }
   #[inductive(join_new)] fn join_new_inductive(pre: Self, post: Self, e: Entry) { Self::joined_one(pre, post, e); }
   #[inductive(join_woken)] fn join_woken_inductive(pre: Self, post: Self, e: Entry, i: nat) { Self::joined_one(pre, post, e); }
+  #[inductive(note_log)] fn note_log_inductive(pre: Self, post: Self) { }
   #[inductive(look)] fn look_inductive(pre: Self, post: Self) { Self::all_seen(post); }
   #[inductive(say_asleep)] fn say_asleep_inductive(pre: Self, post: Self) { }
   #[inductive(look_before_sleep)] fn look_before_sleep_inductive(pre: Self, post: Self) { }
@@ -320,7 +356,7 @@ QueueSm {
   #[inductive(take_all)] fn take_all_inductive(pre: Self, post: Self) { Self::all_seen(post); }
 
   proof fn all_seen(post: Self)
-    requires post.seen == (Seen { log: post.log, queue: post.queue }),
+    requires post.seen == (Seen { log: post.log, queue: post.queue, over: post.seen.over }),
     ensures
       post.seen.queue == post.queue.take(post.queue.len() as int),
       joined_in(post.log.skip(post.log.len() as int)) == joined_of(post.queue.skip(post.queue.len() as int)),
@@ -427,7 +463,7 @@ impl SleepToken {
       final(self)@ == (Sleep { stage: SleepStage::Awake, n_over: old(self)@.n_over + 1 }),
       final(n_seen).instance_id() == old(n_seen).instance_id() && final(n_seen).value() == queue.value().len(),
       final(seen).instance_id() == old(seen).instance_id(),
-      final(seen).value() == (Seen { log: log.value(), queue: queue.value() }),
+      final(seen).value() == (Seen { log: log.value(), queue: queue.value(), over: old(seen).value().over }),
   {
     use_type_invariant(&*self);
     self.sm.look_after_sleep(log, queue, n_seen, seen, &mut self.state);
@@ -479,6 +515,14 @@ impl QueueLog {
   {
     use_type_invariant(self);
     self.log.borrow()
+  }
+
+  pub(super) proof fn note(tracked &self, tracked log: &QueueSm::log) -> (tracked r: QueueSm::logged)
+    requires log.instance_id() == self.id(),
+    ensures r.instance_id() == self.id() && r.element() == log.value(),
+  {
+    use_type_invariant(self);
+    self.sm.note_log(log)
   }
 
   pub(super) proof fn wake(tracked &self, tid: TID, tracked log: &mut QueueSm::log) -> (tracked r: QueueSm::on_the_way)

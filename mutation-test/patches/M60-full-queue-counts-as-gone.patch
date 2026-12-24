@@ -1,0 +1,14 @@
+diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
+index da564f2..bcf6c9f 100644
+--- a/lion-executor/src/types/queues.rs
++++ b/lion-executor/src/types/queues.rs
+@@ -711,7 +711,8 @@ impl WokenQueue {
+       },
+   {
+     let mut locked = self.lock();
+-    if locked.is_closed() {
++    // M60: a queue with a task in it counts as closed
++    if locked.is_closed() || locked.len() >= 1 {
+       let gone = locked.gone();
+       locked.unlock();
+       return Err(gone);

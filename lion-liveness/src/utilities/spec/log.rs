@@ -27,66 +27,6 @@ pub open spec fn in_current_poll_cycle(l: Log, action_idx: int, i: int) -> bool 
   poll_start >= 0 && action_idx >= poll_start && action_idx <= i
 }
 
-pub open spec fn is_timer_registered_before(l: Log, rid: RID, i: int) -> bool {
-  exists |j: int|
-    #![trigger l[j]]
-    0 <= j < i &&
-    is_register_timer(l[j]) &&
-    get_resource_id(l[j]) == Some(rid)
-}
-
-// NOTE (semantics): deregistration is counted by is_deregister_timer — ANY
-// result, including failed deregisters. The modeling choice is "a deregister
-// call consumes the linear handle regardless of result". (The reactor-side
-// alignment uses is_succ_deregister_* — asymmetric on purpose. The event
-// vocabulary is also asymmetric: DeregisterTimer carries a `result: bool`
-// while DeregisterIo carries none — see utilities/spec/events.rs.)
-pub open spec fn is_timer_deregistered_before(l: Log, rid: RID, i: int) -> bool {
-  exists |j: int|
-    #![trigger l[j]]
-    0 <= j < i &&
-    is_deregister_timer(l[j]) &&
-    get_resource_id(l[j]) == Some(rid)
-}
-
-pub open spec fn is_timer_active(l: Log, rid: RID, i: int) -> bool {
-  is_timer_registered_before(l, rid, i) &&
-  !is_timer_deregistered_before(l, rid, i)
-}
-
-pub open spec fn is_io_registered_before(l: Log, rid: RID, i: int) -> bool {
-  exists |j: int|
-    #![trigger l[j]]
-    0 <= j < i &&
-    is_register_io(l[j]) &&
-    get_resource_id(l[j]) == Some(rid)
-}
-
-pub open spec fn is_io_deregistered_before(l: Log, rid: RID, i: int) -> bool {
-  exists |j: int|
-    #![trigger l[j]]
-    0 <= j < i &&
-    is_deregister_io(l[j]) &&
-    get_resource_id(l[j]) == Some(rid)
-}
-
-// IO resource is active at position i if:
-// 1. It was registered before i
-// 2. No deregister occurred before i (strictly: at positions j < i)
-pub open spec fn is_io_active(l: Log, rid: RID, i: int) -> bool {
-  is_io_registered_before(l, rid, i) &&
-  !is_io_deregistered_before(l, rid, i)
-}
-
-// Waker must be set in current poll cycle (not just any time before)
-pub open spec fn has_waker_set_in_current_poll(l: Log, rid: RID, i: int) -> bool {
-  exists |j: int|
-    #![trigger l[j]]
-    in_current_poll_cycle(l, j, i) &&
-    is_succ_set_waker(l[j]) &&
-    get_resource_id(l[j]) == Some(rid)
-}
-
 pub open spec fn has_defer_in_current_poll(l: Log, i: int) -> bool {
   exists |j: int|
     #![trigger l[j]]
@@ -110,33 +50,46 @@ pub open spec fn timer_deregistered_after_in_poll(l: Log, rid: RID, reg_idx: int
     get_resource_id(l[k]) == Some(rid)
 }
 
-pub open spec fn has_timer_registered_in_current_poll(l: Log, rid: RID, i: int) -> bool {
-  exists |j: int|
-    #![trigger l[j]]
-    in_current_poll_cycle(l, j, i) &&
-    is_register_timer(l[j]) &&
-    get_resource_id(l[j]) == Some(rid) &&
-    !timer_deregistered_after_in_poll(l, rid, j, i)
-}
-
-// NOTE (naming): despite the name, no waker condition is checked here (contrast
-// has_active_io_with_waker) — a timer registration in Lion always carries its
-// waker. Also, only timers registered in the CURRENT poll cycle count: the
-// modeling assumption is that a pending future re-registers (or re-arms) its
-// timer interest on every poll. A still-armed timer from an earlier poll does
-// not count as a wakeup source for wakeup_guarantee.
 pub open spec fn has_active_timer_with_waker(l: Log, i: int) -> bool {
-  exists |rid: RID|
-    #![trigger has_timer_registered_in_current_poll(l, rid, i)]
-    has_timer_registered_in_current_poll(l, rid, i)
+  exists |t: int| #[trigger] waits_for_timer(l, t, i)
 }
 
-// IO can be registered in previous polls, but waker must be set in current poll
+/// `reading` says which direction: reading or writing.
+pub open spec fn covers(interest: Interest, reading: bool) -> bool {
+  match interest {
+    Interest::Readable => reading,
+    Interest::Writable => !reading,
+    Interest::ReadableWritable => true,
+  }
+}
+
+/// At t the task set a waker for a socket in this direction, successfully.
+pub open spec fn sets_waker(e: UtilityEvent, rid: RID, reading: bool) -> bool {
+  match e {
+    UtilityEvent::Outbound(OutboundCall::SetWaker { resource_id, interest, result: Some(()) }) =>
+      resource_id == rid && covers(interest, reading),
+    _ => false,
+  }
+}
+
+/// At i, the task still waits for what it asked for at t, in the same poll: that the socket can be read, or written. Since t it
+/// did not set another waker for that, and did not drop the socket. It does not matter who opened the socket.
+pub open spec fn waits_for_socket(l: Log, t: int, reading: bool, i: int) -> bool {
+  &&& 0 <= t < l.len() && in_current_poll_cycle(l, t, i)
+  &&& is_succ_set_waker(l[t]) && sets_waker(l[t], get_resource_id(l[t]).unwrap(), reading)
+  &&& forall |k: int| t < k <= i ==> !sets_waker(#[trigger] l[k], get_resource_id(l[t]).unwrap(), reading)
+        && !(is_deregister_io(l[k]) && get_resource_id(l[k]) == get_resource_id(l[t]))
+}
+
+/// The same for the timer that it set at t.
+pub open spec fn waits_for_timer(l: Log, t: int, i: int) -> bool {
+  &&& 0 <= t < l.len() && in_current_poll_cycle(l, t, i)
+  &&& is_register_timer(l[t])
+  &&& !timer_deregistered_after_in_poll(l, get_resource_id(l[t]).unwrap(), t, i)
+}
+
 pub open spec fn has_active_io_with_waker(l: Log, i: int) -> bool {
-  exists |rid: RID|
-    #![trigger is_io_active(l, rid, i)]
-    is_io_active(l, rid, i) &&
-    has_waker_set_in_current_poll(l, rid, i)
+  exists |t: int, reading: bool| #[trigger] waits_for_socket(l, t, reading, i)
 }
 
 pub open spec fn has_active_wakeup_source(l: Log, i: int) -> bool {
@@ -146,119 +99,70 @@ pub open spec fn has_active_wakeup_source(l: Log, i: int) -> bool {
   has_pass_waker_in_current_poll(l, i)
 }
 
-// ============================================================================
-// Boundary probes (AUDIT_CHECKLIST §1.2): pin the log-index specs' values on
-// concrete tiny logs at the boundary points — empty log, i = 0, i = len-1,
-// event AT i vs strictly before i — so an off-by-one regression here becomes
-// a verify failure instead of a silently constant-true/false predicate.
-// ============================================================================
+// === Small logs that show what the definitions say at their borders ===
 
-proof fn probe_empty_log()
+proof fn empty_log_waits_for_nothing()
   ensures
-    current_poll_start(Seq::<UtilityEvent>::empty(), 0) == -1,
-    !in_current_poll_cycle(Seq::<UtilityEvent>::empty(), 0, 0),
-    !is_timer_registered_before(Seq::<UtilityEvent>::empty(), 7, 0),
-    !is_timer_active(Seq::<UtilityEvent>::empty(), 7, 0),
-    !is_io_active(Seq::<UtilityEvent>::empty(), 7, 0),
     !has_active_wakeup_source(Seq::<UtilityEvent>::empty(), 0),
 {
-  let l = Seq::<UtilityEvent>::empty();
   reveal_with_fuel(find_last_poll_begin, 3);
-  assert(find_last_poll_begin(l, 0) == -1);
-  assert(!has_active_timer_with_waker(l, 0)) by {
-    if has_active_timer_with_waker(l, 0) {
-      let rid = choose |rid: RID| has_timer_registered_in_current_poll(l, rid, 0);
-      assert(false);
-    }
-  }
-  assert(!has_active_io_with_waker(l, 0)) by {
-    if has_active_io_with_waker(l, 0) {
-      let rid = choose |rid: RID| is_io_active(l, rid, 0) && has_waker_set_in_current_poll(l, rid, 0);
-      assert(false);
-    }
-  }
 }
 
-// l = [PollBegin, RegisterTimer{7}, Poll(Pending)]: registration counts only
-// STRICTLY before i; poll-cycle membership at i = 0 and i = len-1.
-proof fn probe_small_log()
-  ensures ({
-    let l: Log = seq![
-      UtilityEvent::Inbound(InboundCall::Poll { result: None }),
-      UtilityEvent::Outbound(OutboundCall::RegisterTimer { resource_id: 7, deadline: 10 }),
-      UtilityEvent::Inbound(InboundCall::Poll { result: Some(PollResult::Pending) }),
-    ];
-    current_poll_start(l, 0) == 0 &&
-    current_poll_start(l, 2) == 0 &&
-    in_current_poll_cycle(l, 0, 0) &&
-    in_current_poll_cycle(l, 1, 2) &&
-    !is_timer_registered_before(l, 7, 0) &&
-    !is_timer_registered_before(l, 7, 1) &&    // reg AT 1 does not count at 1
-    is_timer_registered_before(l, 7, 2) &&
-    is_timer_active(l, 7, 2)
-  }),
+spec fn begins() -> UtilityEvent { UtilityEvent::Inbound(InboundCall::Poll { result: None }) }
+
+spec fn pending() -> UtilityEvent { UtilityEvent::Inbound(InboundCall::Poll { result: Some(PollResult::Pending) }) }
+
+spec fn sets(interest: Interest) -> UtilityEvent {
+  UtilityEvent::Outbound(OutboundCall::SetWaker { resource_id: 7, interest, result: Some(()) })
+}
+
+/// A second waker for writing leaves the one for reading alone. A second one for reading, or a drop of the socket, does not.
+proof fn what_ends_the_wait_for_a_socket()
+  ensures
+    ({
+      let l = seq![begins(), sets(Interest::Readable), sets(Interest::Writable), pending()];
+      waits_for_socket(l, 1, true, 3) && waits_for_socket(l, 2, false, 3) && !waits_for_socket(l, 1, false, 3)
+    }),
+    ({
+      let l = seq![begins(), sets(Interest::Readable), sets(Interest::ReadableWritable), pending()];
+      !waits_for_socket(l, 1, true, 3) && waits_for_socket(l, 2, true, 3)
+    }),
+    ({
+      let l = seq![
+        begins(), sets(Interest::Readable), UtilityEvent::Outbound(OutboundCall::DeregisterIo { resource_id: 7 }), pending(),
+      ];
+      !has_active_wakeup_source(l, 3)
+    }),
 {
-  let l: Log = seq![
-    UtilityEvent::Inbound(InboundCall::Poll { result: None }),
-    UtilityEvent::Outbound(OutboundCall::RegisterTimer { resource_id: 7, deadline: 10 }),
-    UtilityEvent::Inbound(InboundCall::Poll { result: Some(PollResult::Pending) }),
-  ];
   reveal_with_fuel(find_last_poll_begin, 5);
-  assert(is_poll_begin(l[0]));
-  assert(find_last_poll_begin(l, 0) == 0);
-  assert(!is_poll_begin(l[2]) && !is_poll_begin(l[1]));
-  assert(find_last_poll_begin(l, 2) == 0);
-  assert(is_register_timer(l[1]) && get_resource_id(l[1]) == Some(7nat));
-  assert(is_timer_registered_before(l, 7, 2));
-  assert(!is_timer_deregistered_before(l, 7, 2));
+  let l = seq![begins(), sets(Interest::Readable), sets(Interest::ReadableWritable), pending()];
+  assert(sets_waker(l[2], 7, true));
+  let l3 = seq![
+    begins(), sets(Interest::Readable), UtilityEvent::Outbound(OutboundCall::DeregisterIo { resource_id: 7 }), pending(),
+  ];
+  assert(is_deregister_io(l3[2]));
+  assert forall |t: int, reading: bool| !#[trigger] waits_for_socket(l3, t, reading, 3) by {
+    if t == 1 { assert(!waits_for_socket(l3, 1, reading, 3)); }
+  }
 }
 
-// Deregistration semantics probes: a FAILED deregister (result: false) still
-// deactivates (ANY-result modeling choice documented above), and a dereg AT i
-// does not count at i (strict j < i).
-proof fn probe_dereg_boundary()
-  ensures ({
-    let l: Log = seq![
-      UtilityEvent::Inbound(InboundCall::Poll { result: None }),
-      UtilityEvent::Outbound(OutboundCall::RegisterTimer { resource_id: 7, deadline: 10 }),
-      UtilityEvent::Outbound(OutboundCall::DeregisterTimer { resource_id: 7, result: false }),
-    ];
-    !is_timer_deregistered_before(l, 7, 2) &&   // dereg AT 2 does not count at 2
-    is_timer_active(l, 7, 2) &&
-    is_timer_deregistered_before(l, 7, 3) &&    // failed dereg still counts
-    !is_timer_active(l, 7, 3)
-  }),
+/// Only the latest poll counts, and a timer that was dropped in it does not, even if the drop came too late.
+proof fn what_ends_the_wait_for_a_timer()
+  ensures
+    ({
+      let timer = UtilityEvent::Outbound(OutboundCall::RegisterTimer { resource_id: 7, deadline: 10 });
+      let drops = UtilityEvent::Outbound(OutboundCall::DeregisterTimer { resource_id: 7, result: false });
+      &&& waits_for_timer(seq![begins(), timer, pending()], 1, 2)
+      &&& !waits_for_timer(seq![begins(), timer, drops, pending()], 1, 3)
+      &&& !waits_for_timer(seq![begins(), timer, pending(), begins(), pending()], 1, 4)
+      &&& !waits_for_timer(seq![timer], 0, 0)
+    }),
 {
-  let l: Log = seq![
-    UtilityEvent::Inbound(InboundCall::Poll { result: None }),
-    UtilityEvent::Outbound(OutboundCall::RegisterTimer { resource_id: 7, deadline: 10 }),
-    UtilityEvent::Outbound(OutboundCall::DeregisterTimer { resource_id: 7, result: false }),
-  ];
-  assert(is_register_timer(l[1]) && get_resource_id(l[1]) == Some(7nat));
+  reveal_with_fuel(find_last_poll_begin, 6);
+  let timer = UtilityEvent::Outbound(OutboundCall::RegisterTimer { resource_id: 7, deadline: 10 });
+  let drops = UtilityEvent::Outbound(OutboundCall::DeregisterTimer { resource_id: 7, result: false });
+  let l = seq![begins(), timer, drops, pending()];
   assert(is_deregister_timer(l[2]) && get_resource_id(l[2]) == Some(7nat));
-  assert(!is_deregister_timer(l[0]) && !is_deregister_timer(l[1]));
-  assert(is_timer_registered_before(l, 7, 2));
-}
-
-// A log with no PollBegin: current_poll_start is -1, so every
-// in_current_poll_cycle / has_*_in_current_poll is false (the safe direction).
-proof fn probe_no_poll_begin()
-  ensures ({
-    let l: Log = seq![
-      UtilityEvent::Outbound(OutboundCall::RegisterTimer { resource_id: 7, deadline: 10 }),
-    ];
-    current_poll_start(l, 0) == -1 &&
-    !in_current_poll_cycle(l, 0, 0) &&
-    !has_waker_set_in_current_poll(l, 7, 0) &&
-    !has_timer_registered_in_current_poll(l, 7, 0)
-  }),
-{
-  let l: Log = seq![
-    UtilityEvent::Outbound(OutboundCall::RegisterTimer { resource_id: 7, deadline: 10 }),
-  ];
-  reveal_with_fuel(find_last_poll_begin, 3);
-  assert(!is_poll_begin(l[0]));
-  assert(find_last_poll_begin(l, 0) == -1);
 }
 
 }

@@ -1,0 +1,13 @@
+diff --git a/lion-executor/src/executor/tick.rs b/lion-executor/src/executor/tick.rs
+index e951112..c4713ed 100644
+--- a/lion-executor/src/executor/tick.rs
++++ b/lion-executor/src/executor/tick.rs
+@@ -158,6 +158,8 @@ impl Executor {
+   {
+     hide(executor_inv);
+     hide(Executor::state_ok);
++    // M58: a tick that does nothing
++    if self.event_interval >= 1 { return Tracked(Map::tracked_empty()); }
+     let ghost l0 = self.log@;
+     self.tick_begin_action();
+     let ghost l1 = self.log@;

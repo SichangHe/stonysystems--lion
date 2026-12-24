@@ -797,6 +797,11 @@ impl LiveTasks {
     self.owners@[self.index(r)].ticket_issuer()
   }
 
+  /// How often the task's poll was begun.
+  pub closed spec fn n_turns(self, r: nat) -> nat {
+    self.owners@[self.index(r)].turn.value()
+  }
+
   spec fn owner_ok(self, i: int) -> bool {
     let owner = #[trigger] self.owners@[i];
     &&& owner.wf(self.tasks@[i])
@@ -1215,7 +1220,7 @@ impl LiveTasks {
     ticket: Turn,
     Tracked(set): Tracked<&mut TaskSet>,
     Tracked(seen): Tracked<&mut QueueSm::seen>,
-  ) -> (r: (PollResult<()>, Option<PanicPayload>))
+  ) -> (r: (PollResult<()>, Option<PanicPayload>, Tracked<Polled>))
     requires
       ctx.ids() == old(self).ids(),
       old(seen).instance_id() == ctx.ids().queue.sm,
@@ -1230,6 +1235,10 @@ impl LiveTasks {
       r.0 == PollResult::<()>::Ready(()) && final(self)@ == old(self)@.remove(ticket@)
         || r.0 == PollResult::<()>::Pending && final(self)@ == old(self)@,
       *final(seen) == *old(seen),
+      // The receipt of a real poll, of this task and in this turn.
+      r.2@.ticket_issuer() == old(self).ticket_issuer(ticket@),
+      r.2@.turn() == old(self).n_turns(ticket@) + 1,
+      r.0 is Pending ==> final(self).n_turns(ticket@) == r.2@.turn(),
       final(self).keeps(*old(self)),
   {
     proof { use_type_invariant(&ticket); }
@@ -1286,10 +1295,10 @@ impl LiveTasks {
             assert(before.id(r) == old(self).id(r));
           }
         }
-        (result, PanicPayload::first(panic, drop_panic))
+        (result, PanicPayload::first(panic, drop_panic), Tracked(polled))
       },
       _ => {
-        ticket.end_poll(ctx.queue(), Tracked(set), Tracked(seen), Tracked(&owner.turn), Tracked(polled));
+        ticket.end_poll(ctx.queue(), Tracked(set), Tracked(seen), Tracked(&owner.turn), Tracked(&polled));
         proof {
           self.owners.borrow_mut().tracked_insert(i, owner);
           assert forall |j: int| 0 <= j < self.tasks@.len() implies self.owner_ok(j) by {
@@ -1312,7 +1321,7 @@ impl LiveTasks {
             assert(self.id_at(j) == old(self).id_at(j));
           }
         }
-        (result, panic)
+        (result, panic, Tracked(polled))
       },
     }
   }
@@ -1462,7 +1471,7 @@ impl Turn {
     Tracked(set): Tracked<&mut TaskSet>,
     Tracked(seen): Tracked<&mut QueueSm::seen>,
     Tracked(turn): Tracked<&TaskSm::turn>,
-    Tracked(polled): Tracked<Polled>,
+    Tracked(polled): Tracked<&Polled>,
   )
     requires
       queue.key() == self.ctx_ids(),
