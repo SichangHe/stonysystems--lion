@@ -231,3 +231,28 @@ fn block_on_sees_what_was_written_before_each_wake() {
     assert!(all_seen, "round {round}: a write was not seen");
   }
 }
+
+/// A poll may run another runtime inside, whose tasks yield. The outer task's own wake must survive that, and
+/// theirs must not count as its own.
+#[test]
+fn a_runtime_inside_a_poll_leaves_the_yield_alone() {
+  for yields_before in [true, false] {
+    let n_polls = Arc::new(AtomicUsize::new(0));
+    let n_polls2 = n_polls.clone();
+    runtime().block_on(async move {
+      drop(spawn(poll_fn(move |cx| {
+        if n_polls2.fetch_add(1, SeqCst) > 0 {
+          return Poll::<()>::Pending;
+        }
+        if yields_before {
+          cx.waker().wake_by_ref();
+        }
+        runtime().block_on(async { spawn(turns(3)).await.unwrap() });
+        Poll::Pending
+      })));
+      turns(N_TURNS).await;
+      spawn(turns(N_TURNS)).await.unwrap();
+    });
+    assert_eq!(n_polls.load(SeqCst), 1 + yields_before as usize);
+  }
+}

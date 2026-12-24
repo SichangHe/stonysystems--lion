@@ -1,192 +1,100 @@
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
-//! The trusted leaves under `task`: the memory of one task, whose future's type only its
-//! vtable knows, and the glue for things Verus cannot express (`Drop`, raw wakers).
+//! A trial, without proofs. The memory of one task, whose future's type only its vtable knows.
 
 use std::cell::UnsafeCell;
 use std::future::Future;
-use std::mem::ManuallyDrop;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
-use vstd::atomic::{PAtomicU8, PAtomicUsize, PermissionUsize};
-use vstd::cell::pcell::PCell;
-use vstd::prelude::*;
-use vstd::raw_ptr::PointsTo;
-use vstd::tokens::InstanceId;
-use super::task::{drop_owner, drop_ref, LiveTask, OwnerToken, RefToken, TaskRef};
-use super::queues::WokenQueue;
-use super::task_state::{HeaderPerm, TaskSm};
+use super::task::TaskRef;
 use super::waker::with_task_context;
-use super::{PollResult, WakeCtx, TID};
+use super::WakeCtx;
+use crate::tls;
 
-verus! {
+pub const IDLE: u8 = 0;
+/// In the queue.
+pub const QUEUED: u8 = 1;
+/// In a poll, or this poll is not ended yet.
+pub const RUNNING: u8 = 2;
+/// Woken by another thread, or after the poll: goes into the queue when the poll is ended.
+pub const RUNNING_WOKEN: u8 = 3;
+/// In the queue for the first time, and not in the live task list.
+pub const NEW: u8 = 4;
 
 pub struct TaskHeader {
-  pub n_refs: PAtomicUsize,
+  /// The owner: see `task`.
+  pub word: AtomicU64,
+  pub n_refs: AtomicUsize,
   pub vtable: &'static TaskVTable,
+  /// Would be the table of all workers.
   pub ctx: Arc<WakeCtx>,
-  /// The task's state: see `task_state`.
-  pub flags: PAtomicU8,
-  /// The task's index in `LiveTasks`; meaningless outside it. It belongs to the owner thread,
-  /// `ctx.thread()`.
-  pub live_idx: PCell<usize>,
-  /// The ID of the task's ghost state, `TaskSm`, which issues the task's tickets.
-  pub ticket_issuer: Ghost<InstanceId>,
-  /// How the logs name the task. No other task of its executor has this ID.
-  pub id: Ghost<TID>,
+  /// The task's index in `LiveTasks`. The owner's lock guards this and `flags`.
+  pub live_idx: UnsafeCell<usize>,
+  pub flags: UnsafeCell<u8>,
 }
 
-#[verifier::external_body]
 pub struct TaskVTable {
   poll: unsafe fn(*mut TaskHeader, &mut Context<'_>) -> Poll<()>,
   drop_future: unsafe fn(*mut TaskHeader),
   dealloc: unsafe fn(*mut TaskHeader),
 }
 
-/// The right to use the future stored behind the header at `ptr()`.
-#[verifier::external_body]
-pub tracked struct FuturePerm {
-  no_copy: vstd::prelude::NoCopy,
-}
-
-impl FuturePerm {
-  pub uninterp spec fn ptr(&self) -> *mut TaskHeader;
-
-  /// The only vtable that knows this future's type.
-  pub uninterp spec fn vtable(&self) -> &'static TaskVTable;
-
-  pub open spec fn fits(&self, header: HeaderPerm) -> bool {
-    self.ptr() == header.ptr() && self.vtable() == header.value().vtable
-  }
-
-  /// The future is there and has not finished.
-  pub uninterp spec fn pollable(&self) -> bool;
-
-  /// The future returned `Ready` or panicked.
-  pub uninterp spec fn finished(&self) -> bool;
-}
-
-/// Two permissions that coexist and have the same address are for the same allocation: the
-/// allocator hands out no address that is in use. (A header is not zero-sized.) Equality
-/// includes the pointer's provenance. That is right for a permission that a `TaskSm` stores,
-/// which came from `allocate`, but not for one derived through `vstd::raw_ptr::ptr_ref2`.
-pub axiom fn same_address_same_task(tracked a: &HeaderPerm, tracked b: &HeaderPerm)
-  requires
-    a.ptr()@.addr == b.ptr()@.addr,
-  ensures
-    a == b,
-;
-
 /// Allocates header and future together.
-#[verifier::external_body]
 pub fn allocate<F: Future<Output = ()> + Send + 'static>(
   future: F,
   ctx: Arc<WakeCtx>,
-  n_refs: PAtomicUsize,
-  flags: PAtomicU8,
-  live_idx: PCell<usize>,
-  ticket_issuer: Ghost<InstanceId>,
-  id: Ghost<TID>,
-) -> (r: (*mut TaskHeader, Tracked<HeaderPerm>, Tracked<FuturePerm>))
-  ensures
-    r.1@.ptr() == r.0,
-    r.1@.is_init(),
-    r.1@.value().n_refs == n_refs,
-    r.1@.value().ctx == ctx,
-    r.1@.value().flags == flags,
-    r.1@.value().live_idx == live_idx,
-    r.1@.value().ticket_issuer == ticket_issuer,
-    r.1@.value().id == id,
-    r.2@.fits(r.1@),
-    r.2@.pollable(),
-{
-  let vtable = &TaskCell::<F>::VTABLE;
-  let cell = Box::new(TaskCell {
-    header: TaskHeader { n_refs, vtable, ctx, flags, live_idx, ticket_issuer, id },
+  word: AtomicU64,
+  n_refs: usize,
+) -> *mut TaskHeader {
+  Box::into_raw(Box::new(TaskCell {
+    header: TaskHeader {
+      word,
+      n_refs: AtomicUsize::new(n_refs),
+      vtable: &TaskCell::<F>::VTABLE,
+      ctx,
+      live_idx: UnsafeCell::new(0),
+      flags: UnsafeCell::new(NEW),
+    },
     future: UnsafeCell::new(Some(future)),
-  });
-  (Box::into_raw(cell).cast(), Tracked::assume_new(), Tracked::assume_new())
+  }))
+  .cast()
 }
 
-/// Frees header and future together, dropping the future if it is still there.
-#[verifier::external_body]
-pub fn deallocate(ptr: *mut TaskHeader, header: Tracked<HeaderPerm>, future: Tracked<FuturePerm>)
-  requires
-    header@.ptr() == ptr,
-    header@.is_init(),
-    future@.fits(header@),
-{
+/// Safety: no reference is left.
+pub unsafe fn deallocate(ptr: *mut TaskHeader) {
   unsafe { ((*ptr).vtable.dealloc)(ptr) }
 }
 
 /// Drops the future in place. Returns the panic if its destructor panicked.
-#[verifier::external_body]
-pub fn drop_future(ptr: *mut TaskHeader, header: Tracked<&HeaderPerm>, future: Tracked<&mut FuturePerm>)
-  -> (r: Option<PanicPayload>)
-  requires
-    header@.ptr() == ptr,
-    header@.is_init(),
-    old(future@).fits(*header@),
-  ensures
-    final(future@).fits(*header@),
-{
+/// Safety: the caller has a reference, and nobody else uses the future.
+pub unsafe fn drop_future(ptr: *mut TaskHeader) -> Option<PanicPayload> {
   catch_unwind(AssertUnwindSafe(|| unsafe { ((*ptr).vtable.drop_future)(ptr) })).err().map(PanicPayload)
 }
 
-/// Shows that a task's future was polled during the task's turn number `turn()`. Only
-/// `poll_future` makes one.
-pub tracked struct Polled {
-  ghost ticket_issuer: InstanceId,
-  ghost turn: nat,
-}
-
-impl Polled {
-  pub closed spec fn ticket_issuer(self) -> InstanceId {
-    self.ticket_issuer
-  }
-
-  pub closed spec fn turn(self) -> nat {
-    self.turn
-  }
-}
-
-/// Polls the future in place. Wakes and yields during the poll arrive through `task`'s own
-/// waker and thread-local storage. A panicking poll counts as finished.
-#[verifier::external_body]
-pub fn poll_future(task: &TaskRef, future: Tracked<&mut FuturePerm>, turn: Tracked<&TaskSm::turn>)
-  -> (r: (PollResult<()>, Option<PanicPayload>, Tracked<Polled>))
-  requires
-    old(future@).ptr() == task.ptr(),
-    old(future@).vtable() == task.vtable(),
-    old(future@).pollable(),
-    turn@.instance_id() == task.ticket_issuer(),
-    // Its wakers may be used from now on: see `TaskRef::wake`.
-    task.accepted(),
-  ensures
-    final(future@).ptr() == task.ptr(),
-    final(future@).vtable() == task.vtable(),
-    r.0 == PollResult::<()>::Ready(()) && final(future@).finished()
-      || r.0 == PollResult::<()>::Pending && final(future@).pollable(),
-    r.2@.ticket_issuer() == task.ticket_issuer(),
-    r.2@.turn() == turn@.value(),
-{
+/// Polls with the task's own waker. Whether it finished, and whether it woke itself meanwhile. A panicking poll
+/// counts as finished.
+/// Safety: nobody else uses the future.
+#[inline(always)]
+pub unsafe fn poll_future(task: &TaskRef) -> (bool, bool, Option<PanicPayload>) {
   let ptr = task.raw();
-  let poll = || with_task_context(task, |cx| unsafe { ((*ptr).vtable.poll)(ptr, cx) });
+  let poll = || {
+    with_task_context(task, |cx| {
+      let result = unsafe { ((*ptr).vtable.poll)(ptr, cx) };
+      (result.is_ready(), tls::woke_itself())
+    })
+  };
   match catch_unwind(AssertUnwindSafe(poll)) {
-    Ok(result) => (result.into(), None, Tracked::assume_new()),
-    Err(payload) => (PollResult::Ready(()), Some(PanicPayload(payload)), Tracked::assume_new()),
+    Ok((is_finished, woke_itself)) => (is_finished, woke_itself, None),
+    Err(payload) => (true, false, Some(PanicPayload(payload))),
   }
 }
 
-#[verifier::external_body]
 pub struct PanicPayload(Box<dyn std::any::Any + Send>);
 
 impl PanicPayload {
   /// The panic to continue if there may be two. Leaks the other one: dropping it could panic.
-  #[verifier::external_body]
-  pub fn first(first: Option<Self>, second: Option<Self>) -> Option<Self>
-  {
+  pub fn first(first: Option<Self>, second: Option<Self>) -> Option<Self> {
     if first.is_some() {
       std::mem::forget(second);
       first
@@ -195,97 +103,22 @@ impl PanicPayload {
     }
   }
 
-  /// Continues a panic caught in a future. Verified code uses `Executor::continue_panic`.
-  #[verifier::external]
   pub(crate) fn resume(self) -> ! {
     resume_unwind(self.0)
   }
 }
 
-/// Adds one reference. As in `Arc`: leaked references must not overflow the count into a use
-/// after free, so abort long before that. The gap up to `usize::MAX` cannot fill up, since
-/// that would take more than `isize::MAX` threads inside this function.
-#[verifier::external_body]
-#[verifier::atomic]
+/// Adds one reference. As in `Arc`: leaked references must not overflow the count.
 #[inline(always)]
-pub fn count_new_ref(n_refs: &PAtomicUsize, perm: Tracked<&mut PermissionUsize>)
-  requires
-    old(perm@).id() == n_refs.id(),
-  ensures
-    final(perm@).id() == n_refs.id(),
-    final(perm@).value() == old(perm@).value() + 1,
-  opens_invariants none
-  no_unwind
-{
-  if n_refs.fetch_add_wrapping(perm, 1) > isize::MAX as usize {
+pub fn count_new_ref(n_refs: &AtomicUsize) {
+  if n_refs.fetch_add(1, Ordering::SeqCst) > isize::MAX as usize {
     std::process::abort();
   }
 }
 
-impl TaskRef {
-  /// Takes the reference out without dropping it.
-  #[verifier::external_body]
-  #[inline(always)]
-  pub(super) fn into_parts(self) -> (r: (*mut TaskHeader, Tracked<RefToken>))
-    ensures
-      r.1@.wf(r.0),
-      r.0 == self.ptr(),
-      r.1@ == self.ref_token(),
-  {
-    (ManuallyDrop::new(self).raw(), Tracked::assume_new())
-  }
-}
-
-impl LiveTask {
-  /// Takes the owner's reference out without dropping it.
-  #[verifier::external_body]
-  pub(super) fn into_parts(self) -> (r: (*mut TaskHeader, Tracked<OwnerToken>))
-    ensures
-      r.1@.wf(r.0),
-      r.0@.addr == self@,
-      r.1@.ticket_issuer() == self.ticket_issuer(),
-      r.1@.header() == self.spec_header(),
-      r.1@.future.pollable(),
-  {
-    (ManuallyDrop::new(self).ptr, Tracked::assume_new())
-  }
-}
-
-}
-
-/// Every field access goes through the atomics' own methods, immutable fields, or
-/// `TaskShared::live_idx`, which asks for a proof of being on the owner thread. The future is
-/// `Send` and has one owner. A waker makes `&TaskRef` available to other threads too.
+// SAFETY: a lock guards `flags` and `live_idx`, only the worker uses the future, which is `Send`, and
+// the rest is atomic or does not change.
 unsafe impl Send for TaskRef {}
-unsafe impl Send for LiveTask {}
-/// Likewise: its lock guards its cells, and the pointers in them are `TaskRef`s.
-unsafe impl Send for WokenQueue {}
-unsafe impl Sync for WokenQueue {}
-
-// Verus does not let a `drop` open invariants, so these hand over to verified functions,
-// each with the token of the value that is going away.
-impl Drop for TaskRef {
-  fn drop(&mut self) {
-    drop_ref(self.raw(), Tracked::assume_new())
-  }
-}
-
-impl Drop for LiveTask {
-  fn drop(&mut self) {
-    if let Some(payload) = drop_owner(self.ptr, Tracked::assume_new()) {
-      payload.resume();
-    }
-  }
-}
-
-/// A waker's data pointer stands for one `TaskRef`.
-impl TaskRef {
-  /// Safety: `data` is a waker's, whose reference this takes over. To only borrow the
-  /// reference, wrap the result in `ManuallyDrop`.
-  pub(crate) unsafe fn from_waker_data(data: *const ()) -> Self {
-    TaskRef::from_raw(data as *mut TaskHeader, Tracked::assume_new())
-  }
-}
 
 /// `header` must stay first: a `TaskHeader` pointer is also the `TaskCell` pointer.
 #[repr(C)]

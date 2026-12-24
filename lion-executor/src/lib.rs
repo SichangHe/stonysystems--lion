@@ -7,12 +7,8 @@
 
 use vstd::prelude::*;
 
-mod collections;
 mod config;
 mod executor;
-mod framework;
-mod spec;
-mod proof;
 pub mod types;
 mod current;
 mod handle;

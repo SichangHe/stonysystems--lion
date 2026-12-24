@@ -5,6 +5,8 @@ use std::thread::ThreadId;
 
 thread_local! {
   pub(crate) static CURRENT_TASK: Cell<*const ()> = const { Cell::new(std::ptr::null()) };
+  /// Whether that task woke itself in this poll. Saved and restored with it.
+  pub(crate) static WOKE_ITSELF: Cell<bool> = const { Cell::new(false) };
   static THREAD_ID: ThreadId = std::thread::current().id();
 }
 
@@ -26,6 +28,21 @@ pub fn is_own_waker(waker: &std::task::Waker) -> bool {
 /// thread waits for ever.
 pub fn may_block() -> bool {
   CURRENT_TASK.get().is_null()
+}
+
+/// Whether `task` is the one being polled here. Then its wake is noted, for the end of this poll.
+#[inline(always)]
+pub(crate) fn wake_own_task(task: *const ()) -> bool {
+  let is_own = CURRENT_TASK.get() == task;
+  if is_own {
+    WOKE_ITSELF.set(true);
+  }
+  is_own
+}
+
+#[inline(always)]
+pub(crate) fn woke_itself() -> bool {
+  WOKE_ITSELF.get()
 }
 
 pub(crate) fn thread_id() -> ThreadId {
