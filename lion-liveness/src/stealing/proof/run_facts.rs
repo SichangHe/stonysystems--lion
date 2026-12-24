@@ -2,9 +2,10 @@ use vstd::prelude::*;
 use crate::composed::spec::types::TaskId;
 use crate::executor::spec::events::*;
 use crate::executor::spec::log::*;
-use crate::stealing::spec::{assumptions::*, state::*, steps::*};
+use crate::stealing::proof::one_step::still_one_owner;
+use crate::stealing::spec::{state::*, steps::*};
 
-// PART 2 OF THE PROOF: logs only grow along a run, and each worker begins a tick in time.
+// PART 2 OF THE PROOF: logs only grow along a run, tid has one owner, and how its ticks are counted.
 
 verus! {
 
@@ -24,7 +25,7 @@ pub proof fn step_at(run: Run, i: int) -> (step: Step)
   choose |step: Step| #[trigger] does(run[i], run[i + 1], step)
 }
 
-/// What it says: from state i to j, the number of workers and the limits stay, and time does not go back.
+/// What it says: from state i to j, the number of workers and the limits stay.
 pub proof fn what_stays(run: Run, i: int, j: int)
   requires
     keeps_the_rules(run),
@@ -32,7 +33,6 @@ pub proof fn what_stays(run: Run, i: int, j: int)
   ensures
     run[j].workers.len() == run[i].workers.len(),
     run[j].limits == run[i].limits,
-    run[i].time <= run[j].time,
   decreases j - i,
 {
   if i < j {
@@ -102,12 +102,6 @@ pub proof fn unfinished_before(run: Run, tid: TaskId, i: int, j: int)
   }
 }
 
-/// The step to state j is that w begins a tick.
-pub open spec fn begins_at(run: Run, w: WorkerId, j: int) -> bool {
-  &&& 0 < j < run.len() && log_at(run, w, j).len() == log_at(run, w, j - 1).len() + 1
-  &&& is_tick_begin(log_at(run, w, j).last())
-}
-
 /// What it says: w neither polls nor carries anything when it begins a tick, and its last event before was the end of a tick.
 pub proof fn at_a_begin(run: Run, w: WorkerId, j: int)
   requires
@@ -133,68 +127,93 @@ pub proof fn at_a_begin(run: Run, w: WorkerId, j: int)
   }
 }
 
-/// What it says: if w's log got the begin of a tick between i and j, there is a first state at which that happened.
-proof fn first_begin(run: Run, w: WorkerId, i: int, j: int) -> (k: int)
+/// What it says: tid has one owner all along. Why: step by step.
+pub proof fn one_owner(run: Run, tid: TaskId, i: int)
   requires
     keeps_the_rules(run),
-    run[0].has_worker(w),
-    0 <= i <= j < run.len(),
-    began_a_tick(run, w, i, j),
+    has_one_owner(run[0], tid),
+    0 <= i < run.len(),
   ensures
-    i < k <= j,
-    begins_at(run, w, k),
-    forall |m: int| i < m < k ==> !#[trigger] begins_at(run, w, m),
-  decreases j - i,
+    has_one_owner(run[i], tid),
+  decreases i,
 {
-  let (l, l2) = (log_at(run, w, i), log_at(run, w, j));
-  let x = choose |x: int| l.len() <= x && #[trigger] is_tick_begin_at(l2, x);
-  if i == j {
-    assert(false);
-    j
-  } else if began_a_tick(run, w, i, j - 1) {
-    first_begin(run, w, i, j - 1)
-  } else {
-    one_event_at_most(run, w, j - 1);
-    let l1 = log_at(run, w, j - 1);
-    if x < l1.len() { assert(is_tick_begin_at(l1, x)); }
-    assert(l2 != l1 && x == l1.len());
-    assert forall |m: int| i < m < j implies !#[trigger] begins_at(run, w, m) by {
-      if begins_at(run, w, m) {
-        logs_only_grow(run, w, i, m - 1);
-        logs_only_grow(run, w, m, j - 1);
-        let y = log_at(run, w, m).len() - 1;
-        assert(l1[y] == log_at(run, w, m)[y]);
-        assert(is_tick_begin_at(l1, y));
-      }
-    }
-    j
+  if i > 0 {
+    one_owner(run, tid, i - 1);
+    let step = step_at(run, i - 1);
+    still_one_owner(run[i - 1], run[i], step, tid);
   }
 }
 
-/// What it says: w begins a tick within `max_tick_time` after state i, if the run lasts that long. Why: this is what we assume of time. As
-/// time does not jump, the state in which it happens is not later than that.
-pub proof fn next_begin(run: Run, w: WorkerId, i: int, j: int) -> (k: int)
+pub proof fn ticks_only_grow(run: Run, tid: TaskId, i: int, j: int)
   requires
-    keeps_the_rules(run),
-    no_tick_takes_longer(run),
-    run[0].has_worker(w),
-    0 <= i <= j < run.len(),
-    run[j].time >= run[i].time + run[0].limits.max_tick_time,
+    0 <= i <= j,
   ensures
-    i < k <= j,
-    begins_at(run, w, k),
-    run[k].time <= run[i].time + run[0].limits.max_tick_time,
-    forall |m: int| i < m < k ==> !#[trigger] begins_at(run, w, m),
+    ticks_of_task(run, tid, i) <= ticks_of_task(run, tid, j),
   decreases j - i,
 {
-  assert(began_a_tick(run, w, i, j));
-  if i < j && run[j - 1].time >= run[i].time + run[0].limits.max_tick_time {
-    next_begin(run, w, i, j - 1)
+  if i < j { ticks_only_grow(run, tid, i, j - 1); }
+}
+
+/// What it says: w owns tid at state j. Then a tick counts in this step exactly if w began it. Why: nobody else owns tid.
+pub proof fn only_its_ticks_count(run: Run, tid: TaskId, w: WorkerId, j: int)
+  requires
+    keeps_the_rules(run),
+    has_one_owner(run[0], tid),
+    0 < j < run.len(),
+    run[0].has_worker(w),
+    owns(run[j].workers[w], tid),
+  ensures
+    ticks_of_task(run, tid, j) == ticks_of_task(run, tid, j - 1) + if begins_at(run, w, j) { 1nat } else { 0 },
+{
+  one_owner(run, tid, j);
+  what_stays(run, 0, j);
+  assert(run[j].has_worker(w));
+}
+
+/// What it says: w has tid at state i. Before a second tick of the owner is counted, w begins a tick, or no longer has tid. Why: until then
+/// w is the owner, so only its ticks count.
+pub proof fn next_turn(run: Run, tid: TaskId, w: WorkerId, i: int, end: int) -> (j: int)
+  requires
+    keeps_the_rules(run),
+    has_one_owner(run[0], tid),
+    run[0].has_worker(w),
+    0 <= i <= end < run.len(),
+    has_task(run[i].workers[w], tid),
+    ticks_of_task(run, tid, end) >= ticks_of_task(run, tid, i) + 1,
+  ensures
+    i < j <= end,
+    begins_at(run, w, j) || !has_task(run[j].workers[w], tid),
+    ticks_of_task(run, tid, j) <= ticks_of_task(run, tid, i) + 1,
+    forall |k: int| i < k < j ==> !#[trigger] begins_at(run, w, k),
+{
+  next_turn_from(run, tid, w, i, i, end)
+}
+
+/// The same, once nothing happened until state m.
+proof fn next_turn_from(run: Run, tid: TaskId, w: WorkerId, i: int, m: int, end: int) -> (j: int)
+  requires
+    keeps_the_rules(run),
+    has_one_owner(run[0], tid),
+    run[0].has_worker(w),
+    0 <= i <= m <= end < run.len(),
+    has_task(run[m].workers[w], tid),
+    ticks_of_task(run, tid, m) == ticks_of_task(run, tid, i),
+    forall |k: int| i < k <= m ==> !#[trigger] begins_at(run, w, k),
+    ticks_of_task(run, tid, end) >= ticks_of_task(run, tid, i) + 1,
+  ensures
+    i < j <= end,
+    begins_at(run, w, j) || !has_task(run[j].workers[w], tid),
+    ticks_of_task(run, tid, j) <= ticks_of_task(run, tid, i) + 1,
+    forall |k: int| i < k < j ==> !#[trigger] begins_at(run, w, k),
+  decreases end - m,
+{
+  hide(keeps_the_rules);
+  hide(has_one_owner);
+  if begins_at(run, w, m + 1) || !has_task(run[m + 1].workers[w], tid) {
+    m + 1
   } else {
-    let k = first_begin(run, w, i, j);
-    let step = step_at(run, j - 1);
-    what_stays(run, k, j);
-    k
+    only_its_ticks_count(run, tid, w, m + 1);
+    next_turn_from(run, tid, w, i, m + 1, end)
   }
 }
 

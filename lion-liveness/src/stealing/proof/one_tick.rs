@@ -12,18 +12,23 @@ verus! {
 
 // === In hand ===
 
-/// What it says: w polls tid at state i. When it begins its next tick, at j, its log has this poll. Why: it logs nothing else before.
+/// What it says: w polls tid at state i. When it begins its next tick, or no longer has tid, at j, its log has this poll. Why: it
+/// logs nothing else before.
 pub proof fn it_is_polled(run: Run, tid: TaskId, w: WorkerId, i: int, j: int)
   requires
     keeps_the_rules(run),
     run[0].has_worker(w),
-    0 <= i < j,
-    begins_at(run, w, j),
+    0 <= i < j < run.len(),
+    begins_at(run, w, j) || !has_task(run[j].workers[w], tid),
     is_polled_by(run[i], tid, w),
     !is_finished(run[j], tid),
   ensures
     has_poll_task_for_id_after(log_at(run, w, j), tid, log_at(run, w, i).len() as int),
 {
+  if !begins_at(run, w, j) {
+    still_polls_or_did(run, tid, w, i, j);
+    return;
+  }
   at_a_begin(run, w, j);
   unfinished_before(run, tid, j - 1, j);
   still_polls_or_did(run, tid, w, i, j - 1);
@@ -90,6 +95,7 @@ proof fn still_polls_or_did(run: Run, tid: TaskId, w: WorkerId, i: int, j: int)
     let step = step_at(run, j - 1);
     let (a, b) = (run[j - 1].workers[w], run[j].workers[w]);
     one_event_at_most(run, w, j - 1);
+    who_owns_it(run[j - 1], run[j], step, tid, w);
     if has_poll_task_for_id_after(a.log, tid, from) {
       let x = choose |x: int| #![trigger a.log[x]] from <= x < a.log.len() && is_poll_task_for_id_at(a.log, x, tid);
       assert(b.log[x] == a.log[x]);
@@ -121,7 +127,7 @@ pub open spec fn moved_on(run: Run, tid: TaskId, w: WorkerId, i: int, j: int, r:
 
 /// What it says: until w's next tick, tid waits there with fewer ahead of it, or as many and w did nothing yet. Or it was stolen, or taken
 /// for its poll. Why: step by step.
-proof fn while_it_waits(run: Run, tid: TaskId, w: WorkerId, i: int, j: int, n: int) -> (r: (int, WorkerId, int))
+pub proof fn while_it_waits(run: Run, tid: TaskId, w: WorkerId, i: int, j: int, n: int) -> (r: (int, WorkerId, int))
   requires
     keeps_the_rules(run),
     run[0].has_worker(w),
@@ -244,11 +250,11 @@ pub proof fn until_the_next_begin(run: Run, tid: TaskId, w: WorkerId, i: int, j:
     keeps_the_rules(run),
     run[0].has_worker(w),
     0 <= i <= j < run.len(),
-    waiting(run[i].workers[w]).contains(tid),
+    waiting(run[i].workers[w]).contains(tid) && owns(run[i].workers[w], tid),
   ensures
     ({
       let (k, v, m) = r;
-      ||| waiting(run[j].workers[w]).contains(tid)
+      ||| waiting(run[j].workers[w]).contains(tid) && owns(run[j].workers[w], tid)
       ||| i < k <= j && (is_carried(run[k], tid, v, m) || is_polled_by(run[k], tid, w))
     }),
   decreases j - i,
@@ -257,7 +263,7 @@ pub proof fn until_the_next_begin(run: Run, tid: TaskId, w: WorkerId, i: int, j:
     (i, w, 0)
   } else {
     let r = until_the_next_begin(run, tid, w, i, j - 1);
-    if waiting(run[j - 1].workers[w]).contains(tid) {
+    if waiting(run[j - 1].workers[w]).contains(tid) && owns(run[j - 1].workers[w], tid) {
       rules_at(run, w, j - 1);
       let step = step_at(run, j - 1);
       let n = waiting(run[j - 1].workers[w]).index_of(tid);

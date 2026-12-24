@@ -145,10 +145,73 @@ pub proof fn nothing_is_new(w: Worker)
   assert(drop_n(q, 0) =~= q);
 }
 
+// === The owner of our task ===
+
+/// What it says: a step changes the owner only if a thief takes tid. Why: by definition, event by event.
+pub proof fn who_owns_it(s: RuntimeState, s2: RuntimeState, step: Step, tid: TaskId, v: WorkerId)
+  requires
+    does(s, s2, step),
+    s.has_worker(v),
+  ensures
+    owns(s2.workers[v], tid) == match step {
+      Step::Joins { w, task } => owns(s.workers[v], tid) || w == v && task.id == tid && task.how is Spawned,
+      Step::Steals { thief, victim, n } => {
+        let taken = waiting(s.workers[victim]).take(n as int).contains(tid);
+        if taken && v == thief { true } else if taken && v == victim { false } else { owns(s.workers[v], tid) }
+      },
+      _ => owns(s.workers[v], tid),
+    },
+{
+  let (a, b) = (s.workers[v], s2.workers[v]);
+  if b.queue != a.queue { assert(b.queue.drop_last() =~= a.queue); }
+  match step {
+    Step::PutsDown { thief, .. } => {
+      if thief == v {
+        let c = a.carries;
+        if c.contains(tid) {
+          let k = c.index_of(tid);
+          if k > 0 { assert(c.skip(1)[k - 1] == tid); }
+        }
+        if c.skip(1).contains(tid) { assert(c[c.skip(1).index_of(tid) + 1] == tid); }
+        assert(c[0] == tid ==> c.contains(tid));
+      }
+    },
+    _ => {},
+  }
+}
+
+/// What it says: tid still has one owner after a step. Why: only a new task gets one, and only a steal gives it to another.
+pub proof fn still_one_owner(s: RuntimeState, s2: RuntimeState, step: Step, tid: TaskId)
+  requires
+    does(s, s2, step),
+    s2.workers.len() == s.workers.len(),
+    has_one_owner(s, tid),
+  ensures
+    has_one_owner(s2, tid),
+{
+  let w = choose |w: WorkerId| #[trigger] s.has_worker(w) && owns(s.workers[w], tid);
+  assert forall |v: WorkerId| #[trigger] s2.has_worker(v) implies s.has_worker(v)
+    && (owns(s2.workers[v], tid) ==> v == w || step is Steals && step->Steals_thief == v) by {
+    assert(s.has_worker(v));
+    who_owns_it(s, s2, step, tid, v);
+  }
+  who_owns_it(s, s2, step, tid, w);
+  assert(s2.has_worker(w));
+  if let Step::Steals { thief, victim, n } = step {
+    assert(s2.has_worker(thief));
+    who_owns_it(s, s2, step, tid, thief);
+    if waiting(s.workers[victim]).take(n as int).contains(tid) {
+      assert(may_be_stolen(s.workers[victim], tid));
+      assert(s.has_worker(victim) && victim == w);
+    }
+  }
+}
+
 // === The place of our task ===
 
-/// tid waits in w's queue with n others ahead of it, and w puts no stolen tasks before it.
+/// tid waits in its owner w's queue with n others ahead of it, and w puts no stolen tasks before it.
 pub open spec fn waits_at(s: RuntimeState, tid: TaskId, w: WorkerId, n: int) -> bool {
+  &&& owns(s.workers[w], tid)
   &&& s.has_worker(w) && 0 <= n < waiting(s.workers[w]).len() && waiting(s.workers[w])[n] == tid
   &&& s.workers[w].carries.len() == 0 && !may_steal(s.workers[w].log)
 }
@@ -159,7 +222,7 @@ pub open spec fn is_carried(s: RuntimeState, tid: TaskId, w: WorkerId, n: int) -
 }
 
 pub open spec fn is_polled_by(s: RuntimeState, tid: TaskId, w: WorkerId) -> bool {
-  s.has_worker(w) && has_in_hand(s.workers[w], tid)
+  s.has_worker(w) && owns(s.workers[w], tid) && has_in_hand(s.workers[w], tid)
 }
 
 /// What it says: tid waits at w. After one step it still waits there and not one more is ahead of it, or a thief took it, with no more ahead of
@@ -181,6 +244,7 @@ pub proof fn a_step_while_it_waits(s: RuntimeState, s2: RuntimeState, step: Step
     }),
 {
   what_a_step_does(s, s2, step, w, per_tick);
+  who_owns_it(s, s2, step, tid, w);
   let (a, b) = (s.workers[w], s2.workers[w]);
   let q = waiting(a);
   assert(b.log == a.log || b.log.drop_last() =~= a.log && !is_found_empty(b.log.last())) by {
@@ -198,9 +262,12 @@ pub proof fn a_step_while_it_waits(s: RuntimeState, s2: RuntimeState, step: Step
   match step {
     Step::Steals { thief, victim, n: k } => {
       if victim == w {
+        let ids = q.take(k as int);
         if n < k {
           assert(s.has_worker(thief) && s2.workers[thief].carries[n] == tid);
           (thief, n)
+        } else if ids.contains(tid) {
+          (thief, ids.index_of(tid))
         } else {
           assert(waiting(b)[n - k] == tid);
           (w, n - k)
@@ -237,24 +304,23 @@ pub proof fn a_step_in_the_queue(s: RuntimeState, s2: RuntimeState, step: Step, 
     worker_ok(s.workers[w], per_tick),
     0 <= n < waiting(s.workers[w]).len(),
     waiting(s.workers[w])[n] == tid,
+    owns(s.workers[w], tid),
   ensures
-    waiting(s2.workers[w]).contains(tid) || is_carried(s2, tid, r.0, r.1) || is_polled_by(s2, tid, w),
+    owns(s2.workers[w], tid) && waiting(s2.workers[w]).contains(tid) || is_carried(s2, tid, r.0, r.1) || is_polled_by(s2, tid, w),
 {
   what_a_step_does(s, s2, step, w, per_tick);
+  who_owns_it(s, s2, step, tid, w);
   let (a, b) = (s.workers[w], s2.workers[w]);
   let q2 = waiting(b);
   match step {
     Step::Steals { thief, victim, n: k } => {
+      let ids = waiting(a).take(k as int);
       if victim == w {
-        if n < k {
-          assert(s.has_worker(thief) && s2.workers[thief].carries[n] == tid);
-        } else {
-          assert(q2[n - k] == tid);
-        }
+        if n < k { assert(ids[n] == tid); } else { assert(q2[n - k] == tid); }
       } else {
         assert(q2[n] == tid);
       }
-      (thief, n)
+      (thief, ids.index_of(tid))
     },
     Step::Takes { w: v, n: k } => {
       if v == w {
@@ -300,6 +366,7 @@ pub proof fn a_step_while_carried(s: RuntimeState, s2: RuntimeState, step: Step,
     }),
 {
   what_a_step_does(s, s2, step, w, per_tick);
+  who_owns_it(s, s2, step, tid, w);
   let (a, b) = (s.workers[w], s2.workers[w]);
   if step is PutsDown && step->PutsDown_thief == w {
     assert(is_theft(b.log.last()));

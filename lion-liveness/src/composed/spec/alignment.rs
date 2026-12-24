@@ -13,18 +13,20 @@ use crate::utilities::spec::log as task_log;
 verus! {
 
 /// The reactor's event r says the same as the task's operation e.
+/// The log of one reactor does not say whose it is, so this compares only the numbers. The theorem with stealing
+/// also asks for the right worker (`waits_have_events`).
 pub open spec fn is_event_of(r: re::ReactorEvent, e: ue::UtilityEvent) -> bool {
   match e {
     ue::UtilityEvent::Outbound(ue::OutboundCall::RegisterTimer { resource_id, .. }) =>
-      re::is_succ_register_timer(r) && re::get_register_timer_rid(r) == resource_id,
+      re::is_succ_register_timer(r) && re::get_register_timer_rid(r) == resource_id.number,
     ue::UtilityEvent::Outbound(ue::OutboundCall::DeregisterTimer { resource_id, .. }) =>
-      re::is_deregister_timer(r) && re::get_deregister_timer_rid(r) == resource_id,
+      re::is_deregister_timer(r) && re::get_deregister_timer_rid(r) == resource_id.number,
     ue::UtilityEvent::Outbound(ue::OutboundCall::RegisterIo { resource_id, .. }) =>
-      re::is_succ_io_syscall_register(r) && re::get_io_syscall_register_rid(r) == resource_id,
+      re::is_succ_io_syscall_register(r) && re::get_io_syscall_register_rid(r) == resource_id.number,
     ue::UtilityEvent::Outbound(ue::OutboundCall::DeregisterIo { resource_id }) =>
-      re::is_io_syscall_deregister(r) && re::get_io_syscall_deregister_rid(r) == resource_id,
+      re::is_io_syscall_deregister(r) && re::get_io_syscall_deregister_rid(r) == resource_id.number,
     ue::UtilityEvent::Outbound(ue::OutboundCall::SetWaker { resource_id, interest, result }) => {
-      &&& result == Some(()) && re::is_succ_set_waker(r) && re::get_set_waker_rid(r) == resource_id
+      &&& result == Some(()) && re::is_succ_set_waker(r) && re::get_set_waker_rid(r) == resource_id.number
       &&& re::get_set_waker_interest(r) == (task_log::covers(interest, true), task_log::covers(interest, false))
     },
     _ => false,

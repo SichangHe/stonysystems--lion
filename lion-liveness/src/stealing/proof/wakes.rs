@@ -1,36 +1,83 @@
 use vstd::prelude::*;
 use crate::composed::proof::reactor_wakes::{socket_wakes, timer_fires};
 use crate::composed::spec::alignment::{is_event_of, waits_since};
+use crate::composed::spec::assumptions::{got_ready_since, waker_stays};
 use crate::composed::spec::types::TaskId;
 use crate::composed::spec::wakes::{socket_waker_called, timer_waker_called, waits_only_for_task_wake};
-use crate::stealing::proof::run_facts::*;
+use crate::reactor::invariants::{reactor_inv, wake_on_expired::timer_not_deregistered_through};
+use crate::reactor::spec::log::Log as ReactorLog;
+use crate::stealing::proof::{one_step::*, run_facts::*};
 use crate::stealing::spec::{assumptions::*, state::*, steps::*};
 use crate::utilities::invariants::wakeup_guarantee::*;
 use crate::utilities::spec::log as task_log;
 
-// PART 5 OF THE PROOF: a task whose last poll ended pending is woken in time, by a timer, a socket, its own yield, or somebody else.
+// PART 5 OF THE PROOF: a task whose last poll ended pending is woken after a limited number of ticks, by a timer, a socket, its own yield, or somebody else.
 //
-// Timers and sockets may belong to the reactor of any worker, as every worker goes on with its ticks.
+// An idle task is not stolen, so its owner stays, and the timers and sockets for which it waits are at this worker.
 
 verus! {
 
-/// The first state from i on in which `d` has passed since i. As time does not jump, exactly d has passed.
-proof fn when_it_has_passed(run: Run, i: int, j: int, d: nat) -> (m: int)
+/// What it says: a step leaves an idle task to its owner. Why: a thief takes only what waits in a queue.
+proof fn no_step_steals_an_idle_task(s: RuntimeState, s2: RuntimeState, step: Step, tid: TaskId, w: WorkerId)
+  requires
+    does(s, s2, step),
+    s.has_worker(w),
+    is_idle(s, tid),
+    owns(s.workers[w], tid),
+  ensures
+    owns(s2.workers[w], tid),
+{
+  hide(owns);
+  who_owns_it(s, s2, step, tid, w);
+  if let Step::Steals { thief, victim, n } = step {
+    let q = waiting(s.workers[victim]);
+    let ids = q.take(n as int);
+    if ids.contains(tid) {
+      assert(q[ids.index_of(tid)] == tid);
+      assert(may_be_stolen(s.workers[victim], tid));
+      assert(owns(s.workers[victim], tid)) by { reveal(owns); }
+      assert(s.has_worker(victim) && has_task(s.workers[victim], tid));
+    }
+  }
+}
+
+/// What it says: while tid is idle, its owner stays. Why: step by step.
+proof fn its_owner_stays(run: Run, tid: TaskId, w: WorkerId, i: int, j: int)
   requires
     keeps_the_rules(run),
-    0 <= i <= j < run.len(),
-    run[j].time >= run[i].time + d,
+    is_idle_from(run, tid, i, j),
+    run[0].has_worker(w),
+    owns(run[i].workers[w], tid),
   ensures
-    i <= m <= j,
-    run[m].time == run[i].time + d,
+    owns(run[j].workers[w], tid),
   decreases j - i,
 {
-  if run[j].time == run[i].time + d {
-    j
-  } else {
-    if i < j { let step = step_at(run, j - 1); }
-    when_it_has_passed(run, i, j - 1, d)
+  hide(owns);
+  hide(does);
+  hide(is_idle);
+  if i < j {
+    assert(is_idle_from(run, tid, i, j - 1));
+    its_owner_stays(run, tid, w, i, j - 1);
+    what_stays(run, 0, j - 1);
+    assert(run[j - 1].has_worker(w));
+    let step = step_at(run, j - 1);
+    no_step_steals_an_idle_task(run[j - 1], run[j], step, tid, w);
   }
+}
+
+/// The step in which the owner begins its tick number n since state i.
+proof fn when_it_began(run: Run, tid: TaskId, i: int, j: int, n: nat) -> (k: int)
+  requires
+    0 <= i <= j < run.len(),
+    n >= 1,
+    after_ticks(run, tid, i, j, n),
+  ensures
+    i < k <= j,
+    owner_begins(run, tid, k),
+    ticks_of_task(run, tid, k - 1) == ticks_of_task(run, tid, i) + n - 1,
+  decreases j - i,
+{
+  if i < j && after_ticks(run, tid, i, j - 1, n) { when_it_began(run, tid, i, j - 1, n) } else { j }
 }
 
 proof fn what_the_reactor_keeps(run: Run, w: WorkerId, i: int, j: int, key: (TaskId, int))
@@ -51,9 +98,9 @@ proof fn what_the_reactor_keeps(run: Run, w: WorkerId, i: int, j: int, key: (Tas
   }
 }
 
-/// The longest time until a wake.
-pub open spec fn time_to_wake(limits: Limits) -> nat {
-  limits.max_timer_time + limits.max_io_time + limits.max_wake_time + 2 * limits.max_tick_time
+/// The most ticks of the owner until a wake.
+pub open spec fn ticks_to_wake(limits: Limits) -> nat {
+  limits.max_timer_ticks + limits.max_io_ticks + limits.max_wake_ticks + 1
 }
 
 /// tid waits for a timer (`reading` is none) or a socket since operation t.
@@ -64,67 +111,105 @@ spec fn waits_for(l: task_log::Log, t: int, reading: Option<bool>) -> bool {
   }
 }
 
-/// What it says: tid is idle from i to j, and waits for a timer or socket that comes within d. Then less than d and two ticks have passed.
-/// Why: after d the reactor of worker w has seen it. By the end of its tick it has called the waker, and that puts tid into a queue within
-/// one more.
+/// The reactor's log shows that the waker for this timer or socket was called.
+spec fn was_called(l: ReactorLog, r: int, reading: Option<bool>) -> bool {
+  if reading is None { timer_waker_called(l, r) } else { socket_waker_called(l, r) }
+}
+
+/// The reactor saw that the time has come, or heard that the socket is ready. And nobody took the timer away, or replaced the waker.
+spec fn has_come(l: ReactorLog, r: int, reading: Option<bool>) -> bool {
+  match reading {
+    None => saw_its_time(l, r) && timer_not_deregistered_through(l, r, l.len() as int),
+    Some(rd) => got_ready_since(l, r, rd) && waker_stays(l, r, rd),
+  }
+}
+
+/// What it says: between two ticks, a reactor has called the waker for all that has come. Why: the lemmas on one reactor say so.
+proof fn it_calls_the_waker(l: ReactorLog, r: int, reading: Option<bool>, log: task_log::Log, t: int)
+  requires
+    reactor_inv(l),
+    0 <= r < l.len(),
+    waits_for(log, t, reading),
+    is_event_of(l[r], log[t]),
+    has_come(l, r, reading),
+  ensures
+    was_called(l, r, reading),
+{
+  hide(reactor_inv);
+  match reading {
+    None => { timer_fires(l, r, 0); },
+    Some(rd) => { socket_wakes(l, r, rd); },
+  }
+}
+
+/// What it says: tid waits for a timer or socket that comes within d ticks. Then it is not idle any more after d + 1 ticks.
+/// Why: when the owner begins tick d + 1, it is between two ticks, and its reactor has seen it. So it has called the waker, and that puts
+/// tid into the queue before the owner begins this tick.
 proof fn a_reactor_wakes_it(run: Run, tid: TaskId, i: int, j: int, t: int, reading: Option<bool>, d: nat)
   requires
     keeps_the_rules(run),
     environment_ok(run, tid),
+    has_one_owner(run[0], tid),
     is_idle_from(run, tid, i, j),
     waits_for(run[i].tasks[tid], t, reading),
-    d == if reading is None { run[0].limits.max_timer_time } else { run[0].limits.max_io_time },
+    d == if reading is None { run[0].limits.max_timer_ticks } else { run[0].limits.max_io_ticks },
   ensures
-    run[j].time < run[i].time + d + 2 * run[0].limits.max_tick_time,
+    !after_ticks(run, tid, i, j, d + 1),
 {
-  let tick = run[0].limits.max_tick_time;
-  if run[j].time >= run[i].time + d + 2 * tick {
+  hide(reactor_inv);
+  hide(one_step);
+  hide(is_idle);
+  hide(timer_waker_called);
+  hide(socket_waker_called);
+  hide(got_ready_since);
+  hide(waker_stays);
+  hide(timer_not_deregistered_through);
+  hide(saw_its_time);
+  if after_ticks(run, tid, i, j, d + 1) {
     let log = run[i].tasks[tid];
+    let last = log.len() - 1;
     assert(is_idle(run[i], tid));
     assert(polls_are_limited(run[i], tid) && task_log_fits(run[i], tid));
     assert(waits_since(log, t));
     let (w, r) = run[i].events[(tid, t)];
     what_stays(run, 0, i);
     assert(run[0].has_worker(w));
-    let m = when_it_has_passed(run, i, j, d);
-    let begin = next_begin(run, w, m, j);
+    let begin = when_it_began(run, tid, i, j, d + 1);
     let k = begin - 1;
+    assert(is_idle_from(run, tid, i, begin));
+    its_owner_stays(run, tid, w, i, begin);
+    only_its_ticks_count(run, tid, w, begin);
     at_a_begin(run, w, begin);
     rules_at(run, w, k);
-    what_stays(run, m, k);
-    what_stays(run, k, begin);
-    let l = run[k].workers[w].reactor;
     what_the_reactor_keeps(run, w, i, k, (tid, t));
+    let l = run[k].workers[w].reactor;
     assert(l[r] == run[i].workers[w].reactor[r]);
     assert(is_idle_from(run, tid, i, k));
-    assert(is_idle_from(run, tid, k, j));
     assert(run[k].tasks[tid] == log);
-    let last = log.len() - 1;
     match reading {
-      None => {
-        assert(task_log::waits_for_timer(run[i].tasks[tid], t, last));
-        if !timer_waker_called(l, r) { timer_fires(l, r, 0); }
-        assert(task_log::waits_for_timer(run[k].tasks[tid], t, last));
-      },
-      Some(rd) => {
-        assert(task_log::waits_for_socket(run[i].tasks[tid], t, rd, last));
-        if !socket_waker_called(l, r) { socket_wakes(l, r, rd); }
-        assert(task_log::waits_for_socket(run[k].tasks[tid], t, rd, last));
-      },
+      None => { assert(task_log::waits_for_timer(run[i].tasks[tid], t, last)); },
+      Some(rd) => { assert(task_log::waits_for_socket(run[i].tasks[tid], t, rd, last)); },
+    }
+    if !was_called(l, r, reading) { it_calls_the_waker(l, r, reading, log, t); }
+    match reading {
+      None => { assert(task_log::waits_for_timer(run[k].tasks[tid], t, last)); },
+      Some(rd) => { assert(task_log::waits_for_socket(run[k].tasks[tid], t, rd, last)); },
     }
     assert(waker_was_called(run[k], tid));
+    assert(is_idle_from(run, tid, k, j));
   }
 }
 
-/// What it says: tid is not idle for longer than `time_to_wake`. Why: a poll that ends pending has asked for a wake (`utilities_inv`), and
+/// What it says: tid is not idle any more after `ticks_to_wake`. Why: a poll that ends pending has asked for a wake (`utilities_inv`), and
 /// each kind comes in time.
 proof fn not_idle_for_long(run: Run, tid: TaskId, i: int, j: int)
   requires
     keeps_the_rules(run),
     environment_ok(run, tid),
+    has_one_owner(run[0], tid),
     is_idle_from(run, tid, i, j),
   ensures
-    run[j].time < run[i].time + time_to_wake(run[0].limits),
+    !after_ticks(run, tid, i, j, ticks_to_wake(run[0].limits)),
 {
   assert(is_idle(run[i], tid));
   assert(polls_are_limited(run[i], tid) && task_log_fits(run[i], tid));
@@ -137,28 +222,29 @@ proof fn not_idle_for_long(run: Run, tid: TaskId, i: int, j: int)
     assert(waker_was_called(run[i], tid));
   } else if task_log::has_active_timer_with_waker(log, last) {
     let t = choose |t: int| #[trigger] task_log::waits_for_timer(log, t, last);
-    a_reactor_wakes_it(run, tid, i, j, t, None, run[0].limits.max_timer_time);
+    a_reactor_wakes_it(run, tid, i, j, t, None, run[0].limits.max_timer_ticks);
   } else if task_log::has_active_io_with_waker(log, last) {
     let (t, reading) = choose |t: int, reading: bool| #[trigger] task_log::waits_for_socket(log, t, reading, last);
-    a_reactor_wakes_it(run, tid, i, j, t, Some(reading), run[0].limits.max_io_time);
+    a_reactor_wakes_it(run, tid, i, j, t, Some(reading), run[0].limits.max_io_ticks);
   } else {
     assert(waits_only_for_task_wake(log));
   }
 }
 
-/// What it says: an idle task is somewhere in the runtime again within `time_to_wake`. Why: else it would be idle for longer.
+/// What it says: an idle task is somewhere in the runtime again after at most `ticks_to_wake`. Why: else it would be idle for longer.
 pub proof fn it_is_woken(run: Run, tid: TaskId, i: int, end: int) -> (k: int)
   requires
     keeps_the_rules(run),
     environment_ok(run, tid),
+    has_one_owner(run[0], tid),
     0 <= i <= end < run.len(),
     is_idle(run[i], tid),
     !is_finished(run[end], tid),
-    run[end].time >= run[i].time + time_to_wake(run[0].limits),
+    after_ticks(run, tid, i, end, ticks_to_wake(run[0].limits)),
   ensures
     i <= k <= end,
     is_somewhere(run[k], tid),
-    run[k].time <= run[i].time + time_to_wake(run[0].limits),
+    ticks_of_task(run, tid, k) <= ticks_of_task(run, tid, i) + ticks_to_wake(run[0].limits),
 {
   assert(is_idle_from(run, tid, i, i));
   first_awake(run, tid, i, i, end)
@@ -169,17 +255,19 @@ proof fn first_awake(run: Run, tid: TaskId, i: int, j: int, end: int) -> (k: int
   requires
     keeps_the_rules(run),
     environment_ok(run, tid),
+    has_one_owner(run[0], tid),
     j <= end < run.len(),
     is_idle_from(run, tid, i, j),
     !is_finished(run[end], tid),
-    run[end].time >= run[i].time + time_to_wake(run[0].limits),
+    after_ticks(run, tid, i, end, ticks_to_wake(run[0].limits)),
   ensures
     i <= k <= end,
     is_somewhere(run[k], tid),
-    run[k].time <= run[i].time + time_to_wake(run[0].limits),
+    ticks_of_task(run, tid, k) <= ticks_of_task(run, tid, i) + ticks_to_wake(run[0].limits),
   decreases end - j,
 {
   hide(environment_ok);
+  hide(has_one_owner);
   hide(keeps_the_rules);
   hide(does);
   hide(is_finished);

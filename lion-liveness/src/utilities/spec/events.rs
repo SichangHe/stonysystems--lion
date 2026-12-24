@@ -2,7 +2,16 @@ use vstd::prelude::*;
 
 verus! {
 
-pub type RID = nat;
+/// A timer or a socket. Each reactor numbers its own, so two of them may give the same number. A stolen task may use both.
+///
+/// PLANNED: today lion-utility logs only the number. As no task moves yet, all are of one worker.
+#[derive(PartialEq, Eq)]
+pub ghost struct ResourceId {
+  pub worker: int,
+  pub number: nat,
+}
+
+pub type RID = ResourceId;
 pub type Timestamp = nat;
 // Utility-instance id: identifies one cross-task utility (channel, semaphore, …)
 // that a task owns/awaits on. Used by the per-utility pass-waker contract.

@@ -51,25 +51,24 @@ proof fn one_more_poll(run: Run, tid: TaskId, i: int, k: int)
   assert(run[k].has_worker(w) && has_poll_for_id(run[k].workers[w].log, tid));
 }
 
-/// What it says: a task that was polled and has not finished is polled again within `time_between_polls`. Why: it is idle until it is woken
-/// (part 5), and then it is polled in time (part 4).
+/// What it says: a task that was polled and has not finished is polled again within `ticks_between_polls`. Why: it is idle until it is woken
+/// (part 5), and then part 4 applies.
 proof fn next_poll(run: Run, tid: TaskId, i: int, end: int) -> (k: int)
   requires
     keeps_the_rules(run),
     environment_ok(run, tid),
+    has_one_owner(run[0], tid),
     0 <= i <= end < run.len(),
     was_polled(run[i], tid),
     !is_finished(run[end], tid),
-    run[end].time >= run[i].time + time_between_polls(run[0].limits),
+    ticks_of_task(run, tid, end) >= ticks_of_task(run, tid, i) + ticks_between_polls(run[0].limits),
   ensures
     i <= k <= end,
     was_polled_between(run, tid, i, k),
-    run[k].time <= run[i].time + time_between_polls(run[0].limits),
+    ticks_of_task(run, tid, k) <= ticks_of_task(run, tid, i) + ticks_between_polls(run[0].limits),
 {
   let limits = run[0].limits;
-  let (t, q) = (limits.max_tick_time as int, limits.max_local_q as int);
-  assert(2 * t + t * (2 * q + 1) == t + 2 * t * (q + 1)) by (nonlinear_arith);
-  assert(time_to_wake(limits) + longest_wait(limits) == time_between_polls(limits));
+  assert(ticks_to_wake(limits) + ticks_in_queues(limits) <= ticks_between_polls(limits));
   let from = if is_somewhere(run[i], tid) {
     i
   } else {
@@ -81,21 +80,22 @@ proof fn next_poll(run: Run, tid: TaskId, i: int, end: int) -> (k: int)
   k
 }
 
-/// What it says: after n times `time_between_polls`, a task that has not finished was polled n more times. Why: poll by poll.
+/// What it says: after n times `ticks_between_polls`, a task that has not finished was polled n more times. Why: poll by poll.
 proof fn n_more_polls(run: Run, tid: TaskId, i: int, end: int, n: nat)
   requires
     keeps_the_rules(run),
     environment_ok(run, tid),
+    has_one_owner(run[0], tid),
     0 <= i <= end < run.len(),
     was_polled(run[i], tid),
     !is_finished(run[end], tid),
-    run[end].time >= run[i].time + n * time_between_polls(run[0].limits),
+    ticks_of_task(run, tid, end) >= ticks_of_task(run, tid, i) + n * ticks_between_polls(run[0].limits),
   ensures
     n > 0 ==> n_polls(run[end], tid) >= n_polls(run[i], tid) + n,
   decreases n,
 {
   if n > 0 {
-    let one = time_between_polls(run[0].limits);
+    let one = ticks_between_polls(run[0].limits);
     let rest = (n - 1) as nat;
     assert(n * one == one + rest * one) by (nonlinear_arith) requires n == rest + 1;
     assert(rest * one >= 0) by (nonlinear_arith) requires rest >= 0, one >= 0;
@@ -117,22 +117,20 @@ proof fn n_more_polls(run: Run, tid: TaskId, i: int, end: int, n: nat)
   }
 }
 
-/// The theorem for one run and one task. Why: the first poll comes within `time_in_queues`, if it was not before. Then come `max_polls` more, and
+/// The theorem for one run and one task. Why: the first poll comes within `ticks_in_queues`, if it was not before. Then come `max_polls` more, and
 /// a task with so many polls is finished.
 proof fn this_task_finishes(run: Run, tid: TaskId, end: int)
   requires
     theorem_applies(run, tid),
     0 <= end < run.len(),
-    run[end].time >= run[0].time + time_to_finish(run[0].limits),
+    ticks_of_task(run, tid, end) >= ticks_to_finish(run[0].limits),
   ensures
     is_finished(run[end], tid),
 {
   if !is_finished(run[end], tid) {
     let limits = run[0].limits;
-    let (t, q) = (limits.max_tick_time as int, limits.max_local_q as int);
-    assert(t * (2 * q + 1) <= 2 * t * (q + 1)) by (nonlinear_arith) requires t >= 0;
-    assert(limits.max_polls * time_between_polls(limits) >= 0) by (nonlinear_arith)
-      requires limits.max_polls >= 0, time_between_polls(limits) >= 0;
+    assert(limits.max_polls * ticks_between_polls(limits) >= 0) by (nonlinear_arith)
+      requires limits.max_polls >= 0, ticks_between_polls(limits) >= 0;
     let i = if was_polled(run[0], tid) {
       0
     } else {
@@ -146,15 +144,15 @@ proof fn this_task_finishes(run: Run, tid: TaskId, end: int)
   }
 }
 
-/// THE THEOREM. However often it is stolen, a task is finished within `time_to_finish`, for any number of workers and any limits, if all that
-/// `theorem_applies` asks for holds.
+/// THE THEOREM. However often it is stolen, a task is finished once its owner has begun `ticks_to_finish` ticks, for any
+/// number of workers and any limits, if all that `theorem_applies` asks for holds.
 pub proof fn every_task_finishes_is_true()
   ensures
     every_task_finishes(),
 {
   assert forall |run: Run, tid: TaskId, j: int|
     #[trigger] theorem_applies(run, tid) && 0 <= j < run.len()
-      && #[trigger] run[j].time >= run[0].time + time_to_finish(run[0].limits)
+      && #[trigger] ticks_of_task(run, tid, j) >= ticks_to_finish(run[0].limits)
     implies is_finished(run[j], tid) by {
     this_task_finishes(run, tid, j);
   }
