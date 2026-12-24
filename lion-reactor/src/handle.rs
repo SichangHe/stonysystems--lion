@@ -117,6 +117,11 @@ impl ReactorHandle {
     }
   }
 
+  /// Whether `set_waker` would take a waker for `resource` here.
+  pub fn is_here(&self, resource: &IoResource) -> bool {
+    with_current_reactor(|reactor| Arc::ptr_eq(reactor.registrations.driver(), resource.driver())).unwrap_or(false)
+  }
+
   /// Stores the waker in the reactor's own place, which its log shows. `seen` is the look that found
   /// the resource not ready.
   ///

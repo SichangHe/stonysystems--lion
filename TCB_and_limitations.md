@@ -8,10 +8,13 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
-**Only tested: that the wake of a socket reaches its task.** The reactor knows one waker for all tasks that wait for one
-direction of a socket. Behind it, `Waiters` (`lion-utility/src/net/waiters.rs`, plain Rust) keeps a list of the tasks' own
-wakers and calls each. So the reactor's log shows that the socket's waker was called, not that the task was: that a task waiting
-for a socket is woken after the log shows the call, only tests show. This is so for every such task, also on the socket's own worker.
+**Only tested: that a task in the list of a socket is woken.** For each direction of a socket, the reactor's log shows the own
+waker of one task on the socket's worker: of the first that waits there. All other tasks that wait for that direction are in a
+list (`Waiters` in `lion-utility/src/net/waiters.rs`, plain Rust), which the log does not show. So the theorem says nothing of them;
+only tests show that they are woken after an event. In the list are:
+- further tasks that wait for the same direction of the socket
+- the second wait of a task that waits twice for one direction, as with two reads in one `join!`
+- each task that waits for a socket of another worker, or while the socket's reactor is in use
 
 **Not covered: a task that waits for a socket of another worker.** A socket stays with the reactor of the
 runtime or worker in which it was made. A task elsewhere may use it and wait for it. But the reactor's log shows neither
@@ -214,9 +217,10 @@ theorems:
   `getrusage`), and it reads in `/proc` which threads sleep and how long they waited for a core. This only
   decides how many threads there are. If `/proc` cannot be read, they are more than useful, not too few.
 - **Sockets** (`lion-utility/src/net`, plain Rust but for `IoKernel`). *Trusted*:
-  - Any number of tasks may wait for one direction of a socket. The reactor knows one waker for all of them, `Waiters`,
-    which keeps a list of theirs and wakes each. So the reactor's log says that the waker of the socket was
-    called, not which task was woken. That no waiter is missing in the list is only tested.
+  - Any number of tasks may wait for one direction of a socket, and an event calls the wakers in two places. `Waiters` decides
+    who gets the reactor's place, which the log shows, and puts everybody else into its list, whose waker is in the other place.
+    That this loses no wake rests on four rules at the top of `waiters.rs`, and on the tests in `io.rs`.
+  - `Io::poll` gives the reactor the waker of the task that polls. No proof connects the two.
   - `ReactorHandle::set_waker` and `Registration::deregister` compare the socket's reactor with the current one, and leave the log
     alone if they differ. `Reactor::set_waker` is public, so a program that uses lion-reactor alone can break its requirement.
   - The place for wakers from elsewhere is also used on the socket's own thread while its reactor is in use, as when a waker
@@ -467,7 +471,7 @@ invariants, which every function of `Reactor` keeps:
 | `register_timer` → `register_timer` | the deadline is after `wheel.elapsed` | `register_timer` raises an earlier deadline to 1 ms after `wheel.elapsed` |
 | `deregister_timer` → `deregister_timer` | this reactor registered the timer under this ID (`is_pair`) | `owns` was just checked; `register_timer` gave the `Sleep` both together |
 | lion-executor's `park_raw` → `park` | no timer waits in `pending_deregister` | `flush_dropped_timers` ran before, until none was left; between the two, `Executor::park` runs no code of the user |
-| `set_waker` → `set_waker` | this reactor registered the resource and has not deregistered it (`is_registered`) | the resource's driver was just compared with the reactor's, and `seen` borrows from the socket, whose `deregister` needs it whole. Whoever uses lion-reactor alone can break it with a clone of the `Arc<IoResource>`: that waiter then waits forever. For a socket of another reactor, `set_waker_elsewhere` is called instead, which requires nothing |
+| `set_waker` → `set_waker` | this reactor registered the resource and has not deregistered it (`is_registered`) | the resource's driver was just compared with the reactor's, and `seen` borrows from the socket, whose `deregister` needs it whole. Whoever uses lion-reactor alone can break it with a clone of the `Arc<IoResource>`: that waiter then waits forever. For all in the socket's list, `set_waker_elsewhere` is called instead, which requires nothing |
 | `deregister_io_resource` → `deregister_io_resource` | `is_registered`, and with this source | the resource's driver was just compared with the reactor's, and the source's number with that of the registration; once: `Registration` cannot be copied, and `deregister` uses it up |
 | `deregister_io_resource` → `IoDriver::deregister` | the resource was registered with this driver, and is deregistered once | the driver comes from the resource; the same |
 
