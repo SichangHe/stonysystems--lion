@@ -309,7 +309,9 @@ theorems:
   task that waits for a timer or a socket has its waker called in time (`composed/proof/reactor_wakes.rs`). Also proven, of the
   code: each `Executor::tick` appends one whole tick to the log, so it polls the tasks that wait until its turns are used up
   or the queue is empty. Not proven: that `block_on`, in plain Rust, calls `tick` again and again, that a park runs the reactor
-  (a park that skips it and still logs `Park` passes), that the called waker puts the task into its queue (assumed), and the induction over the polls. The theorem
+  (a park that skips it and still logs `Park` passes), that a spawned task joins the queue if `spawn` in
+  `lion-executor/src/handle.rs` reports success (one that drops the task and reports success passes; it may refuse a task
+  only if the executor is gone), that the called waker puts the task into its queue (assumed), and the induction over the polls. The theorem
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
   below about the theorem, its assumptions and its environment is about the version before. What the new statement assumes
   is marked ASSUMED in that file. Known limits:
