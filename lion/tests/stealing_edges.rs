@@ -230,10 +230,15 @@ fn receivers_beside(waker: Waker) -> usize {
         n.fetch_add(1, SeqCst);
       });
     }
-    sleep(Duration::from_millis(100)).await;
+    // All of them, however busy the machine is. Each waits for its datagram before the next task or timer runs.
+    let mut all = Vec::new();
+    while all.len() < 21 {
+      sleep(Duration::from_millis(1)).await;
+      all.extend(from.try_iter());
+    }
     lion::spawn(async move {
       let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-      for addr in from.try_iter() {
+      for addr in all {
         sender.send_to(b"x", addr).unwrap();
       }
     });
