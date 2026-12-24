@@ -65,11 +65,11 @@ that sleeps twice for one entry, or that does not look afterwards, does not veri
 ## The log alone: `executor_inv`
 
 Defined in `src/proof/invariants.rs`. The rules themselves are in `lion-executor-spec/src/invariants/`,
-which lion-liveness uses too. [proof_outline.md](./proof_outline.md) lists all seven.
+which lion-liveness uses too. [proof_outline.md](./proof_outline.md) lists all nine.
 
 They are proven in two ways:
 
-1. **Rules about single events** (three of them) are checked once, when the event is logged:
+1. **Rules about single events** (five of them, two of which are about steals and say nothing today) are checked once, when the event is logged:
    `event_ok` in `src/proof/log_steps.rs` is a claim about the event and the log before it. `steps_ok`
    says that it held for all events, and `steps_follow_rules` derives the rules.
 2. **Rules about whole ticks** (four: `tick_has_park`, `poll_within_tick`, `tick_polls_if_runnable`,

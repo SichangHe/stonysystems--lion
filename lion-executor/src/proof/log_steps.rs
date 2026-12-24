@@ -71,7 +71,8 @@ pub open spec fn event_ok(l: Log, e: ExecutorEvent) -> bool {
     &&& poll_ok_at(l, l.len() as int, tid, get_poll_consumed(e))
   }
   &&& is_found_empty(e) ==> log_queue(l).len() == 0
-  &&& is_stolen(e) ==> log_queue(l).len() > 0 && e == ExecutorEvent::Queue(QueueEvent::Stolen(log_queue(l)[0]))
+  // No code steals yet.
+  &&& !is_stolen(e) && !is_theft(e)
 }
 
 pub open spec fn steps_ok(l: Log) -> bool {
@@ -99,7 +100,7 @@ pub proof fn steps_ok_after_push(l: Log, e: ExecutorEvent)
 pub proof fn steps_ok_after_news(l: Log, news: Seq<QueueEvent>)
   requires
     steps_ok(l),
-    forall |i: int| 0 <= i < news.len() ==> !(#[trigger] news[i] is FoundEmpty) && !(news[i] is Stolen),
+    forall |i: int| 0 <= i < news.len() ==> !(#[trigger] news[i] is FoundEmpty) && !is_steal(news[i]),
   ensures
     steps_ok(with_news(l, news)),
   decreases news.len(),
@@ -118,7 +119,7 @@ pub proof fn steps_ok_after_news(l: Log, news: Seq<QueueEvent>)
 /// of the queue, and nothing else changes.
 pub proof fn after_news(l: Log, news: Seq<QueueEvent>)
   requires
-    forall |i: int| 0 <= i < news.len() ==> !(#[trigger] news[i] is FoundEmpty) && !(news[i] is Stolen),
+    forall |i: int| 0 <= i < news.len() ==> !(#[trigger] news[i] is FoundEmpty) && !is_steal(news[i]),
   ensures
     ({
       let l2 = with_news(l, news);
@@ -159,7 +160,7 @@ pub proof fn after_news(l: Log, news: Seq<QueueEvent>)
     }
     assert forall |tid: TID| #[trigger] spawned(l2, tid)
       <==> spawned(l, tid) || j.contains(Joined { id: tid, how: How::Spawned }) by {
-      assert(spawned(l2, tid) <==> spawned(l1, tid) || spawns(e, tid));
+      assert(spawned(l2, tid) <==> spawned(l1, tid) || spawns(e, tid) || brings(e, tid));
     }
   }
 }
@@ -183,7 +184,7 @@ pub proof fn after_push(l: Log, e: ExecutorEvent)
   ensures
     ({
       let l2 = l.push(e);
-      &&& forall |tid: TID| #[trigger] spawned(l2, tid) <==> spawned(l, tid) || spawns(e, tid)
+      &&& forall |tid: TID| #[trigger] spawned(l2, tid) <==> spawned(l, tid) || spawns(e, tid) || brings(e, tid)
       &&& forall |tid: TID| #[trigger] finished(l2, tid) <==> finished(l, tid) || finishes(e, tid)
       &&& n_polls(l2) == n_polls(l) + if is_poll_task(e) { 1nat } else { 0 }
       &&& n_parks(l2) == n_parks(l) + if is_park(e) { 1nat } else { 0 }
@@ -192,8 +193,8 @@ pub proof fn after_push(l: Log, e: ExecutorEvent)
         drop_n(log_queue(l), get_poll_consumed(e))
       } else if let ExecutorEvent::Queue(QueueEvent::Joined(j)) = e {
         log_queue(l).push(j.id)
-      } else if is_stolen(e) {
-        drop_n(log_queue(l), 1)
+      } else if is_stolen(e) || is_theft(e) {
+        queue_after(log_queue(l), e->Queue_0)
       } else {
         log_queue(l)
       }
@@ -206,14 +207,14 @@ pub proof fn after_push(l: Log, e: ExecutorEvent)
   assert(l2.drop_last() =~= l);
   assert(l2[n] == e);
   fifo_queue_prefix_preserved(l, l2, n);
-  assert forall |tid: TID| #[trigger] spawned(l2, tid) <==> spawned(l, tid) || spawns(e, tid) by {
+  assert forall |tid: TID| #[trigger] spawned(l2, tid) <==> spawned(l, tid) || spawns(e, tid) || brings(e, tid) by {
     if spawned(l, tid) {
-      let j = choose |j: int| 0 <= j < n && j < l.len() && spawns(#[trigger] l[j], tid);
-      assert(spawns(l2[j], tid));
+      let j = choose |j: int| 0 <= j < n && j < l.len() && (spawns(#[trigger] l[j], tid) || brings(l[j], tid));
+      assert(l2[j] == l[j]);
     }
     if spawned(l2, tid) {
-      let j = choose |j: int| 0 <= j < n + 1 && j < l2.len() && spawns(#[trigger] l2[j], tid);
-      if j < n { assert(spawns(l[j], tid)); }
+      let j = choose |j: int| 0 <= j < n + 1 && j < l2.len() && (spawns(#[trigger] l2[j], tid) || brings(l2[j], tid));
+      if j < n { assert(l[j] == l[j]); }
     }
   }
   assert forall |tid: TID| #[trigger] finished(l2, tid) <==> finished(l, tid) || finishes(e, tid) by {
@@ -242,8 +243,8 @@ pub proof fn finished_was_spawned(l: Log, tid: TID)
   let j = choose |j: int| #![trigger l[j]] 0 <= j < l.len() && is_poll_task_at(l, j) && get_poll_task_id(l[j]) == tid
     && get_poll_result(l[j]) == PollResult::<()>::Ready(());
   assert(event_ok(l.take(j), l[j]));
-  let k = choose |k: int| 0 <= k < j && k < l.take(j).len() && spawns(#[trigger] l.take(j)[k], tid);
-  assert(spawns(l[k], tid));
+  let k = choose |k: int| 0 <= k < j && k < l.take(j).len() && (spawns(#[trigger] l.take(j)[k], tid) || brings(l.take(j)[k], tid));
+  assert(l[k] == l[k]);
 }
 
 /// `count_poll_tasks_in_range` by `n_polls`.
@@ -301,6 +302,7 @@ pub proof fn steps_follow_rules(l: Log)
     action_safety_satisfied(fifo_task_selection(), l),
     action_safety_satisfied(finds_what_waits(), l),
     action_safety_satisfied(thieves_take_the_first(), l),
+    action_safety_satisfied(steals_when_empty(), l),
 {
   assert forall |i: int| 0 <= i < l.len() implies {
     &&& event_ok(l.take(i), #[trigger] l[i])
@@ -313,12 +315,12 @@ pub proof fn steps_follow_rules(l: Log)
     fifo_queue_prefix_preserved(pre, l, i);
     assert forall |tid: TID| #[trigger] tid_was_spawned_before(l, i, tid) == spawned(pre, tid) by {
       if tid_was_spawned_before(l, i, tid) {
-        let j = choose |j: int| 0 <= j < i && j < l.len() && spawns(#[trigger] l[j], tid);
-        assert(spawns(pre[j], tid));
+        let j = choose |j: int| 0 <= j < i && j < l.len() && (spawns(#[trigger] l[j], tid) || brings(l[j], tid));
+        assert(pre[j] == l[j]);
       }
       if spawned(pre, tid) {
-        let j = choose |j: int| 0 <= j < i && j < pre.len() && spawns(#[trigger] pre[j], tid);
-        assert(spawns(l[j], tid));
+        let j = choose |j: int| 0 <= j < i && j < pre.len() && (spawns(#[trigger] pre[j], tid) || brings(pre[j], tid));
+        assert(l[j] == l[j]);
       }
     }
     assert forall |tid: TID| #[trigger] tid_returned_ready_before(l, i, tid) == finished(pre, tid) by {
@@ -339,6 +341,11 @@ pub proof fn steps_follow_rules(l: Log)
   let p = thieves_take_the_first();
   assert forall |i: int| #[trigger] (p.acceptance)(l, i) implies (p.validity)(l, i) by {
     assert(is_stolen_at(l, i));
+    assert(event_ok(l.take(i), l[i]));
+  }
+  let p = steals_when_empty();
+  assert forall |i: int| #[trigger] (p.acceptance)(l, i) implies (p.validity)(l, i) by {
+    assert(is_theft_at(l, i));
     assert(event_ok(l.take(i), l[i]));
   }
   let p = finds_what_waits();

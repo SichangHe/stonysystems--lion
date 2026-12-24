@@ -381,7 +381,6 @@ proof fn server_worker_rules(tid: TaskId, n: nat, per_tick: nat)
 proof fn server_tick_counts(tid: TaskId, n: nat)
   ensures
     copied(server_tick(tid, n)) == server_queue(tid, 4).subrange(if n < 1 || n > 3 { 4 } else { server_seen((n - 1) as nat) }, if n < 1 { 4 } else { server_seen(n) }),
-    n_taken(server_tick(tid, n)) == if n == 1 || n == 3 { 1nat } else if n == 2 { 2 } else { 0 },
     count_polls_for_tid(server_tick(tid, n), tid) == if 1 <= n <= 3 { 1nat } else { 0 },
 {
   let t = server_tick(tid, n);
@@ -400,14 +399,11 @@ proof fn server_tick_counts(tid: TaskId, n: nat)
   assert(copied(t) =~= server_queue(tid, 4).subrange(a, b));
 }
 
-spec fn server_taken(n: nat) -> nat { if n < 1 { 0 } else if n < 2 { 1 } else if n < 3 { 3 } else { 4 } }
-
 spec fn server_polls(n: nat) -> nat { if n < 3 { n } else { 3 } }
 
 proof fn server_counts(tid: TaskId, n: nat)
   ensures
     copied(server_worker(tid, n)) == server_queue(tid, server_seen(n)),
-    n_taken(server_worker(tid, n)) == server_taken(n),
     count_polls_for_tid(server_worker(tid, n), tid) == server_polls(n),
   decreases n,
 {
@@ -827,19 +823,24 @@ proof fn server_last_poll(tid: TaskId, n: nat)
 proof fn server_waiting(tid: TaskId, n: nat)
   ensures
     waiting(server_logs(tid, n)) == if n == 0 { seq![tid] } else if n == 1 { seq![second(tid)] } else { seq![] },
+    news_ok(server_logs(tid, n)),
+    nobody_steals(server_logs(tid, n).queue, tid) && no_look_in(server_logs(tid, n).queue),
 {
-  let u = second(tid);
-  let q = |k: int| server_queue(tid, k);
-  assert(q(0) =~= seq![]);
-  assert(q(1).drop_last() =~= q(0) && q(2).drop_last() =~= q(1) && q(3).drop_last() =~= q(2));
-  assert(q(4).drop_last() =~= q(3));
-  assert(joined_ids(q(1)) =~= seq![tid]) by { reveal_with_fuel(joined_ids, 2); }
-  assert(joined_ids(q(2)) =~= seq![tid, u]);
-  assert(joined_ids(q(3)) =~= seq![tid, u, tid]);
-  assert(joined_ids(q(4)) =~= seq![tid, u, tid, tid]);
+  let l = server_logs(tid, n);
   server_counts(tid, n);
-  crate::composed::proof::queue_place::nothing_stolen(server_logs(tid, n).queue);
-  assert(waiting(server_logs(tid, n)) =~= if n == 0 { seq![tid] } else if n == 1 { seq![u] } else { seq![] });
+  server_worker_rules(tid, n, 1);
+  let all = server_queue(tid, 4);
+  let (a, b) = (server_seen(n), server_queue_len(n));
+  if n < 2 {
+    let j = if n == 0 { Joined { id: tid, how: How::Spawned } } else { Joined { id: second(tid), how: How::Spawned } };
+    assert(l.queue =~= copied(l.worker).push(QueueEvent::Joined(j)));
+    crate::composed::proof::queue_place::one_task_is_new(l, j);
+    assert(waiting(l) =~= seq![j.id]);
+    assert(waiting(l)[0] == j.id);
+  } else {
+    crate::composed::proof::queue_place::nothing_is_new(l);
+    assert(waiting(l) =~= seq![]);
+  }
 }
 
 proof fn server_owns(tid: TaskId, limits: Limits, n: nat)
@@ -1026,13 +1027,14 @@ proof fn the_server_starts(tid: TaskId, limits: Limits)
   requires
     enough_for_the_server(limits),
   ensures
-    theorem_applies(server_after(tid, limits, 0), 1, tid, 0),
+    theorem_applies(server_after(tid, limits, 0), 1, tid),
 {
   let s = server_after(tid, limits, 0);
   assert(s.workers[1] == server_logs(tid, 0));
   server_state_is_ok(tid, limits, 0);
   server_owns(tid, limits, 0);
   server_waiting(tid, 0);
+  assert(waiting(server_logs(tid, 0))[0] == tid);
   server_worker_rules(tid, 0, 1);
   let l = s.workers[1].worker;
   assert forall |i: int| !#[trigger] is_poll_task_at(l, i) by { }
@@ -1068,10 +1070,10 @@ pub proof fn the_assumptions_can_hold_for_a_server(tid: TaskId, limits: Limits)
   ensures
     ({
       let start = server_after(tid, limits, 0);
-      let n = ticks_to_finish(limits, 0);
+      let n = ticks_to_finish(limits);
       let end = server_after(tid, limits, n);
       let polls = end.workers[1].tasks[tid];
-      &&& theorem_applies(start, 1, tid, 0)
+      &&& theorem_applies(start, 1, tid)
       &&& runs(start, end, 1, tid, n)
       &&& task_polled_to_ready(end.workers[1].worker, tid)
       &&& forall |i: int| 0 <= i < polls.len() ==> !ue::is_register_io(#[trigger] polls[i])
@@ -1079,7 +1081,7 @@ pub proof fn the_assumptions_can_hold_for_a_server(tid: TaskId, limits: Limits)
       &&& end.workers[1].tasks[second(tid)] == second_polls()
     }),
 {
-  let n = ticks_to_finish(limits, 0);
+  let n = ticks_to_finish(limits);
   the_server_starts(tid, limits);
   the_server_runs(tid, limits, n);
   assert(n >= 3) by {

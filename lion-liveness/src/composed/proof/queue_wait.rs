@@ -5,7 +5,7 @@ use crate::composed::spec::theorem::*;
 use crate::composed::spec::types::TaskId;
 use crate::executor::{executor_module_spec, executor_progress};
 use crate::executor::invariants::executor_inv;
-use crate::executor::invariants::fifo_task_selection::returned_ready_prefix;
+use crate::executor::invariants::fifo_task_selection::{fifo_queue_at, returned_ready_prefix};
 use crate::executor::invariants::valid_task_polling::tid_returned_ready_before;
 use crate::executor::proof::{local_wait::*, progress::*};
 use crate::executor::spec::events::*;
@@ -23,6 +23,8 @@ verus! {
 pub open spec fn queue_ok(l: WorkerLogs, limits: Limits) -> bool {
   &&& executor_inv(l.worker, limits.per_tick)
   &&& copy_is_right(l)
+  &&& news_ok(l)
+  &&& no_look_in(l.queue)
   &&& waiting(l).len() <= limits.max_local_q
 }
 
@@ -163,37 +165,65 @@ pub proof fn unpolled_is_unfinished(l: ExecutorLog, l2: ExecutorLog, tid: TaskId
 
 // === The wait ===
 
-/// What it says: a task with k others before it is polled in time, if no thief takes it. Why: one tick, and then
-/// `waiting_task_is_polled_in_time`.
-pub proof fn task_at_k_is_polled(
-  l: WorkerLogs, mid: WorkerLogs, l2: WorkerLogs, limits: Limits, tid: TaskId, k: nat, n: nat,
-)
-  requires
-    limits.per_tick >= 1,
-    queue_ok(l, limits),
-    queue_tick(l, mid, limits),
-    queue_ticks(mid, l2, limits, n),
-    n >= local_wait(k, limits.per_tick),
-    k < waiting(l).len() && waiting(l)[k as int] == tid,
-    !tid_returned_ready_before(l.worker, l.worker.len() as int, tid),
-    !l2.queue.contains(QueueEvent::Stolen(tid)),
-  ensures
-    has_poll_task_for_id_after(l2.worker, tid, l.worker.len() as int),
-{
-  ticks_are_progress(mid, l2, limits, n);
-  ticks_grow_logs(mid, l2, limits, n);
-  copy_has_no_steal(l2, tid);
-  assert(l.worker.is_prefix_of(mid.worker));
-  waiting_task_is_polled_in_time(l, mid, l2.worker, limits.per_tick, tid, k, n);
-}
-
 /// So many ticks at most until the poll, for a task that is anywhere in the queue.
 pub open spec fn queue_wait(limits: Limits) -> nat {
   1 + local_wait(limits.max_local_q, limits.per_tick)
 }
 
-/// What it says: a task in the queue is polled in time, wherever in the queue it is, if no thief takes it. Why: at most `max_local_q` others are
-/// before it, and `task_at_k_is_polled` says the rest.
+/// What it says: the worker sees tid in its queue, and fewer are before it than n ticks poll. Then tid is polled within n ticks, if no
+/// thief takes it. Why: tick by tick, with `a_tick_moves_it`.
+proof fn seen_task_is_polled(l: WorkerLogs, l2: WorkerLogs, limits: Limits, tid: TaskId, p: int, n: nat)
+  requires
+    queue_ok(l, limits),
+    queue_ticks(l, l2, limits, n),
+    nobody_steals(l2.queue, tid),
+    !tid_returned_ready_before(l.worker, l.worker.len() as int, tid),
+    ({
+      let q = fifo_queue_at(l.worker, l.worker.len() as int);
+      0 <= p < q.len() && q[p] == tid
+    }),
+    n_ahead(l, p) < n * limits.per_tick,
+  ensures
+    has_poll_task_for_id_after(l2.worker, tid, l.worker.len() as int),
+  decreases n,
+{
+  hide(executor_inv);
+  ticks_grow_logs(l, l2, limits, n);
+  stolen_by_nobody_before(l.queue, l2.queue, tid);
+  n_ahead_is_its_place(l, limits.per_tick, tid, p);
+  if n == 0 {
+    assert(0 * limits.per_tick == 0) by (nonlinear_arith);
+  } else {
+    let rest = (n - 1) as nat;
+    let mid = choose |mid: WorkerLogs| #[trigger] queue_tick(l, mid, limits) && queue_ticks(mid, l2, limits, rest);
+    ticks_grow_logs(mid, l2, limits, rest);
+    stolen_by_nobody_before(mid.queue, l2.queue, tid);
+    let p2 = a_tick_moves_it(l, mid, limits.per_tick, tid, p);
+    let start = l.worker.len() as int;
+    if has_poll_task_for_id_after(mid.worker, tid, start) {
+      polled_stays_polled(mid.worker, l2.worker, tid, start);
+    } else {
+      unpolled_is_unfinished(l.worker, mid.worker, tid);
+      assert(n * limits.per_tick == rest * limits.per_tick + limits.per_tick) by (nonlinear_arith) requires n == rest + 1;
+      seen_task_is_polled(mid, l2, limits, tid, p2, rest);
+      let i = choose |i: int| #![trigger l2.worker[i]] mid.worker.len() <= i < l2.worker.len() && is_poll_task_for_id_at(l2.worker, i, tid);
+      assert(start <= i && l2.worker[i] == l2.worker[i]);
+    }
+  }
+}
+
+proof fn stolen_by_nobody_before(q: Seq<QueueEvent>, q2: Seq<QueueEvent>, tid: TaskId)
+  requires
+    q.is_prefix_of(q2),
+    nobody_steals(q2, tid),
+  ensures
+    nobody_steals(q, tid),
+{
+  assert forall |i: int| 0 <= i < q.len() implies !loses(ExecutorEvent::Queue(#[trigger] q[i]), tid) by { assert(q[i] == q2[i]); }
+}
+
+/// What it says: a task in the queue is polled in time, wherever in the queue it is, if no thief takes it. Why: after one tick the worker sees
+/// it. Then at most `max_local_q` others are before it, and each tick polls `per_tick` of them.
 pub proof fn queued_task_is_polled(l: WorkerLogs, l2: WorkerLogs, limits: Limits, tid: TaskId, n: nat)
   requires
     limits.per_tick >= 1,
@@ -202,16 +232,31 @@ pub proof fn queued_task_is_polled(l: WorkerLogs, l2: WorkerLogs, limits: Limits
     n >= queue_wait(limits),
     waiting(l).contains(tid),
     !tid_returned_ready_before(l.worker, l.worker.len() as int, tid),
-    !l2.queue.contains(QueueEvent::Stolen(tid)),
+    nobody_steals(l2.queue, tid),
   ensures
     has_poll_task_for_id_after(l2.worker, tid, l.worker.len() as int),
 {
-  let mid = choose |mid: WorkerLogs| #[trigger] queue_tick(l, mid, limits)
-    && queue_ticks(mid, l2, limits, (n - 1) as nat);
-  let k = choose |k: int| 0 <= k < waiting(l).len() && waiting(l)[k] == tid;
-  assert(k / limits.per_tick as int <= limits.max_local_q as int / limits.per_tick as int) by (nonlinear_arith)
-    requires k <= limits.max_local_q, limits.per_tick >= 1;
-  task_at_k_is_polled(l, mid, l2, limits, tid, k as nat, (n - 1) as nat);
+  hide(executor_inv);
+  let rest = (n - 1) as nat;
+  let mid = choose |mid: WorkerLogs| #[trigger] queue_tick(l, mid, limits) && queue_ticks(mid, l2, limits, rest);
+  let start = l.worker.len() as int;
+  ticks_grow_logs(mid, l2, limits, rest);
+  stolen_by_nobody_before(mid.queue, l2.queue, tid);
+  assert(l.worker.is_prefix_of(mid.worker));
+  the_worker_sees_it(l, mid, limits.per_tick, tid);
+  if has_poll_task_for_id_after(mid.worker, tid, start) {
+    polled_stays_polled(mid.worker, l2.worker, tid, start);
+  } else {
+    unpolled_is_unfinished(l.worker, mid.worker, tid);
+    let q = fifo_queue_at(mid.worker, mid.worker.len() as int);
+    let p = choose |p: int| 0 <= p < q.len() && #[trigger] q[p] == tid;
+    n_ahead_is_its_place(mid, limits.per_tick, tid, p);
+    assert(rest * limits.per_tick > limits.max_local_q) by (nonlinear_arith)
+      requires rest >= limits.max_local_q / limits.per_tick + 1, limits.per_tick >= 1;
+    seen_task_is_polled(mid, l2, limits, tid, p, rest);
+    let i = choose |i: int| #![trigger l2.worker[i]] mid.worker.len() <= i < l2.worker.len() && is_poll_task_for_id_at(l2.worker, i, tid);
+    assert(start <= i && l2.worker[i] == l2.worker[i]);
+  }
 }
 
 }

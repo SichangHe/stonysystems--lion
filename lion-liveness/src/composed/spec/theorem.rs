@@ -37,6 +37,7 @@ pub open spec fn runtime_ok(s: RuntimeState, w: WorkerId) -> bool {
   // PROVEN in lion-executor.
   &&& copy_is_right(l)
   &&& executor_inv(l.worker, s.limits.per_tick)
+  &&& news_ok(l) && no_look_in(l.queue)
   // PROVEN of the functions of the reactor. That the handles call only those is trusted.
   &&& reactor_inv(l.reactor)
 }
@@ -112,7 +113,7 @@ pub open spec fn somebody_wakes_in_time(s: RuntimeState, w: WorkerId, tid: TaskI
 /// ONLY FOR NOW: thieves may take other tasks out of w's queue, but not tid. Today no code steals, so it holds. The next step on
 /// the way to stealing takes this out.
 pub open spec fn stays_with_its_worker(s: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
-  !s.workers[w].queue.contains(QueueEvent::Stolen(tid))
+  nobody_steals(s.workers[w].queue, tid)
 }
 
 pub open spec fn environment_ok(s: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
@@ -126,11 +127,11 @@ pub open spec fn environment_ok(s: RuntimeState, w: WorkerId, tid: TaskId) -> bo
 
 // === The theorem ===
 
-/// THE FIRST START. tid is in w's queue with k tasks before it, and has not finished.
-pub open spec fn has_arrived(s: RuntimeState, w: WorkerId, tid: TaskId, k: nat) -> bool {
+/// THE FIRST START. tid is in w's queue, and has not finished.
+pub open spec fn has_arrived(s: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
   let l = s.workers[w];
   &&& owns(s, w, tid)
-  &&& k < waiting(l).len() && waiting(l)[k as int] == tid
+  &&& waiting(l).contains(tid)
   &&& !tid_returned_ready_before(l.worker, l.worker.len() as int, tid)
 }
 
@@ -142,17 +143,19 @@ pub open spec fn was_polled_before(s: RuntimeState, w: WorkerId, tid: TaskId) ->
 }
 
 /// The states are those between two ticks of w. One of the two starts holds from the end of the tick on in which tid joins the queue as
-/// a new task (`a_spawned_task_has_a_start`, proven). For the second start any k will do, so take 0.
-pub open spec fn theorem_applies(s: RuntimeState, w: WorkerId, tid: TaskId, k: nat) -> bool {
+/// a new task (`a_spawned_task_has_a_start`, proven).
+pub open spec fn theorem_applies(s: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
   &&& runtime_ok(s, w)
   &&& task_logs_fit(s, w, tid)
   &&& environment_ok(s, w, tid)
-  &&& has_arrived(s, w, tid, k) || was_polled_before(s, w, tid)
+  &&& has_arrived(s, w, tid) || was_polled_before(s, w, tid)
 }
 
-/// The worker may copy the `Joined` only at the end of the first tick.
-pub open spec fn ticks_to_first_poll(limits: Limits, k: nat) -> nat {
-  1 + local_wait(k, limits.per_tick)
+/// The worker may copy the `Joined` only at the end of the first tick. If it was stealing when tid joined, the stolen tasks go before tid.
+/// This happens once at most: from then on the worker sees tid in its queue, and it steals only if the queue is empty. After that
+/// tid has fewer than `max_local_q` others before it, like any task in the queue.
+pub open spec fn ticks_to_first_poll(limits: Limits) -> nat {
+  1 + local_wait(limits.max_local_q, limits.per_tick)
 }
 
 /// From one poll to the next: until the waker is called (a timer, a socket, or somebody else), which puts the task into the queue,
@@ -163,8 +166,8 @@ pub open spec fn ticks_between_polls(limits: Limits) -> nat {
     + local_wait(limits.max_local_q, limits.per_tick) + 4
 }
 
-pub open spec fn ticks_to_finish(limits: Limits, k: nat) -> nat {
-  ticks_to_first_poll(limits, k) + limits.max_polls * ticks_between_polls(limits)
+pub open spec fn ticks_to_finish(limits: Limits) -> nat {
+  ticks_to_first_poll(limits) + limits.max_polls * ticks_between_polls(limits)
 }
 
 /// Worker w does n ticks, and the environment behaves all along.
@@ -178,8 +181,8 @@ pub open spec fn runs(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskI
 /// finished after so many ticks of the owner.
 /// For any number of workers and any limits.
 pub open spec fn every_task_finishes() -> bool {
-  forall |s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, k: nat|
-    #[trigger] theorem_applies(s, w, tid, k) && #[trigger] runs(s, s2, w, tid, ticks_to_finish(s.limits, k))
+  forall |s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId|
+    #[trigger] theorem_applies(s, w, tid) && #[trigger] runs(s, s2, w, tid, ticks_to_finish(s.limits))
     ==> task_polled_to_ready(s2.workers[w].worker, tid)
 }
 

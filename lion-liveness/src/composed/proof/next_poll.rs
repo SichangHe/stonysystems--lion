@@ -16,23 +16,19 @@ use crate::executor::spec::log::*;
 
 verus! {
 
-/// What it says: a task with k others before it is polled within `ticks_to_first_poll`. Why: every tick polls the first
-/// `per_tick` tasks in line, and all others join behind. The first tick is for the worker to see the task.
-pub proof fn first_poll_comes_in_time(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, k: nat)
+/// What it says: a task that is in the queue is polled within `ticks_to_first_poll`. Why: `queued_task_is_polled`.
+pub proof fn first_poll_comes_in_time(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId)
   requires
     state_ok(s, w, tid),
-    has_arrived(s, w, tid, k),
-    ticks(s, s2, w, tid, ticks_to_first_poll(s.limits, k)),
+    has_arrived(s, w, tid),
+    ticks(s, s2, w, tid, ticks_to_first_poll(s.limits)),
   ensures
     polled_since(s, s2, w, tid),
 {
-  let rest = local_wait(k, s.limits.per_tick);
-  let mid = first_tick(s, s2, w, tid, 1 + rest);
-  tick_is_a_queue_tick(s, mid, w, tid);
-  ticks_keep_all(s, mid, w, tid, 1);
-  ticks_are_queue_ticks(mid, s2, w, tid, rest);
-  ticks_keep_all(mid, s2, w, tid, rest);
-  task_at_k_is_polled(s.workers[w], mid.workers[w], s2.workers[w], s.limits, tid, k, rest);
+  let n = ticks_to_first_poll(s.limits);
+  ticks_keep_all(s, s2, w, tid, n);
+  ticks_are_queue_ticks(s, s2, w, tid, n);
+  queued_task_is_polled(s.workers[w], s2.workers[w], s.limits, tid, n);
 }
 
 /// What it says: a task that is somewhere in the queue at `mid`, and was not polled between s and mid, is polled within
@@ -99,6 +95,9 @@ pub proof fn next_poll_comes_in_time(s: RuntimeState, s2: RuntimeState, w: Worke
   hide(state_ok);
   hide(good_tick);
   hide(ticks);
+  hide(waiting);
+  hide(has_poll_task_for_id_after);
+  hide(tid_returned_ready_before);
   let a = wait_for_a_wake(s.limits);
   let b = (ticks_between_polls(s.limits) - a) as nat;
   let b2 = (b - 1) as nat;

@@ -38,18 +38,18 @@ pub proof fn theorem_has_a_start(tid: TaskId, limits: Limits)
   requires
     limits.per_tick >= 1 && limits.max_local_q >= 1 && limits.max_polls >= 1,
   ensures
-    theorem_applies(two_workers(tid, limits), 1, tid, 0),
+    theorem_applies(two_workers(tid, limits), 1, tid),
 {
   let s = two_workers(tid, limits);
   let l = s.workers[1];
   let e = QueueEvent::Joined(Joined { id: tid, how: How::Spawned });
   assert(l.queue[0] == e);
-  assert(l.queue.drop_last() =~= seq![]);
-  assert(joined_ids(l.queue) =~= seq![tid]) by { reveal_with_fuel(joined_ids, 2); }
-  crate::composed::proof::queue_place::nothing_stolen(l.queue);
-  assert(waiting(l) =~= seq![tid]);
-  assert(owns(s, 1, tid));
   assert(copied(l.worker) =~= seq![]);
+  assert(l.queue =~= copied(l.worker).push(e));
+  crate::composed::proof::queue_place::one_task_is_new(l, Joined { id: tid, how: How::Spawned });
+  assert(waiting(l) =~= seq![tid]);
+  assert(waiting(l)[0] == tid);
+  assert(owns(s, 1, tid));
   assert(crate::reactor::invariants::reactor_inv(l.reactor));
 }
 

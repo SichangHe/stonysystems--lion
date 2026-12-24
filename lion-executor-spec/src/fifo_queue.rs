@@ -14,6 +14,16 @@ pub open spec fn drop_n(s: Seq<TID>, n: nat) -> Seq<TID> {
   if n <= s.len() { s.subrange(n as int, s.len() as int) } else { Seq::empty() }
 }
 
+/// What an event of the queue does to it.
+pub open spec fn queue_after(q: Seq<TID>, e: QueueEvent) -> Seq<TID> {
+  match e {
+    QueueEvent::Joined(j) => q.push(j.id),
+    QueueEvent::StolenBy { ids, .. } => drop_n(q, ids.len()),
+    QueueEvent::StolenFrom { ids, .. } => drop_n(ids, 1) + q,
+    QueueEvent::FoundEmpty => q,
+  }
+}
+
 // Compute the FIFO queue state at position i by scanning log [0, i)
 pub open spec fn fifo_queue_at(l: Log, i: int) -> Seq<TID>
   decreases i
@@ -26,10 +36,8 @@ pub open spec fn fifo_queue_at(l: Log, i: int) -> Seq<TID>
     if is_poll_task(e) {
       // The poll used up the first `consumed` entries.
       drop_n(prev_queue, get_poll_consumed(e))
-    } else if let ExecutorEvent::Queue(QueueEvent::Joined(j)) = e {
-      prev_queue.push(j.id)
-    } else if is_stolen(e) {
-      drop_n(prev_queue, 1)
+    } else if let ExecutorEvent::Queue(q) = e {
+      queue_after(prev_queue, q)
     } else {
       prev_queue
     }
@@ -44,16 +52,27 @@ pub open spec fn has_live_entry(l: Log, i: int) -> bool {
     !tid_returned_ready_before(l, i, #[trigger] q[k])
 }
 
-/// A PollTask of tid at log index i that uses up c queue entries is valid:
+/// The event before i says that the worker stole some tasks, and tid is the first of them. So tid is polled next, and was never in this
+/// worker's queue.
+pub open spec fn just_stolen(l: Log, i: int, tid: TID) -> bool {
+  0 < i <= l.len() && (l[i - 1] matches ExecutorEvent::Queue(QueueEvent::StolenFrom { ids, .. }) && ids.len() > 0 && ids[0] == tid)
+}
+
+/// A poll of a task that the worker just stole uses up no entry. Any other
+/// PollTask of tid at log index i that uses up c queue entries is valid:
 /// c >= 1, all but the last used-up entry belong to finished tasks, and the last
 /// is tid's own entry or a finished task's entry (a run through a stale entry).
 pub open spec fn poll_ok_at(l: Log, i: int, tid: TID, c: nat) -> bool {
-  let q = fifo_queue_at(l, i);
-  &&& 1 <= c <= q.len()
-  &&& forall |k: int| 0 <= k < c - 1 ==>
-        tid_returned_ready_before(l, i, #[trigger] q[k])
-  &&& (q[c - 1] == tid ||
-        tid_returned_ready_before(l, i, q[c - 1]))
+  if c == 0 {
+    just_stolen(l, i, tid)
+  } else {
+    let q = fifo_queue_at(l, i);
+    &&& c <= q.len()
+    &&& forall |k: int| 0 <= k < c - 1 ==>
+          tid_returned_ready_before(l, i, #[trigger] q[k])
+    &&& (q[c - 1] == tid ||
+          tid_returned_ready_before(l, i, q[c - 1]))
+  }
 }
 
 pub open spec fn fifo_queue_matches(l: Log, queue: Seq<TID>) -> bool {

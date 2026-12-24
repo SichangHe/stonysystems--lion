@@ -31,16 +31,30 @@ pub open spec fn fifo_task_selection() -> ActionSafety<Log> {
   }
 }
 
-/// The event names the first task in the queue. So a steal moves every other waiting entry forward by one.
-pub open spec fn stolen_was_first(l: Log, i: int) -> bool {
+/// A thief takes at least one task and at most all, and always the first ones. So a steal moves every other waiting entry forward.
+pub open spec fn stolen_were_first(l: Log, i: int) -> bool {
   let q = fifo_queue_at(l, i);
-  q.len() > 0 && l[i] == ExecutorEvent::Queue(QueueEvent::Stolen(q[0]))
+  l[i] matches ExecutorEvent::Queue(QueueEvent::StolenBy { ids, .. }) && 1 <= ids.len() <= q.len()
+    && ids == q.subrange(0, ids.len() as int)
 }
 
 pub open spec fn thieves_take_the_first() -> ActionSafety<Log> {
   ActionSafety {
     acceptance: |l: Log, i: int| is_stolen_at(l, i),
-    validity: |l: Log, i: int| stolen_was_first(l, i),
+    validity: |l: Log, i: int| stolen_were_first(l, i),
+  }
+}
+
+/// In this tick, before i, the worker looked and found its queue empty.
+pub open spec fn found_empty_in_tick(l: Log, i: int) -> bool {
+  exists |p: int| 0 <= p < i && #[trigger] is_found_empty_at(l, p) && no_tick_begin_between(l, p, i)
+}
+
+/// A worker steals only after it found its queue empty, in the same tick. Others may join its queue while it steals.
+pub open spec fn steals_when_empty() -> ActionSafety<Log> {
+  ActionSafety {
+    acceptance: |l: Log, i: int| is_theft_at(l, i),
+    validity: |l: Log, i: int| found_empty_in_tick(l, i),
   }
 }
 

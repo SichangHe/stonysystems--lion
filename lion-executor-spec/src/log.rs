@@ -32,9 +32,13 @@ pub open spec fn is_stolen_at(l: Log, i: int) -> bool {
   0 <= i < l.len() && is_stolen(l[i])
 }
 
-/// No other worker took tid out of this worker's queue.
+pub open spec fn is_theft_at(l: Log, i: int) -> bool {
+  0 <= i < l.len() && is_theft(l[i])
+}
+
+/// No other worker stole tid from this worker's queue.
 pub open spec fn never_stolen(l: Log, tid: TID) -> bool {
-  forall |i: int| 0 <= i < l.len() ==> #[trigger] l[i] != ExecutorEvent::Queue(QueueEvent::Stolen(tid))
+  forall |i: int| 0 <= i < l.len() ==> !#[trigger] loses(l[i], tid)
 }
 
 // === Joining the queue ===

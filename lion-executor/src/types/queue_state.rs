@@ -7,6 +7,8 @@
 //!   has the lock.
 
 use lion_executor_spec::events::{How, Joined, QueueEvent};
+#[cfg(verus_keep_ghost)]
+use lion_executor_spec::events::is_steal;
 use verus_state_machines_macros::tokenized_state_machine;
 use vstd::invariant::{AtomicInvariant, InvariantPredicate};
 use vstd::prelude::*;
@@ -81,7 +83,7 @@ impl Seen {
     &&& self.polling == old.polling
     &&& self.queue == old.queue + self.fresh(old)
     &&& joined_in(self.news(old)) == joined_of(self.fresh(old))
-    &&& forall |i: int| 0 <= i < self.news(old).len() ==> !(#[trigger] self.news(old)[i] is FoundEmpty) && !(self.news(old)[i] is Stolen)
+    &&& forall |i: int| 0 <= i < self.news(old).len() ==> !(#[trigger] self.news(old)[i] is FoundEmpty) && !is_steal(self.news(old)[i])
   }
 }
 
@@ -138,7 +140,7 @@ QueueSm {
     &&& self.n_seen == self.seen.queue.len() <= self.queue.len()
     &&& self.seen.queue == self.queue.take(self.n_seen as int)
     &&& joined_in(self.log.skip(self.seen.log.len() as int)) == joined_of(self.queue.skip(self.n_seen as int))
-    &&& forall |i: int| 0 <= i < self.log.len() ==> !(#[trigger] self.log[i] is FoundEmpty) && !(self.log[i] is Stolen)
+    &&& forall |i: int| 0 <= i < self.log.len() ==> !(#[trigger] self.log[i] is FoundEmpty) && !is_steal(self.log[i])
   }
 
   #[invariant]

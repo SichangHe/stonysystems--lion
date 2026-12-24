@@ -1,5 +1,5 @@
 use vstd::prelude::*;
-use crate::types::{TID, TaskView, PollResult};
+use crate::types::{TID, TaskView, PollResult, WorkerId};
 
 verus! {
 
@@ -46,9 +46,12 @@ pub enum OutboundCall {
 pub enum QueueEvent {
   /// A task got its place at the back. One that was woken was idle until this step, or its poll ended in it.
   Joined(Joined),
-  /// Another worker took the first task out of the queue. PLANNED: no code does this yet. The thief will log it in the queue's log,
-  /// in the hold of the lock in which it takes the task, one event for each task.
-  Stolen(TID),
+  /// Another worker stole these tasks: the first ones of the queue, in order. PLANNED: no code does this yet. The thief will log it
+  /// in the log of this queue, in the hold of the lock in which it takes them.
+  StolenBy { ids: Seq<TID>, thief: WorkerId },
+  /// The worker of this queue stole these tasks from another one. It takes the first straight to its poll. The others go before all
+  /// that is in this queue, in order. PLANNED, too: it will log this in the hold of the lock of its own queue.
+  StolenFrom { ids: Seq<TID>, victim: WorkerId },
   /// The worker looked, and nothing was there.
   FoundEmpty,
 }
@@ -88,8 +91,28 @@ pub open spec fn is_found_empty(e: ExecutorEvent) -> bool {
   e == ExecutorEvent::Queue(QueueEvent::FoundEmpty)
 }
 
+/// Another worker stole from this queue.
 pub open spec fn is_stolen(e: ExecutorEvent) -> bool {
-  e matches ExecutorEvent::Queue(q) && q is Stolen
+  e matches ExecutorEvent::Queue(q) && q is StolenBy
+}
+
+/// The worker of this queue stole from another one.
+pub open spec fn is_theft(e: ExecutorEvent) -> bool {
+  e matches ExecutorEvent::Queue(q) && q is StolenFrom
+}
+
+pub open spec fn is_steal(q: QueueEvent) -> bool {
+  q is StolenBy || q is StolenFrom
+}
+
+/// Another worker stole tid from this queue.
+pub open spec fn loses(e: ExecutorEvent, tid: TID) -> bool {
+  e matches ExecutorEvent::Queue(QueueEvent::StolenBy { ids, .. }) && ids.contains(tid)
+}
+
+/// tid came to this worker by a steal.
+pub open spec fn brings(e: ExecutorEvent, tid: TID) -> bool {
+  e matches ExecutorEvent::Queue(QueueEvent::StolenFrom { ids, .. }) && ids.contains(tid)
 }
 
 /// tid gets a place in the queue.

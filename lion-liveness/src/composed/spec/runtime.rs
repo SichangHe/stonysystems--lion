@@ -1,8 +1,9 @@
 use vstd::prelude::*;
 use crate::composed::spec::state::*;
 use crate::composed::spec::types::TaskId;
+pub use crate::executor::spec::types::WorkerId;
 #[cfg(verus_keep_ghost)]
-use crate::executor::invariants::fifo_task_selection::drop_n;
+use crate::executor::invariants::fifo_task_selection::{fifo_queue_at, stolen_were_first};
 use crate::executor::spec::events::*;
 use crate::executor::spec::log::{Log as ExecutorLog, *};
 use crate::reactor::spec::log::Log as ReactorLog;
@@ -15,9 +16,6 @@ use crate::utilities::spec::log::Log as TaskLog;
 // The thread that calls `block_on` is no worker, and is not in here. Its future is no task.
 
 verus! {
-
-/// Which worker.
-pub type WorkerId = int;
 
 pub ghost struct WorkerLogs {
   /// The log of the worker's queue. Any thread writes `Joined` there, under the lock of the queue, when it puts a task into it. A
@@ -84,46 +82,6 @@ pub open spec fn owns(s: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
 
 // === The queue and its two logs ===
 
-/// The tasks that ever joined, in order.
-pub open spec fn joined_ids(q: Seq<QueueEvent>) -> Seq<TaskId>
-  decreases q.len(),
-{
-  if q.len() == 0 {
-    Seq::empty()
-  } else {
-    let before = joined_ids(q.drop_last());
-    if let QueueEvent::Joined(j) = q.last() { before.push(j.id) } else { before }
-  }
-}
-
-/// How many entries the worker's polls used up.
-pub open spec fn n_taken(l: ExecutorLog) -> nat
-  decreases l.len(),
-{
-  if l.len() == 0 {
-    0
-  } else {
-    n_taken(l.drop_last()) + if is_poll_task(l.last()) { get_poll_consumed(l.last()) } else { 0 }
-  }
-}
-
-/// How many tasks other workers stole from this queue.
-pub open spec fn n_stolen(q: Seq<QueueEvent>) -> nat
-  decreases q.len(),
-{
-  if q.len() == 0 {
-    0
-  } else {
-    n_stolen(q.drop_last()) + if q.last() is Stolen { 1nat } else { 0 }
-  }
-}
-
-/// The queue as it is now, front first: all that joined but what the worker took out and what thieves took. Both take the
-/// first, so it is enough to count.
-pub open spec fn waiting(l: WorkerLogs) -> Seq<TaskId> {
-  drop_n(joined_ids(l.queue), n_taken(l.worker) + n_stolen(l.queue))
-}
-
 /// The worker's copy of the queue's log. Same as `queue_log` in lion-executor.
 pub open spec fn copied(l: ExecutorLog) -> Seq<QueueEvent>
   decreases l.len(),
@@ -139,6 +97,33 @@ pub open spec fn copied(l: ExecutorLog) -> Seq<QueueEvent>
 /// PROVEN in lion-executor (`Executor::inv`): the worker's copy is the start of the queue's log.
 pub open spec fn copy_is_right(l: WorkerLogs) -> bool {
   copied(l.worker).is_prefix_of(l.queue)
+}
+
+/// The worker's own log, if it looked at its queue now and copied all that is new there.
+pub open spec fn looked(l: WorkerLogs) -> ExecutorLog {
+  l.worker + l.queue.skip(copied(l.worker).len() as int).map_values(|e: QueueEvent| ExecutorEvent::Queue(e))
+}
+
+/// The queue as it is now, front first.
+pub open spec fn waiting(l: WorkerLogs) -> Seq<TaskId> {
+  fifo_queue_at(looked(l), looked(l).len() as int)
+}
+
+/// Only the worker logs that it found nothing, in its own log.
+pub open spec fn no_look_in(q: Seq<QueueEvent>) -> bool {
+  forall |i: int| 0 <= i < q.len() ==> !(#[trigger] q[i] is FoundEmpty)
+}
+
+/// No event of this queue says that another worker stole tid.
+pub open spec fn nobody_steals(q: Seq<QueueEvent>, tid: TaskId) -> bool {
+  forall |i: int| 0 <= i < q.len() ==> !loses(ExecutorEvent::Queue(#[trigger] q[i]), tid)
+}
+
+/// What the worker has not seen yet keeps to the rules, too: a thief takes the first tasks. A steal by this worker is never new to
+/// it. PLANNED, like the events. Today no code steals, so it holds.
+pub open spec fn news_ok(l: WorkerLogs) -> bool {
+  &&& forall |i: int| l.worker.len() <= i && #[trigger] is_stolen_at(looked(l), i) ==> stolen_were_first(looked(l), i)
+  &&& forall |i: int| l.worker.len() <= i ==> !#[trigger] is_theft_at(looked(l), i)
 }
 
 }

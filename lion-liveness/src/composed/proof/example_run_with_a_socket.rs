@@ -328,7 +328,6 @@ proof fn one_tick_counts(tid: TaskId, n: nat)
     } else {
       seq![]
     },
-    n_taken(tick_of(tid, n)) == if n == 1 || n == 2 || n == 6 { 1nat } else { 0 },
     count_polls_for_tid(tick_of(tid, n), tid) == if n == 1 || n == 2 || n == 6 { 1nat } else { 0 },
 {
   let t = tick_of(tid, n);
@@ -353,7 +352,6 @@ proof fn one_tick_counts(tid: TaskId, n: nat)
 proof fn worker_counts(tid: TaskId, n: nat)
   ensures
     copied(worker_after(tid, n)) == queue_events(tid, seen_after(n)),
-    n_taken(worker_after(tid, n)) == polls_in(n),
     count_polls_for_tid(worker_after(tid, n), tid) == polls_in(n),
   decreases n,
 {
@@ -890,16 +888,21 @@ proof fn last_poll_is(tid: TaskId, n: nat)
 proof fn what_the_queue_has(tid: TaskId, n: nat)
   ensures
     waiting(worker_logs_after(tid, n)) == if n == 0 || n == 5 { seq![tid] } else { seq![] },
+    news_ok(worker_logs_after(tid, n)),
+    nobody_steals(worker_logs_after(tid, n).queue, tid) && no_look_in(worker_logs_after(tid, n).queue),
 {
-  let q = |k: int| queue_events(tid, k);
-  assert(q(0) =~= seq![]);
-  assert(q(1).drop_last() =~= q(0) && q(2).drop_last() =~= q(1) && q(3).drop_last() =~= q(2));
-  assert(joined_ids(q(1)) =~= seq![tid]) by { reveal_with_fuel(joined_ids, 2); }
-  assert(joined_ids(q(2)) =~= seq![tid, tid]);
-  assert(joined_ids(q(3)) =~= seq![tid, tid, tid]);
+  let l = worker_logs_after(tid, n);
   worker_counts(tid, n);
-  crate::composed::proof::queue_place::nothing_stolen(worker_logs_after(tid, n).queue);
-  assert(waiting(worker_logs_after(tid, n)) =~= if n == 0 || n == 5 { seq![tid] } else { seq![] });
+  worker_rules(tid, n, 1);
+  if n == 0 || n == 5 {
+    let j = Joined { id: tid, how: if n == 0 { How::Spawned } else { How::Woken } };
+    assert(l.queue =~= copied(l.worker).push(QueueEvent::Joined(j)));
+    crate::composed::proof::queue_place::one_task_is_new(l, j);
+    assert(waiting(l) =~= seq![tid]);
+  } else {
+    crate::composed::proof::queue_place::nothing_is_new(l);
+    assert(waiting(l) =~= seq![]);
+  }
 }
 
 proof fn all_belongs_to_worker_1(tid: TaskId, limits: Limits, n: nat)
@@ -1124,16 +1127,16 @@ pub proof fn the_assumptions_can_hold_with_a_socket(tid: TaskId, limits: Limits)
   ensures
     ({
       let start = two_workers(tid, limits);
-      let end = after(tid, limits, ticks_to_finish(limits, 0));
+      let end = after(tid, limits, ticks_to_finish(limits));
       let r = end.workers[1].reactor;
-      &&& theorem_applies(start, 1, tid, 0)
-      &&& runs(start, end, 1, tid, ticks_to_finish(limits, 0))
+      &&& theorem_applies(start, 1, tid)
+      &&& runs(start, end, 1, tid, ticks_to_finish(limits))
       &&& task_polled_to_ready(end.workers[1].worker, tid)
       &&& r.len() >= 20 && re::is_io_event_ready(r[13]) && re::is_wake_task(r[14]) && re::is_succ_deregister_timer(r[16])
       &&& waits_only_for_task_wake(after(tid, limits, 4).workers[1].tasks[tid])
     }),
 {
-  let n = ticks_to_finish(limits, 0);
+  let n = ticks_to_finish(limits);
   theorem_has_a_start(tid, limits);
   this_run_of_any_length(tid, limits, n);
   assert(n >= 6) by {
