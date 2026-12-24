@@ -30,6 +30,10 @@ impl InterruptHandleInner {
   // see that the flag is down and return, and the worker may sleep on for up to 100 ms. Better: count the
   // sleeps in place of the flag. Each waker makes the call first, and then marks the sleep with this
   // number as ended, which cannot touch the next sleep. Costs a few more calls.
+  // TODO: slower than with a system call for each wake: a thread that waits asleep for a task's answer, beside about 10
+  // busy tasks, makes a third fewer round trips, 257 instead of 378 thousand per second. This wake returns
+  // sooner now, so the thread probably goes to sleep more often before the answer is there. Not tried: let the thread spin longer
+  // before it sleeps.
   pub fn wake(&self) {
     // The load first: a swap takes the cache line from the other wakers each time.
     if self.0.asleep.load(Ordering::Relaxed) && self.0.asleep.swap(false, Ordering::Relaxed) {
