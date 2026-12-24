@@ -625,19 +625,19 @@ so its behavior is still invisible to verification.
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
-| src/sync/guarded.rs:22 | `struct Lock` | view | `std::sync::Mutex` with an invariant; vstd has none |
-| src/sync/guarded.rs:32 | `Lock::new` | semantic | requires the invariant |
-| src/sync/guarded.rs:42 | `Lock::with` | semantic | runs a closure on the contents, which satisfy the invariant; Verus checks that the closure keeps it, and changes the contents only as `Invariant::may_become` allows. Also says that the contents have changed so at some time (`has_changed`, uninterpreted). Trusted: the closure runs none of the user's code (a waker's `clone`, `drop` and `wake` are), which may take the lock again or panic. `tests/waker_code.rs` tests it |
-| src/sync/guarded.rs:65 | `struct Data` | view | a mutex's data. Not a `PCell`: then an `Arc<Mutex<[u8; 3]>>` would not turn into an `Arc<Mutex<[u8]>>` |
-| src/sync/guarded.rs:70 | `Data::new` | semantic | belongs to the semaphore that it is told |
-| src/sync/guarded.rs:86 | `Data::whole` | semantic | a pointer to the data, of the same semaphore |
-| src/sync/guarded.rs:104 | `struct Part` | view | a raw pointer to a part of a `Data`. Trusted: whoever has it keeps the mutex alive and in its place |
-| src/sync/guarded.rs:112 | `Part::get` | raw | no ensures; requires the only permit of the part's semaphore |
-| src/sync/guarded.rs:121 | `Part::get_mut` | semantic | the same, borrowed exclusively; leaves the permit as it is |
-| src/sync/guarded.rs:134 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
-| src/sync/queue.rs:163 | `clone_waker` | raw | no ensures |
-| src/sync/queue.rs:170 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
-| src/sync/queue.rs:617 | `Wakers::wake` | semantic | calls each of the wakers, and gives a `Called` that says so. If one panics, it calls the rest before the panic goes on, which `tests/waker_panics.rs` tests |
+| src/sync/guarded.rs:25 | `struct Lock` | view | `std::sync::Mutex` with an invariant; vstd has none |
+| src/sync/guarded.rs:35 | `Lock::new` | semantic | requires the invariant |
+| src/sync/guarded.rs:45 | `Lock::with` | semantic | runs a closure on the contents, which satisfy the invariant; Verus checks that the closure keeps it, and changes the contents only as `Invariant::may_become` allows. Also says that the contents have changed so at some time (`has_changed`, uninterpreted). Trusted: the closure runs none of the user's code (a waker's `clone`, `drop` and `wake` are), which may take the lock again or panic. `tests/waker_code.rs` tests it |
+| src/sync/guarded.rs:68 | `struct Data` | view | a mutex's data. Not a `PCell`: then an `Arc<Mutex<[u8; 3]>>` would not turn into an `Arc<Mutex<[u8]>>` |
+| src/sync/guarded.rs:73 | `Data::new` | semantic | belongs to the semaphore that it is told |
+| src/sync/guarded.rs:89 | `Data::whole` | semantic | a pointer to the data, of the same semaphore |
+| src/sync/guarded.rs:107 | `struct Part` | view | a raw pointer to a part of a `Data`. Trusted: whoever has it keeps the mutex alive and in its place |
+| src/sync/guarded.rs:115 | `Part::get` | raw | no ensures; requires the only permit of the part's semaphore |
+| src/sync/guarded.rs:124 | `Part::get_mut` | semantic | the same, borrowed exclusively; leaves the permit as it is |
+| src/sync/guarded.rs:137 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
+| src/sync/queue.rs:235 | `clone_waker` | raw | no ensures |
+| src/sync/queue.rs:242 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
+| src/sync/queue.rs:726 | `Wakers::wake` | semantic | calls each of the wakers, and gives a `Called` that says so. If one panics, it calls the rest before the panic goes on, which `tests/waker_panics.rs` tests |
 | src/sync/semaphore.rs:612 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
 
 Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
@@ -759,9 +759,9 @@ private to that file. Plain Rust in the same file could call `with` unchecked; n
 not checked (§3).
 
 Which move a function makes is what its contract says. `may_become` alone allows any, so a new function could throw away free permits, as
-`forget_permits` does; today's `is_closed`, `available_permits` and `forget` promise that they do not (`has_looked`).
+`forget_permits` does; today's `is_closed`, `available_permits` and `forget` promise a step that does not (`has_looked`), though not that it was the only one.
 
-**From the semaphore's lock to the caller**, only what this list says is proven. Everything else on that way, also in `sync/mutex.rs`, is not proven, but at most tested. In `sync/semaphore.rs`:
+**From the semaphore's lock to the caller**, only this list, and what is said above of `Permit`, `Acquire` and the mutex guard, is claimed as proven. Treat everything else on that way, also in `sync/mutex.rs`, as at most tested. In `sync/semaphore.rs`:
 - `Semaphore::try_take`: a grant is of this semaphore and has the number asked for, and a step took so many. An error means that a step refused (`has_refused`).
 - `Semaphore::poll`, `poll_waiting`: the answer is one that a poll for this number and ID came to, or `try_take`. The one other case: a poll got a
   wrong number, gave it back, and the answer is `Closed` (`may_say`).
