@@ -16,7 +16,7 @@ Defined in `src/executor/inv.rs`. Every step of the executor requires and ensure
 | `steps_ok` | Every event was allowed when it was logged. See below. |
 | two logs | What the worker's log says of the queue is the start of the queue's own log: all that the worker has seen. |
 | the queue | The tasks that waited when the worker last looked are, one by one, those that its log implies. None is there twice, and all are live. |
-| live tasks | A task is live (`IdLog::live`) exactly if the log names it as spawned and not as finished. |
+| live tasks | A task is live (`Seen::live`, which is the live task list) exactly if the log names it as spawned and not as finished. |
 | `is_awake` | There are as many `Park` entries as sleeps, and the worker has looked at the queue since the last one. |
 
 `Executor::new` proves `inv` for the empty log.

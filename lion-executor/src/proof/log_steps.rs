@@ -5,7 +5,7 @@ use crate::spec::fifo_queue::*;
 use crate::spec::log::*;
 use crate::types::{PollResult, TID};
 #[cfg(verus_keep_ghost)]
-use crate::types::queue_state::joined_in;
+use crate::types::queue_state::{all_from_others, queue_after_news, spawned_in, spawned_one_more};
 
 // The rules about single events. Each is checked once, when the event is logged, as a claim about
 // the event and the log before it (`event_ok`).
@@ -100,7 +100,7 @@ pub proof fn steps_ok_after_push(l: Log, e: ExecutorEvent)
 pub proof fn steps_ok_after_news(l: Log, news: Seq<QueueEvent>)
   requires
     steps_ok(l),
-    forall |i: int| 0 <= i < news.len() ==> !(#[trigger] news[i] is FoundEmpty) && !is_steal(news[i]),
+    all_from_others(news),
   ensures
     steps_ok(with_news(l, news)),
   decreases news.len(),
@@ -115,20 +115,20 @@ pub proof fn steps_ok_after_news(l: Log, news: Seq<QueueEvent>)
   }
 }
 
-/// What the news do to all that the proofs compute from the log: the tasks that joined are at the back
-/// of the queue, and nothing else changes.
+/// What the news do to all that the proofs compute from the log.
 pub proof fn after_news(l: Log, news: Seq<QueueEvent>)
   requires
-    forall |i: int| 0 <= i < news.len() ==> !(#[trigger] news[i] is FoundEmpty) && !is_steal(news[i]),
+    all_from_others(news),
   ensures
     ({
       let l2 = with_news(l, news);
       &&& forall |tid: TID| #[trigger] spawned(l2, tid)
-            <==> spawned(l, tid) || joined_in(news).contains(Joined { id: tid, how: How::Spawned })
+            <==> spawned(l, tid) || spawned_in(news, tid)
       &&& forall |tid: TID| #[trigger] finished(l2, tid) <==> finished(l, tid)
       &&& n_polls(l2) == n_polls(l) && n_parks(l2) == n_parks(l)
       &&& queue_log(l2) == queue_log(l) + news
-      &&& log_queue(l2) == log_queue(l) + ids(joined_in(news))
+      &&& log_queue(l2) == queue_after_news(log_queue(l), news)
+      &&& log_queue(l).len() <= log_queue(l2).len()
       &&& l =~= l2.subrange(0, l.len() as int)
       &&& forall |i: int| l.len() <= i < l2.len() ==> is_news(#[trigger] l2[i])
     }),
@@ -138,7 +138,6 @@ pub proof fn after_news(l: Log, news: Seq<QueueEvent>)
   if news.len() == 0 {
     assert(l2 =~= l);
     assert(queue_log(l) + news =~= queue_log(l));
-    assert(log_queue(l) + ids(joined_in(news)) =~= log_queue(l));
   } else {
     let rest = news.drop_last();
     let l1 = with_news(l, rest);
@@ -148,19 +147,9 @@ pub proof fn after_news(l: Log, news: Seq<QueueEvent>)
     after_push(l1, e);
     assert(news =~= rest.push(news.last()));
     assert(queue_log(l2) =~= queue_log(l) + news);
-    let (j0, j) = (joined_in(rest), joined_in(news));
-    if let QueueEvent::Joined(x) = news.last() {
-      assert(j == j0.push(x));
-      assert(ids(j) =~= ids(j0).push(x.id));
-      assert(log_queue(l2) =~= log_queue(l) + ids(j));
-      assert forall |y: Joined| #[trigger] j.contains(y) <==> j0.contains(y) || x == y by {
-        if j0.contains(y) { let i = choose |i: int| 0 <= i < j0.len() && j0[i] == y; assert(j[i] == y); }
-        if x == y { assert(j[j0.len() as int] == y); }
-      }
-    }
-    assert forall |tid: TID| #[trigger] spawned(l2, tid)
-      <==> spawned(l, tid) || j.contains(Joined { id: tid, how: How::Spawned }) by {
+    assert forall |tid: TID| #[trigger] spawned(l2, tid) <==> spawned(l, tid) || spawned_in(news, tid) by {
       assert(spawned(l2, tid) <==> spawned(l1, tid) || spawns(e, tid) || brings(e, tid));
+      spawned_one_more(news, news.last(), tid);
     }
   }
 }

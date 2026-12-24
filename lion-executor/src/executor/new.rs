@@ -5,8 +5,6 @@ use crate::spec::log::*;
 use crate::types::{ExecutorTokens, Reactor, WakeCtx};
 use std::sync::Arc;
 use super::Executor;
-#[cfg(verus_keep_ghost)]
-use crate::types::queue_state::joined_of;
 use crate::types::TID;
 use vstd::prelude::*;
 
@@ -33,8 +31,6 @@ impl Executor {
       log: Ghost(Seq::empty()),
     };
     proof {
-      let q = r.seen@.value().queue;
-      assert(joined_of(q).map_values(|j: Joined| j.id) =~= r.queue());
       assert forall |id: TID| !#[trigger] r.live(id) by { }
     }
     r

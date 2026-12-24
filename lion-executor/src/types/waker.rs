@@ -71,8 +71,9 @@ impl WakeCtx {
       r.1@.wf(r.0.ids()),
   {
     let (_, Tracked(here)) = thread_id();
-    let tracked (source, ids) = IdSource::new();
-    let (queue, Tracked(seen), Tracked(sleep)) = QueueParts::new();
+    let tracked source = IdSource::new();
+    let tracked ids = source.new_log();
+    let (queue, Tracked(seen), Tracked(sleep)) = QueueParts::new(Ghost(ids.id()));
     let ghost ctx_ids = CtxIds {
       thread: here@,
       queue: queue.ids(),

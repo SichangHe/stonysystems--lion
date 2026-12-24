@@ -1,6 +1,6 @@
 use crate::types::{Ended, PollResult, Seen, TaskView, Turn, TID};
 #[cfg(verus_keep_ghost)]
-use crate::types::queue_state::joined_of;
+use crate::types::queues::lemma_first_removed;
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
 use crate::proof::log_steps::*;
@@ -17,9 +17,9 @@ proof fn inv_after_pop(pre: Executor, post: Executor, turn: Turn)
     pre.inv(),
     ({
       let queue = pre.seen@.value().queue;
-      &&& queue.len() > 0 && queue[0].id == turn.id()
+      &&& queue.len() > 0 && queue[0] == turn.id()
       &&& post.seen@.value() == (Seen {
-        log: pre.seen@.value().log, queue: queue.drop_first(), polling: Some(turn.header()),
+        queue: queue.drop_first(), polling: Some(turn.header()), ..pre.seen@.value()
       })
     }),
     post == (Executor { seen: post.seen, ..pre }),
@@ -28,23 +28,14 @@ proof fn inv_after_pop(pre: Executor, post: Executor, turn: Turn)
   ensures
     post.is_open(turn),
 {
-  let (q0, q) = (pre.seen@.value().queue, post.seen@.value().queue);
-  let queue = pre.queue();
-  assert(ids(joined_of(q0)).len() == q0.len());
-  assert(queue[0] == turn.id());
-  assert forall |i: int| 0 <= i < q.len() implies #[trigger] q[i] == q0[i + 1] by { }
-  assert(ids(joined_of(q)) =~= drop_n(queue, 1));
+  let q = pre.queue();
+  assert(q.drop_first() =~= drop_n(q, 1));
+  lemma_first_removed(q);
   assert forall |id| #[trigger] post.live(id) <==> spawned(post.log@, id) && !finished(post.log@, id) by {
     assert(pre.live(id) <==> spawned(pre.log@, id) && !finished(pre.log@, id));
   }
   assert forall |id| #[trigger] spawned(post.log@, id) <==> post.ids@@.contains(id) by {
     assert(spawned(pre.log@, id) <==> pre.ids@@.contains(id));
-  }
-  assert forall |i: int| 0 <= i < q.len() implies (#[trigger] q[i]).id != turn.id() by {
-    assert(q0[0].id != q0[i + 1].id);
-  }
-  assert forall |i: int, j: int| 0 <= i < j < q.len() implies (#[trigger] q[i]).id != (#[trigger] q[j]).id by {
-    assert(q0[i + 1].id != q0[j + 1].id);
   }
 }
 
@@ -65,12 +56,14 @@ pub open spec fn with_ended(l: Log, ended: Option<Ended>) -> Log {
 proof fn inv_after_poll(pre: Executor, post: Executor, turn: Turn, result: PollResult<()>)
   requires
     pre.is_open(turn),
-    post == (Executor { seen: post.seen, ids: post.ids, log: post.log, ..pre }),
+    post == (Executor { seen: post.seen, log: post.log, ..pre }),
     post.seen@.instance_id() == pre.seen@.instance_id(),
-    post.seen@.value() == (Seen { polling: None, ..pre.seen@.value() }),
-    post.ids@.id() == pre.ids@.id() && post.ids@@ == pre.ids@@,
-    result == PollResult::<()>::Ready(()) && post.ids@.live() == pre.ids@.live().remove(turn.id())
-      || result == PollResult::<()>::Pending && post.ids@.live() == pre.ids@.live(),
+    ({
+      let live = pre.seen@.value().live;
+      let live2 = if result == PollResult::<()>::Ready(()) { live.remove(turn.id()) } else { live };
+      post.seen@.value() == (Seen { polling: None, live: live2, ..pre.seen@.value() })
+    }),
+    result == PollResult::<()>::Ready(()) || result == PollResult::<()>::Pending,
     post.log@ == pre.log@.push(poll_event(turn.id(), result)),
   ensures
     post.inv(),
@@ -120,7 +113,7 @@ impl Executor {
       // the poll. Only the look below copies that the task joined, so the log names it after the poll: Verus refuses
       // another order. What no proof shows is that the poll is logged during this hold, not later.
       finished_turn = locked.end_poll(
-        turn, is_finished, polled, finished, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()));
+        turn, is_finished, polled, finished, Tracked(self.seen.borrow_mut()));
       self.log = Ghost(self.log@.push(poll_event(turn0.id(), result)));
       panic = payload;
       proof { inv_after_poll(*old(self), *self, turn0, result); }
@@ -148,7 +141,6 @@ impl Executor {
     if !wants_next {
       return None;
     }
-    proof { assert(ids(joined_of(mid.seen@.value().queue)).len() == mid.seen@.value().queue.len()); }
     let Some(turn) = next else {
       let ghost pre = *self;
       self.found_empty_action();

@@ -2,10 +2,10 @@ use crate::proof::log_steps::*;
 use crate::spec::fifo_queue::*;
 use crate::spec::log::*;
 #[cfg(verus_keep_ghost)]
-use crate::types::queue_state::{joined_in, joined_of, spawned_in};
+use crate::types::queue_state::{lemma_live_after_news, spawned_in};
 #[cfg(verus_keep_ghost)]
 use crate::types::queues::{all_live, looked};
-use crate::types::{Entry, Turn, TID};
+use crate::types::{Turn, TID};
 use super::Executor;
 use vstd::prelude::*;
 use vstd::tokens::ValueToken;
@@ -15,7 +15,7 @@ verus! {
 impl Executor {
   /// `id` names an unfinished task.
   pub open spec fn live(self, id: TID) -> bool {
-    self.ids@.live().contains(id)
+    self.seen@.value().live.contains(id)
   }
 
   /// The executor took this unfinished task out of the queue for a poll that it has not ended yet.
@@ -23,8 +23,7 @@ impl Executor {
     &&& turn.wf()
     &&& self.seen@.value().polling == Some(turn.header())
     &&& self.live(turn.id())
-    &&& forall |i: int| 0 <= i < self.seen@.value().queue.len() ==>
-          (#[trigger] self.seen@.value().queue[i]).id != turn.id()
+    &&& !self.seen@.value().queue.contains(turn.id())
     // Its poll uses up the first entry of the queue.
     &&& self.inv_with(drop_n(self.queue(), 1))
     &&& poll_ok_at(self.log@, self.log@.len() as int, turn.id(), 1)
@@ -52,8 +51,8 @@ impl Executor {
     &&& queue_log(self.log@) == self.seen@.value().log
     &&& forall |id: TID| #[trigger] self.live(id) <==> spawned(self.log@, id) && !finished(self.log@, id)
     &&& forall |id: TID| #[trigger] spawned(self.log@, id) <==> self.ids@@.contains(id)
-    &&& all_live(self.seen@.value().queue, self.ids@.live())
-    &&& ids(joined_of(self.seen@.value().queue)) == queue
+    &&& all_live(self.seen@.value().queue, self.seen@.value().live)
+    &&& self.seen@.value().queue == queue
   }
 
   /// The executor has looked at the queue since its last sleep, and the log has all sleeps.
@@ -147,15 +146,14 @@ pub proof fn state_after_look(pre: Executor, post: Executor)
     grows_by(pre.log@, post.log@, is_prep()),
 {
   let (old, now) = (pre.seen@.value(), post.seen@.value());
-  let (news, fresh) = (now.news(old), now.fresh(old));
+  let news = now.news(old);
   after_news(pre.log@, news);
   steps_ok_after_news(pre.log@, news);
-  assert(ids(joined_of(now.queue)) =~= ids(joined_of(old.queue)) + ids(joined_of(fresh)));
-  joined_spawns(fresh);
+  lemma_live_after_news(old.live, news);
   assert forall |id: TID| #[trigger] post.live(id) <==> spawned(post.log@, id) && !finished(post.log@, id) by {
     assert(pre.live(id) <==> spawned(pre.log@, id) && !finished(pre.log@, id));
     if finished(pre.log@, id) { finished_was_spawned(pre.log@, id); }
-    if spawned_in(fresh, id) { assert(!pre.ids@@.contains(id)); }
+    if spawned_in(news, id) { assert(!pre.ids@@.contains(id)); }
   }
   assert forall |id: TID| #[trigger] spawned(post.log@, id) <==> post.ids@@.contains(id) by {
     assert(spawned(pre.log@, id) <==> pre.ids@@.contains(id));
@@ -176,24 +174,6 @@ pub proof fn inv_after_look(pre: Executor, post: Executor)
     grows_by(pre.log@, post.log@, is_prep()),
 {
   state_after_look(pre, post);
-}
-
-/// The log names the new tasks among those that joined.
-proof fn joined_spawns(s: Seq<Entry>)
-  ensures
-    forall |id: TID| #[trigger] joined_of(s).contains(Joined { id, how: How::Spawned }) <==> spawned_in(s, id),
-{
-  assert forall |id: TID| #[trigger] joined_of(s).contains(Joined { id, how: How::Spawned }) <==> spawned_in(s, id) by {
-    let j = Joined { id, how: How::Spawned };
-    if joined_of(s).contains(j) {
-      let i = choose |i: int| 0 <= i < s.len() && joined_of(s)[i] == j;
-      assert(s[i].spawned && s[i].id == id);
-    }
-    if spawned_in(s, id) {
-      let i = choose |i: int| 0 <= i < s.len() && (#[trigger] s[i]).spawned && s[i].id == id;
-      assert(joined_of(s)[i] == j);
-    }
-  }
 }
 
 /// Logging an event that neither polls nor names a change to the queue. It may be that of a

@@ -368,7 +368,9 @@ impl LiveTask {
 /// What makes a new task live.
 pub tracked struct Newcomer {
   pub tracked newcomer: TaskSm::newcomer,
-  /// That no log of the executor names the task yet.
+  /// No other task has its ID.
+  pub tracked owned: IdSm::owned,
+  /// No log names the task yet.
   pub tracked fresh: IdSm::fresh,
   pub tracked flags: pcell::PointsTo<Flags>,
   pub tracked live_idx: pcell::PointsTo<usize>,
@@ -377,6 +379,7 @@ pub tracked struct Newcomer {
 impl Newcomer {
   pub open spec fn fits(self, h: HeaderPerm) -> bool {
     &&& self.newcomer.instance_id() == h.value().ticket_issuer@
+    &&& self.owned.element() == h.value().id@ && self.owned.instance_id() == h.value().ctx.ids().tasks
     &&& self.fresh.element() == h.value().id@ && self.fresh.instance_id() == h.value().ctx.ids().tasks
     &&& self.flags.id() == h.value().flags.id() && *self.flags.value() is Queued
     &&& self.live_idx.id() == h.value().live_idx.id()
@@ -426,7 +429,7 @@ impl NewTask {
   pub fn new<F: Future<Output = ()> + Send + 'static>(future: F, ctx: Arc<WakeCtx>) -> (r: Self)
     ensures r.ctx_ids() == ctx.ids(),
   {
-    let (id, Tracked(fresh)) = IdSource::fresh(ctx.queue().ids());
+    let (id, Tracked(owned), Tracked(fresh)) = IdSource::fresh(ctx.queue().ids());
     let tracked (Tracked(sm), Tracked(mut n_refs), _, _, Tracked(word), Tracked(newcomer), _, _, Tracked(turn)) =
       TaskSm::Instance::initialize(None, None);
     let (c_n_refs, Tracked(n_refs_perm)) = PAtomicUsize::new(1);
@@ -441,7 +444,7 @@ impl NewTask {
       h, sm, Count { perm: n_refs_perm, n_refs }, WordHeld { perm: word_perm, word, member: None });
     NewTask {
       live: LiveTask { ptr, token: Tracked(OwnerToken { shared, owner, future, turn }) },
-      parts: Tracked(Newcomer { newcomer: newcomer.tracked_unwrap(), fresh, flags, live_idx }),
+      parts: Tracked(Newcomer { newcomer: newcomer.tracked_unwrap(), owned, fresh, flags, live_idx }),
     }
   }
 

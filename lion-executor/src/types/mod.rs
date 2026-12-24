@@ -15,7 +15,7 @@ pub(crate) use duration::Duration;
 pub(crate) use instant::Instant;
 pub(crate) use ids::IdLog;
 pub(crate) use task_raw::PanicPayload;
-pub(crate) use queue_state::{Entry, QueueSm, Seen, Sleep, SleepStage, SleepToken};
+pub(crate) use queue_state::{QueueSm, Seen, Sleep, SleepStage, SleepToken};
 pub(crate) use queues::ExecutorTokens;
 pub(crate) use task::{Ended, LiveTask, NewTask, TaskRef, Turn};
 pub(crate) use lion_executor_spec::types::TaskView;
