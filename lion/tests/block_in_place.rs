@@ -43,3 +43,12 @@ fn the_inner_runtimes_socket_works() {
     assert_eq!(block_in_place(read), b'x');
   });
 }
+
+#[test]
+fn a_panic_of_the_closure_goes_on_in_the_caller() {
+  let rt = lion::Runtime::new().unwrap();
+  let run = || rt.block_on(async { block_in_place(|| panic!("mine")) });
+  let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_err();
+  assert_eq!(panic.downcast_ref::<&str>(), Some(&"mine"));
+  assert_eq!(rt.block_on(async { block_in_place(|| 5) }), 5);
+}

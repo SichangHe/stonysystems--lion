@@ -73,6 +73,7 @@ pub mod task {
   // The worker thread blocks on the join, which is exactly block_in_place's
   // contract (this worker is given over to blocking work). A socket of this
   // worker that has to wait there gives an error, as no event of it can come.
+  // If the closure panics, that panic goes on here.
   pub fn block_in_place<F, R>(f: F) -> R
   where
     F: FnOnce() -> R + Send,
@@ -85,7 +86,7 @@ pub mod task {
         f()
       })
       .join()
-      .unwrap()
+      .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
   }
 }

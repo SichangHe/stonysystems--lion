@@ -72,12 +72,12 @@ impl Registration {
   /// Must be called while the source that was registered still lives. Also works where the resource's reactor
   /// is not the current one, or is gone.
   ///
-  /// If `source` has another number, it is not the one that was registered. Then the OS may still
-  /// know the resource, so that stays as long as the reactor.
+  /// If `source` has another number, it is not the one that was registered. Then that one stays known to the OS.
   pub fn deregister(self, source: &impl OsSource) -> IoResult<()> {
     let Registration { resource, fd } = self;
     let source = &mut Source::new(source);
     if source.fd != fd {
+      resource.driver().release(&resource);
       return IoResult::Err(IoError { inner: std::io::ErrorKind::InvalidInput.into() });
     }
     let result = with_current_reactor(|reactor| {

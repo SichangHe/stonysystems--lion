@@ -147,7 +147,6 @@ impl Registrations {
     let mut registered = lock(&self.driver.registered);
     registered.closed = true;
     let released = std::mem::take(&mut registered.released);
-    // Also those that the OS may still know, as their deregistration failed: nobody will look at an event.
     let abandoned = std::mem::take(&mut registered.resources);
     drop(registered);
     drop(released);
@@ -254,16 +253,21 @@ impl IoDriver {
     resource: &Arc<IoResource>,
     source: &mut Source,
   ) -> IoResult<()> {
-    if let Err(e) = self.registry.deregister(&mut SourceFd(&source.fd)) {
-      // The OS may still send events for it, so the resource stays as long as the reactor.
-      return IoResult::Err(IoError { inner: e });
+    let result = self.registry.deregister(&mut SourceFd(&source.fd));
+    self.release(resource);
+    match result {
+      Ok(()) => IoResult::Ok(()),
+      Err(e) => IoResult::Err(IoError { inner: e }),
     }
+  }
+
+  /// Has `resource` freed before the next poll. The OS may still know it: its events are ignored then.
+  pub(crate) fn release(&self, resource: &IoResource) {
     let mut registered = lock(&self.registered);
     let registration = registered.resources.remove(&resource.key.load(Ordering::Relaxed));
     if !registered.closed {
       registered.released.extend(registration);
     }
-    IoResult::Ok(())
   }
 }
 
