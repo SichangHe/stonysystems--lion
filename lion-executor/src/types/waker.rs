@@ -182,11 +182,11 @@ impl TaskWaker {
   }
 
   unsafe fn wake(data: *const ()) {
-    unsafe { TaskRef::from_waker_data(data) }.wake();
+    unsafe { TaskRef::from_waker_data(data) }.wake(Tracked::assume_new());
   }
 
   unsafe fn wake_by_ref(data: *const ()) {
-    ManuallyDrop::new(unsafe { TaskRef::from_waker_data(data) }).wake_by_ref();
+    ManuallyDrop::new(unsafe { TaskRef::from_waker_data(data) }).wake_by_ref(Tracked::assume_new());
   }
 
   unsafe fn drop(data: *const ()) {

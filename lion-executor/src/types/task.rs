@@ -166,50 +166,54 @@ impl TaskRef {
     ptr_ref(self.ptr, Tracked(self.token.borrow().header_perm()))
   }
 
-  /// Reads the bits. On the task's own thread that is enough if the task is queued or done:
-  /// nobody else starts its next poll.
+  /// Whether the task was woken already. On the task's own thread that is enough if the task is queued or done:
+  /// nobody else starts its next poll. Gives `one` back if the task is idle or running, or stands for the
+  /// future of `block_on`.
   #[inline(always)]
-  fn peek(&self) -> (r: (u8, Tracked<Option<WakeNoted>>))
-    requires
-      self.accepted(),
-    ensures
-      r.0 != 0 && r.0 != RUNNING ==> (r.1@ matches Some(noted) && noted.sm_id() == self.sm_id()),
-  {
-    proof { use_type_invariant(self); }
-    let header = self.header();
-    let tracked token = self.token.borrow();
-    let tracked shared = &token.shared;
-    let tracked mut noted = None;
-    let v;
-    open_atomic_invariant!(shared.bits.borrow() => bits => {
-      v = header.bits.load(Tracked(&bits.perm));
-      proof {
-        if v != 0 && v != 2 { noted = Some(bits.noted(token.bits_key())); }
-      }
-    });
-    (v, Tracked(noted))
-  }
-
-  /// Sets `QUEUED`. If the task was idle, the wake is won, and this thread must put the task into the
-  /// queue. What this thread wrote before is visible to the task's next poll, also if another
-  /// thread won: this changes the bits in any case, and the worker swaps them just before the poll.
-  #[inline(always)]
-  fn set_queued(&self) -> (r: (bool, Tracked<Option<Won>>, Tracked<Option<WakeNoted>>))
+  fn peek(&self, Tracked(one): Tracked<OneWake>) -> (r: (bool, Tracked<Result<WakeNoted, OneWake>>))
     requires
       self.accepted(),
     ensures
       if r.0 {
-        r.1@ matches Some(won) && won.of(*self)
+        r.1@ matches Ok(noted) && noted.sm_id() == self.sm_id()
       } else {
-        r.2@ matches Some(noted) && noted.sm_id() == self.sm_id()
+        r.1@ is Err
       },
   {
     proof { use_type_invariant(self); }
     let header = self.header();
     let tracked token = self.token.borrow();
     let tracked shared = &token.shared;
-    let tracked mut won = None;
-    let tracked mut noted = None;
+    let tracked mut r = None;
+    let v;
+    open_atomic_invariant!(shared.bits.borrow() => bits => {
+      v = header.bits.load(Tracked(&bits.perm));
+      proof {
+        r = Some(if v != 0 && v != RUNNING && v & BLOCK_ON == 0 { Ok(bits.noted(token.bits_key(), one)) } else { Err(one) });
+      }
+    });
+    (v != 0 && v != RUNNING && v & BLOCK_ON == 0, Tracked(r.tracked_unwrap()))
+  }
+
+  /// Sets `QUEUED`. If the task was idle, the wake is won, and this thread must put the task into the
+  /// queue. What this thread wrote before is visible to the task's next poll, also if another
+  /// thread won: this changes the bits in any case, and the worker swaps them just before the poll.
+  #[inline(always)]
+  fn set_queued(&self, Tracked(one): Tracked<OneWake>) -> (r: (bool, Tracked<Result<Won, WakeNoted>>))
+    requires
+      self.accepted(),
+    ensures
+      if r.0 {
+        r.1@ matches Ok(won) && won.of(*self)
+      } else {
+        r.1@ matches Err(noted) && noted.sm_id() == self.sm_id()
+      },
+  {
+    proof { use_type_invariant(self); }
+    let header = self.header();
+    let tracked token = self.token.borrow();
+    let tracked shared = &token.shared;
+    let tracked mut r = None;
     let Tracked(log) = header.ctx.queue().log();
     let v;
     // One step wins the wake and logs that the task is on its way.
@@ -219,53 +223,54 @@ impl TaskRef {
         v = header.bits.fetch_or(Tracked(&mut bits.perm), QUEUED);
         proof {
           let k = token.bits_key();
-          match bits.wake(k, &shared.sm, token.accepted.tracked_borrow(), before) {
-            Some((ticket, member)) => {
+          match bits.wake(k, &shared.sm, token.accepted.tracked_borrow(), before, one) {
+            Ok((ticket, member)) => {
               let tracked slot = log.wake(k.id, &mut events);
-              won = Some(Won { ticket: bits.send(k, &shared.sm, ticket, &slot), member, slot });
+              r = Some(Ok(Won { ticket: bits.send(k, &shared.sm, ticket, &slot), member, slot }));
             },
-            None => { },
+            Err(noted) => { r = Some(Err(noted)); },
           }
-          noted = Some(bits.noted(k));
         }
       });
     });
     if v & BLOCK_ON != 0 {
       header.ctx.wake_block_on();
     }
-    (v == 0, Tracked(won), Tracked(noted))
+    (v == 0, Tracked(r.tracked_unwrap()))
   }
 
   /// This and the next are what a waker does: see `TaskRef::accepted`.
   // TODO: slow: a wake on the worker's thread could hand this reference to the queue, instead of
   // counting a new one there and dropping this one, two atomic changes. A `std` mutex cannot lie in
   // memory that this reference alone keeps, as unlocking may still touch it.
-  pub fn wake(self) -> (r: Tracked<WakeNoted>)
+  pub fn wake(self, one: Tracked<OneWake>) -> (r: Tracked<WakeNoted>)
     requires self.accepted(),
     ensures r@.sm_id() == self.sm_id(),
   {
-    self.wake_by_ref()
+    self.wake_by_ref(one)
   }
 
   /// Counts a new reference only if the task was idle. During its own poll this is how a task yields:
   /// it goes to the back of the queue afterwards.
-  pub fn wake_by_ref(&self) -> (r: Tracked<WakeNoted>)
+  pub fn wake_by_ref(&self, Tracked(one): Tracked<OneWake>) -> (r: Tracked<WakeNoted>)
     requires self.accepted(),
     ensures r@.sm_id() == self.sm_id(),
   {
     let ctx = &self.header().ctx;
     let (is_here, Tracked(here)) = ctx.is_here();
+    let tracked mut one = one;
     if is_here {
-      let (v, Tracked(noted)) = self.peek();
-      if v != 0 && v != RUNNING && v & BLOCK_ON == 0 {
-        return Tracked(noted.tracked_unwrap());
+      let (woken, Tracked(r)) = self.peek(Tracked(one));
+      if woken {
+        return Tracked(r.tracked_unwrap());
       }
+      proof { one = r.tracked_unwrap_err(); }
     }
-    let (won, Tracked(ticket), Tracked(noted)) = self.set_queued();
+    let (won, Tracked(r)) = self.set_queued(Tracked(one));
     if !won {
-      return Tracked(noted.tracked_unwrap());
+      return Tracked(r.tracked_unwrap_err());
     }
-    let tracked Won { ticket, member, slot } = ticket.tracked_unwrap();
+    let tracked Won { ticket, member, slot } = r.tracked_unwrap();
     let task = self.clone();
     match ctx.queue().push_woken(task, Tracked(ticket), Tracked(member), Tracked(slot)) {
       Err(gone) => Tracked(WakeNoted::gone(gone.borrow(), self)),

@@ -29,7 +29,7 @@ Defined in `src/executor/inv.rs`. Every step of the executor requires and ensure
 - **The queue's log** (`QueueSm` in `src/types/queue_state.rs`) is written at once, by any thread. `Waking(tid)` is
   written in the same atomic step in which a thread wins the wake of an idle task. `Joined` is written when the task gets
   its place, while that thread has the lock. The system may hold up the thread in between. That every
-  `Waking` is followed by its `Joined` is proven nowhere, and not yet assumed anywhere.
+  `Waking` is followed by its `Joined` is not proven. The theorem will assume it, with a bound.
 - **The worker's log** also has the worker's own events: polls, parks, and looks that found the queue empty. The worker
   cannot name what others do at the time they do it. So whenever it has the lock, it copies to its log what is new
   in the queue's. It does that at every turn and after every sleep.
