@@ -120,15 +120,15 @@ theorems:
     joined, if it was idle. How long it may take is not proven. The
     theorem assumes that the task is in the queue in time (`called_wakers_wake` and `somebody_wakes_in_time` in
     lion-liveness), counted in ticks of the worker that owns the task.
-  - Which of two entries comes first in the worker's log: a poll, or that the task joined again after it. The code logs the poll
-    first (`Executor::next_task`), but Verus would also accept the other order.
+  - That the worker writes the end of a poll to its log during the hold that ends it. `Executor::next_task` does. Proven is that
+    the poll comes first in that log, before a `Joined` of the same task that follows from it.
   - That shutdown and the last reference free everything. Tests under Miri check that.
 - **Memory ordering is only tested.** vstd's atomics, which hold a task's count and the word that says whether it is live, are
   sequentially consistent, but its contracts say nothing about what else one thread sees of another's writes.
   A poll must see what was written before each wake, also before one that changed nothing because the
   task was woken already. The code gets this from the lock: every wake of a live task takes it, and so does the
   worker before each poll. Verus demands both, as the flags are plain memory that only the lock gives access to. That the lock
-  orders all other writes too is the contract of `std::sync::Mutex`. `lion-utility/tests/atomic_flags.rs` tests it under Miri. A wake
+  orders all other writes too is the contract of `std::sync::Mutex`. `lion-utility/tests/writes_before_wakes.rs` tests it under Miri. A wake
   that finds the word `DONE` takes no lock and orders nothing: no poll follows.
 - **Wakes of `block_on`'s own future** go through a flag (`WakeCtx::wake_block_on`), as that future is no
   task. Proven is only that the worker does not wait in a park in which it found that flag set. Verus accepts code that
@@ -346,7 +346,8 @@ theorems:
 - **The lock of the queue may hold a thread up.** The worker takes it once per turn, once more in each loop of turns, and twice in each
   park, any thread for each new task and for each wake of a live task, also if that task was woken already. No user code runs while it is held, only a few steps. But the system may stop a
   thread just then, and `std::sync::Mutex` does not promise who gets it next. That the worker gets it falls under
-  the assumption that a tick ends. That others get it, and in what time, is not assumed anywhere yet.
+  the assumption that a tick ends. That others get it falls under those that a called waker, or somebody else's wake, puts the task
+  into the queue in time (`called_wakers_wake`, `somebody_wakes_in_time`). The wait comes before `Joined`.
   When an executor goes away, it holds the lock until all its tasks are marked as done, however many there are.
 - **The top theorem holds under assumptions.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
   of workers (`every_task_finishes`), and `composed/proof/every_task_finishes.rs` proves it. The proof speaks of logs. That the
@@ -395,7 +396,7 @@ theorems:
   budget at `cap ∈ {1, 2}`; the theorem itself is proven for all `cap >= 1`.
 - **That a wake reaches the run queue was assumed in the model** (lion-liveness does not see the
   waker's code). In lion-executor it is proven for wakes from any thread: whoever wakes an idle task puts
-  it at the back of the queue, and the log of the queue has `Joined`. The worker copies
+  it at the back of the queue, and the log of the queue gets its `Joined` in the same hold. The worker copies
   that log to its own whenever it looks, so its log has the same events in the same order.
   Only the worker takes tasks out. `Executor::park` sleeps at most once, and what joined before the look that follows
   the sleep is in the worker's log right after `Park`. Trusted: `park_raw` sleeps once. The log does not tell wakes in the sleep from those just before it. The two

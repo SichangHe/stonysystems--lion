@@ -45,3 +45,68 @@ impl InnerHandle {
     (shared.handle(Some(waker)), refused)
   }
 }
+
+#[cfg(test)]
+mod test {
+  use super::{spawn, NewTask};
+  use crate::Runtime;
+  use std::future::{poll_fn, Future};
+  use std::pin::Pin;
+  use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+  use std::sync::{mpsc, Arc, Mutex};
+  use std::task::{Context, Poll, Waker};
+  use std::time::Duration;
+
+  type Slot = Arc<Mutex<Option<Waker>>>;
+
+  /// Finishes at once, but first puts its waker into `own`. Its destructor wakes the task in `other`.
+  struct WakesInDrop {
+    own: Slot,
+    other: Slot,
+  }
+
+  impl Future for WakesInDrop {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+      *self.own.lock().unwrap() = Some(cx.waker().clone());
+      Poll::Ready(())
+    }
+  }
+
+  impl Drop for WakesInDrop {
+    fn drop(&mut self) {
+      let waker = self.other.lock().unwrap().take();
+      waker.expect("the other task was polled before").wake();
+    }
+  }
+
+  /// The executor drops a finished future at once, although a waker of its task is left, and without the lock of the
+  /// queue: the wake takes it. `spawn` for users hides this, as its wrapper drops the user's future within the poll.
+  #[test]
+  fn a_finished_future_is_dropped_at_once_and_without_the_lock() {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+      let runtime = Runtime::new().unwrap();
+      let ctx = &runtime.handle.inner.ctx;
+      let (own, other, n_polls) = (Slot::default(), Slot::default(), Arc::new(AtomicUsize::new(0)));
+      let (other2, n_polls2) = (other.clone(), n_polls.clone());
+      let waits = poll_fn(move |cx| {
+        *other2.lock().unwrap() = Some(cx.waker().clone());
+        if n_polls2.fetch_add(1, SeqCst) == 0 { Poll::Pending } else { Poll::Ready(()) }
+      });
+      assert!(spawn(ctx, NewTask::new(waits, ctx.clone())).is_none());
+      assert!(spawn(ctx, NewTask::new(WakesInDrop { own: own.clone(), other }, ctx.clone())).is_none());
+      runtime.block_on(poll_fn(|cx| {
+        if n_polls.load(SeqCst) == 2 {
+          return Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+      }));
+      assert!(own.lock().unwrap().is_some());
+      send.send(()).unwrap();
+    });
+    receive.recv_timeout(Duration::from_secs(if cfg!(miri) { 60 } else { 10 })).expect("the executor hangs");
+  }
+}
