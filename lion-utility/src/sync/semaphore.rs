@@ -1,7 +1,8 @@
 //! `Semaphore`. The verified `PermitKernel` counts, and the queue is first come, first served.
 //!
-//! Verified: each `Permit` has a `Grant` from its own semaphore's kernel, also if it had to wait.
-//! What is outside `verus!` is not; it only passes on, or could at worst lose a permit.
+//! Verified: each `Permit` has a `Grant` from its own semaphore's kernel, also if it had to wait. And each step under the lock does what it says.
+//! The way from there to the caller is proven only in part: what the functions below promise (listed in `TCB_and_limitations.md`). The rest,
+//! as all that is outside `verus!`, is at most tested. A fault there could lose permits, leave a dropped `Acquire` in the line, or not close.
 
 use crate::sync::block_on;
 use crate::sync::guarded::{Invariant, Lock};
@@ -389,7 +390,7 @@ impl Semaphore {
     exists |before: State, after: State| #[trigger] self.state.has_changed(before, after) && polled(before, after, waits, n, step)
   }
 
-  /// What `poll` may tell its caller: what a step under the lock came to. So no permit is lost on the way.
+  /// What `poll` may tell its caller: what a step under the lock came to. So a poll that does no more than this loses no permit.
   spec fn may_say(&self, waits: Option<u64>, n: u32, step: Step) -> bool {
     self.has_polled(waits, n, step) || match step {
       Step::Has(grant) => waits is None && self.has_taken(n as int),
@@ -553,9 +554,10 @@ impl Semaphore {
   /// Not for a mutex's semaphore, which nobody else can reach.
   fn try_add(&self, n: usize) -> (r: Result<Tracked<Option<Called>>, ()>)
     requires self.id().limit is None,
-    ensures r matches Ok(called) ==>
-      exists |before: State, after: State|
+    ensures
+      r matches Ok(called) ==> exists |before: State, after: State|
         #[trigger] self.state.has_changed(before, after) && served(before, after, n as int, called_by(called@)),
+      r is Err ==> self.has_looked(),
   {
     let ghost id = self.id();
     let wakers = self.state.with(|state: &mut State| -> (r: Result<Option<Wakers>, ()>)
@@ -736,7 +738,14 @@ pub struct Acquire<S: HasSemaphore> {
 }
 
 impl<S: HasSemaphore> Acquire<S> {
-  pub(crate) fn new(owner: S, n: u32) -> Self {
+  /// It asks for `n` permits, and is not in the line.
+  pub(crate) closed spec fn is_new(self, owner: S, n: u32) -> bool {
+    self.owner == Some(owner) && self.n == n && self.waits is None
+  }
+
+  pub(crate) fn new(owner: S, n: u32) -> (r: Self)
+    ensures r.is_new(owner, n),
+  {
     Acquire { owner: Some(owner), n, waits: None }
   }
 
@@ -746,7 +755,8 @@ impl<S: HasSemaphore> Acquire<S> {
     ensures
       r matches Some(Poll::Ready(Ok(permit))) ==> permit.n() == old(self).n,
       // It keeps its ID, and tells what the poll came to.
-      r is None ==> *final(self) == *old(self),
+      r is None ==> *final(self) == *old(self) && old(self).owner is Some && exists |semaphore: Semaphore|
+        semaphore.id() == old(self).owner.unwrap().permits_id() && #[trigger] semaphore.may_say(old(self).waits, old(self).n, Step::UsedUp),
       r matches Some(Poll::Pending) ==> {
         &&& final(self).owner == old(self).owner && final(self).owner is Some && final(self).n == old(self).n && final(self).waits is Some
         &&& exists |semaphore: Semaphore| semaphore.id() == final(self).owner.unwrap().permits_id()
@@ -797,6 +807,10 @@ impl<S: HasSemaphore> Permit<S> {
     self.grant.n()
   }
 
+  pub closed spec fn semaphore_id(self) -> PermitsId {
+    self.owner.permits_id()
+  }
+
   pub(crate) fn try_new(owner: S, n: u32) -> (r: Result<Self, TryAcquireError>)
     ensures
       r matches Ok(permit) ==> permit.n() == n,
@@ -832,7 +846,9 @@ impl<S: HasSemaphore> Permit<S> {
   }
 
   /// The semaphore has fewer permits from now on.
-  pub fn forget(mut self) {
+  pub fn forget(mut self)
+    ensures exists |semaphore: Semaphore| semaphore.id() == self.semaphore_id() && #[trigger] semaphore.has_looked(),
+  {
     let grant = self.take_all();
     self.owner.semaphore().forget(grant);
   }
@@ -850,7 +866,8 @@ impl<S: HasSemaphore> Permit<S> {
     self.grant.merge(grant)
   }
 
-  /// Verus does not check that `other` is dropped if it is of another semaphore: that is what the first error says.
+  /// What is too much goes back. Not proven where the error is the first one: Verus does not check that the semaphores differ then, nor that
+  /// `other` is dropped.
   fn try_merge(&mut self, mut other: Self) -> (r: Result<(), &'static str>)
     ensures
       final(self).owner == old(self).owner,
@@ -877,7 +894,7 @@ impl<S: HasSemaphore> Permit<S> {
     ensures
       final(self).owner == old(self).owner,
       r matches Some(grant) ==> grant.id() == old(self).owner.permits_id() && grant.n() == n && final(self).n() == old(self).n() - n,
-      r is None ==> final(self).n() == old(self).n(),
+      r is None ==> n > old(self).n() && final(self).n() == old(self).n(),
     opens_invariants none
     no_unwind
   {
@@ -891,7 +908,7 @@ impl<S: HasSemaphore> Permit<S> {
     S: Clone,
     ensures
       r matches Some(part) ==> part.n() == n && final(self).n() == old(self).n() - n,
-      r is None ==> final(self).n() == old(self).n(),
+      r is None ==> n > old(self).n() && final(self).n() == old(self).n(),
   {
     if n > u32::MAX as usize {
       return None;

@@ -638,7 +638,7 @@ so its behavior is still invisible to verification.
 | src/sync/queue.rs:163 | `clone_waker` | raw | no ensures |
 | src/sync/queue.rs:170 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
 | src/sync/queue.rs:617 | `Wakers::wake` | semantic | calls each of the wakers, and gives a `Called` that says so. If one panics, it calls the rest before the panic goes on, which `tests/waker_panics.rs` tests |
-| src/sync/semaphore.rs:497 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
+| src/sync/semaphore.rs:612 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
 
 Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
 trust-free: most of the crate is whole-module trusted glue. See the
@@ -717,17 +717,18 @@ interval's `deadline == first + fires×period`).
 **The semaphore and the mutex** are verified beyond a kernel. A permit is a token that code cannot
 copy (`Grant`), also while it waits in the queue for a waiter to look. So each `Permit` and each
 mutex guard has permits of its own semaphore, and who reaches a mutex's data has the only one.
-Proven too: whoever asks for `n` permits never gets another number, also after waiting. After a wait that
+Proven too: an `Acquire` never hands out another number of permits than the one it holds (`n`), also after waiting. After a wait that
 is checked when it runs: if the number were wrong, the permits would go back and the waiter would be told
 that the semaphore is closed. That this never happens is argued (the queue finds a waiter by its own ID), not proven. Proven is that an
 `Acquire` keeps the ID that a poll gave it, and polls with it (`Acquire::step`).
 Under the lock it is proven who is in the line after each step (`served`, `left`, `closed` and `polled` in
 `sync/semaphore.rs`): a waiter that leaves takes nobody else along, a poll takes only the grant of the ID that it was
-given, and all others stay until they are served or the semaphore is closed. **No step under the lock loses a permit. For the way from the lock to the caller this is proven only in part**, see below. For the steps: the stock, which is the free permits and
-those of waiters that were served but did not look yet, falls only by what a poll hands out, and what a leaver got but did not
+given, and all others stay until they are served or the semaphore is closed. **Each step under the lock is
+proven to do with the permits what it says. The way from the lock to the caller is proven only in part, and the rest is at most tested**, see below. For the steps: the stock, which is the free permits and
+those of waiters that were served but did not look yet, falls only by what a poll or `try_acquire` hands out and by what `forget_permits` takes away, and what a leaver got but did not
 see goes back (`stocked`; not promised beyond 2^64 permits). Also checked: whoever is served there, or sent away, has
 its waker called after the lock is released, also if another one panics. `Wakers::wake` gives a receipt
-(`Called`), and the functions of `Semaphore` that serve today must return one for the wakers of a step that this lock has seen.
+(`Called`), and `give_back`, `leave`, `send_away`, and `try_add` when it succeeds, must return one for the wakers of a step that this lock has seen.
 Nothing makes a new function that serves ask for one.
 Verus does not check that it is the step which served: code written to deceive could name any other step of this lock, also an
 extra one of its own that does nothing. Not covered is the plain Rust that calls these functions: that a dropped `Acquire` leaves the line, and that `close`
@@ -736,7 +737,7 @@ Not proven: that a user ever gives a permit back, that nobody else has the ID of
 and what plain Rust promises: `add_permits` needs a semaphore that may grow, so a mutex's semaphore
 must not be reachable from outside (`sync/owner.rs`); `Notify` and `mpsc` call the queue unchecked.
 
-**Everyone in the semaphore's line is served**, or leaves, or the semaphore is closed (`everyone_is_served` in `sync/served.rs`). This is proven
+**Everyone in the semaphore's line is handed its permits by a step under the lock**, or leaves, or the semaphore is closed (`everyone_is_served` in `sync/served.rs`). This is proven
 for each endless run of moves, and Verus checks that whoever takes the semaphore's lock makes one of these moves (`State::may_become`). That
 what the lock holds forms such a run is argued: it lets in one at a time. The theorem assumes four things of the program and the runtime:
 - there are never 2^64 permits;
@@ -760,19 +761,26 @@ not checked (§3).
 Which move a function makes is what its contract says. `may_become` alone allows any, so a new function could throw away free permits, as
 `forget_permits` does; today's `is_closed`, `available_permits` and `forget` promise that they do not (`has_looked`).
 
-**Between the semaphore's lock and the caller** it is proven that
-- a poll and an `Acquire` say what a step under the lock came to: they hand on the permits that it gave, and say that the semaphore is closed only if the
-  step said so, or if the number was wrong and the permits went back (`may_say`); who is in line polls with its ID;
-- `try_acquire` fails only if a step under the lock refused (`has_refused`);
-- `split` and `merge` keep the number of permits, and what is too much for a merge goes back;
-- a dropped `Permit` gives back what it had (`has_got_back`).
+**From the semaphore's lock to the caller**, only what this list says is proven. Everything else on that way, also in `sync/mutex.rs`, is not proven, but at most tested. In `sync/semaphore.rs`:
+- `Semaphore::try_take`: a grant is of this semaphore and has the number asked for, and a step took so many. An error means that a step refused (`has_refused`).
+- `Semaphore::poll`, `poll_waiting`: the answer is one that a poll for this number and ID came to, or `try_take`. The one other case: a poll got a
+  wrong number, gave it back, and the answer is `Closed` (`may_say`).
+- `Semaphore::give_back`, `leave`, `try_add`, `send_away`: such a step took place, and the wakers of one such step were called. If `try_add` fails, a step changed
+  neither the line nor the free permits.
+- `Semaphore::forget`, `available_permits`, `is_closed`: a step changed neither the line nor the free permits (`has_looked`).
+- `Acquire::new`: it holds the number and the owner that it was given, and no ID.
+- `Acquire::step`: it polls with its own number and ID. What it returns is an answer that `poll` may give: a permit is `Has`, with the
+  number asked for; while it waits it keeps the ID; an error is `Closed`, or the `Acquire` was done before; `None` is `UsedUp`.
+- `Permit::try_new`: a permit has the number asked for. An error is that of `try_take`.
+- `Permit::give_back`, which its `Drop` calls: a step gave back as many as the permit had, if that was not 0.
+- `Permit::forget`: a step of its semaphore changed neither the line nor the free permits.
+- `Permit::split`: the two parts have as many as the whole had before. `None` means that it had too few, and still has them all.
+- `Permit::try_merge`: the permit has the sum after success, and as many as before after an error. After an error a step gave back what the other
+  had, unless the error is the one for another semaphore: then nothing is proven of the other.
 
-Not proven there:
-- That a function does nothing else. A contract can say which step the lock saw, but not that there was no other. So Verus accepts an
-  `available_permits` that also forgets a permit, and a first poll that enters the line twice. It would need a stronger promise from the trusted `Lock`. Tests
-  catch both (`tests/cancel.rs`, `tests/sync_breadth.rs`).
-- That a permit of another semaphore, which `merge` refuses, is dropped and not leaked.
-- What is plain Rust: the `Drop` of `Permit` and `Acquire`, `Future::poll`, `close`, `add_permits`, and the functions that only pass a call on.
+A contract says that a step took place, not that there was no other. So Verus accepts an `available_permits` that also forgets a permit, and a first poll that
+enters the line twice; `tests/cancel.rs` and `tests/sync_breadth.rs` catch both. More would need a stronger promise from the trusted `Lock`. Verus
+also does not notice a grant that is dropped, except where a contract above rules it out.
 
 **The queue** (`sync/queue.rs`) is verified, with its search: all waiters are in one line in order of their
 IDs, which are distinct; the first that waits is served (by `notify_last` the last), with what was given for its number, and its

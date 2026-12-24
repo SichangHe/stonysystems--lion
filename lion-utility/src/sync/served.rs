@@ -1,4 +1,5 @@
-//! Whoever waits in line for a semaphore gets its permits some day, or leaves, or the semaphore is closed: `everyone_is_served`. Only proofs.
+//! Whoever waits in line for a semaphore is handed its permits by a step under the lock some day, or leaves, or the semaphore is closed:
+//! `everyone_is_served`. Only proofs. The way from that step to the caller is proven only in part, see `TCB_and_limitations.md`.
 //!
 //! A `Run` is an endless list of what the semaphore's lock holds, after each time that somebody had it.
 //!
@@ -646,7 +647,7 @@ proof fn lemma_keeps(r: Run, i: nat, t: nat, w: u64)
   }
 }
 
-/// **Everyone in line is served.** Some day `w` gets its permits, or leaves, or the semaphore is closed.
+/// **Everyone in line is served.** Some day a step under the lock hands `w` its permits, or `w` leaves, or the semaphore is closed.
 pub(super) proof fn everyone_is_served(r: Run, i: nat, w: u64)
   requires
     r.valid() && r.has_room(),
