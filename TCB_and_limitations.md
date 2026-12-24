@@ -15,6 +15,8 @@ only tests show that they are woken after an event. In the list are:
 - further tasks that wait for the same direction of the socket
 - the second wait of a task that waits twice for one direction, as with two reads in one `join!`
 - each task that waits for a socket of another worker, or while the socket's reactor is in use
+- each task that waits with another waker than its own, as inside `FuturesUnordered`: the reactor clones and wakes what is in its
+  place under a lock, where a user's waker could wait for itself
 
 **Not covered: a task that waits for a socket of another worker.** A socket stays with the reactor of the
 runtime or worker in which it was made. A task elsewhere may use it and wait for it. But the reactor's log shows neither
@@ -209,7 +211,7 @@ theorems:
 - **Code that runs while the reactor is borrowed**: `park` wakes tasks, and frees released
   sockets with their wakers. The current reactor is a counted `RefCell`, so
   a waker that is not Lion's own cannot get a second `&mut Reactor` there. If it registers a
-  timer or socket, or sets a waker, it panics. A timer that it drops stays until its time, and
+  timer or socket, it panics. If it waits for a socket, it goes into the socket's list. A timer that it drops stays until its time, and
   of a socket that it drops, the reactor's proofs do not hear.
 - **The blocking pool** (`lion-executor/src/blocking.rs`, plain Rust): nothing of it is proven. On Linux, it
   measures how long some closures wait and compute, and how much CPU time the whole process gets, which tells
@@ -220,7 +222,9 @@ theorems:
   - Any number of tasks may wait for one direction of a socket, and an event calls the wakers in two places. `Waiters` decides
     who gets the reactor's place, which the log shows, and puts everybody else into its list, whose waker is in the other place.
     That this loses no wake rests on four rules at the top of `waiters.rs`, and on the tests in `io.rs`.
-  - `Io::poll` gives the reactor the waker of the task that polls. No proof connects the two.
+  - `Io::poll` gives the reactor the waker of the task that polls. No proof connects the two. That it is the task's own is
+    seen by its data, the address of the task (`is_own_waker` in lion-executor's `tls.rs`).
+  - The `poll_*` methods share one key per direction, so only the last task that waits with them is woken, as in Tokio.
   - `ReactorHandle::set_waker` and `Registration::deregister` compare the socket's reactor with the current one, and leave the log
     alone if they differ. `Reactor::set_waker` is public, so a program that uses lion-reactor alone can break its requirement.
   - The place for wakers from elsewhere is also used on the socket's own thread while its reactor is in use, as when a waker

@@ -15,6 +15,12 @@ pub(crate) fn with_current_task<R>(f: impl FnOnce(*const ()) -> R) -> Option<R> 
   (!data.is_null()).then(|| f(data))
 }
 
+/// Whether this is the own waker of the task being polled, and not one that a combinator or the user made. Its
+/// clone, wake and destructor run no code of the user, and do not panic.
+pub fn is_own_waker(waker: &std::task::Waker) -> bool {
+  with_current_task(|data| data == waker.data()).unwrap_or(false)
+}
+
 /// Whether this thread may block: no runtime polls anything here. Also true in destructors that run as a `Runtime`
 /// is dropped or as `block_on` returns, and in a foreign waker inside a park. Whoever waits there for a task of this
 /// thread waits for ever.

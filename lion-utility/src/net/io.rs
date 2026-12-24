@@ -6,7 +6,7 @@ use crate::net::tcp::method::IoMethod;
 pub(crate) use crate::net::waiters::POLLER;
 use crate::net::waiters::{Waiter, Waiters};
 use bytes::BufMut;
-use lion_executor::coop;
+use lion_executor::{coop, tls::is_own_waker};
 use lion_reactor::{IoResource, IoResult, OsSource, ReactorHandle, Registration, Seen};
 use std::future::poll_fn;
 use std::io::{ErrorKind, Result};
@@ -161,7 +161,7 @@ impl<S: OsSource> Io<S> {
       drop(state);
       match (action, result) {
         (IoAction::Complete, Some(result)) => {
-          self.waiters(method).done(key);
+          self.waiters(method).done(key, cx.waker());
           Poll::Ready(result)
         }
         _ => {
@@ -187,17 +187,20 @@ impl<S: OsSource> Io<S> {
   /// of an earlier one. See `waiters.rs` for why no wake is lost.
   fn wait(&self, key: usize, method: IoMethod, interest: lion_reactor::Interest, seen: Seen<'_>, waker: Waker) {
     let (reactor, waiters) = (ReactorHandle::new(), self.waiters(method));
-    let mut waker = Some(lion_reactor::Waker::from_std(waker));
+    let mut waker = Some(waker);
     let mut _older = None;
     // Asked first, so that a task from elsewhere never keeps the place from one that could use it.
-    if reactor.is_here(seen.resource()) {
-      if let Ok(older) = waiters.hold(key) {
-        waker = reactor.set_waker(seen, interest, waker.take().unwrap()).err();
-        _older = older;
+    if let Some(own) = waker.take_if(|waker| is_own_waker(waker) && reactor.is_here(seen.resource())) {
+      match waiters.hold(key, &own) {
+        Ok(older) => {
+          waker = reactor.set_waker(seen, interest, lion_reactor::Waker::from_std(own)).err().map(|waker| waker.inner);
+          _older = older;
+        }
+        Err(()) => waker = Some(own),
       }
     }
     if let Some(waker) = waker {
-      reactor.set_waker_elsewhere(seen, interest, waiters.join(key, waker.inner));
+      reactor.set_waker_elsewhere(seen, interest, waiters.join(key, waker));
     }
   }
 
@@ -389,12 +392,15 @@ impl<S: OsSource + std::fmt::Debug> std::fmt::Debug for Io<S> {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use lion_executor::Runtime;
+  use lion_executor::{spawn, JoinHandle, Runtime};
   use mio::net::UnixStream;
   use std::future::Future;
   use std::io::{Read, Write};
   use std::os::unix::net::UnixStream as Peer;
+  use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+  use std::sync::mpsc;
   use std::task::{RawWaker, RawWakerVTable, Wake};
+  use std::thread;
 
   fn pair() -> (Io<UnixStream>, Peer) {
     let (socket, peer) = UnixStream::pair().unwrap();
@@ -402,11 +408,12 @@ mod tests {
     (Io::new(socket, Interest::READABLE | Interest::WRITABLE).unwrap(), peer)
   }
 
-  struct Count(std::sync::atomic::AtomicUsize);
+  /// A waker that is not Lion's.
+  struct Count(AtomicUsize);
 
   impl Wake for Count {
     fn wake(self: Arc<Self>) {
-      self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+      self.0.fetch_add(1, SeqCst);
     }
   }
 
@@ -416,42 +423,74 @@ mod tests {
     }
 
     fn get(&self) -> usize {
-      self.0.load(std::sync::atomic::Ordering::SeqCst)
+      self.0.load(SeqCst)
     }
   }
 
-  const DIRECTIONS: [IoMethod; 2] = [IoMethod::Read, IoMethod::Write];
-
-  /// Waits as a task with this key and waker would, until an event.
-  fn wait(io: &Io<UnixStream>, key: usize, method: IoMethod, waker: &Waker) {
-    let cx = &mut Context::from_waker(waker);
+  /// Waits until an event, whatever there is to read.
+  fn wait(io: &Io<UnixStream>, key: usize, method: IoMethod, cx: &mut Context<'_>) {
     assert!(io.poll(cx, key, method, |_, _| -> Result<()> { Err(ErrorKind::WouldBlock.into()) }).is_pending());
   }
 
-  fn wait_count(io: &Io<UnixStream>, key: usize, method: IoMethod) -> Arc<Count> {
+  fn wait_count(io: &Io<UnixStream>, key: usize) -> Arc<Count> {
     let count = Count::new();
-    wait(io, key, method, &count.clone().into());
+    wait(io, key, IoMethod::Read, &mut Context::from_waker(&count.clone().into()));
     count
   }
 
-  /// Runs `f` in a runtime with a socket that becomes readable only after it, then `check`. Before the runtime
-  /// ends, as that wakes everybody.
-  fn event_after<T>(f: impl FnOnce(&Io<UnixStream>) -> T, check: impl FnOnce(&Io<UnixStream>, T)) {
-    Runtime::new().unwrap().block_on(async {
-      let (io, mut peer) = pair();
-      // So that the event that the socket is writable, from its registration, is past.
+  /// A task that waits again and again.
+  struct Task {
+    n_polls: Arc<AtomicUsize>,
+    key: usize,
+    handle: JoinHandle<()>,
+  }
+
+  impl Task {
+    fn n_polls(&self) -> usize {
+      self.n_polls.load(SeqCst)
+    }
+
+    /// Without a key, it waits with a `Waiter`. Returns once it waits.
+    async fn start(io: &Arc<Io<UnixStream>>, key: Option<usize>, methods: &'static [IoMethod]) -> Task {
+      let (io, n_polls, (tx, rx)) = (io.clone(), Arc::new(AtomicUsize::new(0)), mpsc::channel());
+      let n = n_polls.clone();
+      let handle = spawn(async move {
+        let waiter = Waiter(io.waiters(methods[0]));
+        let key = key.unwrap_or_else(|| waiter.key());
+        poll_fn(|cx| {
+          n.fetch_add(1, SeqCst);
+          methods.iter().for_each(|method| wait(&io, key, *method, cx));
+          let _ = tx.send(key);
+          Poll::<()>::Pending
+        }).await
+      });
       parks().await;
-      let result = f(&io);
-      peer.write_all(b"x").unwrap();
-      parks().await;
-      check(&io, result);
-    });
+      Task { n_polls, key: rx.try_recv().unwrap(), handle }
+    }
+
+    async fn reader(io: &Arc<Io<UnixStream>>) -> Task {
+      Self::start(io, None, &[IoMethod::Read]).await
+    }
+
+    async fn poller(io: &Arc<Io<UnixStream>>) -> Task {
+      Self::start(io, Some(POLLER), &[IoMethod::Read]).await
+    }
   }
 
   async fn parks() {
     for _ in 0..3 {
-      lion_executor::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_millis(1))).await.unwrap();
+      lion_executor::spawn_blocking(|| thread::sleep(std::time::Duration::from_millis(1))).await.unwrap();
     }
+  }
+
+  /// Runs `f` in a runtime with a socket, on which each call of the second argument is an event for readers only.
+  fn with_socket(f: impl AsyncFnOnce(&Arc<Io<UnixStream>>, &mut dyn FnMut())) {
+    Runtime::new().unwrap().block_on(async {
+      let (io, mut peer) = pair();
+      // So that the event that the socket is writable, from its registration, is past.
+      parks().await;
+      f(&Arc::new(io), &mut || peer.write_all(b"x").unwrap()).await;
+    });
   }
 
   const A: usize = 16;
@@ -459,113 +498,157 @@ mod tests {
 
   #[test]
   fn a_second_task_joins() {
-    event_after(
-      |io| {
-        let both = [A, B].map(|key| wait_count(io, key, IoMethod::Read));
-        assert!(io.readers.is_holder(A));
-        both
-      },
-      |io, both| {
-        assert_eq!(both.map(|count| count.get()), [1, 1]);
-        assert!(io.readers.is_holder(A));
-      },
-    );
-  }
-
-  /// A first task that waits and is cancelled, while the one that is returned waits too.
-  fn first_cancelled(io: &Io<UnixStream>) -> Arc<Count> {
-    let waiter = Waiter(&io.readers);
-    wait_count(io, waiter.key(), IoMethod::Read);
-    let second = wait_count(io, B, IoMethod::Read);
-    assert!(io.readers.is_holder(waiter.key()));
-    second
-  }
-
-  #[test]
-  fn the_first_is_cancelled_while_a_second_waits() {
-    event_after(first_cancelled, |io, second| {
-      assert_eq!(second.get(), 1);
-      assert!(!io.readers.is_holder(B));
+    with_socket(async |io, event| {
+      let (first, second) = (Task::reader(io).await, Task::reader(io).await);
+      assert!(io.readers.is_holder(first.key));
+      event();
+      parks().await;
+      assert_eq!((first.n_polls(), second.n_polls()), (2, 2));
+      assert!(io.readers.is_holder(first.key));
     });
   }
 
-  /// Who waits next gets the place, and leaves the list: so an event wakes it once.
+  /// The second then gets the place, and leaves the list.
   #[test]
-  fn a_task_moves_from_the_list_to_the_place() {
-    event_after(
-      |io| {
-        let second = first_cancelled(io);
-        wait(io, B, IoMethod::Read, &second.clone().into());
-        assert!(io.readers.is_holder(B));
-        second
-      },
-      |_, second| assert_eq!(second.get(), 1),
-    );
+  fn the_first_is_cancelled_while_a_second_waits() {
+    with_socket(async |io, event| {
+      let (first, second) = (Task::reader(io).await, Task::reader(io).await);
+      assert!(io.readers.is_holder(first.key));
+      first.handle.abort();
+      assert!(first.handle.await.is_err());
+      assert!(!io.readers.is_holder(second.key));
+      for n_polls in [2, 3] {
+        event();
+        parks().await;
+        assert_eq!(second.n_polls(), n_polls);
+        assert!(io.readers.is_holder(second.key));
+        assert_eq!(io.readers.n_listed(), 0);
+      }
+    });
   }
 
   #[test]
-  fn the_same_task_waits_with_another_waker() {
-    event_after(
-      |io| [(); 2].map(|_| wait_count(io, A, IoMethod::Read)),
-      |_, old_and_new| assert_eq!(old_and_new.map(|count| count.get()), [0, 1]),
-    );
+  fn who_gets_the_place_leaves_the_list() {
+    with_socket(async |io, _| {
+      let first = Task::reader(io).await;
+      for (n_listed, is_holder) in [(1, false), (0, true)] {
+        poll_fn(|cx| Poll::Ready(wait(io, B, IoMethod::Read, cx))).await;
+        assert_eq!((io.readers.n_listed(), io.readers.is_holder(B)), (n_listed, is_holder));
+        first.handle.abort();
+        parks().await;
+      }
+    });
+  }
+
+  #[test]
+  fn a_cancelled_task_leaves_the_list() {
+    with_socket(async |io, _| {
+      let (first, second) = (Task::reader(io).await, Task::reader(io).await);
+      assert_eq!(io.readers.n_listed(), 1);
+      second.handle.abort();
+      assert!(second.handle.await.is_err());
+      assert_eq!(io.readers.n_listed(), 0);
+      assert!(io.readers.is_holder(first.key));
+    });
+  }
+
+  /// All `poll_*` methods share a key. Only the last task is woken.
+  #[test]
+  fn the_same_key_waits_with_another_waker() {
+    with_socket(async |io, event| {
+      let (first, second) = (Task::poller(io).await, Task::poller(io).await);
+      event();
+      parks().await;
+      assert_eq!((first.n_polls(), second.n_polls()), (1, 2));
+    });
   }
 
   #[test]
   fn one_task_waits_for_both_directions() {
-    event_after(
-      |io| [IoMethod::Read, IoMethod::Write].map(|method| wait_count(io, A, method)),
-      |io, [read, write]| {
-        assert!(io.readers.is_holder(A) && io.writers.is_holder(A));
-        // The system reports that it is writable with each event.
-        assert_eq!((read.get(), write.get()), (1, 1));
-      },
-    );
+    with_socket(async |io, event| {
+      let task = Task::start(io, None, &[IoMethod::Read, IoMethod::Write]).await;
+      assert!(io.readers.is_holder(task.key) && io.writers.is_holder(task.key));
+      event();
+      parks().await;
+      assert!(task.n_polls() >= 2);
+      assert!(io.readers.is_holder(task.key) && io.writers.is_holder(task.key));
+    });
   }
 
   #[test]
   fn a_read_that_is_done_gives_the_place_back() {
-    event_after(
-      |io| wait_count(io, POLLER, IoMethod::Read),
-      |io, count| {
-        assert!(io.readers.is_holder(POLLER));
-        let waker = count.into();
-        assert!(io.poll(&mut Context::from_waker(&waker), POLLER, IoMethod::Read, |_, _| Ok(())).is_ready());
-        assert!(!io.readers.is_holder(POLLER));
-      },
-    );
+    with_socket(async |io, event| {
+      poll_fn(|cx| Poll::Ready(wait(io, POLLER, IoMethod::Read, cx))).await;
+      assert!(io.readers.is_holder(POLLER));
+      event();
+      parks().await;
+      assert!(poll_fn(|cx| Poll::Ready(io.poll_ready(cx, POLLER, IoMethod::Read))).await.is_ready());
+      assert!(!io.readers.is_holder(POLLER));
+    });
+  }
+
+  /// It looked before the holder waited, and says that it is done after that.
+  #[test]
+  fn a_read_that_is_done_does_not_end_the_wait_of_another_task() {
+    with_socket(async |io, event| {
+      let ((looked, has_looked), (go_on, may_go_on)) = (mpsc::channel(), mpsc::channel());
+      let io2 = io.clone();
+      let other = thread::spawn(move || {
+        let read = |_: &_, _: Seen<'_>| {
+          looked.send(()).unwrap();
+          may_go_on.recv().unwrap();
+          Ok(())
+        };
+        assert!(io2.poll(&mut Context::from_waker(Waker::noop()), POLLER, IoMethod::Read, read).is_ready());
+      });
+      has_looked.recv().unwrap();
+      let holder = Task::poller(io).await;
+      go_on.send(()).unwrap();
+      other.join().unwrap();
+      assert!(io.readers.is_holder(POLLER));
+      let second = Task::reader(io).await;
+      event();
+      parks().await;
+      assert_eq!((holder.n_polls(), second.n_polls()), (2, 2));
+    });
   }
 
   /// Its waker must not go to the reactor of the runtime that runs: that one does not know the socket.
   #[test]
   fn a_task_of_another_runtime_goes_into_the_list() {
-    event_after(
-      |io| {
-        let first = wait_count(io, A, IoMethod::Read);
-        let there = Runtime::new().unwrap();
-        let other = there.block_on(async { wait_count(io, B, IoMethod::Read) });
-        assert!(io.readers.is_holder(A));
-        // The holder itself: then nobody is. Its first waker stays in the place until another holder comes.
-        let moved = there.block_on(async { wait_count(io, A, IoMethod::Read) });
-        assert!(!io.readers.is_holder(A) && !io.readers.is_holder(B));
-        [first, moved, other]
-      },
-      |_, all| assert_eq!(all.map(|count| count.get()), [1, 1, 1]),
-    );
+    with_socket(async |io, event| {
+      let first = Task::reader(io).await;
+      let there = Runtime::new().unwrap();
+      let wait_there = |key| there.block_on(poll_fn(|cx| {
+        assert!(is_own_waker(cx.waker()));
+        wait(io, key, IoMethod::Read, cx);
+        Poll::Ready(())
+      }));
+      wait_there(B);
+      assert!(io.readers.is_holder(first.key));
+      assert_eq!(io.readers.n_listed(), 1);
+      // The holder itself: then nobody is. Its first waker stays in the place until another holder comes.
+      wait_there(first.key);
+      assert!(!io.readers.is_holder(first.key) && !io.readers.is_holder(B));
+      assert_eq!(io.readers.n_listed(), 2);
+      event();
+      parks().await;
+      assert_eq!(first.n_polls(), 2);
+      assert_eq!(io.readers.n_listed(), 0);
+    });
   }
 
   #[test]
   fn a_task_on_another_thread_goes_into_the_list() {
-    event_after(
-      |io| {
-        let there = std::thread::scope(|s| s.spawn(|| wait_count(io, B, IoMethod::Read)).join().unwrap());
-        assert!(!io.readers.is_holder(B));
-        let here = wait_count(io, A, IoMethod::Read);
-        assert!(io.readers.is_holder(A));
-        [here, there]
-      },
-      |_, both| assert_eq!(both.map(|count| count.get()), [1, 1]),
-    );
+    with_socket(async |io, event| {
+      let there = thread::scope(|s| s.spawn(|| wait_count(io, B)).join().unwrap());
+      assert!(!io.readers.is_holder(B));
+      let here = Task::reader(io).await;
+      assert!(io.readers.is_holder(here.key));
+      event();
+      parks().await;
+      assert_eq!((here.n_polls(), there.get()), (2, 1));
+    });
   }
 
   #[test]
@@ -586,11 +669,61 @@ mod tests {
     assert_eq!(n, 2);
   }
 
-  /// A waker that polls the same socket for another task when it is cloned or dropped.
+  /// Unlike `FuturesUnordered`, these pass on the task's own waker, so the reactor's log shows the wait.
+  #[test]
+  fn waits_in_join_select_and_timeout_get_the_place() {
+    with_socket(async |io, _| {
+      let read = || io.run(IoMethod::Read, |_| -> Result<()> { Err(ErrorKind::WouldBlock.into()) });
+      let holds = || assert!(!io.readers.is_free() && io.readers.n_listed() == 0);
+      tokio::select! {
+        biased;
+        _ = read() => unreachable!(),
+        _ = async { holds() } => {}
+      }
+      assert!(io.readers.is_free());
+      let limit = crate::time::Duration::from_millis(1);
+      let (timed_out, ()) = tokio::join!(crate::time::timeout(limit, read()), async { holds() });
+      assert!(timed_out.is_err() && io.readers.is_free());
+    });
+  }
+
+  /// The reactor clones and wakes what is in its place where foreign code must not run.
+  #[test]
+  fn a_waker_that_is_not_lions_goes_into_the_list() {
+    with_socket(async |io, event| {
+      let count = wait_count(io, A);
+      assert!(!io.readers.is_holder(A));
+      event();
+      parks().await;
+      assert_eq!(count.get(), 1);
+    });
+  }
+
+  /// A runtime that ends wakes all, also after one panics.
+  #[test]
+  fn a_panic_at_the_end_of_the_runtime_keeps_no_other_from_its_wake() {
+    struct Panics;
+    impl Wake for Panics {
+      fn wake(self: Arc<Self>) {
+        panic!("on purpose")
+      }
+    }
+    let runtime = Runtime::new().unwrap();
+    let (io, _peer) = runtime.block_on(async { pair() });
+    let second = runtime.block_on(async {
+      wait(&io, A, IoMethod::Read, &mut Context::from_waker(&Arc::new(Panics).into()));
+      wait_count(&io, B)
+    });
+    drop(runtime);
+    assert_eq!(second.get(), 1);
+  }
+
+  /// A waker that polls the same socket for another task when it is cloned or dropped. In a park, that would wait for
+  /// itself if it were in the reactor's place.
   struct Polls {
     io: *const Io<UnixStream>,
     inner: Arc<Count>,
-    on_clone: bool,
+    on_clone: Arc<AtomicBool>,
     own: Arc<Count>,
   }
 
@@ -603,7 +736,7 @@ mod tests {
 
     fn poll(&self) {
       // SAFETY: the tests keep the socket longer.
-      wait(unsafe { &*self.io }, B, IoMethod::Read, &self.inner.clone().into());
+      wait(unsafe { &*self.io }, B, IoMethod::Read, &mut Context::from_waker(&self.inner.clone().into()));
     }
   }
 
@@ -611,10 +744,10 @@ mod tests {
     |data| {
       // SAFETY: see `Polls::waker`.
       let this = unsafe { &*data.cast::<Polls>() };
-      if this.on_clone {
+      if this.on_clone.load(SeqCst) {
         this.poll();
       }
-      let clone = Polls { io: this.io, inner: this.inner.clone(), on_clone: this.on_clone, own: this.own.clone() };
+      let clone = Polls { io: this.io, inner: this.inner.clone(), on_clone: this.on_clone.clone(), own: this.own.clone() };
       let waker = std::mem::ManuallyDrop::new(clone.waker());
       RawWaker::new(waker.data(), waker.vtable())
     },
@@ -625,41 +758,54 @@ mod tests {
     // SAFETY: see `Polls::waker`.
     |data| {
       let this = unsafe { Box::from_raw(data.cast_mut().cast::<Polls>()) };
-      if !this.on_clone {
+      if !this.on_clone.load(SeqCst) {
         this.poll();
       }
     },
   );
 
-  #[test]
-  fn a_waker_polls_the_socket_when_it_is_cloned() {
-    event_after(
-      |io| {
-        let (own, inner) = (Count::new(), Count::new());
-        let waker = Polls { io, inner: inner.clone(), on_clone: true, own: own.clone() }.waker();
-        wait(io, A, IoMethod::Read, &waker);
-        assert!(io.readers.is_holder(B));
-        [own, inner]
-      },
-      |_, both| assert_eq!(both.map(|count| count.get()), [1, 1]),
-    );
+  /// Waits with such a waker. Returns the counts for its own wakes and for those of the other task.
+  fn wait_polls(io: &Arc<Io<UnixStream>>, on_clone: &Arc<AtomicBool>) -> [Arc<Count>; 2] {
+    let (own, inner) = (Count::new(), Count::new());
+    let waker = Polls { io: Arc::as_ptr(io), inner: inner.clone(), on_clone: on_clone.clone(), own: own.clone() }.waker();
+    wait(io, A, IoMethod::Read, &mut Context::from_waker(&waker));
+    std::mem::forget(waker);
+    [own, inner]
   }
 
-  /// The holder's older waker is dropped when a new one replaces it.
+  #[test]
+  fn a_waker_polls_the_socket_when_it_is_cloned() {
+    with_socket(async |io, event| {
+      let both = wait_polls(io, &Arc::new(AtomicBool::new(true)));
+      event();
+      parks().await;
+      assert_eq!(both.map(|count| count.get()), [1, 1]);
+    });
+  }
+
+  /// If the reactor cloned it under the socket's lock, the poll would wait for that lock for ever.
+  #[test]
+  fn a_waker_would_poll_the_socket_if_a_park_cloned_it() {
+    with_socket(async |io, event| {
+      let polls_on_clone = Arc::new(AtomicBool::new(false));
+      let [own, _] = wait_polls(io, &polls_on_clone);
+      polls_on_clone.store(true, SeqCst);
+      event();
+      parks().await;
+      assert_eq!(own.get(), 1);
+    });
+  }
+
   #[test]
   fn a_waker_polls_the_socket_when_it_is_dropped() {
-    event_after(
-      |io| {
-        let inner = Count::new();
-        let waker = Polls { io, inner: inner.clone(), on_clone: false, own: Count::new() }.waker();
-        wait(io, A, IoMethod::Read, &waker);
-        std::mem::forget(waker);
-        let new = wait_count(io, A, IoMethod::Read);
-        assert!(io.readers.is_holder(A));
-        [new, inner]
-      },
-      |_, both| assert_eq!(both.map(|count| count.get()), [1, 1]),
-    );
+    with_socket(async |io, event| {
+      let [own, inner] = wait_polls(io, &Arc::new(AtomicBool::new(false)));
+      // Drops the older waker.
+      wait(io, A, IoMethod::Read, &mut Context::from_waker(&own.clone().into()));
+      event();
+      parks().await;
+      assert_eq!((own.get(), inner.get()), (1, 1));
+    });
   }
 
   /// Closed for good, so always ready, but nothing comes: as a FIFO whose first writer is gone.
