@@ -7,7 +7,7 @@
 
 use lion_executor::{spawn, Runtime};
 use std::future::poll_fn;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Relaxed, SeqCst}};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -26,7 +26,7 @@ struct Bell {
 impl Bell {
   fn ring(&self) {
     self.n_rings.fetch_add(1, SeqCst);
-    let waker = self.waker.lock().unwrap().take();
+    let waker = self.waker.lock().unwrap().clone(); // It stays, so that several threads wake at once.
     if let Some(waker) = waker {
       waker.wake();
     }
@@ -81,7 +81,7 @@ fn stress(work: Work, n_threads: usize) {
       })
     })
     .collect();
-  let n_slow = AtomicUsize::new(0);
+  let mut n_slow = 0;
   runtime.block_on(async {
     if work == Work::WakeTask {
       for bell in bells {
@@ -98,14 +98,12 @@ fn stress(work: Work, n_threads: usize) {
       let start = Instant::now();
       round.store(r, SeqCst);
       main.heard(r * n_threads).await;
-      n_slow.fetch_add((start.elapsed() >= SLEPT) as usize, Relaxed);
+      n_slow += (start.elapsed() >= SLEPT) as usize;
+      assert!(n_slow <= 3, "{work:?}, {n_threads} threads: {n_slow} of the first {r} rounds slept");
     }
   });
   threads.into_iter().for_each(|t| t.join().unwrap());
-  let n_slow = n_slow.into_inner();
   println!("{work:?}, {n_threads} threads: {n_slow} of {n_rounds} rounds slept");
-  let max_slow = 3;
-  assert!(n_slow <= max_slow, "{work:?}, {n_threads} threads: {n_slow} of {n_rounds} rounds slept");
 }
 
 #[test]

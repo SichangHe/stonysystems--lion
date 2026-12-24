@@ -119,7 +119,8 @@ theorems:
   with `SleepToken`: before each wait the worker raises the flag, then looks at the queue under the lock and at the
   flag of `block_on`, and finds both empty; it lowers its flag only when it will not wait. So a look before the
   flag is raised does not verify. Trusted: `will_sleep` raises the flag, `tell` and `wake_block_on` read it after the
-  task joined or the other flag was set, and the system call ends the wait. That whoever comes after the look sees the flag
+  task joined or the other flag was set, and the system call ends the wait. Nothing
+  forbids verified code to add work on the worker's own thread after the look; `Executor::park` does not. That whoever comes after the look sees the flag
   raised follows from the lock, or from the swaps of `block_on`'s flag, which both sides use.
   `lion-reactor/tests/interrupt.rs` tests this rule under Miri, which finds a look that comes too early and an ordering
   that is too weak. That test has its own copy of the worker's steps. `lion-utility/tests/sleep_and_wake.rs` runs the
@@ -150,7 +151,8 @@ theorems:
   just the registered timers (`timers_held`).
 - **The waker of a dropped timer must go before the last look for work** (`flush_dropped_timers`). Its destructor
   may wake a task on the same thread, which ends no sleep. Verus accepts any order; `block_on_wake.rs` catches the
-  wrong one.
+  wrong one. One case is left, where such a task may wait up to 100 ms: a socket that was dropped in another
+  runtime keeps its wakers until the next park of its own (`free_released`), which is after the look.
 - **What nothing proves about a `park`**: that it handles every event it polled, waits no longer
   than asked, or frees what was released. A `park` that skips its events verifies. The proofs
   say what a handled event does.

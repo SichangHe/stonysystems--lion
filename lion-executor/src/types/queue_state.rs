@@ -379,7 +379,8 @@ impl SleepToken {
     SleepToken { sm, state }
   }
 
-  /// See `Locked::len_before_sleep`. The steps of trusted functions have no method here.
+  /// See `Locked::len_before_sleep`. `say_asleep`, `look_at_block_on` and `back_from_reactor` have no
+  /// method here: trusted functions claim that they change the token so.
   pub(super) proof fn look(tracked &mut self, tracked queue: &QueueSm::queue)
     requires
       queue.instance_id() == old(self).id(),
