@@ -182,6 +182,9 @@ theorems:
   stay until just before the next `park` (`pending_deregister`), and the proofs allow for that. The
   log has no deregistration if the sleep is dropped in another runtime or outside of all, or by a
   waker while `park` calls it. Also not covered: `reactor/enter.rs`, which holds the current reactor.
+- **Events are not lost by a look at the OS outside `park`, as far as today's functions go**: each function that `park` does not share says that
+  it does not look (`polls_nothing`). Nothing forces a *new* function of the reactor to say so. `deregister_io_resource` ensures that the socket is
+  gone from the reactor's list, and that this is logged.
 - **No theorem on the log forbids waking a timer that was deregistered or has fired.**
   `timer_waker_validity` speaks only of wakes of timers that are still registered. The code does
   not do it: `park` runs only when nothing is in `pending_deregister`, and then the wheel holds
@@ -221,7 +224,7 @@ theorems:
     uninterpreted claim that no verified code can show. The sockets are plain Rust, where nothing checks it: they must clear a
     bit only if the OS had no more when it was asked after the look (`Seen`) that they clear with. **They do not always keep to that**: after a short read or write
     (`poll_read_in`, `poll_write_with` in `net/stream.rs`) they take it that the OS had no more. But Linux also ends a read at TCP urgent data, so **a peer that sends one urgent byte
-    can stall a read**: what came after it is not read before more comes (measured; Tokio 1.55 does the same). The OS also caps each call at about 2 GiB. And `try_io` and `async_io` believe the closure that says `WouldBlock`. **`clear` takes away only that one bit, and only while
+    can stall a read**: what came after it is not read before more comes (measured). The OS also caps each call at about 2 GiB. And `try_io` and `async_io` believe the closure that says `WouldBlock`. **`clear` takes away only that one bit, and only while
     the word has the count of that look**, so not the bit of an event that was counted since. Each change of the word is one of the three steps in
     `readiness/word.rs`: an event is counted, bits are set, or a bit is cleared so. An event is whatever the code counts as one. The count begins again after 2^27 events: if exactly so many come in between, or a multiple,
     `clear` does not notice. *Not proven*: that `clear` clears anything; one that does nothing verifies, and costs a core. `Marked` shows that the event was counted and that exactly its bits were set after that (`BitsSet`, which only `readiness/word.rs` makes), but another thread may
@@ -458,18 +461,22 @@ Each item carries one of four categories:
 
 Tally: 133 items = 50 semantic + 17 ghost-log + 39 raw + 27 view.
 
-**Five trusted functions promise the impossible if they are called at the wrong moment**, and after that Verus accepts anything, even `assert(false)`.
-Nothing asks the caller for the right moment. A program needs about 2^64 timers to get there, but *wrong verified code* needs one line, and Lion's tests
-`time.rs` and `sockets.rs` did not notice the two versions that were tried (`slot_push` with a full count, `ensure_slot(u64::MAX)`). What they, and a sixth function, should require:
-- Timer wheel, `slot_push`, `slot_swap_remove`, `slot_drain`: their exact effect on `level_counts` cannot be if the count was set to `u64::MAX`, or to 0 while
-  the slot is not empty. The field can be written by any code in `wheel.rs`. They should require `level_counts_wf()`, and `slot_push` also a count below `u64::MAX`. The last
-  is new work: `insert` does not know today that there are fewer than 2^64 timers.
-- lion-slab, `ensure_slot(rel)`: no vector has more than `usize::MAX` places, so it should require `rel < usize::MAX`. With `u64::MAX`, a release build drops
-  all entries. `grow_front(key)`: `inner.len() + (offset - key) <= usize::MAX`. `Slab::insert` takes any `key`, so it would have to pass a condition on to its caller.
-- lion-executor, `park_raw`: here nothing is impossible, but it does not ask *whose* `SleepToken` it gets. So a worker may sleep up to 100 ms with work waiting, on the look at another,
-  empty queue. It should take the ID of this worker's queue as a ghost value, and require `sleep.id()` to be that; what ties a reactor to a queue is not said anywhere yet.
+**A trusted function must not promise the impossible.** If wrong code can call it at a moment when it does, Verus accepts anything after the call, even
+`assert(false)`. An attack found five that did, one line away from today's code, so they now require more. None promises more than before.
 
-Each would ask more of the callers and promise nothing new.
+| trusted function | requires now | its callers |
+|---|---|---|
+| timer wheel: `slot_push` | `level_counts_wf()` and a count below `u64::MAX` | 2, both in `wheel.rs`, checked by Verus. `has_room` proves that no count is full: entries have distinct IDs, and none has 0 |
+| `slot_swap_remove`, `slot_drain` | `level_counts_wf()` | 1 each, in `wheel.rs`, checked by Verus |
+| lion-slab: `ensure_slot` | a slot below `usize::MAX` | 1, `Slab::insert`, checked by Verus |
+| `grow_front` | no more than `usize::MAX` slots afterwards | 1, `Slab::insert`, checked by Verus |
+
+`TimerWheel::insert` and `renew` ask for an ID that is not 0; their only caller, `Reactor::register_timer`, is checked. `Slab::insert` passes both of its
+conditions on to its caller. **No crate uses lion-slab**, only its own test, which is plain Rust; a new user in plain Rust would not be checked.
+`tests/model.rs` in both crates fails on the versions that the attack used.
+
+We looked for this only where a number grows by one, and in these two crates. *Not repaired*: lion-executor's `park_raw` promises nothing impossible, but does not ask *whose*
+`SleepToken` it gets. So a worker may sleep up to 100 ms with work waiting, on the look at another, empty queue.
 
 ### lion-reactor (52 items)
 
@@ -642,9 +649,9 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 |---|---|---|---|
 | src/timer.rs:114 | `numbers_static` | semantic | a reference to the static counter that gives each wheel its number; its ghost constant is `numbers()`. Only because a spec cannot name a static. What the counter guarantees is proven with vstd's atomics |
 | src/wheel.rs:32 | `struct ExWaker` | view | tells Verus that `std::task::Waker` exists; opaque |
-| src/wheel.rs:3558 | `TimerWheel::slot_push` | semantic | exactly slot `[level][slot]` gains the entry at the end; all other slots/fields unchanged; structural_wf preserved; `level_counts[level]` exactly +1, other levels unchanged |
-| src/wheel.rs:3590 | `TimerWheel::slot_swap_remove` | semantic | returns element at `idx`; slot shrinks by 1 with swap-remove semantics; all other state unchanged; `level_counts[level]` exactly −1 |
-| src/wheel.rs:3636 | `TimerWheel::slot_drain` | semantic | returns exactly the old slot contents; slot becomes empty; all other state unchanged; `level_counts[level]` exactly −len |
+| src/wheel.rs:3669 | `TimerWheel::slot_push` | semantic | requires `level_counts_wf()` and a count below `u64::MAX`; exactly slot `[level][slot]` gains the entry at the end; all other slots/fields unchanged; structural_wf preserved; `level_counts[level]` exactly +1, other levels unchanged |
+| src/wheel.rs:3703 | `TimerWheel::slot_swap_remove` | semantic | requires `level_counts_wf()`; returns element at `idx`; slot shrinks by 1 with swap-remove semantics; all other state unchanged; `level_counts[level]` exactly −1 |
+| src/wheel.rs:3750 | `TimerWheel::slot_drain` | semantic | requires `level_counts_wf()`; returns exactly the old slot contents; slot becomes empty; all other state unchanged; `level_counts[level]` exactly −len |
 | src/helpers.rs:5 | `wrapping_sub_u64` | semantic | if `a >= b` then result equals `a - b` (wrapping case unconstrained) |
 
 Everything about a timer's place, deadline and waker is verified (`timers_wf`): each entry has
@@ -657,10 +664,10 @@ permission here.
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
-| src/slab.rs:56 | `Slab::grow_front` | semantic | offset becomes `key`; None slots prepended; existing slots shifted intact |
-| src/slab.rs:76 | `Slab::ensure_slot` | semantic | index `rel` in bounds; existing slots preserved; appended slots None |
-| src/slab.rs:95 | `Slab::set_slot` | semantic | `inner@` becomes `old.update(rel, Some(value))` |
-| src/slab.rs:229 | `Slab::take_at` | semantic | returns old slot value; slot becomes None; all else unchanged |
+| src/slab.rs:57 | `Slab::grow_front` | semantic | requires at most `usize::MAX` slots afterwards; offset becomes `key`; None slots prepended; existing slots shifted intact |
+| src/slab.rs:79 | `Slab::ensure_slot` | semantic | requires `rel < usize::MAX`; index `rel` in bounds; existing slots preserved; appended slots None |
+| src/slab.rs:99 | `Slab::set_slot` | semantic | `inner@` becomes `old.update(rel, Some(value))` |
+| src/slab.rs:236 | `Slab::take_at` | semantic | returns old slot value; slot becomes None; all else unchanged |
 
 Also note `Slab::get_mut` (`src/slab.rs:213`) — `#[verifier::external]`, but now
 SAFE code: a bounds-checked body mirroring the verified `get` (no unsafe anywhere
