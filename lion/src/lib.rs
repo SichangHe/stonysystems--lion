@@ -15,7 +15,8 @@ pub use lion_macro::test;
 pub mod task {
   pub use lion_utility_verified::yield_now;
   pub use crate::spawn_blocking;
-  pub use crate::JoinHandle;
+  pub use crate::{JoinError, JoinHandle};
+  pub use lion_executor::{AbortHandle, Id};
 
   // Trusted compat glue: a LocalSet API mirroring tokio's surface so the SAME
   // source can run on Lion. Lion is current-thread (thread-per-core), so a task

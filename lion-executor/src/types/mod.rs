@@ -24,10 +24,9 @@ pub(crate) use queue_state::{Entry, QueueSm, Seen, Sleep, SleepStage, SleepToken
 pub(crate) use queues::{ExecutorTokens, Popped};
 pub(crate) use task::{LiveTasks, NewTask, TaskRef, Turn};
 pub(crate) use lion_executor_spec::types::TaskView;
-pub(crate) use waker::{with_task_context, WakeCtx};
+pub(crate) use waker::{waker_of, with_task_context, WakeCtx};
 pub(crate) use reactor::Reactor;
 pub use join_handle::JoinHandle;
-pub use join_handle::JoinSender;
 
 use vstd::prelude::nat;
 pub use lion_executor_spec::types::TID;
