@@ -43,7 +43,8 @@ pub open spec fn runtime_ok(s: RuntimeState, w: Wid) -> bool {
   // PROVEN of the functions of the reactor. That the handles call only those is trusted.
   &&& reactor_inv(l.reactor)
   // ASSUMED, as in the theorem for one worker: each timer and socket operation in the log of a task or other future has its
-  // event in the reactor's log, and the other way around, and the polls fit to the worker's log.
+  // event in the reactor's log, and the other way around, and the polls fit to the worker's log. Not true if a task of w drops
+  // a sleep or socket that a task of another worker made.
   &&& action_mediation_state(s.view_with_others(w))
   &&& observation_consistency_state(s.view(w))
   &&& forall |tid: TaskId| #[trigger] l.tasks.contains_key(tid) ==> utilities_inv(l.tasks[tid])

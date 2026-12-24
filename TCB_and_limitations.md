@@ -201,9 +201,14 @@ theorems:
   - Each worker has its own reactor and its own task numbers, as in the code. One reactor for all workers does not fit.
   - It assumes that the reactor does one round per tick, and that each timer or socket operation of a task has its event in
     the reactor's log. No proof links the logs of the crates.
-  - So a run is outside of the theorem if a task sets a timer again with the same deadline: `ReactorHandle::register_timer`
-    then keeps the old one and logs nothing. A timeout around a read does this. The same holds for the timer that
-    `deregister_timer` only marks, as it is removed later without an event.
+  - Within one worker the logs fit for timers that are set again, dropped early, or dropped after they fired. This is
+    checked by reading the code and against the statement, not proven. `SleepKernel` gives the utility log
+    `result: true` in each case, also for a timer that had fired. The rules ignore that field.
+  - A sleep or a socket may move to a task of another worker, for example through a channel. If that task drops it,
+    resets it, or polls a sleep before its end, its log names an operation that its worker's reactor does not have. So the
+    theorem says nothing about any task of that worker in this run. It still holds for the first worker, where the timer
+    stays until its time and then wakes the old task once more than needed. A sleep that is dropped outside of all runtimes, or by a waker inside a park, takes
+    out the worker that set the timer.
 - **The top theorem (before) is a bounded, filtered (□env ⇒ ◇goal) statement** (theorem statement scope): it quantifies
   over runs that maintain the environment assumptions at every state, and does not
   itself assert such runs exist from every qualifying state. Non-vacuity is

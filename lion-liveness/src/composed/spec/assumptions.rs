@@ -73,7 +73,9 @@ pub open spec fn io_ready_forward_here(l: reactor_log::Log, rid: ResourceIdView,
   ==> has_io_event_ready_matching_interest_after(l, rid, get_set_waker_interest(l[sw_idx]), sw_idx)
 }
 
-/// The timer that the reactor registered at reg_idx is one that tid set in its latest poll.
+/// The timer that the reactor registered at reg_idx is one that tid set in its latest poll and still held at the end
+/// of that poll. It may set one and drop it again in the same poll: a sleep that is polled twice, or a timeout that is
+/// given up.
 pub open spec fn is_timer_of(s: WorkerView, tid: TaskId, reg_idx: int) -> bool {
   &&& 0 <= reg_idx < s.reactor_log.len()
   &&& reactor_log::is_succ_register_timer_at(s.reactor_log, reg_idx)
@@ -84,6 +86,8 @@ pub open spec fn is_timer_of(s: WorkerView, tid: TaskId, reg_idx: int) -> bool {
           && crate::utilities::spec::events::is_register_timer(s.task_logs[tid][t])
           && crate::utilities::spec::log::in_current_poll_cycle(
             s.task_logs[tid], t, (s.task_logs[tid].len() - 1) as int)
+          && !crate::utilities::spec::log::timer_deregistered_after_in_poll(
+            s.task_logs[tid], get_register_timer_rid(s.reactor_log[reg_idx]), t, (s.task_logs[tid].len() - 1) as int)
           && crate::composed::spec::alignment::succ_reactor_event_matches_task_operation(
             s.reactor_log[reg_idx], s.task_logs[tid][t])
 }

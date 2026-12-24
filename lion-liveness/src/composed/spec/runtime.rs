@@ -84,7 +84,8 @@ pub open spec fn names(e: QueueEvent, tid: TaskId) -> bool {
 }
 
 /// Task tid of worker w: it joined w's queue when it was new. So w is its owner.
-/// OPEN: who picks that worker, if a thread outside of the runtime spawns the task. It does not matter here.
+/// The theorem starts when the task is in some queue, so it holds however that worker was chosen. PLANNED, if a thread
+/// outside of the runtime spawns the task: the shorter of two random queues, until there is stealing.
 pub open spec fn owns(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
   0 <= w < s.workers.len()
     && s.workers[w].queue.contains(QueueEvent::Joined(Joined { id: tid, how: How::Spawned }))

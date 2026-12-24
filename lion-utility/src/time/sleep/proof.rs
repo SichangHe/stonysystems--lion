@@ -63,10 +63,13 @@ pub open spec fn step_segment(w: WakerView, d: InstantView, old_rid: Option<Reso
   }
 }
 
-pub open spec fn new_rid_of(out: PollOutcome) -> Option<ResourceIdView> {
+/// The timer that the sleep holds after the poll. One that expired is held until the sleep is dropped
+/// or reset; the reactor logs its deregistration then.
+pub open spec fn rid_after(old_rid: Option<ResourceIdView>, out: PollOutcome) -> Option<ResourceIdView> {
   match out {
+    PollOutcome::Expired => old_rid,
     PollOutcome::ArmedOk(new) => Some(new),
-    _ => None,
+    PollOutcome::RegisterErr => None,
   }
 }
 
@@ -226,8 +229,10 @@ pub open spec fn is_dereg_or_set_of_seg(w: WakerView, d: InstantView, old_rid: O
 // coupling: the armed token after the poll is active in the new log.
 #[verifier::rlimit(50)]
 proof fn lemma_poll_coupling(pre: SleepLog, w: WakerView, d: InstantView, old_rid: Option<ResourceIdView>, out: PollOutcome)
+  requires
+    old_rid matches Some(t) ==> token_active_before(pre, t, pre.len() as int),
   ensures
-    new_rid_of(out) matches Some(t) ==>
+    rid_after(old_rid, out) matches Some(t) ==>
       token_active_before(pre + step_segment(w, d, old_rid, out), t,
         (pre + step_segment(w, d, old_rid, out)).len() as int),
 {
@@ -246,12 +251,23 @@ proof fn lemma_poll_coupling(pre: SleepLog, w: WakerView, d: InstantView, old_ri
     }
     assert(token_active_before(post, new, post.len() as int));
   }
+  if out is Expired && old_rid is Some {
+    let old = old_rid->0;
+    lemma_token_active_before_monotone(pre, suf, old, n);
+    assert forall |k: int| n <= k < post.len() implies !is_dereg_of_token_at(post, k, old) by {
+      lemma_index_suffix(pre, suf, k - n);
+    }
+    let r = choose |r: int| 0 <= r < n && #[trigger] is_register_succ_of_token_at(post, r, old)
+      && forall |k: int| r < k < n ==> !is_dereg_of_token_at(post, k, old);
+    assert(is_register_succ_of_token_at(post, r, old));
+    assert(token_active_before(post, old, post.len() as int));
+  }
 }
 
 #[verifier::rlimit(50)]
 pub proof fn lemma_poll_preserves(pre: SleepLog, w: WakerView, d: InstantView, old_rid: Option<ResourceIdView>, out: PollOutcome)
   requires wf(pre, old_rid)
-  ensures wf(pre + step_segment(w, d, old_rid, out), new_rid_of(out))
+  ensures wf(pre + step_segment(w, d, old_rid, out), rid_after(old_rid, out))
 {
   lemma_poll_wakeup(pre, w, d, old_rid, out);
   lemma_poll_resource(pre, w, d, old_rid, out);
