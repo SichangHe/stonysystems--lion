@@ -1,0 +1,15 @@
+diff --git a/lion-reactor/src/reactor/park.rs b/lion-reactor/src/reactor/park.rs
+index e8c3df0..8cfda9a 100644
+--- a/lion-reactor/src/reactor/park.rs
++++ b/lion-reactor/src/reactor/park.rs
+@@ -1045,6 +1045,10 @@ impl Reactor {
+ 
+     let wait = self.time_to_wait(now, timeout);
+ 
++    // M20: a new epoll instance that knows no socket
++    if let IoResult::Ok((fresh, _)) = crate::io_driver::Registrations::new() {
++      self.registrations = fresh;
++    }
+     // The events of the last poll are done with.
+     let ghost before = *self;
+     self.registrations.free_released();
