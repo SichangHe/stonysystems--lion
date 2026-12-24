@@ -144,16 +144,17 @@ impl Drop for Registrations {
 }
 
 impl Registrations {
-  /// Gives up all resources, and lets later deregistrations free at once: there will be no more
-  /// polls. Also those whose deregistration failed.
+  /// There will be no more polls. Frees what was released, lets later deregistrations free at once, and
+  /// wakes who waits for a socket: they find that it `is_abandoned`.
   pub(crate) fn close(&mut self) {
     let mut registered = lock(&self.driver.registered);
     registered.closed = true;
-    let resources = std::mem::take(&mut registered.resources);
     let released = std::mem::take(&mut registered.released);
+    // Also those that the OS may still know, as their deregistration failed: nobody will look at an event.
+    let abandoned = std::mem::take(&mut registered.resources);
     drop(registered);
-    drop(resources);
     drop(released);
+    abandoned.values().for_each(|resource| resource.abandon());
   }
 }
 

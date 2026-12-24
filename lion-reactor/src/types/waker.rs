@@ -82,6 +82,30 @@ pub(crate) fn wake_in_park(waker: Waker) {
 
 verus! {
 
+/// Shows that a waker was called, once.
+pub(crate) tracked struct Called {
+  ghost waker: WakerView,
+}
+
+impl Called {
+  pub closed spec fn waker(self) -> WakerView {
+    self.waker
+  }
+}
+
+/// Calls a waker that was set where the reactor is not at hand, as on another thread.
+///
+/// Trusted: that the waker is really called. The reactor's log does not show the call.
+/// TODO: a second log per reactor, of the wakers set elsewhere, would show it.
+#[verifier::external_body]
+pub(crate) fn call_waker_set_elsewhere(waker: Waker) -> (called: Tracked<Called>)
+  ensures called@.waker() == waker@,
+{
+  let called = Tracked(Called { waker: waker@ });
+  wake_in_park(waker);
+  called
+}
+
 /// Only for the end of a park, as nothing after it may run.
 #[verifier::external_body]
 pub(crate) fn resume_waker_panic(

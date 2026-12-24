@@ -81,7 +81,8 @@ impl<'a> Future for RecvFrom<'a> {
     let handle = ReactorHandle::new();
     let resource = &this.socket.resource;
 
-    let was_ready = resource.is_readable();
+    let seen = resource.look();
+    let was_ready = seen.is_readable();
     let mut would_block = false;
     let mut completed: Poll<Result<(usize, SocketAddr)>> = Poll::Pending;
     if was_ready {
@@ -89,7 +90,7 @@ impl<'a> Future for RecvFrom<'a> {
         Ok((n, addr)) => completed = Poll::Ready(Ok((n, addr))),
         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
           would_block = true;
-          resource.clear_readable();
+          seen.clear_readable();
         }
         Err(e) => completed = Poll::Ready(Err(e)),
       }
@@ -99,7 +100,7 @@ impl<'a> Future for RecvFrom<'a> {
     match action {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(resource, Interest::READABLE, waker)?;
+        handle.set_waker(seen, Interest::READABLE, waker)?;
         Poll::Pending
       }
       IoAction::Complete => completed,
@@ -121,7 +122,8 @@ impl<'a> Future for SendTo<'a> {
     let handle = ReactorHandle::new();
     let resource = &this.socket.resource;
 
-    let was_ready = resource.is_writable();
+    let seen = resource.look();
+    let was_ready = seen.is_writable();
     let mut would_block = false;
     let mut completed: Poll<Result<usize>> = Poll::Pending;
     if was_ready {
@@ -129,7 +131,7 @@ impl<'a> Future for SendTo<'a> {
         Ok(n) => completed = Poll::Ready(Ok(n)),
         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
           would_block = true;
-          resource.clear_writable();
+          seen.clear_writable();
         }
         Err(e) => completed = Poll::Ready(Err(e)),
       }
@@ -139,7 +141,7 @@ impl<'a> Future for SendTo<'a> {
     match action {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(resource, Interest::WRITABLE, waker)?;
+        handle.set_waker(seen, Interest::WRITABLE, waker)?;
         Poll::Pending
       }
       IoAction::Complete => completed,

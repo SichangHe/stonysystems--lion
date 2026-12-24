@@ -1,5 +1,5 @@
 use crate::reactor::Reactor;
-use crate::types::waker::resume_waker_panic;
+use crate::types::waker::{call_waker_set_elsewhere, resume_waker_panic};
 use crate::types::{Duration, Instant, IoEvent, IoMode, IoResult, ResourceId, Waker};
 use crate::invariants::*;
 use crate::invariants::data_inv::*;
@@ -550,7 +550,14 @@ impl Reactor {
       let rid: Ghost<ResourceIdView> = Ghost(event.resource.resource()@);
       let resource = self.registrations.get(&event.resource);
       let (waker_opt, elsewhere, marked) = resource.mark_ready(event, Tracked(self.io_wakers.borrow().tracked_borrow(rid@)));
-      self.io_event_ready_action(event, elsewhere, marked);
+      let called = match elsewhere {
+        Some(waker) => {
+          let Tracked(called) = call_waker_set_elsewhere(waker);
+          Tracked(Some(called))
+        }
+        None => Tracked(None),
+      };
+      self.io_event_ready_action(event, marked, called);
       let ghost log_ier = self.log@;
 
       proof {

@@ -74,7 +74,8 @@ impl<'a> Future for Accept<'a> {
     let l = self.listener;
     let handle = ReactorHandle::new();
 
-    let was_ready = l.resource.is_readable();
+    let seen = l.resource.look();
+    let was_ready = seen.is_readable();
     let mut would_block = false;
     let mut completed: Option<Poll<Self::Output>> = None;
     if was_ready {
@@ -87,7 +88,7 @@ impl<'a> Future for Accept<'a> {
         }
         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
           would_block = true;
-          l.resource.clear_readable();
+          seen.clear_readable();
         }
         Err(e) => { completed = Some(Poll::Ready(Err(e))); }
       }
@@ -97,7 +98,7 @@ impl<'a> Future for Accept<'a> {
     match action {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(&l.resource, Interest::READABLE, waker)?;
+        handle.set_waker(seen, Interest::READABLE, waker)?;
         Poll::Pending
       }
       IoAction::Complete => completed.expect("Complete decision implies an accept result"),

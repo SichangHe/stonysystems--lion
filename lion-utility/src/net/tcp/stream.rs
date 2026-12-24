@@ -63,7 +63,7 @@ impl TcpStream {
   pub fn nodelay(&self) -> Result<bool> { self.inner.nodelay() }
 
   pub fn poll_read_ready(&self, cx: &mut Context<'_>) -> Poll<Result<()>> {
-    if self.resource.is_readable() {
+    if self.resource.look().is_readable() {
       Poll::Ready(Ok(()))
     } else {
       cx.waker().wake_by_ref();
@@ -72,10 +72,11 @@ impl TcpStream {
   }
 
   pub fn try_io<R, I>(&self, _interest: I, f: impl FnOnce() -> Result<R>) -> Result<R> {
+    let seen = self.resource.look();
     match f() {
       Ok(v) => Ok(v),
       Err(e) if e.kind() == ErrorKind::WouldBlock => {
-        self.resource.clear_readable();
+        seen.clear_readable();
         Err(e)
       }
       Err(e) => Err(e),
@@ -101,7 +102,8 @@ impl TcpStream {
     let handle = ReactorHandle::new();
 
     // Observe the raw facts; the kernel decides Arm vs Complete.
-    let was_ready = self.resource.is_readable();
+    let seen = self.resource.look();
+    let was_ready = seen.is_readable();
     let mut would_block = false;
     let mut completed: Poll<Result<()>> = Poll::Ready(Ok(()));
     if was_ready {
@@ -112,14 +114,14 @@ impl TcpStream {
       let len = unfilled.len();
       match (&self.inner).read(unfilled) {
         Ok(n) => {
-          if 0 < n && n < len { self.resource.clear_readable(); }
+          if 0 < n && n < len { seen.clear_readable(); }
           unsafe { buf.assume_init(n); }
           buf.advance(n);
           completed = Poll::Ready(Ok(()));
         }
         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
           would_block = true;
-          self.resource.clear_readable();
+          seen.clear_readable();
         }
         Err(e) => { completed = Poll::Ready(Err(e)); }
       }
@@ -129,7 +131,7 @@ impl TcpStream {
     match action {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(&self.resource, Interest::READABLE, waker)?;
+        handle.set_waker(seen, Interest::READABLE, waker)?;
         Poll::Pending
       }
       IoAction::Complete => completed,
@@ -139,19 +141,20 @@ impl TcpStream {
   fn poll_write_shared(&self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
     let handle = ReactorHandle::new();
 
-    let was_ready = self.resource.is_writable();
+    let seen = self.resource.look();
+    let was_ready = seen.is_writable();
     let mut would_block = false;
     let mut completed: Poll<Result<usize>> = Poll::Ready(Ok(0));
     if was_ready {
       let len = buf.len();
       match (&self.inner).write(buf) {
         Ok(n) => {
-          if 0 < n && n < len { self.resource.clear_writable(); }
+          if 0 < n && n < len { seen.clear_writable(); }
           completed = Poll::Ready(Ok(n));
         }
         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
           would_block = true;
-          self.resource.clear_writable();
+          seen.clear_writable();
         }
         Err(e) => { completed = Poll::Ready(Err(e)); }
       }
@@ -161,7 +164,7 @@ impl TcpStream {
     match action {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(&self.resource, Interest::WRITABLE, waker)?;
+        handle.set_waker(seen, Interest::WRITABLE, waker)?;
         Poll::Pending
       }
       IoAction::Complete => completed,
@@ -265,7 +268,8 @@ impl Future for Connect {
     let stream = self.stream.as_ref().expect("Connect polled after completion");
     let handle = ReactorHandle::new();
 
-    if stream.resource.is_writable() {
+    let seen = stream.resource.look();
+    if seen.is_writable() {
       if let Some(e) = stream.inner.take_error()? {
         return Poll::Ready(Err(e));
       }
@@ -283,14 +287,14 @@ impl Future for Connect {
           // Not connected yet: the flag we saw was the optimistic init (or a
           // stale signal); consume it before arming so the next wake is
           // edge-driven.
-          stream.resource.clear_writable();
+          seen.clear_writable();
         }
         Err(e) => return Poll::Ready(Err(e)),
       }
     }
 
     let waker = Waker::from_std(cx.waker().clone());
-    handle.set_waker(&stream.resource, Interest::WRITABLE, waker)?;
+    handle.set_waker(seen, Interest::WRITABLE, waker)?;
     Poll::Pending
   }
 }

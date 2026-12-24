@@ -2,7 +2,7 @@
 
 use crate::reactor::Reactor;
 use crate::reactor::enter::with_current_reactor;
-use crate::io_resource::IoResource;
+use crate::io_resource::{IoResource, Seen};
 use crate::types::{Instant, Interest, IoResult, ResourceId, Source, Waker};
 use lion_timer_wheel::Timer;
 use std::cell::Cell;
@@ -73,7 +73,11 @@ impl ReactorHandle {
 
   /// Fails on another thread than that of the resource's reactor, which could miss an event there
   /// between the last attempt and this call, and then never wake.
-  pub fn set_waker(&self, resource: &IoResource, interest: Interest, waker: Waker) -> std::io::Result<()> {
+  ///
+  /// `seen` is the look that found the resource not ready. Wakes at once if an event came since, as code
+  /// that the caller ran may have parked the reactor.
+  pub fn set_waker(&self, seen: Seen<'_>, interest: Interest, waker: Waker) -> std::io::Result<()> {
+    let resource = seen.resource();
     let mut waker = Some(waker);
     // All wakers are dropped when nothing borrows the reactor: that can run any code.
     let old_wakers = with_current_reactor(|reactor| {
@@ -81,7 +85,8 @@ impl ReactorHandle {
       (ours || resource.driver().is_of_this_thread())
         .then(|| reactor.set_waker(resource, interest, waker.take().unwrap()))
     });
-    if old_wakers.flatten().is_none() {
+    let old_wakers = old_wakers.flatten();
+    if old_wakers.is_none() {
       assert!(!resource.driver().is_of_this_thread(), "ReactorHandle used outside reactor context");
       resource.assume_ready(interest);
       return Err(std::io::Error::new(
@@ -90,6 +95,9 @@ impl ReactorHandle {
          runtime, or make it in the runtime that uses it, for example from a std socket with `from_std`",
       ));
     }
+    // If a destructor parks the reactor, an event from then finds the new waker.
+    drop(old_wakers);
+    seen.wake_if_event_since(interest);
     Ok(())
   }
 
