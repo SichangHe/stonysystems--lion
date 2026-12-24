@@ -869,7 +869,7 @@ proof fn task_events(l: ul::Log)
   ensures
     l.len() == 3 || l.len() == 5,
     l[1] == first_poll()[1],
-    forall |i: int| 0 <= i < l.len() ==> (is_reactor_operation(#[trigger] l[i]) <==> i == 1),
+    forall |i: int| 0 <= i < l.len() ==> (ue::is_register_timer(#[trigger] l[i]) <==> i == 1),
     forall |i: int| 0 <= i < l.len() ==> !ue::is_register_io(#[trigger] l[i]) && !ue::is_deregister_timer(l[i])
       && !ue::is_deregister_io(l[i]) && !ue::is_set_waker(l[i]) && !ue::is_defer(l[i]) && !ue::is_pass_waker(l[i]),
     forall |i: int| 0 <= i < l.len() ==> (ue::is_poll_end_pending(#[trigger] l[i]) <==> i == 2),
@@ -907,7 +907,6 @@ proof fn queue_facts(tid: TaskId, n: nat)
   ensures
     joined_ids(queue_after(tid, n)) == if n < 3 { seq![tid] } else { seq![tid, tid] },
     waiting(logs_after(tid, n)) == if n == 0 { seq![tid] } else { seq![] },
-    forall |i: int| !#[trigger] on_its_way_since(queue_after(tid, n), i, tid),
 {
   let q = queue_after(tid, n);
   worker_log_counts(tid, n);
@@ -922,12 +921,6 @@ proof fn queue_facts(tid: TaskId, n: nat)
     assert(joined_ids(q) =~= seq![tid, tid]);
   }
   assert(waiting(logs_after(tid, n)) =~= if n == 0 { seq![tid] } else { seq![] });
-  assert forall |i: int| !#[trigger] on_its_way_since(q, i, tid) by {
-    if on_its_way_since(q, i, tid) {
-      assert(i == 1);
-      assert(joins_woken_at(q, 2, tid));
-    }
-  }
 }
 
 proof fn only_one_owned(tid: TaskId, limits: Limits, n: nat)
@@ -1042,7 +1035,7 @@ proof fn logs_grow_together(tid: TaskId, limits: Limits, n: nat)
   ensures
     ({
       let (s, s2) = (state_after(tid, limits, (n - 1) as nat).view(1), state_after(tid, limits, n).view(1));
-      new_operations_have_new_events(s, s2, tid) && grows_when_polled(s, s2, tid)
+      grows_when_polled(s, s2, tid)
     }),
 {
   let before = (n - 1) as nat;

@@ -21,10 +21,6 @@ use crate::utilities::spec::log as ul;
 // A task that waits for a timer or a socket: the reactor calls its waker in time. Nothing is asked of other tasks and futures
 // that use the same reactor, but that they leave alone what our task waits for. The lemmas hold wherever the called waker
 // sends the task.
-//
-// WAIT for the human's answer on the owner of a woken task, since they need it: that a called waker puts the task into a
-// queue (`called_wakers_wake`), which queue that is, that one worker's log has all polls of the task (`finishes_within`),
-// that counting the ticks of one worker is enough, and the induction over the polls.
 
 verus! {
 
@@ -206,7 +202,7 @@ pub proof fn waker_is_called_in_time(start: WorkerView, s: WorkerView, tid: Task
     reactor_inv(start.reactor_log),
     rounds_without(start, s, tid, n),
     start.task_logs.contains_key(tid),
-    operations_have_events(start, tid),
+    waits_have_events(start, tid),
     task_log_ends_with_pending(start.task_logs[tid]),
     utilities_inv(start.task_logs[tid]),
     !waits_only_for_task_wake(start.task_logs[tid]),
@@ -227,7 +223,7 @@ pub proof fn waker_is_called_in_time(start: WorkerView, s: WorkerView, tid: Task
   } else if ul::has_active_timer_with_waker(log, last) {
     let t = choose |t: int| #[trigger] ul::waits_for_timer(log, t, last);
     let r = start.events[(tid, t)];
-    assert(is_reactor_operation(log[t]));
+    assert(waits_since(log, t));
     assert(s.events[(tid, t)] == r && l[r] == start.reactor_log[r]);
     if !timer_waker_called(l, r) {
       assert(ul::waits_for_timer(s.task_logs[tid], t, last));
@@ -236,7 +232,7 @@ pub proof fn waker_is_called_in_time(start: WorkerView, s: WorkerView, tid: Task
   } else {
     let (t, reading) = choose |t: int, reading: bool| #[trigger] ul::waits_for_socket(log, t, reading, last);
     let r = start.events[(tid, t)];
-    assert(is_reactor_operation(log[t]));
+    assert(waits_since(log, t));
     assert(s.events[(tid, t)] == r && l[r] == start.reactor_log[r]);
     if !socket_waker_called(l, r) {
       assert(ul::waits_for_socket(s.task_logs[tid], t, reading, last));

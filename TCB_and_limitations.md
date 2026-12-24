@@ -120,8 +120,8 @@ theorems:
   - That a thread which won a wake ever goes on. Proven is that its wake cannot return before the task has
     joined, and that each `Joined` of a woken task has its own `Waking` before it. How long it may
     take, which includes its wait for the lock, is not proven. The
-    theorem assumes a bound: the same number of ticks as for a wake by another thread to arrive
-    (`woken_task_joins_in_time` in lion-liveness), counted in ticks of the worker that owns the task.
+    theorem assumes that the task is in the queue in time (`called_wakers_wake` and `somebody_wakes_in_time` in
+    lion-liveness), counted in ticks of the worker that owns the task.
   - That shutdown and the last reference free everything. Tests under Miri check that.
 - **Memory ordering is only tested.** vstd's atomics, which hold a task's bits and its count, are
   sequentially consistent, but its contracts say nothing about what else one thread sees of another's writes.
@@ -301,10 +301,10 @@ theorems:
 - **The top theorem is stated but not proven.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
   of workers (`every_task_finishes`). Nothing may rely on it yet. Proven so far: that its assumptions
   do not contradict each other (three whole runs: `the_assumptions_can_hold` with one timer,
-  `the_assumptions_can_hold_with_a_socket` with a socket, a timeout dropped early, and a wake by another thread that is held
-  up before the task joins, and `the_assumptions_can_hold_for_a_server`, where the future of `block_on` accepts connections
-  and spawns a task for each), the wait in the queue, from the log of the queue on: a task that is in the queue, or on its way there after a
-  `Waking`, is polled in time (`composed/proof/queue_place.rs`, `queue_wait.rs`), and that a
+  `the_assumptions_can_hold_with_a_socket` with a socket, a timeout dropped early, and a wake by another
+  thread, and `the_assumptions_can_hold_for_a_server`, where the future of `block_on` accepts connections
+  and spawns a task for each), the wait in the queue, from the log of the queue on: a task that is in the queue
+  is polled in time (`composed/proof/queue_place.rs`, `queue_wait.rs`), and that a
   task that waits for a timer or a socket has its waker called in time (`composed/proof/reactor_wakes.rs`). Not proven:
   that the called waker puts the task into its queue (assumed), and the induction over the polls. The theorem
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
@@ -317,13 +317,13 @@ theorems:
     direction with `poll_*` methods, the last one replaces the waker of the first, as in Tokio. Then the theorem does not cover
     the first, which may really wait for ever. Otherwise the first keeps its place and stays covered.
   - Other tasks can still break it for ours if they block the thread, or put more than `max_local_q` tasks into the queue.
-  - It assumes that the reactor does one round per tick, and that each timer or socket operation of a task has its event in
+  - It assumes that the reactor does one round per tick, and that each wait of a task for a timer or socket has its event in
     the reactor's log. No proof links the logs of the crates.
   - Within one worker the logs fit for timers that are set again, dropped early, or dropped after they fired. This is
     checked by reading the code and against the statement, not proven. `SleepKernel` gives the utility log
     `result: true` in each case, also for a timer that had fired. The rules ignore that field.
-  - **A socket or sleep used on another worker than its own.** The operation has no event in the right reactor, so the
-    theorem says nothing about the task that does it. Other tasks are not affected. So a server whose connections go to
+  - **A socket or sleep waited for on another worker than its own.** The wait has no event in the right reactor, so the
+    theorem says nothing about the task while it waits so. Other tasks are not affected. So a server whose connections go to
     tasks of other workers works, but these tasks are not covered. The same holds for a socket of another runtime on the
     same thread.
   - **Wakers without a log entry are not covered.** These are the wakers in the list of a socket (`set_waker_elsewhere`, see the

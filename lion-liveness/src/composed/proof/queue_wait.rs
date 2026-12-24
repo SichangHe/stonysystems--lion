@@ -12,7 +12,7 @@ use crate::executor::spec::events::*;
 use crate::executor::spec::log::{Log as ExecutorLog, *};
 use crate::framework::module_spec::{is_valid_trace, progress_n};
 
-// From the wake of a task to its poll, over many ticks. All lemmas speak of one queue and the worker that polls it, and
+// From the queue to the poll of a task, over many ticks. All lemmas speak of one queue and the worker that polls it, and
 // start when the queue's log names the task. So they hold whichever queue a wake chooses.
 
 verus! {
@@ -22,9 +22,6 @@ pub open spec fn queue_ok(l: WorkerLogs, limits: Limits, tid: TaskId) -> bool {
   &&& executor_inv(l.worker, limits.per_tick)
   &&& copy_is_right(l)
   &&& waiting(l).len() <= limits.max_local_q
-  // As `woken_task_joins_in_time`.
-  &&& forall |i: int| #[trigger] is_waking_at(l.worker, i, tid) && count_tick_ends_after(l.worker, i) >= limits.max_wake_ticks
-        ==> !on_its_way_since(l.queue, copied(l.worker.take(i)).len() as int, tid)
 }
 
 pub open spec fn queue_tick(l: WorkerLogs, l2: WorkerLogs, limits: Limits, tid: TaskId) -> bool {
@@ -127,7 +124,7 @@ proof fn ticks_are_progress(l: WorkerLogs, l2: WorkerLogs, limits: Limits, tid: 
   }
 }
 
-proof fn polled_stays_polled(l: ExecutorLog, l2: ExecutorLog, tid: TaskId, from: int)
+pub proof fn polled_stays_polled(l: ExecutorLog, l2: ExecutorLog, tid: TaskId, from: int)
   requires
     l.is_prefix_of(l2),
     0 <= from,
@@ -140,7 +137,7 @@ proof fn polled_stays_polled(l: ExecutorLog, l2: ExecutorLog, tid: TaskId, from:
 }
 
 /// Without a poll, a task does not finish.
-proof fn unpolled_is_unfinished(l: ExecutorLog, l2: ExecutorLog, tid: TaskId)
+pub proof fn unpolled_is_unfinished(l: ExecutorLog, l2: ExecutorLog, tid: TaskId)
   requires
     l.is_prefix_of(l2),
     !tid_returned_ready_before(l, l.len() as int, tid),
@@ -164,11 +161,6 @@ pub open spec fn queue_wait(limits: Limits) -> nat {
   1 + local_wait(limits.max_local_q, limits.per_tick)
 }
 
-/// And for one that was woken, but may not be in the queue yet.
-pub open spec fn wake_wait(limits: Limits) -> nat {
-  1 + limits.max_wake_ticks + queue_wait(limits)
-}
-
 /// A task in the queue is polled in time.
 pub proof fn queued_task_is_polled(l: WorkerLogs, l2: WorkerLogs, limits: Limits, tid: TaskId, n: nat)
   requires
@@ -189,98 +181,6 @@ pub proof fn queued_task_is_polled(l: WorkerLogs, l2: WorkerLogs, limits: Limits
     requires k <= limits.max_local_q, limits.per_tick >= 1;
   assert(l.worker.is_prefix_of(mid.worker));
   waiting_task_is_polled_in_time(l, mid, l2.worker, limits.per_tick, tid, k as nat, (n - 1) as nat);
-}
-
-/// The queue's log has a `Waking` that the worker copied, so the worker's log names it.
-proof fn copy_has_entry(l: ExecutorLog, p: int) -> (i: int)
-  requires
-    0 <= p < copied(l).len(),
-  ensures
-    0 <= i < l.len() && is_news(l[i]) && l[i]->Queue_0 == copied(l)[p],
-    copied(l.take(i)).len() == p,
-  decreases l.len(),
-{
-  let before = l.drop_last();
-  let last = l.len() - 1;
-  if p < copied(before).len() {
-    let i = copy_has_entry(before, p);
-    assert(before.take(i) =~= l.take(i));
-    i
-  } else {
-    assert(l.take(last) =~= before);
-    last
-  }
-}
-
-/// A task whose wake is on its way is in the queue in time, or was polled already.
-proof fn wake_arrives(l: WorkerLogs, l2: WorkerLogs, limits: Limits, tid: TaskId, n: nat, p: int)
-  requires
-    queue_ok(l, limits, tid),
-    queue_ticks(l, l2, limits, tid, n),
-    n >= 1 + limits.max_wake_ticks,
-    on_its_way_since(l.queue, p, tid),
-    !tid_returned_ready_before(l.worker, l.worker.len() as int, tid),
-  ensures
-    waiting(l2).contains(tid) || has_poll_task_for_id_after(l2.worker, tid, l.worker.len() as int),
-{
-  let mid = choose |mid: WorkerLogs| #[trigger] queue_tick(l, mid, limits, tid)
-    && queue_ticks(mid, l2, limits, tid, (n - 1) as nat);
-  ticks_grow_logs(l, l2, limits, tid, n);
-  ticks_grow_logs(mid, l2, limits, tid, (n - 1) as nat);
-  let (start, len) = (l.worker.len() as int, l2.worker.len() as int);
-  let i = copy_has_entry(mid.worker, p);
-  assert(copied(mid.worker)[p] == l.queue[p]);
-  assert(l2.worker[i] == mid.worker[i] && l2.worker.take(i) =~= mid.worker.take(i));
-  assert(is_waking_at(l2.worker, i, tid));
-  count_tick_ends_additivity_range(l2.worker, i, mid.worker.len() as int, len);
-  assert(count_tick_ends_after(l2.worker, i) >= limits.max_wake_ticks);
-  assert(!on_its_way_since(l2.queue, p, tid));
-  let j = choose |j: int| j > p && #[trigger] joins_woken_at(l2.queue, j, tid);
-  assert(j >= l.queue.len()) by {
-    if j < l.queue.len() { assert(joins_woken_at(l.queue, j, tid)); }
-  }
-  assert(l2.worker.take(start) =~= l.worker);
-  if !has_poll_task_for_id_after(l2.worker, tid, start) {
-    unpolled_is_unfinished(l.worker, l2.worker, tid);
-    joined_task_waits_or_was_polled(l2, limits.per_tick, tid, start, j);
-  }
-}
-
-/// The queue's log names the wake of a task that was not polled since: the task is in the queue, or on its way there. Then
-/// the worker of this queue polls it in time.
-pub proof fn woken_task_is_polled(l: WorkerLogs, l2: WorkerLogs, limits: Limits, tid: TaskId, n: nat)
-  requires
-    limits.per_tick >= 1,
-    queue_ok(l, limits, tid),
-    queue_ticks(l, l2, limits, tid, n),
-    n >= wake_wait(limits),
-    waiting(l).contains(tid) || exists |p: int| #[trigger] on_its_way_since(l.queue, p, tid),
-    !tid_returned_ready_before(l.worker, l.worker.len() as int, tid),
-  ensures
-    has_poll_task_for_id_after(l2.worker, tid, l.worker.len() as int),
-{
-  if waiting(l).contains(tid) {
-    queued_task_is_polled(l, l2, limits, tid, n);
-  } else {
-    let p = choose |p: int| #[trigger] on_its_way_since(l.queue, p, tid);
-    let a = 1 + limits.max_wake_ticks;
-    let b = (n - a) as nat;
-    assert(n == a + b);
-    let mid = split_ticks(l, l2, limits, tid, a, b);
-    let start = l.worker.len() as int;
-    ticks_grow_logs(l, mid, limits, tid, a);
-    ticks_grow_logs(mid, l2, limits, tid, b);
-    wake_arrives(l, mid, limits, tid, a, p);
-    if has_poll_task_for_id_after(mid.worker, tid, start) {
-      polled_stays_polled(mid.worker, l2.worker, tid, start);
-    } else {
-      unpolled_is_unfinished(l.worker, mid.worker, tid);
-      queued_task_is_polled(mid, l2, limits, tid, b);
-      let i = choose |i: int| #![trigger l2.worker[i]]
-        mid.worker.len() <= i < l2.worker.len() && is_poll_task_for_id_at(l2.worker, i, tid);
-      assert(is_poll_task_for_id_at(l2.worker, i, tid));
-    }
-  }
 }
 
 }

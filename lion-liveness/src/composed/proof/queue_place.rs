@@ -213,7 +213,7 @@ pub proof fn waiting_task_is_polled_in_time(
   }
 }
 
-// === From the `Waking` to the queue ===
+// === From the `Joined` to the queue ===
 
 /// Where the worker's log copied an event, it says at which place the queue's log has it.
 pub proof fn copy_names_place(l: WorkerLogs, i: int)
@@ -265,23 +265,6 @@ pub proof fn joined_task_waits_or_was_polled(l: WorkerLogs, per_tick: nat, tid: 
     let n = n_taken(l.worker);
     assert(waiting(l)[a - n] == tid);
   }
-}
-
-/// The worker's log names a `Waking` of tid at i, and it is no longer on its way. So it waits in the queue, or was polled.
-pub proof fn woken_task_waits_or_was_polled(l: WorkerLogs, per_tick: nat, tid: TaskId, i: int)
-  requires
-    executor_inv(l.worker, per_tick),
-    copy_is_right(l),
-    is_waking_at(l.worker, i, tid),
-    !on_its_way_since(l.queue, copied(l.worker.take(i)).len() as int, tid),
-    !tid_returned_ready_before(l.worker, l.worker.len() as int, tid),
-  ensures
-    waiting(l).contains(tid) || has_poll_task_for_id_after(l.worker, tid, i),
-{
-  copy_names_place(l, i);
-  let p = copied(l.worker.take(i)).len() as int;
-  let j = choose |j: int| j > p && #[trigger] joins_woken_at(l.queue, j, tid);
-  joined_task_waits_or_was_polled(l, per_tick, tid, i, j);
 }
 
 }

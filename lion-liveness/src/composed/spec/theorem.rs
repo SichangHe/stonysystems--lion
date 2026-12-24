@@ -48,7 +48,7 @@ pub open spec fn task_logs_fit(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
   let v = s.view(w);
   &&& last_poll_fits(v, tid)
   &&& v.task_logs.contains_key(tid) ==> {
-    &&& operations_have_events(v, tid)
+    &&& waits_have_events(v, tid)
     // PROVEN in lion-utility for each kind of handle: a poll that ends Pending has asked for a wake.
     &&& utilities_inv(v.task_logs[tid])
   }
@@ -68,13 +68,13 @@ pub open spec fn worker_logs_grow(l: WorkerLogs, l2: WorkerLogs) -> bool {
   &&& events_grow(l.events, l2.events)
 }
 
-/// ASSUMED: if the logs of the reactor and of the task show that the task's waker was called, then the
-/// log of its queue shows the wake too, one tick later at most, or the task was polled meanwhile. The
-/// `Waking` may be that of another thread which was faster and is held up now.
+/// ASSUMED: if the logs of the reactor and of the task show that the task's waker was called, then the task is in its queue one tick
+/// later at most, or was polled meanwhile. The reactor calls it within a tick of the owner, and the call ends when the task
+/// is in the queue. If it was called during the poll, the owner puts the task there when it ends the poll.
 pub open spec fn called_wakers_wake(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId) -> bool {
   owns(s, w, tid) && waker_was_called(s.view(w), tid) ==> {
-    ||| is_woken(s, w, tid)
-    ||| is_woken(s2, w, tid)
+    ||| waiting(s.workers[w]).contains(tid)
+    ||| waiting(s2.workers[w]).contains(tid)
     ||| has_poll_task_for_id_after(s2.workers[w].worker, tid, s.workers[w].worker.len() as int)
   }
 }
@@ -92,23 +92,15 @@ pub open spec fn one_tick_of(s: RuntimeState, s2: RuntimeState, w: Wid, tid: Tas
   // ASSUMED, as in the theorem for one worker: w's reactor does one round. The code calls it once in each tick, but no
   // proof links the logs of the two crates.
   &&& reactor_progress(s.workers[w].reactor, s2.workers[w].reactor)
-  &&& new_operations_have_new_events(s.view(w), s2.view(w), tid)
   &&& grows_when_polled(s.view(w), s2.view(w), tid)
   &&& called_wakers_wake(s, s2, w, tid)
 }
 
 // === What is assumed of threads and the system, at every state of the run ===
 
-/// ASSUMED: whoever won the wake of tid puts it into the queue in time. Counted in ticks of the owner, from the place where
-/// its own log names the `Waking`. It does not matter which thread won, nor how long it takes in seconds.
-pub open spec fn woken_task_joins_in_time(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
-  let l = s.workers[w].worker;
-  forall |i: int| #[trigger] is_waking_at(l, i, tid) && count_tick_ends_after(l, i) >= s.limits.max_wake_ticks
-    ==> !on_its_way_since(s.workers[w].queue, copied(l.take(i)).len() as int, tid)
-}
-
 /// ASSUMED, as in the theorem for one worker: if tid waits only for another task or thread, then somebody
-/// wakes it, and it is in the queue in time. Counted in ticks of the owner, from its last poll.
+/// wakes it, and it is in the queue in time. Counted in ticks of the owner, from its last poll. A thread that waits for
+/// the lock of the queue counts as one that has not woken it yet.
 pub open spec fn somebody_wakes_in_time(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
   let l = s.workers[w].worker;
   s.workers[w].tasks.contains_key(tid)
@@ -119,7 +111,6 @@ pub open spec fn somebody_wakes_in_time(s: RuntimeState, w: Wid, tid: TaskId) ->
 }
 
 pub open spec fn environment_ok(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
-  &&& woken_task_joins_in_time(s, w, tid)
   &&& somebody_wakes_in_time(s, w, tid)
   // ASSUMED of the program: the code has no such limit. If other threads spawn tasks faster than w polls them, the queue grows
   // without end, so it exceeds any limit at some time. From then on no task of w is covered.
@@ -149,10 +140,10 @@ pub open spec fn ticks_to_first_poll(limits: Limits, k: nat) -> nat {
   1 + local_wait(k, limits.per_tick)
 }
 
-/// From one poll to the next: until the waker is called (a timer, a socket, or somebody else), until the
-/// thread that won puts the task into the queue, and then the wait there.
+/// From one poll to the next: until the waker is called (a timer, a socket, or somebody else), which puts the task into the queue,
+/// and then the wait there.
 pub open spec fn ticks_between_polls(limits: Limits) -> nat {
-  limits.max_timer_rounds + limits.max_io_rounds + 2 * limits.max_wake_ticks
+  limits.max_timer_rounds + limits.max_io_rounds + limits.max_wake_ticks
     + local_wait(limits.max_local_q, limits.per_tick) + 4
 }
 

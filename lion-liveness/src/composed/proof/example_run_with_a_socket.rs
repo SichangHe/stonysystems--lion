@@ -39,17 +39,14 @@ use crate::utilities::spec::{events as ue, log as ul};
 //      longer than until millisecond 9. Nothing arrives yet.
 //   2. The socket is ready, and the reactor wakes the task. The rest of the tick polls it. It drops the timeout, long
 //      before its time, and the socket. Then it waits for a thread outside of worker 1, and nothing else can wake it.
-//   3. Nothing to do.
-//   4. Another thread wins the wake of the task: `Waking`. Worker 1 sees that, but the task is not in the queue yet.
-//   5. The other thread is held up. At last it puts the task into the queue, right after worker 1 looked there.
+//   3 and 4. Nothing to do.
+//   5. Another thread wakes the task, and so puts it into the queue, right after worker 1 looked there.
 //   6. The worker finds the task and polls it, and it is finished.
 //   7 and later: nothing to do.
 //
 // The other thread may be worker 0, which hangs in the middle of a tick all along. The logs do not say who it is.
 //
-// DEPENDS ON THE OWNER RULE (`wakes_go_to_owner`): `Waking` in tick 4 and `Joined` in tick 5 are in the log of worker 1's
-// queue, though another thread wakes the task. If the worker that wakes a task could keep it, both would be in that
-// worker's log, and it would poll the task. The ticks before do not depend on the rule.
+// The task goes into the queue of worker 1, though another thread wakes it (`wakes_go_to_owner`).
 
 verus! {
 
@@ -67,15 +64,10 @@ pub open spec fn tick_of(tid: TaskId, n: nat) -> ExecutorLog {
       tick_begins(), nothing_there(), sleeps(), ExecutorEvent::Queue(QueueEvent::Waking(tid)),
       ExecutorEvent::Queue(joined(tid, How::Woken)), polled(tid, PollResult::Pending), nothing_there(), tick_ends(),
     ]
-  } else if n == 4 {
-    seq![
-      tick_begins(), ExecutorEvent::Queue(QueueEvent::Waking(tid)), nothing_there(), sleeps(), nothing_there(),
-      tick_ends(),
-    ]
   } else if n == 6 {
     seq![
-      tick_begins(), ExecutorEvent::Queue(joined(tid, How::Woken)), polled(tid, PollResult::Ready(())), nothing_there(),
-      sleeps(), nothing_there(), tick_ends(),
+      tick_begins(), ExecutorEvent::Queue(QueueEvent::Waking(tid)), ExecutorEvent::Queue(joined(tid, How::Woken)),
+      polled(tid, PollResult::Ready(())), nothing_there(), sleeps(), nothing_there(), tick_ends(),
     ]
   } else {
     seq![tick_begins(), nothing_there(), sleeps(), nothing_there(), tick_ends()]
@@ -96,13 +88,13 @@ pub open spec fn queue_events(tid: TaskId, k: int) -> Seq<QueueEvent> {
   ].take(k)
 }
 
-/// After tick 5 the queue is one event ahead of what worker 1 has seen.
+/// After tick 5 the queue is ahead of what worker 1 has seen.
 pub open spec fn queue_len_after(n: nat) -> int {
-  if n < 2 { 1 } else if n < 4 { 3 } else if n < 5 { 4 } else { 5 }
+  if n < 2 { 1 } else if n < 5 { 3 } else { 5 }
 }
 
 pub open spec fn seen_after(n: nat) -> int {
-  if n < 1 { 0 } else if n < 2 { 1 } else if n < 4 { 3 } else if n < 6 { 4 } else { 5 }
+  if n < 1 { 0 } else if n < 2 { 1 } else if n < 6 { 3 } else { 5 }
 }
 
 /// All that the reactor logs in the first two ticks. The socket has number 5, the timeout number 7.
@@ -221,8 +213,8 @@ spec fn where_the_polls_are(tid: TaskId, n: nat) -> bool {
   &&& n == 1 ==> l.len() == 7
   &&& n == 2 ==> l.len() == 15
   &&& n == 3 ==> l.len() == 20
-  &&& n == 4 ==> l.len() == 26
-  &&& n == 5 ==> l.len() == 31
+  &&& n == 4 ==> l.len() == 25
+  &&& n == 5 ==> l.len() == 30
   &&& n >= 6 ==> l.len() >= 38 && l[33] == polled(tid, PollResult::Ready(()))
   &&& n >= 1 ==> l.len() >= 7 && l[1] == ExecutorEvent::Queue(joined(tid, How::Spawned))
         && l[2] == polled(tid, PollResult::Pending)
@@ -262,7 +254,7 @@ proof fn worker_grows(tid: TaskId, n: nat, per_tick: nat)
       !#[trigger] is_tick_begin_at(l2, k) && !is_tick_end_at(l2, k) by { assert(l2[k] == t[k - m]); }
   }
   assert(fifo_queue_at(l2, m + 1) =~= seq![]);
-  if n == 1 || n == 6 {
+  if n == 1 {
     assert(l2[m + 5] == t[5] && l2[m + 6] == t[6]);
     assert(fifo_queue_at(l2, m + 2) =~= seq![tid]);
     assert(fifo_queue_at(l2, m + 3) =~= seq![]);
@@ -283,14 +275,17 @@ proof fn worker_grows(tid: TaskId, n: nat, per_tick: nat)
     assert(fifo_queue_at(l2, m + 8) =~= seq![]);
     a_poll_is_right(tid, l2, m + 5);
     one_more_tick(l, l2, per_tick, m + 2, m + 1);
-  } else if n == 4 {
-    assert(l2[m + 5] == t[5]);
+  } else if n == 6 {
+    assert(l2[m + 5] == t[5] && l2[m + 6] == t[6] && l2[m + 7] == t[7]);
     assert(fifo_queue_at(l2, m + 2) =~= seq![]);
-    assert(fifo_queue_at(l2, m + 3) =~= seq![]);
+    assert(fifo_queue_at(l2, m + 3) =~= seq![tid]);
     assert(fifo_queue_at(l2, m + 4) =~= seq![]);
     assert(fifo_queue_at(l2, m + 5) =~= seq![]);
     assert(fifo_queue_at(l2, m + 6) =~= seq![]);
-    one_more_tick(l, l2, per_tick, m + 3, m + 2);
+    assert(fifo_queue_at(l2, m + 7) =~= seq![]);
+    assert(fifo_queue_at(l2, m + 8) =~= seq![]);
+    a_poll_is_right(tid, l2, m + 3);
+    one_more_tick(l, l2, per_tick, m + 5, m + 4);
   } else {
     assert(fifo_queue_at(l2, m + 2) =~= seq![]);
     assert(fifo_queue_at(l2, m + 3) =~= seq![]);
@@ -345,10 +340,8 @@ proof fn one_tick_counts(tid: TaskId, n: nat)
       seq![joined(tid, How::Spawned)]
     } else if n == 2 {
       seq![QueueEvent::Waking(tid), joined(tid, How::Woken)]
-    } else if n == 4 {
-      seq![QueueEvent::Waking(tid)]
     } else if n == 6 {
-      seq![joined(tid, How::Woken)]
+      seq![QueueEvent::Waking(tid), joined(tid, How::Woken)]
     } else {
       seq![]
     },
@@ -370,10 +363,8 @@ proof fn one_tick_counts(tid: TaskId, n: nat)
     seq![joined(tid, How::Spawned)]
   } else if n == 2 {
     seq![QueueEvent::Waking(tid), joined(tid, How::Woken)]
-  } else if n == 4 {
-    seq![QueueEvent::Waking(tid)]
   } else if n == 6 {
-    seq![joined(tid, How::Woken)]
+    seq![QueueEvent::Waking(tid), joined(tid, How::Woken)]
   } else {
     seq![]
   });
@@ -775,7 +766,6 @@ proof fn task_does(n: nat, i: int)
     0 <= i < task_len_after(n) ==> ({
       let e = task_after(n)[i];
       &&& e == three_polls()[i]
-      &&& is_reactor_operation(e) <==> i == 1 || i == 2 || i == 3 || i == 6 || i == 7
       &&& ue::is_register_io(e) <==> i == 1
       &&& ue::is_set_waker(e) <==> i == 2
       &&& ue::is_register_timer(e) <==> i == 3
@@ -869,14 +859,14 @@ proof fn task_and_reactor_fit(tid: TaskId, limits: Limits, n: nat)
   requires
     n >= 1,
   ensures
-    operations_have_events(after(tid, limits, n).view(1), tid),
+    waits_have_events(after(tid, limits, n).view(1), tid),
 {
   let s = after(tid, limits, n).view(1);
   assert(after(tid, limits, n).workers[1] == worker_logs_after(tid, n));
   let t = s.task_logs[tid];
   assert(t == task_after(n) && s.reactor_log == rounds_after(n));
   rounds_rules(n);
-  assert forall |i: int| 0 <= i < t.len() && is_reactor_operation(#[trigger] t[i]) implies {
+  assert forall |i: int| task_log_ends_with_pending(t) && #[trigger] waits_since(t, i) implies {
     &&& s.events.contains_key((tid, i)) && s.events[(tid, i)] == event_of(i)
     &&& 0 <= event_of(i) < s.reactor_log.len()
     &&& is_event_of(s.reactor_log[event_of(i)], t[i])
@@ -935,13 +925,6 @@ proof fn what_the_queue_has(tid: TaskId, n: nat)
   assert(waiting(worker_logs_after(tid, n)) =~= if n == 0 || n == 5 { seq![tid] } else { seq![] });
 }
 
-/// At the end of tick 4 the wake is won, but the task has not joined.
-proof fn held_up(tid: TaskId)
-  ensures
-    on_its_way_since(queue_events(tid, 4), 3, tid),
-{
-}
-
 proof fn all_belongs_to_worker_1(tid: TaskId, limits: Limits, n: nat)
   ensures
     forall |t: TaskId| #[trigger] owns(after(tid, limits, n), 1, t) <==> t == tid,
@@ -957,7 +940,6 @@ proof fn others_are_in_time(tid: TaskId, limits: Limits, n: nat)
     n >= 1,
     limits.max_wake_ticks >= 5,
   ensures
-    woken_task_joins_in_time(after(tid, limits, n), 1, tid),
     somebody_wakes_in_time(after(tid, limits, n), 1, tid),
 {
   let s = after(tid, limits, n);
@@ -969,14 +951,7 @@ proof fn others_are_in_time(tid: TaskId, limits: Limits, n: nat)
   if n < 5 {
     few_ends(tid, n, last_poll_idx_for_id(l, tid));
   } else {
-    assert(joins_woken_at(q, 2, tid) && joins_woken_at(q, 4, tid));
     if n == 5 { assert(waiting(s.workers[1])[0] == tid); }
-  }
-  assert forall |i: int| #[trigger] is_waking_at(l, i, tid) && count_tick_ends_after(l, i) >= limits.max_wake_ticks implies
-    !on_its_way_since(q, copied(l.take(i)).len() as int, tid) by {
-    few_ends(tid, n, i);
-    let at = copied(l.take(i)).len() as int;
-    if on_its_way_since(q, at, tid) { assert(at == 1 || at == 3); }
   }
 }
 
@@ -1080,7 +1055,7 @@ proof fn these_logs_grow_together(tid: TaskId, limits: Limits, n: nat)
   ensures
     ({
       let (s, s2) = (after(tid, limits, (n - 1) as nat).view(1), after(tid, limits, n).view(1));
-      new_operations_have_new_events(s, s2, tid) && grows_when_polled(s, s2, tid)
+      grows_when_polled(s, s2, tid)
     }),
 {
   let before = (n - 1) as nat;
@@ -1092,8 +1067,6 @@ proof fn these_logs_grow_together(tid: TaskId, limits: Limits, n: nat)
   worker_rules(tid, n, 1);
   task_does(n, 0);
   task_does(before, 0);
-  assert forall |i: int| 0 <= i < t.len() && is_reactor_operation(#[trigger] t[i]) implies
-    (i == 1 || i == 2 || i == 3 || i == 6 || i == 7) && b.workers[1].events[(tid, i)] == event_of(i) by { task_does(n, i); }
   // Ticks 1, 2 and 6 have a poll.
   let l2 = b.workers[1].worker;
   if has_poll_task_for_id_after(l2, tid, a.workers[1].worker.len() as int) {
@@ -1168,7 +1141,7 @@ pub proof fn this_run_of_any_length(tid: TaskId, limits: Limits, n: nat)
 }
 
 /// All that the theorem assumes holds in this run, too. The task is finished at its end. On the way a socket woke it, it
-/// dropped a timeout before its time, and it was woken by another thread but not in the queue at the end of tick 4.
+/// dropped a timeout before its time, and another thread woke it.
 pub proof fn the_assumptions_can_hold_with_a_socket(tid: TaskId, limits: Limits)
   requires
     enough_for_this_run(limits),
@@ -1176,14 +1149,12 @@ pub proof fn the_assumptions_can_hold_with_a_socket(tid: TaskId, limits: Limits)
     ({
       let start = two_workers(tid, limits);
       let end = after(tid, limits, ticks_to_finish(limits, 0));
-      let held = after(tid, limits, 4).workers[1];
       let r = end.workers[1].reactor;
       &&& theorem_applies(start, 1, tid, 0)
       &&& runs(start, end, 1, tid, ticks_to_finish(limits, 0))
       &&& task_polled_to_ready(end.workers[1].worker, tid)
       &&& r.len() >= 20 && re::is_io_event_ready(r[13]) && re::is_wake_task(r[14]) && re::is_succ_deregister_timer(r[16])
-      &&& waits_only_for_task_wake(held.tasks[tid])
-      &&& !waiting(held).contains(tid) && on_its_way_since(held.queue, 3, tid)
+      &&& waits_only_for_task_wake(after(tid, limits, 4).workers[1].tasks[tid])
     }),
 {
   let n = ticks_to_finish(limits, 0);
@@ -1201,8 +1172,6 @@ pub proof fn the_assumptions_can_hold_with_a_socket(tid: TaskId, limits: Limits)
   what_is_at(r, 20, 16);
   assert(after(tid, limits, n).workers[1] == worker_logs_after(tid, n));
   assert(after(tid, limits, 4).workers[1] == worker_logs_after(tid, 4));
-  what_the_queue_has(tid, 4);
-  held_up(tid);
   let t = task_after(4);
   task_does(4, 8);
   poll_starts(4);

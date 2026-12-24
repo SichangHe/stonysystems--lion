@@ -12,11 +12,6 @@ use crate::utilities::spec::log as task_log;
 
 verus! {
 
-pub open spec fn is_reactor_operation(e: ue::UtilityEvent) -> bool {
-  ue::is_register_timer(e) || ue::is_deregister_timer(e) || ue::is_register_io(e) || ue::is_deregister_io(e)
-    || ue::is_succ_set_waker(e)
-}
-
 /// The reactor's event r says the same as the task's operation e.
 pub open spec fn is_event_of(r: re::ReactorEvent, e: ue::UtilityEvent) -> bool {
   match e {
@@ -36,24 +31,27 @@ pub open spec fn is_event_of(r: re::ReactorEvent, e: ue::UtilityEvent) -> bool {
   }
 }
 
-/// Each operation of tid on a timer or socket has its event in the log of this worker's reactor. Not true if tid uses a timer
-/// or socket that belongs to the reactor of another worker.
-pub open spec fn operations_have_events(s: WorkerView, tid: TaskId) -> bool {
-  forall |i: int| 0 <= i < s.task_logs[tid].len() && is_reactor_operation(#[trigger] s.task_logs[tid][i]) ==> {
-    &&& s.events.contains_key((tid, i))
-    &&& 0 <= s.events[(tid, i)] < s.reactor_log.len()
-    &&& is_event_of(s.reactor_log[s.events[(tid, i)]], s.task_logs[tid][i])
-  }
+/// It waits for a timer or a socket since operation t of its log.
+pub open spec fn waits_since(l: task_log::Log, t: int) -> bool {
+  let last = l.len() - 1;
+  ||| task_log::waits_for_timer(l, t, last)
+  ||| task_log::waits_for_socket(l, t, true, last)
+  ||| task_log::waits_for_socket(l, t, false, last)
 }
 
-/// What tid did in this step is new in the reactor's log, too, and in the same order.
-pub open spec fn new_operations_have_new_events(s: WorkerView, s2: WorkerView, tid: TaskId) -> bool {
-  let old_len = if s.task_logs.contains_key(tid) { s.task_logs[tid].len() as int } else { 0 };
-  &&& forall |i: int| old_len <= i < s2.task_logs[tid].len() && is_reactor_operation(#[trigger] s2.task_logs[tid][i])
-        ==> s.reactor_log.len() <= s2.events[(tid, i)]
-  &&& forall |i: int, j: int| old_len <= i < j < s2.task_logs[tid].len()
-        && is_reactor_operation(#[trigger] s2.task_logs[tid][i]) && is_reactor_operation(#[trigger] s2.task_logs[tid][j])
-        ==> s2.events[(tid, i)] < s2.events[(tid, j)]
+/// While tid waits for a timer or a socket, the wait has its event in the log of this worker's reactor. So the socket belongs to
+/// this worker. Only waits count: if tid only reads, writes or drops something, nothing is asked.
+///
+/// A socket belongs to the worker whose task first waits for it, and never moves. PLANNED: today it belongs to the worker
+/// that opened it. NOT COVERED: a task that waits for a socket of another worker. For example, a task waited for it and then
+/// passed it through a channel.
+pub open spec fn waits_have_events(s: WorkerView, tid: TaskId) -> bool {
+  let l = s.task_logs[tid];
+  forall |t: int| task_log_ends_with_pending(l) && #[trigger] waits_since(l, t) ==> {
+    &&& s.events.contains_key((tid, t))
+    &&& 0 <= s.events[(tid, t)] < s.reactor_log.len()
+    &&& is_event_of(s.reactor_log[s.events[(tid, t)]], l[t])
+  }
 }
 
 pub open spec fn task_log_ends_with_pending(l: task_log::Log) -> bool {

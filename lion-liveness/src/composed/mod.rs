@@ -1,4 +1,4 @@
-//! The end-to-end theorem for a runtime with any number of workers: `spec::theorem`. So far only the specs, and
-//! `proof::example`, which shows that the theorem has a state to start from.
+//! The end-to-end theorem for a runtime with any number of workers, without stealing: `spec::theorem`. STATED, NOT PROVEN.
+//! `proof` has parts of the proof, and example runs, which show that the assumptions fit together.
 pub mod spec;
 pub mod proof;

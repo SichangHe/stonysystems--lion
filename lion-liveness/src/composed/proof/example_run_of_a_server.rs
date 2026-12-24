@@ -44,6 +44,9 @@ use crate::utilities::spec::{events as ue, log as ul};
 //   3. More data comes. tid is woken and polled. It drops connection 6 and is finished.
 //   4 and later: nothing to do. The second task waits for its idle client for ever.
 //
+// The thread of `block_on` is no worker, but its listener belongs to worker 1, so the reactor of worker 1 logs what that future does.
+// PLANNED: a connection is registered when its task first waits for it. Here, as in the code today, when it is accepted.
+//
 // Worker 0 hangs in the middle of a tick all along.
 
 verus! {
@@ -748,7 +751,6 @@ proof fn handler_does(n: nat, i: int)
     0 <= i < handler_len(n) ==> ({
       let e = handler_log(n)[i];
       &&& e == handler_polls()[i]
-      &&& is_reactor_operation(e) <==> i == 1 || i == 4 || i == 7
       &&& ue::is_succ_set_waker(e) <==> i == 1 || i == 4
       &&& i == 1 || i == 4 ==> e == reads(6)
       &&& ue::is_deregister_io(e) <==> i == 7
@@ -870,7 +872,7 @@ proof fn handler_fits(tid: TaskId, limits: Limits, n: nat)
     server_rounds_rules(n);
     handler_waits(n);
     handler_does(n, handler_len(n) - 1);
-    assert forall |i: int| 0 <= i < t.len() && is_reactor_operation(#[trigger] t[i]) implies {
+    assert forall |i: int| task_log_ends_with_pending(t) && #[trigger] waits_since(t, i) implies {
       &&& s.events.contains_key((tid, i))
       &&& 0 <= s.events[(tid, i)] < s.reactor_log.len()
       &&& is_event_of(s.reactor_log[s.events[(tid, i)]], t[i])
@@ -955,14 +957,6 @@ proof fn server_state_is_ok(tid: TaskId, limits: Limits, n: nat)
   handler_waits(n);
   assert(copy_is_right(l)) by { assert(copied(l.worker) =~= l.queue.subrange(0, server_seen(n))); }
   if 1 <= n < 3 { handler_is_left_alone(tid, limits, n); }
-  assert(woken_task_joins_in_time(s, 1, tid)) by {
-    assert forall |i: int| !#[trigger] on_its_way_since(l.queue, i, tid) by {
-      if on_its_way_since(l.queue, i, tid) {
-        assert(i == 2 || i == 4);
-        assert(joins_woken_at(l.queue, i + 1, tid));
-      }
-    }
-  }
 }
 
 // === Each step ===
@@ -974,7 +968,7 @@ proof fn handler_logs_grow(tid: TaskId, limits: Limits, n: nat)
   ensures
     ({
       let (s, s2) = (server_after(tid, limits, (n - 1) as nat).view(1), server_after(tid, limits, n).view(1));
-      new_operations_have_new_events(s, s2, tid) && grows_when_polled(s, s2, tid)
+      grows_when_polled(s, s2, tid)
     }),
 {
   let before = (n - 1) as nat;
@@ -987,9 +981,6 @@ proof fn handler_logs_grow(tid: TaskId, limits: Limits, n: nat)
   server_worker_rules(tid, n, 1);
   handler_does(n, 0);
   handler_does(before, 0);
-  assert forall |i: int| 0 <= i < t.len() && is_reactor_operation(#[trigger] t[i]) implies
-    (i == 1 || i == 4 || i == 7)
-      && b.workers[1].events[(tid, i)] == (if i == 1 { 17int } else if i == 4 { 38 } else { 46 }) by { handler_does(n, i); }
   let l2 = b.workers[1].worker;
   if has_poll_task_for_id_after(l2, tid, a.workers[1].worker.len() as int) {
     let i = choose |i: int| #![trigger l2[i]] a.workers[1].worker.len() <= i < l2.len() && is_poll_task_for_id_at(l2, i, tid);
