@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/types/table.rs b/lion-executor/src/types/table.rs
-index 1a9726a..78ad338 100644
+index 7ba2ec0..cb5c0ab 100644
 --- a/lion-executor/src/types/table.rs
 +++ b/lion-executor/src/types/table.rs
-@@ -154,7 +154,7 @@ impl Seat {
+@@ -206,7 +206,7 @@ impl Seat {
            ids.worker == j && ids.tasks == source.id() && tokens@[j]@.wf(ids)
          },
      {

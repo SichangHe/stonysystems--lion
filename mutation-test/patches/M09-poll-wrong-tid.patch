@@ -1,13 +1,13 @@
 diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
-index 0479c49..4aaffff 100644
+index 32a599d..7cefec9 100644
 --- a/lion-executor/src/types/queues.rs
 +++ b/lion-executor/src/types/queues.rs
-@@ -807,7 +807,7 @@ impl Locked<'_> {
+@@ -823,7 +823,7 @@ impl Locked<'_> {
        g.sm.polling_is_seen(&g.polling, seen);
      }
      let ghost old_g = self.tokens@;
--    let TaskPtr { ptr } = self.queue.ptrs.borrow_mut(Tracked(&mut self.tokens.borrow_mut().ptrs)).pop_front()?;
-+    let TaskPtr { ptr } = self.queue.ptrs.borrow_mut(Tracked(&mut self.tokens.borrow_mut().ptrs)).pop_back()?; // M09
-     let ghost queue0 = old_g.contents();
-     let ghost id = queue0[0];
-     assert(old_g.entries.contains_key(id));
+-    let Some(TaskPtr { ptr }) = self.queue.ptrs.borrow_mut(Tracked(&mut self.tokens.borrow_mut().ptrs)).pop_front() else {
++    let Some(TaskPtr { ptr }) = self.queue.ptrs.borrow_mut(Tracked(&mut self.tokens.borrow_mut().ptrs)).pop_back() /* M09 */ else {
+       proof {
+         let tracked g = self.tokens.borrow_mut();
+         g.sm.find_empty(&g.queue, &g.news, seen);

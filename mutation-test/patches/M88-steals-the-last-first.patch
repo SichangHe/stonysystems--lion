@@ -1,0 +1,13 @@
+diff --git a/lion-executor/src/types/queues/steal.rs b/lion-executor/src/types/queues/steal.rs
+index 9d6bb00..77a6d47 100644
+--- a/lion-executor/src/types/queues/steal.rs
++++ b/lion-executor/src/types/queues/steal.rs
+@@ -239,7 +239,7 @@ impl Locked<'_> {
+       proof { use_type_invariant(self.queue); }
+       let ghost mid = self.tokens@;
+       let ghost id = q0[i as int];
+-      let TaskPtr { ptr } = self.queue.ptrs.borrow(Tracked(&self.tokens.borrow().ptrs))[0];
++      let TaskPtr { ptr } = self.queue.ptrs.borrow(Tracked(&self.tokens.borrow().ptrs))[len - i - 1]; // M88
+       proof {
+         assert(before.entries.contains_key(id));
+         assert(before.entry_ok(k, id, None));
