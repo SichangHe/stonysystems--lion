@@ -264,7 +264,7 @@ mod tests {
   use super::*;
   use crate::types::{OsSource, ResourceId};
   use mio::net::{UdpSocket, UnixStream};
-  use std::io::Write;
+  use std::io::{Read, Write};
   use std::os::fd::{AsRawFd, RawFd};
 
   /// Resource, whether for the readable side, error, read closed, write closed.
@@ -346,19 +346,41 @@ mod tests {
     assert!(events.iter().any(|&(id, reads, error, _, closed)| id == 2 && !reads && error && closed), "{events:?}");
   }
 
-  /// Nobody listens where the datagram went. Only the next read can give that error.
+  /// The other end refuses the datagram. Only the next read can give that error.
   #[test]
   #[cfg_attr(miri, ignore = "Miri has no UDP")]
   fn an_error_is_reported_to_who_reads() {
     let (mut registrations, _interrupt) = registrations();
     let bind = || UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let socket = bind();
-    let gone = bind().local_addr().unwrap();
-    socket.connect(gone).unwrap();
+    // It takes datagrams only from where it is connected to. It stays open, so that nobody else gets its port.
+    let deaf = bind();
+    deaf.connect("127.0.0.1:9".parse().unwrap()).unwrap();
+    socket.connect(deaf.local_addr().unwrap()).unwrap();
     let _resource = register(&registrations, 1, &socket, Interest::READABLE);
     socket.send(b"x").unwrap();
     let events = poll(&mut registrations);
     assert!(events.iter().any(|&(id, reads, error, ..)| id == 1 && reads && error), "{events:?}");
+  }
+
+  /// The other end resets the connection, as it is closed with data that it has not read.
+  #[test]
+  #[cfg(target_os = "linux")]
+  #[cfg_attr(miri, ignore = "Miri does not reset connections")]
+  fn a_reset_is_reported_to_both_sides() {
+    let (mut registrations, _interrupt) = registrations();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut theirs = listener.accept().unwrap().0;
+    ours.write_all(b"xy").unwrap();
+    // Now the data is there.
+    theirs.read_exact(&mut [0]).unwrap();
+    ours.set_nonblocking(true).unwrap();
+    let ours = mio::net::TcpStream::from_std(ours);
+    let _resource = register(&registrations, 1, &ours, BOTH);
+    assert_eq!(poll(&mut registrations), [(1, false, false, false, false)]);
+    drop(theirs);
+    assert_eq!(poll(&mut registrations), [(1, false, true, true, true), (1, true, true, true, true)]);
   }
 
   /// More than fit into the first allocation of the list, and into one look at the OS. That is made smaller here, as many systems let a
