@@ -1,0 +1,93 @@
+diff --git a/lion-utility/src/sync/semaphore.rs b/lion-utility/src/sync/semaphore.rs
+index 8eedf05..4cb2295 100644
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -877,6 +877,88 @@ impl<S: HasSemaphore> Drop for Acquire<S> {
+   }
+ }
+ 
++
++verus! {
++/// One permit: a user has it, `b` waits, the user gives it back, `b` polls and gets it, and gives it back.
++pub(crate) fn one_run(waker: &Waker) -> (r: bool) {
++  let permits = PermitKernel::new(1, Ghost(None));
++  let ghost id = permits.id();
++  let mut s = State { permits, queue: Queue::new(Ghost(grants_of(id))), is_closed: false };
++  let ghost s0 = s;
++  let Ok(grant) = s.try_take(1) else { assert(false); return false; };
++  let ghost s1 = s;
++  let mut own = Some(clone_waker(waker));
++  let step = s.poll(None, 1, waker, &mut own);
++  let ghost m1 = Move::Poll(None, 1, step);
++  let Step::Waits(b) = step else { return false; };
++  let ghost s2 = s;
++  let wakers = s.give_back(grant);
++  let ghost m2 = Move::Come(1, all_of(wakers));
++  let ghost s3 = s;
++  let step = s.poll(Some(b), 1, waker, &mut own);
++  let ghost m3 = Move::Poll(Some(b), 1, step);
++  let ghost s4 = s;
++  let Step::Has(grant) = step else { 
++    proof { lemma_b_got(s2, s3, id, b, all_of(wakers)); s3.queue.lemma_distinct(); assert(false); }
++    return false; };
++  proof {
++    lemma_b_got(s2, s3, id, b, all_of(wakers));
++    let state = |i: nat| if i == 0 { s0 } else if i == 1 { s1 } else if i == 2 { s2 } else if i == 3 { s3 } else { s4 };
++    let step = |i: nat| if i == 0 { Move::Take(1) } else if i == 1 { m1 } else if i == 2 { m2 } else if i == 3 { m3 } else { Move::Look };
++    let r = served::Run { id, state, step };
++    assert(s0.queue.line().len() == 0);
++    assert(s2.queue.line().len() == 1);
++    assert(is_at(s2.queue.line(), 0, b));
++    assert(s0.stock() == 1 && s1.stock() == 0 && s2.stock() == 0) by { reveal_with_fuel(n_unseen, 3); }
++    assert(s3.stock() == 1);
++    s3.queue.lemma_got(0);
++    assert(grant.n() == 1);
++    assert(s4.queue.line().len() == 0);
++    assert(s4.stock() == 0);
++    assert forall |i: nat| moved((r.state)(i), (r.state)(i + 1), #[trigger] (r.step)(i)) by {
++      if i == 0 { assert(moved(s0, s1, Move::Take(1))); }
++      if i == 1 { assert(moved(s1, s2, m1)); }
++      if i == 2 { assert(moved(s2, s3, m2)); }
++      if i == 3 { assert(moved(s3, s4, m3)); }
++    }
++    assert(r.valid());
++    assert forall |i: nat| #[trigger] r.room_at(i) by {}
++    assert(r.has_room());
++    assert(r.none_forgotten(2));
++    assert(r.waits(b, 2));
++    assert(served::waits(s3.queue.line(), b) ==> false);
++    assert(s4.queue.line().len() == 0);
++    assert forall |k: nat| 2 <= k && r.waits(b, k) implies #[trigger] r.helped_after(k) by { assert(k == 2); assert(r.helped_at(2, 2)); }
++    assert(r.users_make_room(b, 2));
++    assert forall |i: nat| r.has_got(b, i) implies #[trigger] r.looks_after(b, i) by { assert(r.looks_at(b, 3)); assert(i <= 3); }
++    assert(r.served_task_polls(b));
++    served::everyone_is_served(r, 2, b);
++  }
++  true
++}
++
++proof fn lemma_b_got(s2: State, s3: State, id: PermitsId, b: u64, wakers: Seq<Waker>)
++  requires s2.inv(id), s3.inv(id), served(s2, s3, 1, wakers), s2.stock() == 0, s2.queue.line().len() == 1, s2.queue.line()[0].id == b,
++    s2.queue.line()[0].turn is Waits, s2.queue.line()[0].n == 1,
++  ensures s3.queue.line().len() == 1, s3.queue.line()[0].id == b, s3.queue.line()[0].turn is Served, is_at(s3.queue.line(), 0, b),
++{
++  let l = s3.queue.line();
++  assert(l[0].id == b);
++  if l[0].turn is Waits {
++    assert(n_unseen(l) == 0) by { reveal_with_fuel(n_unseen, 3); }
++    s3.queue.lemma_next();
++    assert(s3.permits.free() == 1);
++    if s3.queue.next() is None { assert(!(l[0].turn is Waits)); }
++  }
++}
++}
++
++#[cfg(test)]
++#[test]
++fn the_example_run_happens() {
++  assert!(one_run(Waker::noop()));
++}
++
+ #[cfg(verus_keep_ghost)]
+ #[path = "served.rs"]
+ mod served;

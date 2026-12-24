@@ -1,0 +1,12 @@
+diff --git a/lion-utility/src/sync/semaphore.rs b/lion-utility/src/sync/semaphore.rs
+index 8eedf05..b25ce78 100644
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -547,6 +547,7 @@ impl Semaphore {
+   pub fn available_permits(&self) -> usize
+     ensures self.has_looked(),
+   {
++    self.forget_permits(1);
+     let ghost id = self.id();
+     self.state.with(|state: &mut State| -> (r: usize)
+       requires old(state).inv(id),

@@ -1,0 +1,12 @@
+diff --git a/lion-utility/src/sync/semaphore.rs b/lion-utility/src/sync/semaphore.rs
+index 8eedf05..1997c08 100644
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -455,6 +455,7 @@ impl Semaphore {
+     match step {
+       // Cannot be: the queue finds the waiter by its ID, and its number is this `n`. But that this
+       // `Acquire` has the ID it got for `n` is not proven.
++      Step::Has(_grant) if n > 1 => Step::Closed,
+       Step::Has(grant) if grant.n() != n => {
+         self.give_back(grant);
+         Step::Closed

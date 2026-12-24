@@ -1,0 +1,12 @@
+diff --git a/lion-utility/src/sync/semaphore.rs b/lion-utility/src/sync/semaphore.rs
+index 8eedf05..823bb71 100644
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -765,6 +765,7 @@ impl<S: HasSemaphore> Permit<S> {
+     ensures r matches Ok(permit) ==> permit.n() == n,
+   {
+     let grant = owner.semaphore().try_take(n)?;
++    if n > 1 { return Err(TryAcquireError::NoPermits); }
+     Ok(Permit { owner, grant })
+   }
+ 

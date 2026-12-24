@@ -1,0 +1,13 @@
+diff --git a/lion-utility/src/sync/semaphore.rs b/lion-utility/src/sync/semaphore.rs
+index 8eedf05..be10aed 100644
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -428,7 +428,7 @@ impl Semaphore {
+       !(r is NeedsWaker),
+       r matches Step::Waits(id) ==> self.has_in_line(waits, n, id),
+   {
+-    if waits.is_none() {
++    if n > 0 {
+       match self.try_take(n) {
+         Ok(grant) => return Step::Has(grant),
+         Err(TryAcquireError::Closed) => return Step::Closed,

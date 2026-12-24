@@ -1,0 +1,13 @@
+diff --git a/lion-utility/src/sync/semaphore.rs b/lion-utility/src/sync/semaphore.rs
+index 8eedf05..a1bcd46 100644
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -738,7 +738,7 @@ impl<S: HasSemaphore> Acquire<S> {
+     }
+     self.waits = None;
+     match (self.owner.take(), step) {
+-      (Some(owner), Step::Has(grant)) => Some(Poll::Ready(Ok(Permit { owner, grant }))),
++      (Some(owner), Step::Has(grant)) if grant.n() < 2 => Some(Poll::Ready(Ok(Permit { owner, grant }))),
+       _ => Some(Poll::Ready(Err(AcquireError(())))),
+     }
+   }

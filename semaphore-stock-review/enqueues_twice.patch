@@ -1,0 +1,12 @@
+diff --git a/lion-utility/src/sync/semaphore.rs b/lion-utility/src/sync/semaphore.rs
+index 8eedf05..4657656 100644
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -447,6 +447,7 @@ impl Semaphore {
+   {
+     let own = if waits.is_none() { Some(clone_waker(waker)) } else { None };
+     let (step, _) = self.poll_with(waits, n, waker, own);
++    let step = if waits.is_none() { self.poll_with(waits, n, waker, Some(clone_waker(waker))).0 } else { step };
+     let step = if let Step::NeedsWaker = step {
+       self.poll_with(waits, n, waker, Some(clone_waker(waker))).0
+     } else {

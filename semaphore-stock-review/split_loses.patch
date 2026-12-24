@@ -1,0 +1,12 @@
+diff --git a/lion-utility/src/sync/semaphore.rs b/lion-utility/src/sync/semaphore.rs
+index 8eedf05..4f89efa 100644
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -845,6 +845,7 @@ impl<S: HasSemaphore> Permit<S> {
+     }
+     let owner = self.owner.share();
+     let grant = self.split_grant(n as u32)?;
++    if n > 1 { return None; }
+     Some(Permit { owner, grant })
+   }
+ 

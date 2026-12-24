@@ -1,0 +1,13 @@
+diff --git a/lion-utility/src/sync/semaphore.rs b/lion-utility/src/sync/semaphore.rs
+index 8eedf05..8497520 100644
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -818,7 +818,7 @@ impl<S: HasSemaphore> Permit<S> {
+     match self.join(grant) {
+       Ok(()) => Ok(()),
+       Err(grant) => {
+-        self.owner.semaphore().give_back(grant);
++        self.owner.semaphore().forget(grant);
+         Err("too many permits")
+       }
+     }
