@@ -320,7 +320,8 @@ theorems:
   - that the called waker puts the task into its queue (assumed), and the induction over the polls.
 
   Which entries of the worker's log could be written without the step that they name (from reading, except where it says tried):
-  - `PollTask`: no, see the receipt (tried).
+  - `PollTask`: not without a real poll, see the receipt (tried). But its result is not proven: the receipt does not say how the poll
+    ended. A `LiveTasks::poll` that polls a waiting task, logs it as finished and never polls it again passes (tried in a review).
   - `Joined`: no. It comes only with a change of the queue that the lock guards.
   - `Park`: yes. A park that skips the reactor and still logs `Park` passes (tried).
   - `Waking`: yes. `QueueLog::wake` asks for nothing, so code could log a wake that nobody won. The theorem assumes that `Joined` follows.
