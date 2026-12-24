@@ -1,9 +1,9 @@
 //! What the OS knows of the sockets. It has a number for each `IoResource` and returns it with
-//! each event. No number is used twice, so an event of a resource that is gone is ignored.
+//! each event. `GenerationalSlab` gives a number again only after 2^32 - 1 more uses of its slot, so
+//! an event of a resource that is gone is ignored. If the OS still knew its socket after all these
+//! uses, the event would go to another resource. If it says "closed", that one is ready for ever.
 //!
-//! TODO: slow: each event looks its number up in a hash map and counts a reference, and each
-//! registration locks and hashes. Better: a vector with a generation in each number, or the
-//! address again, once something proves that no event can outlive its registration.
+//! TODO: each event counts a reference, and each registration locks.
 
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
@@ -13,7 +13,7 @@ use crate::types::{
   Duration, Interest, InterruptHandle, InterruptHandleInner, IoError, IoEvent, IoMode, IoResult,
   Source,
 };
-use std::collections::HashMap;
+use generational_slab::GenerationalSlab;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use mio::unix::SourceFd;
@@ -113,6 +113,9 @@ impl Registrations {
 /// Not the key of any resource.
 const INTERRUPT: mio::Token = mio::Token(0);
 
+/// A `mio::Token` must hold a whole number of `GenerationalSlab`.
+const _: () = assert!(usize::BITS >= u64::BITS);
+
 impl Registrations {
   fn setup() -> std::io::Result<(Self, InterruptHandle)> {
     let poll = mio::Poll::new()?;
@@ -147,10 +150,11 @@ impl Registrations {
     let mut registered = lock(&self.driver.registered);
     registered.closed = true;
     let released = std::mem::take(&mut registered.released);
-    let abandoned = std::mem::take(&mut registered.resources);
+    // Not `take`: an empty slab would give the same numbers again, and a late `release` would then take out another resource.
+    let abandoned = registered.resources.drain();
     drop(registered);
     drop(released);
-    abandoned.values().for_each(|resource| resource.abandon());
+    abandoned.iter().for_each(|resource| resource.abandon());
   }
 }
 
@@ -170,12 +174,12 @@ fn interest_to_mio(interest: Interest) -> mio::Interest {
 /// Without those of resources that are deregistered.
 fn collect_io_events(
   mio_events: &mio::event::Events,
-  resources: &HashMap<usize, Arc<IoResource>>,
+  resources: &GenerationalSlab<Arc<IoResource>>,
 ) -> Vec<IoEvent> {
   let mut events = Vec::with_capacity(64);
   for e in mio_events.iter() {
     // None also for `INTERRUPT`.
-    let Some(resource) = resources.get(&e.token().0) else { continue };
+    let Some(resource) = resources.get(e.token().0 as u64) else { continue };
     #[cfg(any(target_os = "linux", target_os = "android"))]
     // mio says that such an event is also readable, so urgent data alone wakes the reader in vain.
     if e.is_priority() {
@@ -210,8 +214,7 @@ fn collect_io_events(
 #[derive(Default)]
 struct Registered {
   /// What the OS knows, by `IoResource::key`.
-  resources: HashMap<usize, Arc<IoResource>>,
-  last_key: usize,
+  resources: GenerationalSlab<Arc<IoResource>>,
   /// Deregistered, but the events of the last poll may still name them.
   released: Vec<Arc<IoResource>>,
   /// Nothing will poll again.
@@ -231,16 +234,16 @@ impl IoDriver {
     interest: Interest,
   ) -> IoResult<()> {
     let mut registered = lock(&self.registered);
-    // From 1, as 0 is `INTERRUPT`.
-    registered.last_key = registered.last_key.checked_add(1).expect("no numbers left");
-    let key = registered.last_key;
-    resource.key.store(key, Ordering::Relaxed);
-    registered.resources.insert(key, resource.clone());
+    // Never 0, which is `INTERRUPT`.
+    let Ok(key) = registered.resources.insert(resource.clone()) else {
+      return IoResult::Err(IoError { inner: std::io::Error::other("too many sockets are registered") });
+    };
+    resource.key.store(key as usize, Ordering::Relaxed);
     drop(registered);
-    match self.registry.register(&mut SourceFd(&source.fd), mio::Token(key), interest_to_mio(interest)) {
+    match self.registry.register(&mut SourceFd(&source.fd), mio::Token(key as usize), interest_to_mio(interest)) {
       Ok(()) => IoResult::Ok(()),
       Err(e) => {
-        lock(&self.registered).resources.remove(&key);
+        lock(&self.registered).resources.remove(key);
         IoResult::Err(IoError { inner: e })
       }
     }
@@ -264,7 +267,7 @@ impl IoDriver {
   /// Has `resource` freed before the next poll. The OS may still know it: its events are ignored then.
   pub(crate) fn release(&self, resource: &IoResource) {
     let mut registered = lock(&self.registered);
-    let registration = registered.resources.remove(&resource.key.load(Ordering::Relaxed));
+    let registration = registered.resources.remove(resource.key.load(Ordering::Relaxed) as u64);
     if !registered.closed {
       registered.released.extend(registration);
     }
@@ -480,7 +483,38 @@ mod tests {
     interrupt.will_sleep();
     interrupt.wake();
     // As if another thread deregistered it after the OS gave the event.
-    lock(&registrations.driver.registered).resources.remove(&resources[0].key.load(Ordering::Relaxed));
+    lock(&registrations.driver.registered).resources.remove(resources[0].key.load(Ordering::Relaxed) as u64);
     assert_eq!(poll(&mut registrations), [(2, false, false, false, false)]);
+  }
+
+  /// The slot of a resource, in what the OS knows it by.
+  fn slot(resource: &IoResource) -> usize {
+    resource.key.load(Ordering::Relaxed) & 0xffff_ffff
+  }
+
+  #[test]
+  fn an_event_of_a_released_socket_does_not_go_to_the_next_in_its_slot() {
+    let (mut registrations, _interrupt) = registrations();
+    let pairs = [(); 2].map(|_| UnixStream::pair().unwrap());
+    let old = register(&registrations, 1, &pairs[0].0, BOTH);
+    // The OS still knows the socket.
+    registrations.driver.release(&old);
+    let new = register(&registrations, 2, &pairs[1].0, Interest::READABLE);
+    assert_eq!(slot(&old), slot(&new));
+    let IoResult::Ok(events) = registrations.poll(Some(Duration::from_millis(100))) else { panic!("no poll") };
+    assert!(events.is_empty() && !registrations.events.is_empty());
+  }
+
+  #[test]
+  fn a_release_after_the_end_leaves_the_next_in_the_slot() {
+    let (mut registrations, _interrupt) = registrations();
+    let pairs = [(); 2].map(|_| UnixStream::pair().unwrap());
+    let old = register(&registrations, 1, &pairs[0].0, BOTH);
+    registrations.close();
+    let new = register(&registrations, 2, &pairs[1].0, BOTH);
+    assert_eq!(slot(&old), slot(&new));
+    registrations.driver.release(&old);
+    let held = lock(&registrations.driver.registered).resources.drain();
+    assert!(held.len() == 1 && Arc::ptr_eq(&held[0], &new));
   }
 }

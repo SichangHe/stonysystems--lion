@@ -192,8 +192,12 @@ theorems:
   log has no deregistration if the sleep is dropped in another runtime or outside of all, or by a
   waker while `park` calls it. Also not covered: `reactor/enter.rs`, which holds the current reactor.
   If the OS refuses to forget a socket, its memory is freed all the same at the next `park`, once nobody uses it. Events that
-  still come for it are ignored, as the number that comes with an event (`IoResource::key`) is never used twice (plain Rust;
-  `io_resource.rs` tests both).
+  still come for it are ignored (plain Rust; `io_resource.rs` and `io_driver.rs` test both). The number that comes with an event
+  (`IoResource::key`) can be used twice, but only after 2^32 - 1 more uses of its slot. [`generational_slab`](https://github.com/SichangHe/generational_slab), a crate of its own, proves that of
+  the numbers. That `io_driver.rs` uses it rightly is not proven. Should the OS still know the old socket then, its events go to another
+  one. After data, a reader or writer there looks once in vain. But "closed" is kept for good: `readable` and `writable` of the healthy socket
+  then always return at once, so a loop of `readable` and `try_read` never sleeps, and `ready` reports a close that is none.
+- **Lion builds only for 64-bit systems**, as such a number must fit into the token that mio gives to the OS.
 - **Events are not lost by a look at the OS outside `park`, as far as today's functions go**: each function that `park` does not share says that
   it does not look (`polls_nothing`). Nothing forces a *new* function of the reactor to say so. `deregister_io_resource` ensures that the socket is
   gone from the reactor's list, and that this is logged.

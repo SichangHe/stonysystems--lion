@@ -12,6 +12,7 @@ lion-framework-spec = { path = "../lion-framework-spec", package = "lion-framewo
 lion-reactor-spec = { path = "../lion-reactor-spec", package = "lion-reactor-spec" }
 lion-utility-spec = { path = "../lion-utility/lion-utility-spec", package = "lion-utility-spec" }
 lion-timer-wheel = { path = "../lion-timer-wheel", package = "lion-timer-wheel" }
+generational_slab = { git = "https://github.com/SichangHe/generational_slab", rev = "b83e9b46319e45d0bd56a72f96f9d0d3663ae0c9" }
 mio = { version = "1.2.1", features = ["os-poll", "os-ext", "net"] }
 
 [lints.rust]
