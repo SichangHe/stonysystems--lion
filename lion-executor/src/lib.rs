@@ -183,7 +183,7 @@ const NO_LOCAL_TASK: &str = "`spawn_local` or a `LocalSet` on a worker of a runt
 ///
 /// # Panics
 ///
-/// As `spawn`, and on a worker of a runtime of several threads: its tasks may go to another worker one day.
+/// As `spawn`, and on a worker of a runtime of several threads: its tasks may go to another worker.
 pub fn spawn_local<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
   if !current::with_current(|current| current.is_some_and(Entry::is_worker)) {
     if let Some(set) = local_set::current() {
@@ -218,6 +218,7 @@ pub use types::JoinHandle;
 pub use types::join_handle::{contain, AbortHandle, Id, JoinError};
 pub use blocking::spawn_blocking;
 
+#[derive(Clone)]
 pub struct RuntimeBuilder {
   config: RuntimeConfig,
 }
@@ -233,6 +234,20 @@ impl RuntimeBuilder {
   assert!(interval > 0, "event_interval must be > 0");
   self.config.event_interval = interval;
   self
+  }
+
+  /// For a worker of several: when it has no task, it takes half of those that wait at another worker, rounded up, but at most `n`. The default is
+  /// 128. A smaller one holds the other worker up for a shorter time.
+  pub fn steal_limit(mut self, n: usize) -> Self {
+    assert!(n > 0, "steal_limit must be > 0: see `never_steal`");
+    self.config.steal_limit = n;
+    self
+  }
+
+  /// This worker takes no tasks of others.
+  pub fn never_steal(mut self) -> Self {
+    self.config.steal_limit = 0;
+    self
   }
 
   /// For a runtime of several threads, on the thread of one worker. That one waits for no result in `block_on`. Give the

@@ -107,10 +107,14 @@ impl WorkerRef {
   }
 
   #[inline(always)]
-  pub(super) fn worker(&self) -> (r: u16)
+  pub fn worker(&self) -> (r: u16)
     ensures r as WorkerId == self.number(),
   {
     self.worker
+  }
+
+  pub fn n_workers(&self) -> usize {
+    self.table.n_workers()
   }
 
   /// Another worker of the same runtime, by its number.

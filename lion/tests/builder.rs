@@ -2,10 +2,16 @@
 
 use lion::runtime::{Builder, MultiRuntime, RuntimeInstance};
 use lion::spawn;
+use lion::RuntimeBuilder;
 use std::collections::HashSet;
 use std::sync::mpsc;
 use std::thread::{self, ThreadId};
 use std::time::Duration;
+
+/// Tasks stay where they are given.
+fn that_never_steals(n: usize) -> MultiRuntime {
+  MultiRuntime::with_workers(n, RuntimeBuilder::new().never_steal()).unwrap()
+}
 
 async fn thread_id() -> ThreadId {
   thread::current().id()
@@ -21,7 +27,7 @@ fn worker_threads_does_not_make_one_thread_several() {
 #[test]
 fn worker_threads_does_not_count_the_caller() {
   for n in 1..4 {
-    let RuntimeInstance::Multi(rt) = Builder::new_multi_thread().worker_threads(n).build().unwrap() else {
+    let RuntimeInstance::Multi(rt) = Builder::new_multi_thread().worker_threads(n).never_steal().build().unwrap() else {
       panic!("one thread only");
     };
     let threads = rt.block_on(async {
@@ -67,15 +73,15 @@ fn tasks_go_on_outside_of_block_on() {
 
 #[test]
 fn spawn_in_block_on_goes_to_the_workers_in_turn() {
-  let rt = MultiRuntime::new(2).unwrap();
+  let rt = that_never_steals(2);
   let ids = rt.block_on(async { [spawn(thread_id()).await, spawn(thread_id()).await, spawn(thread_id()).await].map(Result::unwrap) });
   assert!(ids[0] != ids[1] && ids[0] == ids[2] && !ids.contains(&thread::current().id()));
 }
 
-/// In a task, `lion::spawn` keeps to its worker.
+/// In a task, `lion::spawn` gives the new one to its worker.
 #[test]
 fn spawn_in_a_task_stays_on_its_worker() {
-  let rt = MultiRuntime::new(3).unwrap();
+  let rt = that_never_steals(3);
   let ids = rt.block_on(rt.handle().spawn(async { (thread_id().await, spawn(thread_id()).await.unwrap()) })).unwrap();
   assert_eq!(ids.0, ids.1);
 }

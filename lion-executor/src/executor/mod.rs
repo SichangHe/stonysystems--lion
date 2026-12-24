@@ -30,8 +30,10 @@ pub struct Executor {
   pub wake_ctx: Arc<WakeCtx>,
   /// Which worker of the runtime this is. Its context is `wake_ctx`.
   pub me: WorkerRef,
-  /// The worker from which this one steals when its queue is empty. `None`: it never steals. So far only tests set it.
-  pub steal_from: Option<u16>,
+  /// See `RuntimeBuilder::steal_limit`. 0: it never steals.
+  pub steal_limit: usize,
+  /// Chooses the worker from which it first tries to steal.
+  pub random: u32,
   /// The tasks of a steal between its two holds. Empty otherwise, but keeps its memory.
   pub carried: Vec<TaskPtr>,
   pub reactor: Reactor,

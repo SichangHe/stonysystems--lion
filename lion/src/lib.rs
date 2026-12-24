@@ -113,11 +113,12 @@ pub mod runtime {
   pub struct Builder {
     /// `None` for all on the thread that calls `block_on`.
     num_threads: Option<usize>,
+    worker: crate::RuntimeBuilder,
   }
 
   impl Builder {
     pub fn new_current_thread() -> Self {
-      Self { num_threads: None }
+      Self { num_threads: None, worker: crate::RuntimeBuilder::new() }
     }
 
     /// With one worker for each CPU that this process may use, unless `worker_threads` says otherwise.
@@ -125,7 +126,7 @@ pub mod runtime {
       let num_cpus = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-      Self { num_threads: Some(num_cpus) }
+      Self { num_threads: Some(num_cpus), worker: crate::RuntimeBuilder::new() }
     }
 
     pub fn enable_all(&mut self) -> &mut Self {
@@ -153,10 +154,23 @@ pub mod runtime {
       self
     }
 
+    /// See `RuntimeBuilder::steal_limit`. Tokio has no such method.
+    #[track_caller]
+    pub fn steal_limit(&mut self, n: usize) -> &mut Self {
+      self.worker = self.worker.clone().steal_limit(n);
+      self
+    }
+
+    /// Each task stays with the worker that got it first. Tokio has no such method.
+    pub fn never_steal(&mut self) -> &mut Self {
+      self.worker = self.worker.clone().never_steal();
+      self
+    }
+
     pub fn build(&mut self) -> std::io::Result<RuntimeInstance> {
       Ok(match self.num_threads {
         None => RuntimeInstance::Single(Runtime::new()?),
-        Some(n) => RuntimeInstance::Multi(MultiRuntime::new(n)?),
+        Some(n) => RuntimeInstance::Multi(MultiRuntime::with_workers(n, self.worker.clone())?),
       })
     }
   }

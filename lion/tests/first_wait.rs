@@ -24,6 +24,11 @@ fn runtime(n: usize) -> MultiRuntime {
   MultiRuntime::new(n).unwrap()
 }
 
+/// Its tasks stay where they are given.
+fn that_never_steals(n: usize) -> MultiRuntime {
+  MultiRuntime::with_workers(n, lion::RuntimeBuilder::new().never_steal()).unwrap()
+}
+
 /// To be called with a runtime.
 fn pair() -> (TcpStream, std::net::TcpStream) {
   let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -231,7 +236,7 @@ fn who_waits_gets_the_error_of_the_os() {
 #[test]
 fn halves_work_on_two_workers() {
   const N: usize = if cfg!(miri) { 1 << 12 } else { 1 << 22 };
-  let rt = runtime(2);
+  let rt = that_never_steals(2);
   rt.block_on(async {
     let (ours, mut theirs) = pair();
     let (mut reader, mut writer) = ours.into_split();
@@ -363,7 +368,7 @@ fn a_request_that_is_withdrawn_is_not_forgotten() {
 #[test]
 fn a_socket_stays_with_the_worker_of_its_task() {
   for _ in 0..N_ROUNDS.min(10) {
-    let rt = runtime(2);
+    let rt = that_never_steals(2);
     rt.block_on(async {
       let (tell, told) = mpsc::channel();
       let clients: Vec<_> = (0..4).map(|i| {

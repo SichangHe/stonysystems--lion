@@ -1,8 +1,7 @@
-//! No runtime steals yet, so these tests set `Executor::steal_from` themselves, or do the two holds one by one.
+//! These tests do the two holds of a steal one by one, or let one worker steal and no other.
 
 #[cfg(test)]
 mod tests {
-  use super::super::steal::STEAL_LIMIT;
   use super::super::Executor;
   use crate::config::RuntimeConfig;
   use crate::handle::InnerHandle;
@@ -14,13 +13,13 @@ mod tests {
   use std::sync::{mpsc, Arc, Mutex};
   use std::task::{Poll, Waker};
 
-  /// The workers of one runtime, all on this thread.
+  /// The workers of one runtime, all on this thread. None steals by itself.
   fn workers(n: usize) -> Vec<(Executor, InnerHandle)> {
     let (reactors, interrupts): (Vec<_>, Vec<_>) = (0..n).map(|_| new_reactor().unwrap()).unzip();
     let seats = Seat::for_all(interrupts).unwrap();
     reactors.into_iter().zip(seats).map(|(reactor, seat)| {
       let handle = InnerHandle::new(seat.me().clone());
-      (Executor::new(reactor, seat, RuntimeConfig::default()), handle)
+      (Executor::new(reactor, seat, RuntimeConfig { steal_limit: 0, ..RuntimeConfig::default() }), handle)
     }).collect()
   }
 
@@ -51,6 +50,17 @@ mod tests {
     assert!(executor.next_task(None, true).is_none());
   }
 
+  const LIMIT: usize = 128;
+
+  /// The first hold of a steal. The thief never steals otherwise.
+  fn take(thief: &mut Executor, victim: usize) -> Option<vstd::prelude::Tracked<crate::types::queues::Loot>> {
+    find_empty(thief);
+    thief.steal_limit = LIMIT;
+    let loot = thief.take_loot(victim as u16);
+    thief.steal_limit = 0;
+    loot
+  }
+
   type Seen = Arc<Mutex<Vec<usize>>>;
 
   fn note(seen: &Seen, i: usize) -> impl Future<Output = ()> + Send + 'static {
@@ -60,12 +70,11 @@ mod tests {
 
   #[test]
   fn takes_the_first_half_rounded_up_and_at_most_the_limit() {
-    for (n, half) in [(0, 0), (1, 1), (2, 1), (5, 3), (2 * STEAL_LIMIT + 7, STEAL_LIMIT)] {
+    for (n, half) in [(0, 0), (1, 1), (2, 1), (5, 3), (2 * LIMIT + 7, LIMIT)] {
       let mut all = workers(2);
       let seen = Seen::default();
       for i in 0..n { drop(all[0].1.spawn(note(&seen, i))); }
-      find_empty(&mut all[1].0);
-      let loot = all[1].0.take_loot(0);
+      let loot = take(&mut all[1].0, 0);
       assert_eq!((all[1].0.carried.len(), waiting(&all[0].0)), (half, n - half));
       if let Some(loot) = loot {
         put_and_poll(&mut all[1].0, loot);
@@ -85,8 +94,7 @@ mod tests {
     let mut all = workers(2);
     let seen = Seen::default();
     for i in 0..6 { drop(all[0].1.spawn(note(&seen, i))); }
-    find_empty(&mut all[1].0);
-    let loot = all[1].0.take_loot(0).unwrap();
+    let loot = take(&mut all[1].0, 0).unwrap();
     for i in 10..12 { drop(all[1].1.spawn(note(&seen, i))); }
     put_and_poll(&mut all[1].0, loot);
     tick(&mut all[1].0);
@@ -99,10 +107,30 @@ mod tests {
     let mut all = workers(2);
     let seen = Seen::default();
     for i in 0..7 { drop(all[0].1.spawn(note(&seen, i))); }
-    all[1].0.steal_from = Some(0);
+    all[1].0.steal_limit = LIMIT;
     tick(&mut all[1].0);
     assert_eq!(*seen.lock().unwrap(), (0..7).collect::<Vec<_>>());
     assert_eq!(waiting(&all[0].0), 0);
+    shut_down(all);
+  }
+
+  #[test]
+  fn a_worker_sees_what_it_would_steal() {
+    let mut all = workers(3);
+    all[1].0.steal_limit = LIMIT;
+    // Its own do not count.
+    drop(all[1].1.spawn(async {}));
+    assert!(!all[1].0.sees_loot());
+    drop(all[2].1.spawn(async {}));
+    assert!(all[1].0.sees_loot() && !all[0].0.sees_loot());
+    // It has no turn left to steal in this tick. So it must not sleep, which would take 100 ms.
+    all[1].0.event_interval = 1;
+    let start = std::time::Instant::now();
+    tick(&mut all[1].0);
+    assert!(cfg!(miri) || start.elapsed() < std::time::Duration::from_millis(60));
+    assert_eq!((waiting(&all[1].0), waiting(&all[2].0)), (0, 1));
+    tick(&mut all[1].0);
+    assert_eq!(waiting(&all[2].0), 0);
     shut_down(all);
   }
 
@@ -112,9 +140,8 @@ mod tests {
       let mut all = workers(2);
       let seen = Seen::default();
       drop(all[0].1.spawn(note(&seen, 0)));
-      all[1].0.steal_from = Some(victim);
-      tick(&mut all[1].0);
-      assert!(seen.lock().unwrap().is_empty());
+      assert!(take(&mut all[1].0, victim as usize).is_none());
+      assert_eq!(waiting(&all[0].0), 1);
       shut_down(all);
     }
   }
@@ -142,8 +169,7 @@ mod tests {
     for thief in [1, 2, 0, 1] {
       oldest.wake_by_ref();
       assert_eq!((0..3).map(|i| waiting(&all[i].0)).collect::<Vec<_>>(), (0..3).map(|i| (i == owner) as usize).collect::<Vec<_>>());
-      find_empty(&mut all[thief].0);
-      let loot = all[thief].0.take_loot(owner as u16).unwrap();
+      let loot = take(&mut all[thief].0, owner).unwrap();
       // Between the two holds.
       oldest.wake_by_ref();
       assert!((0..3).all(|i| waiting(&all[i].0) == 0));
@@ -165,8 +191,7 @@ mod tests {
     let (tx, _rx) = mpsc::channel();
     let done = Arc::new(AtomicBool::new(false));
     for _ in 0..4 { drop(all[0].1.spawn(waits(&tx, &done))); }
-    find_empty(&mut all[1].0);
-    let loot = all[1].0.take_loot(0).unwrap();
+    let loot = take(&mut all[1].0, 0).unwrap();
     let mut victim = all.remove(0);
     victim.0.shut_down();
     // Itself, this test, and the two stolen ones.
@@ -203,8 +228,7 @@ mod tests {
     tick(&mut all[0].0);
     assert_eq!(waiting(&all[0].0), 1);
     let waker = Arc::new(rx.recv().unwrap());
-    find_empty(&mut all[1].0);
-    let loot = all[1].0.take_loot(0).unwrap();
+    let loot = take(&mut all[1].0, 0).unwrap();
     let is_woken = Arc::new(AtomicBool::new(false));
     let thread = std::thread::spawn({
       let (waker, shared, is_woken) = (waker.clone(), shared.clone(), is_woken.clone());
@@ -224,7 +248,7 @@ mod tests {
     shut_down(all);
   }
 
-  /// Two workers steal from each other on their own threads, while a third thread wakes tasks. All tasks end, and none is polled by two at once.
+  /// Two workers steal from each other, while a third thread wakes tasks. All tasks end, and none is polled by two at once.
   #[test]
   fn two_thieves_and_a_waker() {
     let (n_tasks, n_yields) = if cfg!(miri) { (6, 4) } else { (300, 200) };
@@ -234,7 +258,7 @@ mod tests {
     let mut seat_txs = Vec::new();
     let mut newcomers = Vec::new();
     let mut threads = Vec::new();
-    for me in 0..2 {
+    for _ in 0..2 {
       let (tx, rx) = mpsc::channel();
       let (seat_tx, seat_rx) = mpsc::channel::<Seat>();
       let (shared, n_done) = (shared.clone(), n_done.clone());
@@ -242,7 +266,6 @@ mod tests {
         let (starting, newcomer) = RuntimeBuilder::new().start_worker().unwrap();
         tx.send(newcomer).unwrap();
         let runtime = starting.finish(seat_rx.recv().unwrap(), shared);
-        runtime.executor.borrow_mut().steal_from = Some(1 - me);
         // Stays awake, so that it steals again and again.
         runtime.block_on(poll_fn(|cx| {
           if n_done.load(Ordering::SeqCst) == n_tasks { return Poll::Ready(()); }

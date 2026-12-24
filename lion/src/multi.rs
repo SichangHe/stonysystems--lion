@@ -23,7 +23,8 @@ impl MultiHandle {
 /// `block_on` is none of them: it runs the future that it is given, and the tasks of `spawn_local`.
 ///
 /// `lion::spawn` gives a task to the workers in turn if it is called in `block_on`, and to its own worker if it is called
-/// in a task. When the runtime is dropped, each worker may first go on for up to one turn of polls, and then all tasks are cancelled.
+/// in a task. A worker without tasks takes some that wait at another one (`runtime::Builder::never_steal` forbids it), so a task may move
+/// to another thread between two polls. When the runtime is dropped, each worker may first go on for up to one turn of polls, and then all tasks are cancelled.
 /// The drop waits for that. Inside `block_on`, also in a task, it panics instead, and the workers end by themselves.
 ///
 /// **Each worker watches only its own sockets.** While a task runs for long without a pause, all sockets of its worker wait,
@@ -45,6 +46,11 @@ struct Threads {
 impl MultiRuntime {
   /// Starts `num_threads` workers.
   pub fn new(num_threads: usize) -> std::io::Result<Self> {
+    Self::with_workers(num_threads, RuntimeBuilder::new())
+  }
+
+  /// `worker` says how to build each of them.
+  pub fn with_workers(num_threads: usize, worker: RuntimeBuilder) -> std::io::Result<Self> {
     assert!(num_threads >= 1, "need at least 1 thread");
     let mut threads = Threads { threads: Vec::new(), shutdown_txs: Vec::new() };
     let workers = Arc::new(Workers::default());
@@ -58,9 +64,9 @@ impl MultiRuntime {
       let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
       let (tx, rx) = std::sync::mpsc::channel::<Newcomer>();
       let (seat_tx, seat_rx) = std::sync::mpsc::channel::<Seat>();
-      let workers = workers.clone();
+      let (workers, worker) = (workers.clone(), worker.clone());
       threads.threads.push(thread::spawn(move || {
-        let (starting, newcomer) = RuntimeBuilder::new().start_worker().expect("failed to create worker runtime");
+        let (starting, newcomer) = worker.start_worker().expect("failed to create worker runtime");
         tx.send(newcomer).unwrap();
         let Ok(seat) = seat_rx.recv() else { return };
         let _ = starting.finish(seat, workers).block_on(shutdown_rx);

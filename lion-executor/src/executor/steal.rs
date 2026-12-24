@@ -22,10 +22,6 @@ use vstd::tokens::ValueToken;
 
 verus! {
 
-/// How many tasks a steal takes at most. TODO: slow: the victim's lock is held while the thief touches each of them, about two cache misses
-/// each. Not measured yet.
-pub const STEAL_LIMIT: usize = 128;
-
 /// The log after a steal.
 proof fn open_after_theft(pre: Executor, post: Executor, turn: Turn, e: QueueEvent)
   requires
@@ -76,7 +72,7 @@ impl Executor {
     &&& whole.inv() && whole.found_empty()
   }
 
-  /// The first hold. `None` if that worker's queue is empty, or if there is no such worker or it is this one.
+  /// The first hold. TODO: slow: it touches each task that it takes, about two cache misses each. Not measured yet. `None` if that worker's queue is empty, or if there is no such worker or it is this one.
   pub fn take_loot(&mut self, victim: u16) -> (r: Option<Tracked<Loot>>)
     requires
       old(self).inv() && old(self).found_empty(),
@@ -84,18 +80,16 @@ impl Executor {
       *final(self) == (Executor { seen: final(self).seen, carried: final(self).carried, ..*old(self) }),
       match r {
         Some(loot) => final(self).carries(loot@) && loot@.victim() == victim,
-        None => final(self).inv(),
+        None => final(self).seen == old(self).seen,
       },
   {
     let Some(ctx) = self.me.other(victim) else { return None };
     self.carried.clear();
-    // Before the lock.
-    self.carried.reserve(STEAL_LIMIT);
     // The executor's token travels with the loot. Meanwhile the executor has a useless one.
     let tracked (_, _, _, _, _, _, Tracked(mut seen), _, _, _) = QueueSm::Instance::initialize();
     proof { vstd::modes::tracked_swap(self.seen.borrow_mut(), &mut seen); }
     let mut locked = ctx.queue().lock();
-    let r = locked.steal_first(&self.me, STEAL_LIMIT, &mut self.carried, Tracked(seen));
+    let r = locked.steal_first(&self.me, self.steal_limit, &mut self.carried, Tracked(seen));
     locked.unlock();
     match r {
       Ok(loot) => Some(loot),
@@ -151,7 +145,61 @@ impl Executor {
     turn
   }
 
-  /// `next_task`. If the queue is empty, steals from `steal_from`.
+  /// Tries all other workers once, from a random one on. Gives the first stolen task for its poll.
+  fn steal(&mut self) -> (next: Option<Turn>)
+    requires
+      old(self).inv() && old(self).found_empty(),
+    ensures
+      final(self).event_interval == old(self).event_interval,
+      final(self).wake_ctx.ids() == old(self).wake_ctx.ids(),
+      match next {
+        Some(turn) => {
+          &&& final(self).is_open(turn) && turn.pollable()
+          &&& grows_by(old(self).log@, final(self).log@, in_loop())
+          &&& n_polls(final(self).log@) == n_polls(old(self).log@)
+        },
+        None => final(self).inv() && final(self).log == old(self).log,
+      },
+  {
+    if self.steal_limit == 0 { return None; }
+    let n = self.me.n_workers();
+    if n < 2 { return None; }
+    self.random = next_random(self.random);
+    let mut victim = self.random as usize % n;
+    for _i in 0..n
+      invariant
+        victim < n,
+        self.inv() && self.found_empty(),
+        self.event_interval == old(self).event_interval,
+        self.wake_ctx.ids() == old(self).wake_ctx.ids(),
+        self.log == old(self).log,
+    {
+      // There are at most 2^16 workers.
+      if victim <= u16::MAX as usize {
+        if let Some(loot) = self.take_loot(victim as u16) { return Some(self.put_loot(loot)); }
+      }
+      victim = if victim + 1 < n { victim + 1 } else { 0 };
+    }
+    None
+  }
+
+  /// Whether a task waits at another worker that this one would steal now. Takes nothing.
+  pub fn sees_loot(&self) -> bool {
+    if self.steal_limit == 0 { return false; }
+    let n = self.me.n_workers();
+    for v in 0..n {
+      if v > u16::MAX as usize { return false; }
+      if let Some(ctx) = self.me.other(v as u16) {
+        let locked = ctx.queue().lock();
+        let has_task = locked.len() > 0;
+        locked.unlock();
+        if has_task { return true; }
+      }
+    }
+    false
+  }
+
+  /// `next_task`. If the queue is empty, tries to steal.
   pub fn next_turn(&mut self, ended: Option<Ended>, wants_next: bool) -> (next: Option<Turn>)
     requires
       match ended {
@@ -186,12 +234,17 @@ impl Executor {
       }
     }
     if next.is_some() || !wants_next { return next; }
-    let Some(victim) = self.steal_from else { return None };
-    let Some(loot) = self.take_loot(victim) else { return None };
-    let turn = self.put_loot(loot);
-    proof { grows_trans(l, l1, self.log@, in_loop(), in_loop()); }
-    Some(turn)
+    let next = self.steal();
+    proof { if next is Some { grows_trans(l, l1, self.log@, in_loop(), in_loop()); } }
+    next
   }
+}
+
+/// `xorshift32`: never 0 unless `x` is.
+fn next_random(x: u32) -> u32 {
+  let x = x ^ (x << 13);
+  let x = x ^ (x >> 17);
+  x ^ (x << 5)
 }
 
 /// `l2` is `l`, then what joined, and then that the queue was found empty.
