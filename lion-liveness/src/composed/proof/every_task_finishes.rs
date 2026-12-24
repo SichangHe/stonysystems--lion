@@ -79,7 +79,7 @@ proof fn finished_stays_finished(l: ExecutorLog, l2: ExecutorLog, tid: TaskId)
 
 /// What it says: a task was polled. After n times `ticks_between_polls` it is finished, or was polled n more times.
 /// Why: induction over n. An unfinished task's last poll ended pending, so the next one comes in time (part 3).
-proof fn finished_or_n_more_polls(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n: nat)
+proof fn finished_or_n_more_polls(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, n: nat)
   requires
     state_ok(s, w, tid),
     has_poll_for_id(s.workers[w].worker, tid),
@@ -112,7 +112,7 @@ proof fn finished_or_n_more_polls(s: RuntimeState, s2: RuntimeState, w: Wid, tid
 
 /// The theorem for one task and one run. Why: the first poll comes in time, if it was not before. Then come `max_polls` more, and a
 /// task with so many polls is finished.
-proof fn this_task_finishes(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, k: nat)
+proof fn this_task_finishes(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, k: nat)
   requires
     theorem_applies(s, w, tid, k),
     runs(s, s2, w, tid, ticks_to_finish(s.limits, k)),
@@ -144,7 +144,7 @@ pub proof fn every_task_finishes_is_true()
   ensures
     every_task_finishes(),
 {
-  assert forall |s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, k: nat|
+  assert forall |s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, k: nat|
     #[trigger] theorem_applies(s, w, tid, k) && #[trigger] runs(s, s2, w, tid, ticks_to_finish(s.limits, k))
     implies task_polled_to_ready(s2.workers[w].worker, tid) by {
     this_task_finishes(s, s2, w, tid, k);
@@ -156,7 +156,7 @@ pub proof fn every_task_finishes_is_true()
 /// What it says: a new task that has joined the queue of w and has not finished has one of the two starts of the theorem, at each
 /// moment between two ticks of w. So the theorem covers it from the end of the tick on in which it joined.
 /// Why: its entry stays in the queue until its poll. So it is still there, or it was polled.
-pub proof fn a_spawned_task_has_a_start(s: RuntimeState, w: Wid, tid: TaskId) -> (k: nat)
+pub proof fn a_spawned_task_has_a_start(s: RuntimeState, w: WorkerId, tid: TaskId) -> (k: nat)
   requires
     runtime_ok(s, w),
     owns(s, w, tid),

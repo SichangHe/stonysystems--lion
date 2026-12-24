@@ -18,7 +18,7 @@ use crate::executor::spec::log::{Log as ExecutorLog, *};
 verus! {
 
 /// w has polled the task since s.
-pub open spec fn polled_since(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId) -> bool {
+pub open spec fn polled_since(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
   has_poll_task_for_id_after(s2.workers[w].worker, tid, s.workers[w].worker.len() as int)
 }
 
@@ -47,7 +47,7 @@ pub proof fn last_poll_stays(l: ExecutorLog, l2: ExecutorLog, tid: TaskId)
 
 /// What it says: if the task is not polled during n ticks, then these are n rounds of the reactor in which the task does
 /// nothing. Why: a task does something only when it is polled, and each tick has one round.
-proof fn ticks_without_poll_are_rounds(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n: nat)
+proof fn ticks_without_poll_are_rounds(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, n: nat)
   requires
     state_ok(s, w, tid),
     ticks(s, s2, w, tid, n),
@@ -76,7 +76,7 @@ proof fn ticks_without_poll_are_rounds(s: RuntimeState, s2: RuntimeState, w: Wid
 
 /// What it says: if the task waits for a timer or a socket, or has yielded, then its waker was called after so many ticks.
 /// Why: n ticks are n rounds of the reactor, and `waker_is_called_in_time` says the rest.
-proof fn its_waker_was_called(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n: nat)
+proof fn its_waker_was_called(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, n: nat)
   requires
     state_ok(s, w, tid),
     ticks(s, s2, w, tid, n),
@@ -98,7 +98,7 @@ proof fn its_waker_was_called(s: RuntimeState, s2: RuntimeState, w: Wid, tid: Ta
 
 /// What it says: if the task waits only for another task or thread, then it is in the queue after `max_wake_ticks`.
 /// Why: the statement assumes this. It counts from the last poll, so we only check that these ticks came after it.
-proof fn somebody_woke_it(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n: nat)
+proof fn somebody_woke_it(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, n: nat)
   requires
     state_ok(s, w, tid),
     ticks(s, s2, w, tid, n),
@@ -125,7 +125,7 @@ pub open spec fn wait_for_a_wake(limits: Limits) -> nat {
 /// is in the queue, if it was not polled before. Why: either its waker was called until s2, and then it joins within
 /// one tick, or somebody else has woken it.
 pub proof fn pending_task_is_back_in_the_queue(
-  s: RuntimeState, s2: RuntimeState, s3: RuntimeState, w: Wid, tid: TaskId, n: nat,
+  s: RuntimeState, s2: RuntimeState, s3: RuntimeState, w: WorkerId, tid: TaskId, n: nat,
 )
   requires
     state_ok(s, w, tid),

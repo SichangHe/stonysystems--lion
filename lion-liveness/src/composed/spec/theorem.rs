@@ -30,7 +30,7 @@ verus! {
 
 /// What holds of worker w. Asks nothing of the other workers: they may sleep, hang, or
 /// be in the middle of a tick.
-pub open spec fn runtime_ok(s: RuntimeState, w: Wid) -> bool {
+pub open spec fn runtime_ok(s: RuntimeState, w: WorkerId) -> bool {
   let l = s.workers[w];
   &&& s.has_worker(w)
   &&& s.limits.per_tick >= 1
@@ -43,7 +43,7 @@ pub open spec fn runtime_ok(s: RuntimeState, w: Wid) -> bool {
 
 /// ASSUMED: what our task did fits to the logs of its worker and its reactor. Of other tasks and futures nothing is asked, so
 /// none of them can break the theorem for tid by the way it uses its own timers and sockets.
-pub open spec fn task_logs_fit(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
+pub open spec fn task_logs_fit(s: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
   let v = s.view(w);
   &&& last_poll_fits(v, tid)
   &&& v.task_logs.contains_key(tid) ==> {
@@ -56,7 +56,7 @@ pub open spec fn task_logs_fit(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
 /// Nothing is ever removed from a log, and the numbers stay.
 pub open spec fn logs_grow(s: RuntimeState, s2: RuntimeState) -> bool {
   &&& s2.workers.len() == s.workers.len() && s2.limits == s.limits
-  &&& forall |v: Wid| 0 <= v < s.workers.len() ==> worker_logs_grow(s.workers[v], #[trigger] s2.workers[v])
+  &&& forall |v: WorkerId| 0 <= v < s.workers.len() ==> worker_logs_grow(s.workers[v], #[trigger] s2.workers[v])
 }
 
 pub open spec fn worker_logs_grow(l: WorkerLogs, l2: WorkerLogs) -> bool {
@@ -70,7 +70,7 @@ pub open spec fn worker_logs_grow(l: WorkerLogs, l2: WorkerLogs) -> bool {
 /// ASSUMED: if the logs of the reactor and of the task show that the task's waker was called, then the task is in its queue one tick
 /// later at most, or was polled meanwhile. The reactor calls it within a tick of the owner, and the call ends when the task
 /// is in the queue. If it was called during the poll, the owner puts the task there when it ends the poll.
-pub open spec fn called_wakers_wake(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId) -> bool {
+pub open spec fn called_wakers_wake(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
   owns(s, w, tid) && waker_was_called(s.view(w), tid) ==> {
     ||| waiting(s.workers[w]).contains(tid)
     ||| waiting(s2.workers[w]).contains(tid)
@@ -80,7 +80,7 @@ pub open spec fn called_wakers_wake(s: RuntimeState, s2: RuntimeState, w: Wid, t
 
 /// One step: worker w does one tick. Meanwhile all other threads do as much as they like, or nothing. tid is the task that
 /// the theorem follows.
-pub open spec fn one_tick_of(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId) -> bool {
+pub open spec fn one_tick_of(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
   &&& logs_grow(s, s2)
   &&& runtime_ok(s2, w)
   &&& task_logs_fit(s2, w, tid)
@@ -100,7 +100,7 @@ pub open spec fn one_tick_of(s: RuntimeState, s2: RuntimeState, w: Wid, tid: Tas
 /// ASSUMED, as in the theorem for one worker: if tid waits only for another task or thread, then somebody
 /// wakes it, and it is in the queue in time. Counted in ticks of the owner, from its last poll. A thread that waits for
 /// the lock of the queue counts as one that has not woken it yet.
-pub open spec fn somebody_wakes_in_time(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
+pub open spec fn somebody_wakes_in_time(s: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
   let l = s.workers[w].worker;
   s.workers[w].tasks.contains_key(tid)
     && last_poll_is_pending(l, tid)
@@ -111,11 +111,11 @@ pub open spec fn somebody_wakes_in_time(s: RuntimeState, w: Wid, tid: TaskId) ->
 
 /// ONLY FOR NOW: thieves may take other tasks out of w's queue, but not tid. Today no code steals, so it holds. The next step on
 /// the way to stealing takes this out.
-pub open spec fn stays_with_its_worker(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
+pub open spec fn stays_with_its_worker(s: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
   !s.workers[w].queue.contains(QueueEvent::Stolen(tid))
 }
 
-pub open spec fn environment_ok(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
+pub open spec fn environment_ok(s: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
   &&& stays_with_its_worker(s, w, tid)
   &&& somebody_wakes_in_time(s, w, tid)
   // ASSUMED of the program: the code has no such limit. If other threads spawn tasks faster than w polls them, the queue grows
@@ -127,7 +127,7 @@ pub open spec fn environment_ok(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
 // === The theorem ===
 
 /// THE FIRST START. tid is in w's queue with k tasks before it, and has not finished.
-pub open spec fn has_arrived(s: RuntimeState, w: Wid, tid: TaskId, k: nat) -> bool {
+pub open spec fn has_arrived(s: RuntimeState, w: WorkerId, tid: TaskId, k: nat) -> bool {
   let l = s.workers[w];
   &&& owns(s, w, tid)
   &&& k < waiting(l).len() && waiting(l)[k as int] == tid
@@ -137,13 +137,13 @@ pub open spec fn has_arrived(s: RuntimeState, w: Wid, tid: TaskId, k: nat) -> bo
 /// THE SECOND START. w has polled tid before. It does not matter where tid is now: in the queue, or waiting for something. A worker with
 /// little to do often polls a task in the same tick in which it was spawned or woken. Such a task may never be in the queue between
 /// two ticks, so the first start alone would leave it out.
-pub open spec fn was_polled_before(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
+pub open spec fn was_polled_before(s: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
   owns(s, w, tid) && has_poll_for_id(s.workers[w].worker, tid)
 }
 
 /// The states are those between two ticks of w. One of the two starts holds from the end of the tick on in which tid joins the queue as
 /// a new task (`a_spawned_task_has_a_start`, proven). For the second start any k will do, so take 0.
-pub open spec fn theorem_applies(s: RuntimeState, w: Wid, tid: TaskId, k: nat) -> bool {
+pub open spec fn theorem_applies(s: RuntimeState, w: WorkerId, tid: TaskId, k: nat) -> bool {
   &&& runtime_ok(s, w)
   &&& task_logs_fit(s, w, tid)
   &&& environment_ok(s, w, tid)
@@ -168,7 +168,7 @@ pub open spec fn ticks_to_finish(limits: Limits, k: nat) -> nat {
 }
 
 /// Worker w does n ticks, and the environment behaves all along.
-pub open spec fn runs(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n: nat) -> bool {
+pub open spec fn runs(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, n: nat) -> bool {
   env_progress_n(
     |a: RuntimeState, b: RuntimeState| one_tick_of(a, b, w, tid), s, s2, n,
     |a: RuntimeState, t: TaskId| environment_ok(a, w, t), tid)
@@ -178,7 +178,7 @@ pub open spec fn runs(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n:
 /// finished after so many ticks of the owner.
 /// For any number of workers and any limits.
 pub open spec fn every_task_finishes() -> bool {
-  forall |s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, k: nat|
+  forall |s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, k: nat|
     #[trigger] theorem_applies(s, w, tid, k) && #[trigger] runs(s, s2, w, tid, ticks_to_finish(s.limits, k))
     ==> task_polled_to_ready(s2.workers[w].worker, tid)
 }

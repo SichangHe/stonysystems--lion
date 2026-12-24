@@ -1,7 +1,7 @@
 use vstd::prelude::*;
 use crate::composed::spec::alignment::*;
 use crate::composed::spec::assumptions::*;
-use crate::composed::spec::runtime::{RuntimeState, Wid};
+use crate::composed::spec::runtime::{RuntimeState, WorkerId};
 use crate::composed::spec::state::*;
 use crate::composed::spec::theorem::{one_tick_of, task_logs_fit, worker_logs_grow};
 use crate::composed::spec::types::TaskId;
@@ -70,7 +70,7 @@ pub open spec fn rounds_without(s: WorkerView, s2: WorkerView, tid: TaskId, n: n
 
 /// What it says: a tick of the theorem in which tid is not polled is such a round. Why: a task's log grows only when
 /// the task is polled.
-pub proof fn tick_without_poll_is_a_round(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId)
+pub proof fn tick_without_poll_is_a_round(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId)
   requires
     s.has_worker(w),
     one_tick_of(s, s2, w, tid),

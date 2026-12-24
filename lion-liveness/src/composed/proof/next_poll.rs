@@ -18,7 +18,7 @@ verus! {
 
 /// What it says: a task with k others before it is polled within `ticks_to_first_poll`. Why: every tick polls the first
 /// `per_tick` tasks in line, and all others join behind. The first tick is for the worker to see the task.
-pub proof fn first_poll_comes_in_time(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, k: nat)
+pub proof fn first_poll_comes_in_time(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, k: nat)
   requires
     state_ok(s, w, tid),
     has_arrived(s, w, tid, k),
@@ -37,7 +37,7 @@ pub proof fn first_poll_comes_in_time(s: RuntimeState, s2: RuntimeState, w: Wid,
 
 /// What it says: a task that is somewhere in the queue at `mid`, and was not polled between s and mid, is polled within
 /// `queue_wait`. Why: `queued_task_is_polled`. It asks for a task that has not finished, and without a poll it cannot.
-proof fn queued_since_then_polled(s: RuntimeState, mid: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n: nat)
+proof fn queued_since_then_polled(s: RuntimeState, mid: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, n: nat)
   requires
     state_ok(mid, w, tid),
     ticks(mid, s2, w, tid, n),
@@ -62,7 +62,7 @@ proof fn queued_since_then_polled(s: RuntimeState, mid: RuntimeState, s2: Runtim
 }
 
 /// The first of n ticks, and the rest.
-proof fn first_tick(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n: nat) -> (next: RuntimeState)
+proof fn first_tick(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, n: nat) -> (next: RuntimeState)
   requires
     n >= 1,
     ticks(s, s2, w, tid, n),
@@ -76,7 +76,7 @@ proof fn first_tick(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n: n
   next
 }
 
-proof fn pending_task_is_unfinished(s: RuntimeState, w: Wid, tid: TaskId)
+proof fn pending_task_is_unfinished(s: RuntimeState, w: WorkerId, tid: TaskId)
   requires
     state_ok(s, w, tid),
     last_poll_is_pending(s.workers[w].worker, tid),
@@ -88,7 +88,7 @@ proof fn pending_task_is_unfinished(s: RuntimeState, w: Wid, tid: TaskId)
 
 /// What it says: after a poll that ended pending, the next one comes within `ticks_between_polls`. Why: part 2 puts the task
 /// back into the queue, and then it is polled after the wait there.
-pub proof fn next_poll_comes_in_time(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId)
+pub proof fn next_poll_comes_in_time(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId)
   requires
     state_ok(s, w, tid),
     last_poll_is_pending(s.workers[w].worker, tid),

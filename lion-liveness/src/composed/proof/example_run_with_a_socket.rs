@@ -1079,7 +1079,7 @@ proof fn one_step_of_this_run(tid: TaskId, limits: Limits, n: nat)
   }
   assert(task_logs_grow(l.tasks, l2.tasks)) by { task_does(n, 0); task_does(before, 0); }
   assert(logs_grow(s, s2)) by {
-    assert forall |v: Wid| 0 <= v < s.workers.len() implies worker_logs_grow(s.workers[v], #[trigger] s2.workers[v]) by {
+    assert forall |v: WorkerId| 0 <= v < s.workers.len() implies worker_logs_grow(s.workers[v], #[trigger] s2.workers[v]) by {
       if v == 0 { assert(s.workers[0] == s2.workers[0]); }
     }
   }

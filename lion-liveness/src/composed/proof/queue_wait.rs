@@ -44,7 +44,7 @@ pub open spec fn queue_ticks(l: WorkerLogs, l2: WorkerLogs, limits: Limits, n: n
 }
 
 /// What it says: a tick of the theorem is such a tick. Why: it asks for more.
-pub proof fn tick_is_a_queue_tick(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId)
+pub proof fn tick_is_a_queue_tick(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId)
   requires
     s.has_worker(w),
     one_tick_of(s, s2, w, tid),

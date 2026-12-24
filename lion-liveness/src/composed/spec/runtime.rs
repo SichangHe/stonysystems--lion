@@ -17,7 +17,7 @@ use crate::utilities::spec::log::Log as TaskLog;
 verus! {
 
 /// Which worker.
-pub type Wid = int;
+pub type WorkerId = int;
 
 pub ghost struct WorkerLogs {
   /// The log of the worker's queue. Any thread writes `Joined` there, under the lock of the queue, when it puts a task into it. A
@@ -56,12 +56,12 @@ pub ghost struct RuntimeState {
 }
 
 impl RuntimeState {
-  pub open spec fn has_worker(self, w: Wid) -> bool {
+  pub open spec fn has_worker(self, w: WorkerId) -> bool {
     0 <= w < self.workers.len()
   }
 
   /// What worker w sees of itself, its reactor, and its tasks.
-  pub open spec fn view(self, w: Wid) -> WorkerView {
+  pub open spec fn view(self, w: WorkerId) -> WorkerView {
     let l = self.workers[w];
     WorkerView {
       executor_log: l.worker, reactor_log: l.reactor, task_logs: l.tasks, events: l.events, limits: self.limits,
@@ -77,7 +77,7 @@ impl RuntimeState {
 /// not need it, since `called_wakers_wake` and `somebody_wakes_in_time` already say that the task is in w's queue.
 /// The theorem starts when the task is in some queue, so it holds however that worker was chosen. If a thread that is no worker
 /// spawns the task, the workers take turns.
-pub open spec fn owns(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
+pub open spec fn owns(s: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
   0 <= w < s.workers.len()
     && s.workers[w].queue.contains(QueueEvent::Joined(Joined { id: tid, how: How::Spawned }))
 }
