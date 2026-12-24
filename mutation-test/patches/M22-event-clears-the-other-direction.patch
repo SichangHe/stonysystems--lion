@@ -1,0 +1,12 @@
+diff --git a/lion-reactor/src/io_resource.rs b/lion-reactor/src/io_resource.rs
+--- a/lion-reactor/src/io_resource.rs
++++ b/lion-reactor/src/io_resource.rs
+@@ -157,6 +157,8 @@
+       (IoMode::Writable, true) => WRITABLE | WRITE_CLOSED,
+     };
+     let Tracked(set) = self.readiness.set(set);
++    // M22: can read, so cannot write
++    self.readiness.clear(match mode { IoMode::Readable => WRITABLE, IoMode::Writable => READABLE });
+     let tracked marked = Marked::new(*event, set);
+     let locked = self.wakers.lock();
+     let held = locked.get();

@@ -164,12 +164,14 @@ theorems:
     mio's events, in plain Rust, and leaves out the interrupt and sockets that were deregistered; if it lost an event,
     no proof would see it. Also that the poll keeps to its limit, that a logged wake
     wakes, and that `free_released` frees all that was released before the call.
-  - *Not covered*: that the readiness bits of an event stay. `Marked` shows that they were set at some moment, but any
-    thread may clear them, so a `park` that sets and then clears them verifies. So does one that clears the bits of the
-    other direction, or sets more bits than the event has. The first would lose a wake; tests catch both.
+  - It cannot clear a readiness bit, of any direction: `Readiness::clear` (`readiness.rs`) requires `os_has_no_more`, an
+    uninterpreted claim that no verified code can show. The sockets are plain Rust, where nothing checks it: they must clear a
+    bit only after the OS had no more. `Marked` shows that exactly the bits of the event were set, but another thread may
+    have cleared them since.
   - *Not covered*: that `park` reads the clock (the time in the log is only not before the last one), that a kept panic
-    goes on at all, and that the poll waits as long as it may: one that never waits verifies, and burns a core.
-    Tests catch the first two.
+    goes on at all, and that the poll waits as long as it may: a park that never waits verifies, and burns a core.
+    Tests catch all three: those of lion-reactor hang without a clock; `lion-utility/tests/waker_panics.rs`, and
+    `a_park_without_events_waits` in lion-reactor.
   - *Only a convention*: the log changes by the trusted `*_action` functions alone. `Reactor::log` is a public ghost
     field, so verified code of the reactor that writes an event into it by itself needs no `Marked`.
   - *Not covered*: a `park` that a waker's `clone` or destructor ends by a panic (next item). lion-executor's
