@@ -15,7 +15,7 @@ use crate::framework::local_liveness::*;
 // action-safety instances (shared; ghost-gated — these are spec fns, absent
 // from plain cargo builds)
 #[cfg(verus_keep_ghost)]
-pub use lion_executor_spec::invariants::fifo_task_selection::fifo_task_selection;
+pub use lion_executor_spec::invariants::fifo_task_selection::{fifo_task_selection, thieves_take_the_first};
 #[cfg(verus_keep_ghost)]
 pub use lion_executor_spec::invariants::valid_task_polling::valid_task_polling;
 #[cfg(verus_keep_ghost)]
@@ -37,12 +37,12 @@ pub use lion_executor_spec::invariants::valid_task_polling::{
 verus! {
 
 // E2: TICK_POLLS_IF_RUNNABLE
-// If the FIFO queue is non-empty at tick_begin, then a PollTask occurs before tick_end
+// If the FIFO queue is non-empty at tick_begin, then a PollTask occurs before tick_end, or the worker sees that a task was stolen
 pub open spec fn inv_tick_polls_if_runnable(l: Log) -> bool {
   forall |i: int|
     is_tick_begin_at(l, i) && has_live_entry(l, i) ==>
     exists |j: int| #![auto]
-      j > i && is_poll_task_at(l, j) &&
+      j > i && (is_poll_task_at(l, j) || is_stolen_at(l, j)) &&
       (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(l, k))
 }
 
@@ -73,7 +73,7 @@ pub proof fn eq_tick_polls_if_runnable(l: Log)
   let p = tick_polls_if_runnable();
   if local_liveness_satisfied(p, l) {
     assert forall |i: int| is_tick_begin_at(l, i) && has_live_entry(l, i) implies
-      (exists |j: int| #![auto] j > i && is_poll_task_at(l, j) &&
+      (exists |j: int| #![auto] j > i && (is_poll_task_at(l, j) || is_stolen_at(l, j)) &&
         (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(l, k))) by {
       assert((p.acceptance)(l, i));
       let j = choose |j: int| #![trigger (p.fulfillment)(l, i, j)] j > i && (p.fulfillment)(l, i, j) && (p.timely)(l, i, j);
@@ -85,7 +85,7 @@ pub proof fn eq_tick_polls_if_runnable(l: Log)
     assert forall |i: int| #[trigger] (p.acceptance)(l, i) implies
       (exists |j: int| #![trigger (p.fulfillment)(l, i, j)] j > i && (p.fulfillment)(l, i, j) && (p.timely)(l, i, j)) by {
       assert(is_tick_begin_at(l, i) && has_live_entry(l, i));
-      let j = choose |j: int| #![auto] j > i && is_poll_task_at(l, j) &&
+      let j = choose |j: int| #![auto] j > i && (is_poll_task_at(l, j) || is_stolen_at(l, j)) &&
         (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(l, k));
       assert((p.fulfillment)(l, i, j));
       assert((p.timely)(l, i, j));
@@ -140,6 +140,8 @@ pub open spec fn executor_inv(l: Log, per_tick: nat) -> bool {
   &&& action_safety_satisfied(valid_task_polling(), l)
   &&& action_safety_satisfied(fifo_task_selection(), l)
   &&& action_safety_satisfied(finds_what_waits(), l)
+  // No code steals yet, so today this says nothing.
+  &&& action_safety_satisfied(thieves_take_the_first(), l)
 }
 
 }

@@ -46,6 +46,7 @@ pub proof fn theorem_has_a_start(tid: TaskId, limits: Limits)
   assert(l.queue[0] == e);
   assert(l.queue.drop_last() =~= seq![]);
   assert(joined_ids(l.queue) =~= seq![tid]) by { reveal_with_fuel(joined_ids, 2); }
+  crate::composed::proof::queue_place::nothing_stolen(l.queue);
   assert(waiting(l) =~= seq![tid]);
   assert(owns(s, 1, tid));
   assert(copied(l.worker) =~= seq![]);

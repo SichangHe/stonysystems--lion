@@ -163,13 +163,37 @@ pub proof fn unpolled_is_unfinished(l: ExecutorLog, l2: ExecutorLog, tid: TaskId
 
 // === The wait ===
 
+/// What it says: a task with k others before it is polled in time, if no thief takes it. Why: one tick, and then
+/// `waiting_task_is_polled_in_time`.
+pub proof fn task_at_k_is_polled(
+  l: WorkerLogs, mid: WorkerLogs, l2: WorkerLogs, limits: Limits, tid: TaskId, k: nat, n: nat,
+)
+  requires
+    limits.per_tick >= 1,
+    queue_ok(l, limits),
+    queue_tick(l, mid, limits),
+    queue_ticks(mid, l2, limits, n),
+    n >= local_wait(k, limits.per_tick),
+    k < waiting(l).len() && waiting(l)[k as int] == tid,
+    !tid_returned_ready_before(l.worker, l.worker.len() as int, tid),
+    !l2.queue.contains(QueueEvent::Stolen(tid)),
+  ensures
+    has_poll_task_for_id_after(l2.worker, tid, l.worker.len() as int),
+{
+  ticks_are_progress(mid, l2, limits, n);
+  ticks_grow_logs(mid, l2, limits, n);
+  copy_has_no_steal(l2, tid);
+  assert(l.worker.is_prefix_of(mid.worker));
+  waiting_task_is_polled_in_time(l, mid, l2.worker, limits.per_tick, tid, k, n);
+}
+
 /// So many ticks at most until the poll, for a task that is anywhere in the queue.
 pub open spec fn queue_wait(limits: Limits) -> nat {
   1 + local_wait(limits.max_local_q, limits.per_tick)
 }
 
-/// What it says: a task in the queue is polled in time, wherever in the queue it is. Why: at most `max_local_q` others are
-/// before it, and `waiting_task_is_polled_in_time` says the rest.
+/// What it says: a task in the queue is polled in time, wherever in the queue it is, if no thief takes it. Why: at most `max_local_q` others are
+/// before it, and `task_at_k_is_polled` says the rest.
 pub proof fn queued_task_is_polled(l: WorkerLogs, l2: WorkerLogs, limits: Limits, tid: TaskId, n: nat)
   requires
     limits.per_tick >= 1,
@@ -178,17 +202,16 @@ pub proof fn queued_task_is_polled(l: WorkerLogs, l2: WorkerLogs, limits: Limits
     n >= queue_wait(limits),
     waiting(l).contains(tid),
     !tid_returned_ready_before(l.worker, l.worker.len() as int, tid),
+    !l2.queue.contains(QueueEvent::Stolen(tid)),
   ensures
     has_poll_task_for_id_after(l2.worker, tid, l.worker.len() as int),
 {
   let mid = choose |mid: WorkerLogs| #[trigger] queue_tick(l, mid, limits)
     && queue_ticks(mid, l2, limits, (n - 1) as nat);
   let k = choose |k: int| 0 <= k < waiting(l).len() && waiting(l)[k] == tid;
-  ticks_are_progress(mid, l2, limits, (n - 1) as nat);
   assert(k / limits.per_tick as int <= limits.max_local_q as int / limits.per_tick as int) by (nonlinear_arith)
     requires k <= limits.max_local_q, limits.per_tick >= 1;
-  assert(l.worker.is_prefix_of(mid.worker));
-  waiting_task_is_polled_in_time(l, mid, l2.worker, limits.per_tick, tid, k as nat, (n - 1) as nat);
+  task_at_k_is_polled(l, mid, l2, limits, tid, k as nat, (n - 1) as nat);
 }
 
 }

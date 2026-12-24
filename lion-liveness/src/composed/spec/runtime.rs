@@ -108,9 +108,21 @@ pub open spec fn n_taken(l: ExecutorLog) -> nat
   }
 }
 
-/// The queue as it is now, front first: all that joined but what the worker took out.
+/// How many tasks other workers stole from this queue.
+pub open spec fn n_stolen(q: Seq<QueueEvent>) -> nat
+  decreases q.len(),
+{
+  if q.len() == 0 {
+    0
+  } else {
+    n_stolen(q.drop_last()) + if q.last() is Stolen { 1nat } else { 0 }
+  }
+}
+
+/// The queue as it is now, front first: all that joined but what the worker took out and what thieves took. Both take the
+/// first, so it is enough to count.
 pub open spec fn waiting(l: WorkerLogs) -> Seq<TaskId> {
-  drop_n(joined_ids(l.queue), n_taken(l.worker))
+  drop_n(joined_ids(l.queue), n_taken(l.worker) + n_stolen(l.queue))
 }
 
 /// The worker's copy of the queue's log. Same as `queue_log` in lion-executor.

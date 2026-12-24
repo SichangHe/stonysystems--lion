@@ -31,4 +31,17 @@ pub open spec fn fifo_task_selection() -> ActionSafety<Log> {
   }
 }
 
+/// The event names the first task in the queue. So a steal moves every other waiting entry forward by one.
+pub open spec fn stolen_was_first(l: Log, i: int) -> bool {
+  let q = fifo_queue_at(l, i);
+  q.len() > 0 && l[i] == ExecutorEvent::Queue(QueueEvent::Stolen(q[0]))
+}
+
+pub open spec fn thieves_take_the_first() -> ActionSafety<Log> {
+  ActionSafety {
+    acceptance: |l: Log, i: int| is_stolen_at(l, i),
+    validity: |l: Log, i: int| stolen_was_first(l, i),
+  }
+}
+
 }

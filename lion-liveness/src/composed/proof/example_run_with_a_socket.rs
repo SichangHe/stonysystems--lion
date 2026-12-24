@@ -898,6 +898,7 @@ proof fn what_the_queue_has(tid: TaskId, n: nat)
   assert(joined_ids(q(2)) =~= seq![tid, tid]);
   assert(joined_ids(q(3)) =~= seq![tid, tid, tid]);
   worker_counts(tid, n);
+  crate::composed::proof::queue_place::nothing_stolen(worker_logs_after(tid, n).queue);
   assert(waiting(worker_logs_after(tid, n)) =~= if n == 0 || n == 5 { seq![tid] } else { seq![] });
 }
 

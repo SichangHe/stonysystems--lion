@@ -87,7 +87,7 @@ impl Seen {
     &&& self.log == old.log + self.news(old)
     &&& self.queue == old.queue + self.fresh(old)
     &&& joined_in(self.news(old)) == joined_of(self.fresh(old))
-    &&& forall |i: int| 0 <= i < self.news(old).len() ==> !(#[trigger] self.news(old)[i] is FoundEmpty)
+    &&& forall |i: int| 0 <= i < self.news(old).len() ==> !(#[trigger] self.news(old)[i] is FoundEmpty) && !(self.news(old)[i] is Stolen)
   }
 }
 
@@ -145,7 +145,7 @@ QueueSm {
     &&& self.n_seen == self.seen.queue.len() <= self.queue.len()
     &&& self.seen.queue == self.queue.take(self.n_seen as int)
     &&& joined_in(self.log.skip(self.seen.log.len() as int)) == joined_of(self.queue.skip(self.n_seen as int))
-    &&& forall |i: int| 0 <= i < self.log.len() ==> !(#[trigger] self.log[i] is FoundEmpty)
+    &&& forall |i: int| 0 <= i < self.log.len() ==> !(#[trigger] self.log[i] is FoundEmpty) && !(self.log[i] is Stolen)
   }
 
   #[invariant]

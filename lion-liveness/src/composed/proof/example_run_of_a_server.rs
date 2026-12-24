@@ -838,6 +838,7 @@ proof fn server_waiting(tid: TaskId, n: nat)
   assert(joined_ids(q(3)) =~= seq![tid, u, tid]);
   assert(joined_ids(q(4)) =~= seq![tid, u, tid, tid]);
   server_counts(tid, n);
+  crate::composed::proof::queue_place::nothing_stolen(server_logs(tid, n).queue);
   assert(waiting(server_logs(tid, n)) =~= if n == 0 { seq![tid] } else if n == 1 { seq![u] } else { seq![] });
 }
 

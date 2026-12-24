@@ -7,7 +7,7 @@ use crate::events::*;
 
 verus! {
 
-// Model of the queue: the task IDs that joined it and were not used up by a poll yet.
+// Model of the queue: the task IDs that joined it and were neither used up by a poll nor stolen yet.
 
 /// s without its first n elements.
 pub open spec fn drop_n(s: Seq<TID>, n: nat) -> Seq<TID> {
@@ -28,6 +28,8 @@ pub open spec fn fifo_queue_at(l: Log, i: int) -> Seq<TID>
       drop_n(prev_queue, get_poll_consumed(e))
     } else if let ExecutorEvent::Queue(QueueEvent::Joined(j)) = e {
       prev_queue.push(j.id)
+    } else if is_stolen(e) {
+      drop_n(prev_queue, 1)
     } else {
       prev_queue
     }

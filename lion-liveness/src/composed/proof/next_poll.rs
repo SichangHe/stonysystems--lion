@@ -31,9 +31,8 @@ pub proof fn first_poll_comes_in_time(s: RuntimeState, s2: RuntimeState, w: Wid,
   tick_is_a_queue_tick(s, mid, w, tid);
   ticks_keep_all(s, mid, w, tid, 1);
   ticks_are_queue_ticks(mid, s2, w, tid, rest);
-  let (l, m, l2) = (s.workers[w], mid.workers[w], s2.workers[w]);
-  ticks_are_progress(m, l2, s.limits, rest);
-  waiting_task_is_polled_in_time(l, m, l2.worker, s.limits.per_tick, tid, k, rest);
+  ticks_keep_all(mid, s2, w, tid, rest);
+  task_at_k_is_polled(s.workers[w], mid.workers[w], s2.workers[w], s.limits, tid, k, rest);
 }
 
 /// What it says: a task that is somewhere in the queue at `mid`, and was not polled between s and mid, is polled within
