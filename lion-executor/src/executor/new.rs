@@ -22,14 +22,14 @@ impl Executor {
   {
     let (wake_ctx, Tracked(tokens)) = WakeCtx::new(interrupt);
     let tracked ExecutorTokens { here, turn, live, members, seen, sleep, ids, live_ids } = tokens;
-    let task_slab = LiveTasks::new(
+    let live_tasks = LiveTasks::new(
       Tracked(here), Tracked(live), Tracked(members), Tracked(live_ids), Ghost(wake_ctx.ids()));
     let r = Executor {
       turn: Tracked(turn),
       seen: Tracked(seen),
       ids: Tracked(ids),
       sleep: Tracked(sleep),
-      task_slab,
+      live_tasks,
       wake_ctx: Arc::new(wake_ctx),
       reactor: Reactor::new(reactor),
       event_interval: config.event_interval,

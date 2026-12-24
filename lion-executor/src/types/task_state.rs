@@ -1,6 +1,6 @@
 //! What the proofs know about one task: who refers to it, and who may poll it next.
 //!
-//! - The count equals the references held: one per `ref` token, plus one while the live set
+//! - The count equals the references held: one per `ref` token, plus one while the live task list
 //!   holds `owner`. Holding either keeps the allocation, so its address is not reused.
 //! - A task has exactly one `ticket` while it is woken or being polled, and none otherwise.
 //!   The ticket is a linear value: a single queue or the worker polling the task holds it.
@@ -144,7 +144,7 @@ TaskSm {
     /// Stored unless the owner holds it.
     #[sharding(storage_option)] pub future: Option<FuturePerm>,
     #[sharding(multiset)] pub refs: Multiset<HeaderPerm>,
-    /// The live set's reference, and the task's index there.
+    /// The live task list's reference, and the task's index there.
     #[sharding(option)] pub owner: Option<(HeaderPerm, usize)>,
     #[sharding(variable)] pub live_idx: usize,
     #[sharding(variable)] pub state: TaskState,
@@ -271,7 +271,7 @@ TaskSm {
     }
   }
 
-  /// The live set gives up the task; its reference becomes an ordinary one.
+  /// The live task list gives up the task; its reference becomes an ordinary one.
   transition! {
     retire(h: HeaderPerm, i: usize, f: FuturePerm) {
       remove owner -= Some((h, i));
@@ -335,7 +335,7 @@ TaskSm {
     }
   }
 
-  /// The task leaves the live set unfinished: no wake may bring back a ticket.
+  /// The task leaves the live task list unfinished: no wake may bring back a ticket.
   transition! {
     cancel() {
       require(!pre.state.has_ticket() && !(pre.state is New));

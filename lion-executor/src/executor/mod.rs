@@ -14,7 +14,7 @@ use vstd::prelude::*;
 verus! {
 
 pub struct Executor {
-  pub task_slab: LiveTasks,
+  pub live_tasks: LiveTasks,
   /// Lists the ticket of the task being polled.
   pub turn: Tracked<TaskSet>,
   /// The queue of `wake_ctx`, and its log, as the executor last saw them. Without this, nobody takes a

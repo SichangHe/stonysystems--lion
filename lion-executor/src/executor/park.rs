@@ -35,7 +35,7 @@ impl Executor {
     proof { state_after_quiet_event(*old(self), mid, mid.log@.last()); }
     let mut locked = self.wake_ctx.queue().lock();
     locked.look_after_sleep(
-      &self.task_slab, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()), Tracked(self.sleep.borrow_mut()));
+      &self.live_tasks, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()), Tracked(self.sleep.borrow_mut()));
     locked.unlock();
     self.log = Ghost(with_news(self.log@, self.seen@.value().news(mid.seen@.value())));
     proof {

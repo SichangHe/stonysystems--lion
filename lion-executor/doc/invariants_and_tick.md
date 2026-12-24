@@ -12,7 +12,7 @@ Defined in `src/executor/inv.rs`. Every step of the executor requires and ensure
 
 | Part | Meaning |
 |---|---|
-| `parts_ok` | The queue, the live set and the tokens belong to this executor, and a tick has at least one turn. |
+| `parts_ok` | The queue, the live task list and the tokens belong to this executor, and a tick has at least one turn. |
 | `steps_ok` | Every event was allowed when it was logged. See below. |
 | two logs | What the worker's log says of the queue is the start of the queue's own log: all that the worker has seen. |
 | the queue | The tasks that waited when the worker last looked are, one by one, those that its log implies. None is there twice. |

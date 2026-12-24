@@ -20,25 +20,25 @@ proof fn inv_after_pop(pre: Executor, post: Executor, entry: Entry)
       &&& queue.len() > 0 && queue[0] == entry
       &&& post.seen@.value() == (Seen { log: pre.seen@.value().log, queue: queue.drop_first() })
     }),
-    post == (Executor { task_slab: post.task_slab, turn: post.turn, seen: post.seen, ..pre }),
+    post == (Executor { live_tasks: post.live_tasks, turn: post.turn, seen: post.seen, ..pre }),
     post.parts_ok(),
     if entry.spawned {
-      &&& !pre.task_slab@.contains(entry.addr) && post.task_slab@ == pre.task_slab@.insert(entry.addr)
-      &&& post.task_slab.keeps(pre.task_slab) && post.task_slab.id(entry.addr) == entry.id
+      &&& !pre.live_tasks@.contains(entry.addr) && post.live_tasks@ == pre.live_tasks@.insert(entry.addr)
+      &&& post.live_tasks.keeps(pre.live_tasks) && post.live_tasks.id(entry.addr) == entry.id
     } else {
-      post.task_slab == pre.task_slab
+      post.live_tasks == pre.live_tasks
     },
   ensures
     post.inv_with(drop_n(post.queue(), 1)),
     poll_ok_at(post.log@, post.log@.len() as int, entry.id, 1),
-    post.task_slab@.contains(entry.addr) && post.task_slab.id(entry.addr) == entry.id,
+    post.live_tasks@.contains(entry.addr) && post.live_tasks.id(entry.addr) == entry.id,
     forall |i: int| 0 <= i < post.seen@.value().queue.len() ==>
       (#[trigger] post.seen@.value().queue[i]).addr != entry.addr,
 {
   let (q0, q) = (pre.seen@.value().queue, post.seen@.value().queue);
   let queue = pre.queue();
   assert(ids(joined_of(q0)).len() == q0.len());
-  assert(pre.task_slab.names_one(q0[0]));
+  assert(pre.live_tasks.names_one(q0[0]));
   assert(queue[0] == entry.id);
   assert forall |i: int| 0 <= i < q.len() implies #[trigger] q[i] == q0[i + 1] by { }
   assert(ids(joined_of(q)) =~= drop_n(queue, 1));
@@ -52,22 +52,22 @@ proof fn inv_after_pop(pre: Executor, post: Executor, entry: Entry)
       assert(q0[i + 1] == q[i]);
     }
   }
-  assert forall |id: TID| #[trigger] post.task_slab.has_id(id) <==>
-    pre.task_slab.has_id(id) || (entry.spawned && entry.id == id) by {
-    if post.task_slab.has_id(id) {
-      let r = choose |r: nat| #[trigger] post.task_slab@.contains(r) && post.task_slab.id(r) == id;
-      if r != entry.addr || !entry.spawned { assert(pre.task_slab@.contains(r) && pre.task_slab.id(r) == id); }
+  assert forall |id: TID| #[trigger] post.live_tasks.has_id(id) <==>
+    pre.live_tasks.has_id(id) || (entry.spawned && entry.id == id) by {
+    if post.live_tasks.has_id(id) {
+      let r = choose |r: nat| #[trigger] post.live_tasks@.contains(r) && post.live_tasks.id(r) == id;
+      if r != entry.addr || !entry.spawned { assert(pre.live_tasks@.contains(r) && pre.live_tasks.id(r) == id); }
     }
-    if pre.task_slab.has_id(id) {
-      let r = choose |r: nat| #[trigger] pre.task_slab@.contains(r) && pre.task_slab.id(r) == id;
-      assert(post.task_slab@.contains(r) && post.task_slab.id(r) == id);
+    if pre.live_tasks.has_id(id) {
+      let r = choose |r: nat| #[trigger] pre.live_tasks@.contains(r) && pre.live_tasks.id(r) == id;
+      assert(post.live_tasks@.contains(r) && post.live_tasks.id(r) == id);
     }
-    if entry.spawned && entry.id == id { assert(post.task_slab@.contains(entry.addr)); }
+    if entry.spawned && entry.id == id { assert(post.live_tasks@.contains(entry.addr)); }
   }
   assert forall |id: TID| #[trigger] post.live(id) <==> pre.live(id) by { }
-  assert forall |i: int| 0 <= i < q.len() implies post.task_slab.names_one(#[trigger] q[i]) by {
+  assert forall |i: int| 0 <= i < q.len() implies post.live_tasks.names_one(#[trigger] q[i]) by {
     assert(q0[0].differs(q0[i + 1]));
-    assert(pre.task_slab.names_one(q0[i + 1]));
+    assert(pre.live_tasks.names_one(q0[i + 1]));
   }
   assert forall |i: int| 0 <= i < q.len() implies (#[trigger] q[i]).addr != entry.addr by {
     assert(q0[0].differs(q0[i + 1]));
@@ -98,13 +98,13 @@ impl Executor {
       },
   {
     let mut locked = self.wake_ctx.queue().lock();
-    locked.look(&self.task_slab, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()));
+    locked.look(&self.live_tasks, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()));
     self.log = Ghost(with_news(self.log@, self.seen@.value().news(old(self).seen@.value())));
     proof {
       inv_after_look(*old(self), *self);
     }
     let ghost mid = *self;
-    let popped = locked.pop_front(&self.task_slab, Tracked(self.seen.borrow_mut()), Tracked(self.turn.borrow_mut()));
+    let popped = locked.pop_front(&self.live_tasks, Tracked(self.seen.borrow_mut()), Tracked(self.turn.borrow_mut()));
     locked.unlock();
     proof { assert(ids(joined_of(mid.seen@.value().queue)).len() == mid.seen@.value().queue.len()); }
     let Some(popped) = popped else {
@@ -119,7 +119,7 @@ impl Executor {
     let ghost entry = popped.entry();
     let ticket = match popped {
       Popped::Woken(ticket) => ticket,
-      Popped::New(new) => self.task_slab.accept(new, Tracked(self.turn.borrow_mut())),
+      Popped::New(new) => self.live_tasks.accept(new, Tracked(self.turn.borrow_mut())),
     };
     proof { inv_after_pop(mid, *self, entry); }
     Some(IdPair { exec_id: ticket, ghost_id: Ghost(entry.id) })
