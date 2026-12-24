@@ -5,6 +5,6 @@ pub mod stream;
 pub mod listener;
 pub mod socket;
 
-pub use stream::{TcpStream, OwnedReadHalf, OwnedWriteHalf};
+pub use stream::{OwnedReadHalf, OwnedWriteHalf, ReadHalf, TcpStream, WriteHalf};
 pub use listener::TcpListener;
 pub use socket::TcpSocket;

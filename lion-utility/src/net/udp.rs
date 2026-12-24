@@ -1,157 +1,141 @@
-// Trusted glue: a real UdpSocket wrapping the verified IoKernel (one kernel for
-// the socket; recv uses the Read direction, send the Write direction). Like the
-// TCP glue, the kernel decides Arm-vs-Complete at the points where the real
-// reactor effects (set_waker) happen, so the logical event log stays faithful.
-// recv_from/send_to take &self (matching tokio), and threads may share a socket,
-// so the kernel sits in a Mutex, locked for its step only: no waker is dropped or
-// woken under the lock. verus::trusted under Verus, plain Rust under cargo.
+//! `UdpSocket` over the verified `IoKernel`, which `Io` runs.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use crate::net::addr::ToSocketAddrs;
-use crate::net::tcp::kernel::{IoAction, IoKernel};
+use crate::net::addr::{first_ok, resolve, ToSocketAddrs};
+use crate::net::datagram::datagram_methods;
+use crate::net::options::packet_options;
+use crate::net::io::{read_into, readiness_methods, socket_methods, Io, POLLER};
 use crate::net::tcp::method::IoMethod;
-use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source, Waker};
-use std::future::Future;
+use bytes::BufMut;
 use std::io::{ErrorKind, Result};
-use std::net::SocketAddr;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::task::{Context, Poll};
+use tokio::io::{Interest, ReadBuf};
 
 pub struct UdpSocket {
-  inner: mio::net::UdpSocket,
-  resource: Arc<IoResource>,
-  kernel: Mutex<IoKernel>,
+  io: Io<mio::net::UdpSocket>,
+}
+
+socket_methods!(UdpSocket, mio::net::UdpSocket, std::net::UdpSocket, SocketAddr);
+readiness_methods!(UdpSocket);
+datagram_methods!(UdpSocket, mio::net::UdpSocket, SocketAddr);
+packet_options!(UdpSocket);
+
+fn sender_of_next(socket: &mio::net::UdpSocket) -> Result<SocketAddr> {
+  let sender = socket2::SockRef::from(socket).peek_sender()?;
+  sender.as_socket().ok_or_else(|| std::io::Error::other("the sender has no IP address"))
+}
+
+macro_rules! options {
+  ($($get:ident, $set:ident: $T:ty;)*) => {
+    impl UdpSocket {$(
+      pub fn $get(&self) -> Result<$T> {
+        self.io.source().$get()
+      }
+
+      pub fn $set(&self, value: $T) -> Result<()> {
+        self.io.source().$set(value)
+      }
+    )*}
+  };
+}
+
+options! {
+  broadcast, set_broadcast: bool;
+  ttl, set_ttl: u32;
+  multicast_loop_v4, set_multicast_loop_v4: bool;
+  multicast_ttl_v4, set_multicast_ttl_v4: u32;
+  multicast_loop_v6, set_multicast_loop_v6: bool;
 }
 
 impl UdpSocket {
+  /// Tries the addresses in turn.
   pub async fn bind<A: ToSocketAddrs>(addr: A) -> Result<UdpSocket> {
-    let addrs = addr.to_socket_addrs()?;
-    let mut last_err = None;
-    for addr in addrs {
-      match mio::net::UdpSocket::bind(addr) {
-        Ok(socket) => return Self::new(socket),
-        Err(e) => last_err = Some(e),
-      }
-    }
-    Err(last_err.unwrap_or_else(|| {
-      std::io::Error::new(ErrorKind::InvalidInput, "could not resolve to any addresses")
-    }))
+    first_ok(addr, async |addr| Self::from_system(mio::net::UdpSocket::bind(addr)?)).await
   }
 
-  fn new(mut socket: mio::net::UdpSocket) -> Result<UdpSocket> {
-    let handle = ReactorHandle::new();
-    let mut source = Source::new(&mut socket);
-    let resource = match handle.register_io_resource(&mut source, Interest::READABLE_WRITABLE) {
-      IoResult::Ok(resource) => resource,
-      IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
+  /// Sets where `send` sends to and `recv` takes from. Tries the addresses in turn.
+  pub async fn connect<A: ToSocketAddrs>(&self, addr: A) -> Result<()> {
+    first_ok(addr, async |addr| self.io.source().connect(addr)).await
+  }
+
+  /// To the first address.
+  pub async fn send_to<A: ToSocketAddrs>(&self, buf: &[u8], target: A) -> Result<usize> {
+    let Some(&target) = resolve(target).await?.first() else {
+      return Err(std::io::Error::new(ErrorKind::InvalidInput, "no addresses to send data to"));
     };
-    let kernel = IoKernel::new(resource.id().0);
-    Ok(UdpSocket { inner: socket, resource, kernel: Mutex::new(kernel) })
+    self.io.run(IoMethod::Write, |socket| socket.send_to(buf, target)).await
   }
 
-  pub fn from_std(socket: std::net::UdpSocket) -> Result<UdpSocket> {
-    socket.set_nonblocking(true)?;
-    Self::new(mio::net::UdpSocket::from_std(socket))
+  pub fn poll_send_to(&self, cx: &mut Context<'_>, buf: &[u8], target: SocketAddr) -> Poll<Result<usize>> {
+    self.io.poll(cx, POLLER, IoMethod::Write, |socket, _| socket.send_to(buf, target))
   }
 
-  pub fn local_addr(&self) -> Result<SocketAddr> {
-    self.inner.local_addr()
+  pub fn try_send_to(&self, buf: &[u8], target: SocketAddr) -> Result<usize> {
+    self.io.try_io(Interest::WRITABLE, |socket| socket.send_to(buf, target))
   }
 
-  pub async fn recv_from(&self, buf: &mut [u8]) -> Result<(usize, SocketAddr)> {
-    RecvFrom { socket: self, buf }.await
+  /// Reads a message without taking it.
+  pub async fn peek(&self, buf: &mut [u8]) -> Result<usize> {
+    self.io.run(IoMethod::Read, |socket| socket.peek(buf)).await
   }
 
-  pub async fn send_to(&self, buf: &[u8], target: SocketAddr) -> Result<usize> {
-    SendTo { socket: self, buf, target }.await
+  pub fn poll_peek(&self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
+    self.io.poll(cx, POLLER, IoMethod::Read, |socket, _| {
+      let n = socket.peek(buf.initialize_unfilled())?;
+      buf.advance(n);
+      Ok(())
+    })
   }
-}
 
-struct RecvFrom<'a> {
-  socket: &'a UdpSocket,
-  buf: &'a mut [u8],
-}
-
-impl<'a> Future for RecvFrom<'a> {
-  type Output = Result<(usize, SocketAddr)>;
-
-  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = self.get_mut();
-    let handle = ReactorHandle::new();
-    let resource = &this.socket.resource;
-
-    let was_ready = resource.is_readable();
-    let mut would_block = false;
-    let mut completed: Poll<Result<(usize, SocketAddr)>> = Poll::Pending;
-    if was_ready {
-      match this.socket.inner.recv_from(this.buf) {
-        Ok((n, addr)) => completed = Poll::Ready(Ok((n, addr))),
-        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
-          would_block = true;
-          resource.clear_readable();
-        }
-        Err(e) => completed = Poll::Ready(Err(e)),
-      }
-    }
-
-    let action = this.socket.kernel.lock().unwrap().poll_step(IoMethod::Read, was_ready, would_block);
-    match action {
-      IoAction::Arm => {
-        let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(resource, Interest::READABLE, waker)?;
-        Poll::Pending
-      }
-      IoAction::Complete => completed,
-    }
+  pub async fn peek_from(&self, buf: &mut [u8]) -> Result<(usize, SocketAddr)> {
+    self.io.run(IoMethod::Read, |socket| socket.peek_from(buf)).await
   }
-}
 
-struct SendTo<'a> {
-  socket: &'a UdpSocket,
-  buf: &'a [u8],
-  target: SocketAddr,
-}
-
-impl<'a> Future for SendTo<'a> {
-  type Output = Result<usize>;
-
-  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = self.get_mut();
-    let handle = ReactorHandle::new();
-    let resource = &this.socket.resource;
-
-    let was_ready = resource.is_writable();
-    let mut would_block = false;
-    let mut completed: Poll<Result<usize>> = Poll::Pending;
-    if was_ready {
-      match this.socket.inner.send_to(this.buf, this.target) {
-        Ok(n) => completed = Poll::Ready(Ok(n)),
-        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
-          would_block = true;
-          resource.clear_writable();
-        }
-        Err(e) => completed = Poll::Ready(Err(e)),
-      }
-    }
-
-    let action = this.socket.kernel.lock().unwrap().poll_step(IoMethod::Write, was_ready, would_block);
-    match action {
-      IoAction::Arm => {
-        let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(resource, Interest::WRITABLE, waker)?;
-        Poll::Pending
-      }
-      IoAction::Complete => completed,
-    }
+  /// Only the last task that called this or another `poll_recv*` or `poll_peek*` method is woken.
+  pub fn poll_peek_from(&self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<SocketAddr>> {
+    self.io.poll(cx, POLLER, IoMethod::Read, |socket, _| {
+      let (n, addr) = socket.peek_from(buf.initialize_unfilled())?;
+      buf.advance(n);
+      Ok(addr)
+    })
   }
-}
 
-impl Drop for UdpSocket {
-  fn drop(&mut self) {
-    let handle = ReactorHandle::new();
-    let mut source = Source::new(&mut self.inner);
-    let _ = handle.deregister_io_resource(&self.resource, &mut source);
-    self.kernel.get_mut().unwrap().drop_step();
+  pub fn try_peek(&self, buf: &mut [u8]) -> Result<usize> {
+    self.io.try_io(Interest::READABLE, |socket| socket.peek(buf))
+  }
+
+  pub fn try_peek_from(&self, buf: &mut [u8]) -> Result<(usize, SocketAddr)> {
+    self.io.try_io(Interest::READABLE, |socket| socket.peek_from(buf))
+  }
+
+  /// Who sent the next message, which stays there. Others may take it before the caller does.
+  pub async fn peek_sender(&self) -> Result<SocketAddr> {
+    self.io.run(IoMethod::Read, sender_of_next).await
+  }
+
+  /// As `poll_peek_from`.
+  pub fn poll_peek_sender(&self, cx: &mut Context<'_>) -> Poll<Result<SocketAddr>> {
+    self.io.poll(cx, POLLER, IoMethod::Read, |socket, _| sender_of_next(socket))
+  }
+
+  pub fn try_peek_sender(&self) -> Result<SocketAddr> {
+    self.io.try_io(Interest::READABLE, sender_of_next)
+  }
+
+  pub fn join_multicast_v4(&self, group: Ipv4Addr, interface: Ipv4Addr) -> Result<()> {
+    self.io.source().join_multicast_v4(&group, &interface)
+  }
+
+  pub fn leave_multicast_v4(&self, group: Ipv4Addr, interface: Ipv4Addr) -> Result<()> {
+    self.io.source().leave_multicast_v4(&group, &interface)
+  }
+
+  pub fn join_multicast_v6(&self, group: &Ipv6Addr, interface: u32) -> Result<()> {
+    self.io.source().join_multicast_v6(group, interface)
+  }
+
+  pub fn leave_multicast_v6(&self, group: &Ipv6Addr, interface: u32) -> Result<()> {
+    self.io.source().leave_multicast_v6(group, interface)
   }
 }

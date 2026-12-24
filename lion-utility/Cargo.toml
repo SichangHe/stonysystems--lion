@@ -14,8 +14,9 @@ lion-framework-spec = { path = "../lion-framework-spec", package = "lion-framewo
 lion-reactor = { path = "../lion-reactor", package = "lion-reactor" }
 lion-executor = { path = "../lion-executor", package = "lion-executor" }
 mio = { version = "1.0", features = ["os-poll", "net"] }
+bytes = "1"
 socket2 = { version = "0.5", features = ["all"] }
-tokio = { version = "1", default-features = false, features = ["io-util"] }
+tokio = { version = "1", default-features = false, features = ["io-util", "net"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ["cfg(verus_keep_ghost)"] }

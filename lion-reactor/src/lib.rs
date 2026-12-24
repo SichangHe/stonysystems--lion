@@ -19,11 +19,11 @@ pub mod invariants;
 pub mod proof;
 pub mod alloc_verified;
 
-pub use handle::ReactorHandle;
-pub use io_resource::IoResource;
+pub use handle::{ReactorHandle, Registration};
+pub use io_resource::{IoResource, Seen};
 pub use lion_timer_wheel::Timer;
 pub use reactor::enter::set_current_reactor;
 pub use reactor::Reactor;
 pub use types::{
-  Duration, Instant, Interest, InterruptHandle, IoError, IoResult, ResourceId, Source, Waker,
+  Duration, Instant, Interest, InterruptHandle, IoError, IoResult, OsSource, ResourceId, Source, Waker,
 };

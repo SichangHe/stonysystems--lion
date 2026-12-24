@@ -16,7 +16,7 @@ use crate::types::{
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread::ThreadId;
+use mio::unix::SourceFd;
 use vstd::prelude::*;
 
 verus! {
@@ -26,8 +26,6 @@ verus! {
 pub struct IoDriver {
   registry: mio::Registry,
   registered: Mutex<Registered>,
-  /// Where the reactor was made. A `Runtime` cannot leave it.
-  thread: ThreadId,
 }
 
 /// The resource that an event is for.
@@ -121,7 +119,6 @@ impl Registrations {
     let driver = Arc::new(IoDriver {
       registry: poll.registry().try_clone()?,
       registered: Mutex::default(),
-      thread: std::thread::current().id(),
     });
     let waker = mio::Waker::new(poll.registry(), INTERRUPT)?;
     let interrupt_handle = InterruptHandle { inner: InterruptHandleInner::new(waker) };
@@ -144,16 +141,17 @@ impl Drop for Registrations {
 }
 
 impl Registrations {
-  /// Gives up all resources, and lets later deregistrations free at once: there will be no more
-  /// polls. Also those whose deregistration failed.
+  /// There will be no more polls. Frees what was released, lets later deregistrations free at once, and
+  /// wakes who waits for a socket: they find that it `is_abandoned`.
   pub(crate) fn close(&mut self) {
     let mut registered = lock(&self.driver.registered);
     registered.closed = true;
-    let resources = std::mem::take(&mut registered.resources);
     let released = std::mem::take(&mut registered.released);
+    // Also those that the OS may still know, as their deregistration failed: nobody will look at an event.
+    let abandoned = std::mem::take(&mut registered.resources);
     drop(registered);
-    drop(resources);
     drop(released);
+    abandoned.values().for_each(|resource| resource.abandon());
   }
 }
 
@@ -178,7 +176,8 @@ fn collect_io_events(
     let error = e.is_error();
     let read_closed = e.is_read_closed();
     let write_closed = e.is_write_closed();
-    if e.is_readable() || read_closed {
+    // The next read gives the error, e.g. that nobody listens where a datagram went.
+    if e.is_readable() || read_closed || error {
       events.push(IoEvent {
         resource: IoResourcePtr(resource.clone()),
         mode: IoMode::Readable,
@@ -217,10 +216,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl IoDriver {
-  pub(crate) fn is_of_this_thread(&self) -> bool {
-    std::thread::current().id() == self.thread
-  }
-
   pub(crate) fn register(
     &self,
     resource: &Arc<IoResource>,
@@ -234,7 +229,7 @@ impl IoDriver {
     resource.key.store(key, Ordering::Relaxed);
     registered.resources.insert(key, resource.clone());
     drop(registered);
-    match self.registry.register(source.inner, mio::Token(key), interest_to_mio(interest)) {
+    match self.registry.register(&mut SourceFd(&source.fd), mio::Token(key), interest_to_mio(interest)) {
       Ok(()) => IoResult::Ok(()),
       Err(e) => {
         lock(&self.registered).resources.remove(&key);
@@ -250,7 +245,7 @@ impl IoDriver {
     resource: &Arc<IoResource>,
     source: &mut Source,
   ) -> IoResult<()> {
-    if let Err(e) = self.registry.deregister(source.inner) {
+    if let Err(e) = self.registry.deregister(&mut SourceFd(&source.fd)) {
       // The OS may still send events for it, so the resource stays as long as the reactor.
       return IoResult::Err(IoError { inner: e });
     }
