@@ -142,6 +142,13 @@ theorems:
   handled, as the OS does not send events twice. Of several panics, the first goes on and the
   others are leaked. Plain Rust (`types/waker.rs`); `lion-utility/tests/waker_panics.rs` checks it. A
   waker's destructor that panics there is not caught.
+- **If a waker panics in a channel or lock** (`lion-utility/src/sync`), the others are woken, and a value that is being received
+  is not lost: `lion-utility/tests/waker_panics.rs`. Known limits, only with wakers that are not Lion's own:
+  - If a task panics while it holds a guard or an end of a channel, and dropping that wakes a waker that panics too, the
+    process aborts.
+  - If the *destructor* of a waker panics, a value that `mpsc` was about to give can be lost (`poll_again` in `mpsc.rs`). By reading, so can
+    a place that `reserve` got, and the result of a `JoinHandle`.
+  - `watch::Sender::send_replace` loses the old value if a receiver's waker panics.
 - **Code that runs while the reactor is borrowed**: `park` wakes tasks, frees released sockets
   with their wakers, and flushes the last timer. The current reactor is a counted `RefCell`, so
   a waker that is not Lion's own cannot get a second `&mut Reactor` there. If it registers a
