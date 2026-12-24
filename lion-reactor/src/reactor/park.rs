@@ -131,7 +131,9 @@ impl Reactor {
       wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
       old(self).wakers_held(),
       now.inner >= old(self).wheel.elapsed,
+      is_last_time(old(self).log@, now@),
     ensures
+      due_are_gone(old(self).resources.timer_map_view(), now@, final(self).resources.timer_map_view()),
       final(self).resources.slab_wf(),
       reactor_safety_inv(final(self).log@),
       reactor_ext_inv(final(self).log@),
@@ -183,8 +185,14 @@ impl Reactor {
       assert(old_ww == old(self).resources.write_wakers_view());
     }
 
+    let ghost old_tm = self.resources.timer_map_view();
     loop
       invariant
+        old_tm == old(self).resources.timer_map_view(),
+        forall |id: nat| #[trigger] self.resources.timer_map_view().contains_key(id) ==>
+          old_tm.contains_key(id) && self.resources.timer_map_view()[id] == old_tm[id],
+        forall |id: nat| #[trigger] old_tm.contains_key(id) && !self.resources.timer_map_view().contains_key(id) ==>
+          old_tm[id].0 <= now@,
         self.wheel.full_wf(),
         now.inner >= self.wheel.elapsed,
         self.resources.slab_wf(),
@@ -236,6 +244,10 @@ impl Reactor {
 
       match self.try_pop_expired_timer(now) {
         None => {
+          assert forall |id: nat| #[trigger] self.resources.timer_map_view().contains_key(id) implies old_tm[id].0 > now@ by {
+            let (due, rid, at) = pre_tm[id];
+            assert(pre_ts.contains((due, rid, at)));
+          };
           return;
         }
         Some((popped, log_idx_ghost, deadline_ghost)) => {
@@ -1008,7 +1020,7 @@ impl Reactor {
       final(self).registrations.sources() == old(self).registrations.sources(),
       is_one_park(
         old(self).log@, final(self).log@, timeout.deep_view(), old(self).resources.timer_map_view(),
-        final(self).registrations.polled(), result@,
+        final(self).resources.timer_map_view(), final(self).registrations.polled(), result@,
       ),
   {
     let ghost l0 = self.log@;
@@ -1076,6 +1088,7 @@ impl Reactor {
     }
 
     // error path
+    assert(is_last_time_at(log3, now@, gct_pos));
     let io_events = match poll_result {
       IoResult::Ok(events) => events,
       IoResult::Err(e) => {
