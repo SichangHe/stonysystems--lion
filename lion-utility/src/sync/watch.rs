@@ -1,4 +1,7 @@
 //! A channel that keeps only the last value. The verified `WatchKernel` counts the versions.
+//!
+//! TODO: slow: with 1 receiver, 0.66 of the throughput of the version before (median 141 ns instead of 100), and
+//! 0.79 with 64. Neither the cause nor a better way is known.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::sync::notify::Notify;

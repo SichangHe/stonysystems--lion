@@ -1,5 +1,4 @@
-// Trusted glue: yield_now — cooperatively defer the current task once. Plain Rust
-// over the executor's defer mechanism; verus::trusted under Verus.
+// Trusted glue: `yield_now` lets the other tasks run once. It wakes the waker of whoever polls it.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use std::future::Future;

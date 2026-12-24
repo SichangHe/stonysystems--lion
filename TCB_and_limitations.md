@@ -94,9 +94,9 @@ theorems:
   - The delay when a thread is paused while it tells the worker: `InterruptHandle::wake` lowers a flag and then makes
     a system call. If it stops between the two, other threads see that the flag is down and skip their call, so
     the worker may sleep on for up to 100 ms. Their tasks are in the queue, and the worker finds them after its sleep.
-  - What follows a panic. The panic of a task leaves its tick without an end in the log, and that of a foreign waker
+  - What follows a panic. `Joined` (`types/join_handle.rs`) catches that of a task. That of a foreign waker
     inside the reactor's park leaves the ghost sleep token as if the worker slept. `block_on`, which is not
-    verified, calls `tick` again after both, though what `tick` requires is not shown then. The code uses neither
+    verified, calls `tick` again after it, though what `tick` requires is not shown then. The code uses neither
     the log nor the token.
   - That a thread which won a wake ever goes on. Proven is that its wake cannot return before the task has
     joined, and that each `Joined` of a woken task has its own `Waking` before it. How long it may
@@ -185,12 +185,14 @@ theorems:
   a waker that is not Lion's own cannot get a second `&mut Reactor` there. If it registers a
   timer or socket, or sets a waker, it panics. A timer that it drops stays until its time, and
   of a socket that it drops, the reactor's proofs do not hear.
+- **The blocking pool** (`lion-executor/src/blocking.rs`, plain Rust): nothing of it is proven. On Linux, it
+  measures how long some closures wait and compute, and how much CPU time the whole process gets, which tells
+  whether other programs compete for the cores. For that it has two `unsafe` calls of `libc` (`clock_gettime`,
+  `getrusage`), and it reads in `/proc` which threads sleep and how long they waited for a core. This only
+  decides how many threads there are. If `/proc` cannot be read, they are more than useful, not too few.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
   - *Shown* by the ignored tests in `lion/tests/old_bugs.rs`, in the words of each test's name:
-    - A panic in a spawned task leaves `block_on`. A handle of a task whose runtime was dropped, or of a
-      blocking closure that panicked, waits for ever. Nothing ever produces `JoinError`. A blocking
-      closure that waits for a later one may hang although a thread of the pool is free.
     - A socket holds one waker per direction, so of two tasks in `accept` or `recv_from` on one
       socket, one is never woken. A dropped write half does not end
       the stream for the peer. A read after the socket's runtime ended waits for ever, as does a UDP
@@ -206,7 +208,6 @@ theorems:
     work in a task on another worker. Another runtime on the same thread may wait for the socket, which is woken
     when the socket's own runtime runs. Its waker is in no log of the socket's own reactor, so the theorem does
     not cover that. After such an error, the socket's own log (`net/tcp/proof.rs`) says wrongly that it waits.
-  - *Shown*: `JoinHandle::abort` does nothing: the task goes on.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped. Their memory
     then stays as long as the reactor.
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
@@ -516,7 +517,7 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 - `Drop` for `TaskRef` and `LiveTask`: Verus lets no `drop` open an invariant, so each calls a
   verified function with the token of the value that is going away.
 - `Drop` for `Runtime` calls `Executor::shut_down`, trusting that `Executor::inv` holds, as it
-  does between any two steps and whenever a future's panic leaves the executor. An executor
+  does between any two steps and whenever a waker's panic leaves the executor. An executor
   dropped without it would leak its tasks.
 - `unsafe impl Send` for `TaskRef` and `LiveTask`, and `Send` and `Sync` for `WokenQueue`. The
   future of a task belongs to the owner thread, and the plain cells of the queue to whoever has the lock;
@@ -526,7 +527,14 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 - The vtable functions behind the leaves above, and `block_on`.
 - `src/current.rs`: which runtime is the current one. It shares each reactor of the thread through an
   `Rc<RefCell<..>>`. A waker that is not Lion's own and uses a timer or socket inside a park panics.
-- `src/handle.rs`, `src/blocking.rs` and `src/types/join_handle.rs`: spawning, blocking tasks, and results of tasks.
+- `src/handle.rs` and `src/blocking.rs`: spawning and blocking tasks.
+- `src/types/join_handle.rs`: results of tasks. The future of each spawned task is wrapped in a `Joined`, which
+  catches panics and gives output, panic or cancellation to the `JoinHandle`. For the proofs, an aborted or
+  panicked task is one whose poll returned `Ready`. Trusted there: `AbortHandle` may go to any thread, since it
+  cannot reach the output (`unsafe impl Send` and `Sync`). That an abort gets the task polled again rests on its
+  wake, as for any other wake. Also trusted: `abort` wakes only a task that has started, as the queue must not get
+  a wake for a new one. The tests are `lion-utility/tests/{join,panic_abort}.rs`.
+- `waker_of` in `src/types/waker.rs`: makes the waker with which an abort wakes its task, by the vtable's own `clone`.
 
 ### lion-timer-wheel (6 items)
 

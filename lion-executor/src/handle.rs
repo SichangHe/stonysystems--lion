@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::sync::Arc;
-use crate::types::{JoinHandle, NewTask, WakeCtx};
+use crate::types::join_handle::{Joined, Shared};
+use crate::types::{waker_of, JoinHandle, NewTask, WakeCtx};
 use vstd::prelude::*;
 
 verus! {
@@ -36,9 +37,11 @@ impl InnerHandle {
   pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static)
     -> (JoinHandle<T>, Option<NewTask>)
   {
-    let (handle, sender) = JoinHandle::new();
-    let future = async move { sender.complete(future.await) };
-    let refused = spawn(&self.ctx, NewTask::new(future, self.ctx.clone()));
-    (handle, refused)
+    let shared = Shared::new();
+    let task = NewTask::new(Joined::new(future, shared.clone()), self.ctx.clone());
+    let waker = waker_of(task.task());
+    shared.name_after(&waker);
+    let refused = spawn(&self.ctx, task);
+    (shared.handle(Some(waker)), refused)
   }
 }
