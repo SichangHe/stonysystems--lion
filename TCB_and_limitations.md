@@ -719,29 +719,37 @@ copy (`Grant`), also while it waits in the queue for a waiter to look. So each `
 mutex guard has permits of its own semaphore, and who reaches a mutex's data has the only one.
 Proven too: whoever asks for `n` permits never gets another number, also after waiting. After a wait that
 is checked when it runs: if the number were wrong, the permits would go back and the waiter would be told
-that the semaphore is closed. That this never happens is argued (the queue finds a waiter by its own ID, and
-an `Acquire` keeps the ID that it got), not proven.
+that the semaphore is closed. That this never happens is argued (the queue finds a waiter by its own ID), not proven. Proven is that an
+`Acquire` keeps the ID that a poll gave it, and polls with it (`Acquire::step`).
 Under the lock it is proven who is in the line after each step (`served`, `left`, `closed` and `polled` in
 `sync/semaphore.rs`): a waiter that leaves takes nobody else along, a poll takes only the grant of the ID that it was
-given, and all others stay until they are served or the semaphore is closed. No step loses a permit: the stock, which is the free permits and
+given, and all others stay until they are served or the semaphore is closed. No step under the lock loses a permit: the stock, which is the free permits and
 those of waiters that were served but did not look yet, falls only by what a poll hands out, and what a leaver got but did not
-see goes back (`stocked`; not promised beyond 2^64 permits). Also checked: whoever is served there, or sent away, has
+see goes back (`stocked`; not promised beyond 2^64 permits). A dropped `Permit` gives back what it had (`has_got_back`); the grant that
+`Permit::try_merge` cannot take is given back too, but Verus does not check that. Also checked: whoever is served there, or sent away, has
 its waker called after the lock is released, also if another one panics. `Wakers::wake` gives a receipt
-(`Called`), and the functions of `Semaphore` that serve must return one for the wakers of a step that this lock has seen.
+(`Called`), and the functions of `Semaphore` that serve today must return one for the wakers of a step that this lock has seen.
+Nothing makes a new function that serves ask for one.
 Verus does not check that it is the step which served: code written to deceive could name any other step of this lock, also an
 extra one of its own that does nothing. Not covered is the plain Rust that calls these functions: that a dropped `Acquire` leaves the line, and that `close`
 sends all away.
-Not proven: that a user ever gives a permit back, that an `Acquire` polls with its own ID and not that of another
-who asked for as many,
+Not proven: that a user ever gives a permit back, that nobody else has the ID of an `Acquire`,
 and what plain Rust promises: `add_permits` needs a semaphore that may grow, so a mutex's semaphore
 must not be reachable from outside (`sync/owner.rs`); `Notify` and `mpsc` call the queue unchecked.
 
 **Everyone in the semaphore's line is served**, or leaves, or the semaphore is closed (`everyone_is_served` in `sync/served.rs`). This is proven
 for each endless run of moves, and Verus checks that whoever takes the semaphore's lock makes one of these moves (`State::may_become`). That
-what the lock holds forms such a run is argued: it lets in one at a time. The theorem assumes four things, which this code cannot promise: there are
-never 2^64 permits; nobody takes away free permits (`forget_permits`); as long as one waits, some day a permit
-comes, or the first in line leaves; and whoever was served polls again some day with its own ID, or leaves. The last one covers the waker, the runtime,
-and that a dropped `Acquire` leaves the line. The theorem names a waiter by its ID, so it takes that each `Acquire` uses its own.
+what the lock holds forms such a run is argued: it lets in one at a time. The theorem assumes four things of the program and the runtime:
+- there are never 2^64 permits;
+- from some time on nobody calls `forget_permits`. Permits that a user holds may be forgotten, if the next point still holds;
+- as long as the waiter waits, some day at least one permit comes back or is added, or the first in line leaves. This fails if the first asks for more
+  permits than there will ever be: then all behind it wait until it leaves;
+- once the waiter was served, it polls again some day with its own ID, or leaves. This takes that its waker reaches its task, that the runtime
+  runs it, and that a dropped `Acquire` leaves the line. An `Acquire` that is kept but never polled holds its permits for ever, so for those
+  behind it the third point can fail.
+
+Which move a function makes is what its contract says. `may_become` alone allows any, so a new function could throw away free permits, as
+`forget_permits` does; today's `is_closed`, `available_permits` and `forget` promise that they do not (`has_looked`).
 
 **The queue** (`sync/queue.rs`) is verified, with its search: all waiters are in one line in order of their
 IDs, which are distinct; the first that waits is served (by `notify_last` the last), with what was given for its number, and its

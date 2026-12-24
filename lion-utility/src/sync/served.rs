@@ -5,11 +5,11 @@
 //! lock lets in one at a time, so each finds what the last one left.
 //!
 //! Assumed, not proven, as they are not about this code: there are never 2^64 permits (`has_room`), nobody takes away free permits
-//! (`none_forgotten`), as long as somebody waits some permit comes back some day (`users_make_room`), and whoever was served
-//! polls again or leaves (`served_task_polls`), which takes that a waker reaches its task and that the runtime runs it.
+//! (`none_forgotten`), as long as somebody waits some permit comes back some day, or the first in line leaves
+//! (`users_make_room`), and the one in question polls again or leaves once it was served (`served_task_polls`), which takes that a waker reaches its task and that the runtime runs it.
 
 use super::*;
-use crate::sync::queue::is_first;
+use crate::sync::queue::{is_first, n_unseen_of};
 
 verus! {
 
@@ -94,22 +94,21 @@ impl Run {
     exists |t: nat| k <= t && #[trigger] self.helped_at(k, t)
   }
 
-  /// At `t` a permit comes, or the one leaves who was the first to wait at `k`.
+  /// At `t` a permit comes, also from one who was served but leaves before it looks, or the one leaves who was the first to wait at `k`.
   pub(super) open spec fn helped_at(self, k: nat, t: nat) -> bool {
     match (self.step)(t) {
       Move::Come(n, _) => n > 0,
       Move::Leave(id, _) => {
-        let line = (self.state)(k).queue.line();
-        exists |p: int| #[trigger] is_first(line, p) && line[p].id == id
+        first_is((self.state)(k), id) || has_unseen((self.state)(t), id)
       }
       _ => false,
     }
   }
 
-  /// Assumption about the runtime, the wakers and the user's code: whoever was served polls again some day, or leaves. The
+  /// Assumption about the runtime, the wakers and the user's code: if `id` was served, it polls again some day, or leaves. The
   /// semaphore has called its waker, see `Called`.
-  pub(super) open spec fn served_task_polls(self) -> bool {
-    forall |id: u64, i: nat| self.has_got(id, i) ==> #[trigger] self.looks_after(id, i)
+  pub(super) open spec fn served_task_polls(self, id: u64) -> bool {
+    forall |i: nat| self.has_got(id, i) ==> #[trigger] self.looks_after(id, i)
   }
 
   pub(super) open spec fn looks_after(self, id: u64, i: nat) -> bool {
@@ -299,7 +298,7 @@ proof fn lemma_move(r: Run, i: nat, w: u64)
   ensures
     is_as_near((r.state)(i), (r.state)(i + 1), w) && missing((r.state)(i)) > 0,
     (r.step)(i) matches Move::Come(n, _) ==> n > 0 ==> is_nearer((r.state)(i), (r.state)(i + 1), w),
-    (r.step)(i) matches Move::Leave(id, _) ==> first_is((r.state)(i), id) ==> is_nearer((r.state)(i), (r.state)(i + 1), w),
+    (r.step)(i) matches Move::Leave(id, _) ==> first_is((r.state)(i), id) || has_unseen((r.state)(i), id) ==> is_nearer((r.state)(i), (r.state)(i + 1), w),
 {
   let (s, z, id) = ((r.state)(i), (r.state)(i + 1), r.id);
   assert(s.inv(id) && z.inv(id) && moved(s, z, (r.step)(i)) && r.room_at(i));
@@ -324,7 +323,7 @@ proof fn lemma_move_leave(s: State, z: State, id: PermitsId, gone: u64, wakers: 
     waits(s.queue.line(), w) && waits(z.queue.line(), w),
   ensures
     is_as_near(s, z, w),
-    first_is(s, gone) ==> is_nearer(s, z, w),
+    first_is(s, gone) || has_unseen(s, gone) ==> is_nearer(s, z, w),
 {
   let (line, after) = (s.queue.line(), z.queue.line());
   let (p, f) = lemma_spots(s, id, w);
@@ -338,6 +337,10 @@ proof fn lemma_move_leave(s: State, z: State, id: PermitsId, gone: u64, wakers: 
       lemma_left_is_gone(line, after, wakers, e, w);
     }
     lemma_gone(line, e, p, f, w);
+    if has_unseen(s, gone) {
+      let u = choose |u: int| #[trigger] is_at(line, u, gone) && n_unseen_of(line[u]) > 0;
+      lemma_same(line, e, u, gone);
+    }
     if e == f {
       lemma_ahead_woken(mid, after, wakers, p2, q, w);
     } else {
@@ -416,6 +419,11 @@ proof fn lemma_move_poll(s: State, z: State, id: PermitsId, polls: Option<u64>, 
 /// `f` is the first that waits.
 pub(super) open spec fn first_is(s: State, f: u64) -> bool {
   exists |p: int| #[trigger] is_first(s.queue.line(), p) && s.queue.line()[p].id == f
+}
+
+/// `id` was served, but did not look yet at its permits, which are not 0.
+pub(super) open spec fn has_unseen(s: State, id: u64) -> bool {
+  exists |p: int| #[trigger] is_at(s.queue.line(), p, id) && n_unseen_of(s.queue.line()[p]) > 0
 }
 
 proof fn lemma_first(s: State, p: int)
@@ -520,8 +528,8 @@ proof fn lemma_waiting_ends(r: Run, i: nat, w: u64)
     lemma_move(r, t, w);
     let (s, z) = ((r.state)(i), (r.state)(t));
     if let Move::Leave(id, _) = (r.step)(t) {
-      assert(first_is(s, id));
-      if ahead(z.queue.line(), w) == ahead(s.queue.line(), w) { assert(first_is(z, id)); }
+      assert(first_is(s, id) || has_unseen(z, id));
+      if first_is(s, id) && ahead(z.queue.line(), w) == ahead(s.queue.line(), w) { assert(first_is(z, id)); }
     }
     let y = (r.state)(t + 1);
     assert(r.waits(w, t + 1 + 1) && !((r.step)(t + 1) is Forget));
@@ -633,7 +641,7 @@ pub(super) proof fn everyone_is_served(r: Run, i: nat, w: u64)
   requires
     r.valid() && r.has_room(),
     r.none_forgotten(i) && r.users_make_room(w, i),
-    r.served_task_polls(),
+    r.served_task_polls(w),
     r.waits(w, i),
   ensures exists |t: nat| i <= t && #[trigger] r.settled(w, t),
 {

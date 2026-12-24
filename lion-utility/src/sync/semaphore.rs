@@ -359,6 +359,23 @@ impl Semaphore {
     self.state.id()
   }
 
+  /// `n` permits came back, or are new.
+  pub closed spec fn has_got_back(&self, n: int) -> bool {
+    exists |before: State, after: State, wakers: Seq<Waker>|
+      #[trigger] self.state.has_changed(before, after) && #[trigger] served(before, after, n, wakers)
+  }
+
+  /// Somebody had the lock, and changed neither the line nor the free permits.
+  pub closed spec fn has_looked(&self) -> bool {
+    exists |before: State, after: State| #[trigger] self.state.has_changed(before, after) && moved(before, after, Move::Look)
+  }
+
+  /// A poll for `n` permits, by `waits` if it was in the line already, left the ID `id` in the line.
+  pub closed spec fn has_in_line(&self, waits: Option<u64>, n: u32, id: u64) -> bool {
+    exists |before: State, after: State|
+      #[trigger] self.state.has_changed(before, after) && polled(before, after, waits, n, Step::Waits(id))
+  }
+
   const fn with_limit(n_permits: usize, Ghost(limit): Ghost<Option<nat>>) -> (r: Self)
     requires limit matches Some(limit) ==> n_permits <= limit,
     ensures r.id().limit == limit,
@@ -387,6 +404,7 @@ impl Semaphore {
     ensures
       r.0 matches Step::Has(grant) ==> grant.id() == self.id(),
       own is Some ==> !(r.0 is NeedsWaker),
+      r.0 matches Step::Waits(id) ==> self.has_in_line(waits, n, id),
   {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: (Step, Option<Waker>))
@@ -408,6 +426,7 @@ impl Semaphore {
     ensures
       r matches Step::Has(grant) ==> grant.id() == self.id() && grant.n() == n,
       !(r is NeedsWaker),
+      r matches Step::Waits(id) ==> self.has_in_line(waits, n, id),
   {
     if waits.is_none() {
       match self.try_take(n) {
@@ -424,6 +443,7 @@ impl Semaphore {
     ensures
       r matches Step::Has(grant) ==> grant.id() == self.id() && grant.n() == n,
       !(r is NeedsWaker),
+      r matches Step::Waits(id) ==> self.has_in_line(waits, n, id),
   {
     let own = if waits.is_none() { Some(clone_waker(waker)) } else { None };
     let (step, _) = self.poll_with(waits, n, waker, own);
@@ -445,7 +465,9 @@ impl Semaphore {
 
   #[inline(always)]
   fn try_take(&self, n: u32) -> (r: Result<Grant, TryAcquireError>)
-    ensures r matches Ok(grant) ==> grant.id() == self.id() && grant.n() == n,
+    ensures
+      r matches Ok(grant) ==> grant.id() == self.id() && grant.n() == n,
+      r is Err ==> self.has_looked(),
   {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: Result<Grant, TryAcquireError>)
@@ -461,7 +483,9 @@ impl Semaphore {
   #[inline(never)]
   fn give_back(&self, grant: Grant) -> (r: Tracked<Option<Called>>)
     requires grant.id() == self.id(),
-    ensures exists |before: State, after: State|
+    ensures
+      self.has_got_back(grant.n() as int),
+      exists |before: State, after: State|
         #[trigger] self.state.has_changed(before, after) && served(before, after, grant.n() as int, called_by(r@)),
   {
     let ghost id = self.id();
@@ -485,6 +509,7 @@ impl Semaphore {
 
   fn forget(&self, grant: Grant)
     requires grant.id() == self.id(),
+    ensures self.has_looked(),
   {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: ())
@@ -519,7 +544,9 @@ impl Semaphore {
       { state.permits.forget_free(n as u64) as usize })
   }
 
-  pub fn available_permits(&self) -> usize {
+  pub fn available_permits(&self) -> usize
+    ensures self.has_looked(),
+  {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: usize)
       requires old(state).inv(id),
@@ -538,7 +565,9 @@ impl Semaphore {
       { state.close() }).wake()
   }
 
-  pub fn is_closed(&self) -> bool {
+  pub fn is_closed(&self) -> bool
+    ensures self.has_looked(),
+  {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: bool)
       requires old(state).inv(id),
@@ -682,7 +711,15 @@ impl<S: HasSemaphore> Acquire<S> {
   /// Must not be done. `None` as `Step::UsedUp`.
   #[inline(always)]
   fn step(&mut self, waker: &Waker) -> (r: Option<Poll<Result<Permit<S>, AcquireError>>>)
-    ensures r matches Some(Poll::Ready(Ok(permit))) ==> permit.n() == old(self).n,
+    ensures
+      r matches Some(Poll::Ready(Ok(permit))) ==> permit.n() == old(self).n,
+      // It keeps its ID.
+      r is None ==> *final(self) == *old(self),
+      r matches Some(Poll::Pending) ==> {
+        &&& final(self).owner == old(self).owner && final(self).owner is Some && final(self).n == old(self).n && final(self).waits is Some
+        &&& exists |semaphore: Semaphore| semaphore.id() == final(self).owner.unwrap().permits_id()
+          && #[trigger] semaphore.has_in_line(old(self).waits, old(self).n, final(self).waits.unwrap())
+      },
   {
     let step = match &self.owner {
       Some(owner) => owner.semaphore().poll(self.waits, self.n, waker),
@@ -690,7 +727,10 @@ impl<S: HasSemaphore> Acquire<S> {
     };
     match step {
       Step::Waits(id) => {
+        assert(exists |semaphore: Semaphore| semaphore.id() == self.owner.unwrap().permits_id()
+          && #[trigger] semaphore.has_in_line(self.waits, self.n, id));
         self.waits = Some(id);
+        assert(self.waits.unwrap() == id);
         return Some(Poll::Pending);
       }
       Step::UsedUp => return None,
@@ -742,7 +782,10 @@ impl<S: HasSemaphore> Permit<S> {
   }
 
   #[inline(always)]
-  fn give_back(&mut self) {
+  fn give_back(&mut self)
+    ensures old(self).grant.n() > 0 ==> exists |semaphore: Semaphore|
+      semaphore.id() == old(self).owner.permits_id() && #[trigger] semaphore.has_got_back(old(self).grant.n() as int),
+  {
     let grant = self.take_all();
     if grant.n() > 0 {
       self.owner.semaphore().give_back(grant);
