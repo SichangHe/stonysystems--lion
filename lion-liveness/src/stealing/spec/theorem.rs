@@ -12,6 +12,11 @@ use crate::stealing::spec::state::*;
 use crate::utilities::spec::log as task_log;
 
 // The theorem follows one task. At each moment it counts the ticks of the worker on which the task depends just then.
+//
+// It needs no rule about who wakes a sleeping worker, neither here nor in its proof. A worker with a task in its queue goes on with
+// its ticks, as a sleep in a tick ends after a while by itself. That limit on the sleep must stay. If such a rule fails, a task
+// is stolen later or not at all, and its own worker polls it. Only if that worker hangs does the task need a thief, and the
+// theorem does not promise one.
 
 verus! {
 

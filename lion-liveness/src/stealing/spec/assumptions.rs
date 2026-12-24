@@ -39,17 +39,19 @@ pub open spec fn queue_is_limited(s: RuntimeState, tid: TaskId) -> bool {
   forall |w: Wid| #[trigger] in_queue_of(s, w, tid) ==> waiting(s.workers[w].queue).len() <= s.limits.max_queue
 }
 
-/// TO PROVE of the design: a task is not stolen for ever without a poll. If thieves take from the front, in order, it is enough
-/// that a thief puts what it stole BEFORE all others in its queue. Then it runs the first at once, and each steal takes
-/// at least one task away from before ours. So the limit is the number of tasks that can be before it.
+/// TO PROVE of the design: a task is not stolen for ever without a poll. The design for now: a thief takes from the front, puts
+/// what it stole BEFORE all others in its queue, in order, and runs the first at once, all in one hold of its lock. Then each
+/// steal takes at least one task away from before ours. So the limit is the number of tasks that were before it or
+/// overtook it, plus one.
 /// To put them at the back is not enough: tasks may have come into the thief's queue since it was empty, so ours may move
 /// back with a steal, again and again.
 pub open spec fn steals_are_limited(s: RuntimeState, tid: TaskId) -> bool {
   forall |w: Wid, k: int| #[trigger] waits_at(s, w, tid, k) ==> waiting(s.workers[w].queue)[k].hop <= s.limits.max_steals
 }
 
-/// TO PROVE of the design: not too many tasks are put before ours while it waits. New and woken tasks go to the back. If a
-/// worker steals only after it found its queue empty, only one steal can do this, the one that had begun when ours came.
+/// TO PROVE of the design: not too many tasks are put before ours while it waits. New and woken tasks go to the back. A
+/// worker steals only after it found its queue empty, and once at most until it finds it empty again. So only one steal
+/// can do this, the one that had begun when ours came.
 pub open spec fn overtaking_is_limited(s: RuntimeState, tid: TaskId) -> bool {
   forall |w: Wid, k: int| #[trigger] waits_at(s, w, tid, k)
     ==> n_put_before(s.workers[w].queue, waiting(s.workers[w].queue)[k]) <= s.limits.max_put_before
