@@ -183,9 +183,13 @@ theorems:
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
   - *Shown*: a `JoinHandle` never finishes if its task panicked or its runtime was dropped
     first. Nothing ever produces `JoinError`.
-  - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
-    than its reactor's can miss an event between the failed read and `set_waker`, and then
-    sleeps forever.
+  - A socket can wait only on the thread of the runtime that it was made in. Elsewhere, a call that
+    would have to wait gives an error of the kind `Unsupported`; one that need not wait works. Before,
+    it could miss an event between the failed read and `set_waker`, and sleep forever.
+    `lion-utility/tests/other_thread.rs` shows it. So a socket made in `MultiRuntime::block_on` does not
+    work in a task on another worker. Another runtime on the same thread may wait for the socket, which is woken
+    when the socket's own runtime runs. Its waker is in no log of the socket's own reactor, so the theorem does
+    not cover that. After such an error, the socket's own log (`net/tcp/proof.rs`) says wrongly that it waits.
   - *Only reasoned*: a socket holds one waker per direction, so of two tasks in `recv_from` or
     `accept` on one socket, the first is never woken.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped. Their memory
@@ -365,13 +369,13 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/reactor/ext.rs:231 | `Reactor::io_event_ready_action` | ghost-log | requires an event of the last poll, and a `Marked`: its readiness bits were set. Ghost log gains `IoEventReady{event@}`; exec fields unchanged |
 | src/reactor/ext.rs:254 | `Reactor::publish_cached_now` | raw | no ensures — writes the park-cycle clock observation into the trusted handle layer's thread-local cache (`handle.rs CACHED_NOW`), entirely outside verified state; a stale value can only delay a completion decision |
 | src/reactor/ext.rs:291 | `Reactor::wake_task_action` | ghost-log | log gains `WakeTask{waker@, source_rid@}`; fields unchanged (real effect: `wake`) |
-| src/io_driver.rs:24 | `struct IoDriver` | view | opaque: the mio registry, the resources by their number, and the list of released ones |
-| src/io_driver.rs:31 | `struct IoResourcePtr` | view | opaque: a counted reference to the `IoResource` that an event is for |
-| src/io_driver.rs:40 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), `polled` (the events of the last poll) and `has_freed` are uninterpreted, so only the leaves here say anything of them. |
-| src/io_driver.rs:67 | `Registrations::get` | semantic | the resource of an event. The event holds a reference to it, so it cannot be freed meanwhile |
-| src/io_driver.rs:78 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it. Also gives `has_freed`, which the next poll requires |
-| src/io_driver.rs:90 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
-| src/io_driver.rs:104 | `Registrations::driver` | raw | no ensures |
+| src/io_driver.rs:25 | `struct IoDriver` | view | opaque: the mio registry, the resources by their number, the list of released ones, and the reactor's thread |
+| src/io_driver.rs:34 | `struct IoResourcePtr` | view | opaque: a counted reference to the `IoResource` that an event is for |
+| src/io_driver.rs:43 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), `polled` (the events of the last poll) and `has_freed` are uninterpreted, so only the leaves here say anything of them. |
+| src/io_driver.rs:70 | `Registrations::get` | semantic | the resource of an event. The event holds a reference to it, so it cannot be freed meanwhile |
+| src/io_driver.rs:81 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it. Also gives `has_freed`, which the next poll requires |
+| src/io_driver.rs:93 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
+| src/io_driver.rs:107 | `Registrations::driver` | raw | no ensures |
 | src/lock.rs:19 | `struct Lock` | view | `std::sync::Mutex` with an invariant. vstd has no mutex; its `RwLock` spins and never drops what is in it, which would leak wakers. A `PCell` does not do: a socket may be used or dropped on another thread |
 | src/lock.rs:23 | `struct Locked` | view | opaque guard |
 | src/lock.rs:27 | `struct Taken` | view | opaque guard, while the contents are out |

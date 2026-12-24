@@ -229,6 +229,19 @@ impl IoResource {
     Wakers { read, write }
   }
 
+  /// The next attempt finds out. For a caller that cleared the readiness but cannot wait, as an event
+  /// may have come before it did so.
+  pub(crate) fn assume_ready(&self, interest: Interest) {
+    proof { use_type_invariant(self); }
+    let set = match (interest.readable, interest.writable) {
+      (true, true) => READABLE | WRITABLE,
+      (true, false) => READABLE,
+      (false, true) => WRITABLE,
+      (false, false) => 0,
+    };
+    open_atomic_invariant!(self.bits.borrow() => bits => { self.readiness.fetch_or(Tracked(&mut bits), set); });
+  }
+
   pub(crate) fn clear_wakers(&self, Tracked(auth): Tracked<&mut GhostVarAuth<WakersView>>)
     -> (old_wakers: Wakers)
     requires old(auth).id() == self.wakers_id(),
@@ -330,7 +343,7 @@ mod tests {
     resource.clear_readable();
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
-    ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker);
+    ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker).unwrap();
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     assert_eq!(wakes.0.load(SeqCst), 1);
@@ -361,7 +374,7 @@ mod tests {
     for _ in 0..2 {
       let (mut a, mut b) = UnixStream::pair().unwrap();
       let resource = register(&mut a);
-      ReactorHandle::new().set_waker(&resource, Interest::READABLE, Waker::from_std(all.clone().into()));
+      ReactorHandle::new().set_waker(&resource, Interest::READABLE, Waker::from_std(all.clone().into())).unwrap();
       b.write_all(b"x").unwrap();
       resources.push((Arc::downgrade(&resource), b));
       all.0.lock().unwrap().push((resource, a));
@@ -397,7 +410,7 @@ mod tests {
     b.write_all(b"x").unwrap();
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
-    ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker);
+    ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker).unwrap();
     let weak = Arc::downgrade(&resource);
     drop(guard);
     std::thread::spawn(move || deregister(&resource, &mut a)).join().unwrap();

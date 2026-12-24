@@ -16,6 +16,7 @@ use crate::types::{
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::ThreadId;
 use vstd::prelude::*;
 
 verus! {
@@ -25,6 +26,8 @@ verus! {
 pub struct IoDriver {
   registry: mio::Registry,
   registered: Mutex<Registered>,
+  /// Where the reactor was made. A `Runtime` cannot leave it.
+  thread: ThreadId,
 }
 
 /// The resource that an event is for.
@@ -118,6 +121,7 @@ impl Registrations {
     let driver = Arc::new(IoDriver {
       registry: poll.registry().try_clone()?,
       registered: Mutex::default(),
+      thread: std::thread::current().id(),
     });
     let waker = mio::Waker::new(poll.registry(), INTERRUPT)?;
     let interrupt_handle = InterruptHandle { inner: InterruptHandleInner::new(waker) };
@@ -213,6 +217,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl IoDriver {
+  pub(crate) fn is_of_this_thread(&self) -> bool {
+    std::thread::current().id() == self.thread
+  }
+
   pub(crate) fn register(
     &self,
     resource: &Arc<IoResource>,
