@@ -33,7 +33,8 @@ use super::ids::{IdLog, IdSm, IdSource};
 use super::queue_state::*;
 use super::TID;
 use super::waker::CtxIds;
-use crate::collections::{Held, Mutex, VecDeque};
+use crate::collections::{Held, Mutex};
+use std::collections::VecDeque;
 
 verus! {
 

@@ -27,10 +27,10 @@ runtime or worker in which it was made. A task elsewhere may use it and wait for
 that task's waker nor that it was called, so the theorem says nothing of such a task. Only tests check that it is woken
 (`lion-utility/tests/{socket_threads,socket_threads_review,other_thread}.rs`). More in §2.
 
-**Count**: 132 trusted `external_body` items: lion-reactor 52, lion-executor 56,
-lion-timer-wheel 6, lion-slab 4, lion-utility 14. By trust kind: 50 `semantic`,
-17 `ghost-log`, 39 `raw`, 27 `view` (definitions in §3). The ghost-log family of
-lion-reactor is macro-generated, so a raw grep undercounts (122 attribute lines for 133
+**Count**: 120 trusted `external_body` items: lion-reactor 52, lion-executor 44,
+lion-timer-wheel 6, lion-slab 4, lion-utility 14. By trust kind: 43 `semantic`,
+17 `ghost-log`, 36 `raw`, 25 `view` (definitions in §3). The ghost-log family of
+lion-reactor is macro-generated, so a raw grep undercounts (110 attribute lines for 121
 items); the §3 tables plus the macro-invocation list are the authoritative
 inventory. lion-executor writes its log in verified code. Beyond these: one axiom and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
@@ -81,8 +81,8 @@ theorems:
    time holds it, and it gives back what was put in. All else about the queue is verified, also
    that it is first in, first out, and that its log is right. Not claimed: that a thread that waits
    for the lock gets it (see §2). The flags of a task and the live task list, which the same lock guards, are verified.
-5. **Trusted data-structure models** — vstd-style ensures on `VecDeque`
-   (FIFO-as-sequence semantics that the order of the queue rides on),
+5. **Trusted data-structure models** — what vstd, the library of Verus, says of `std::collections::VecDeque`
+   (the order of the queue rides on it),
    the slot-mutation leaves of the timer wheel (including their exact
    `level_counts` deltas), and the four lion-slab leaves.
 
@@ -597,22 +597,10 @@ invariants, which every function of `Reactor` keeps:
 | `deregister_io_resource` → `deregister_io_resource` | `is_registered`, and with this source | the resource's driver was just compared with the reactor's, and the source's number with that of the registration; once: `Registration` cannot be copied, and `deregister` uses it up |
 | `deregister_io_resource` → `IoDriver::deregister` | the resource was registered with this driver, and is deregistered once | the driver comes from the resource; the same |
 
-### lion-executor (56 items)
+### lion-executor (44 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
-| src/collections/vec_deque.rs:9 | `struct VecDeque<T>` | view | opaque wrapper of `std::collections::VecDeque` |
-| src/collections/vec_deque.rs:18 | `VecDeque::view` | view | uninterpreted spec view as `Seq<T::V>` |
-| src/collections/vec_deque.rs:25 | `VecDeque::new` | semantic | fresh deque views as the empty sequence |
-| src/collections/vec_deque.rs:34 | `VecDeque::push_back` | semantic | view becomes `old@.push(value@)`; does not unwind: running out of memory aborts, and the capacity cannot overflow before that, as a compile-time check rules out types of size zero |
-| src/collections/vec_deque.rs:44 | `VecDeque::push_front` | raw | no ensures (opaque effect) |
-| src/collections/vec_deque.rs:50 | `VecDeque::pop_front` | semantic | FIFO pop: nonempty ⇒ returns head, view becomes tail; empty ⇒ None, unchanged; does not unwind |
-| src/collections/vec_deque.rs:68 | `VecDeque::pop_back` | raw | no ensures (opaque effect) |
-| src/collections/vec_deque.rs:74 | `VecDeque::is_empty` | semantic | returned bool equals `self@.len() == 0` |
-| src/collections/vec_deque.rs:81 | `VecDeque::len` | semantic | returned usize equals `self@.len()`; does not unwind |
-| src/collections/vec_deque.rs:90 | `VecDeque::clear` | semantic | view becomes the empty sequence |
-| src/collections/vec_deque.rs:99 | `VecDeque::default` | semantic | default deque views as the empty sequence |
-| src/collections/vec_deque.rs:108 | `From<VecDeque<T>> for Vec<T>` | raw | no ensures (opaque effect) |
 | src/types/instant.rs:15 | `Instant::view` | view | uninterpreted spec view (`nat`) |
 | src/types/instant.rs:22 | `Instant::now` | raw | no ensures (opaque effect) |
 | src/types/instant.rs:28 | `Instant::elapsed` | raw | no ensures (opaque effect) |
@@ -752,9 +740,9 @@ nothing else). `Reactor::new` is verified: only the mio handles are opaque. Wher
 shared with other threads, a mutex with an invariant is trusted; what it protects, and the
 use of the freed-or-not memory of sockets, is verified (`src/io_resource.rs`).
 
-**lion-executor (56).** The mutex of the queue, the single point where arbitrary user code runs
+**lion-executor (44).** The mutex of the queue, the single point where arbitrary user code runs
 (`poll_future`, a free function with no executor access), the memory of
-a task and its `Drop` and waker glue, and a semantic `VecDeque` FIFO model that the
+a task and its `Drop` and waker glue, and vstd's model of `VecDeque`, which the
 order of the queue rides on. TID freshness, both logs and their
 match with the real queue are verified, not trusted. So are the task's flags, the reference
 count and the live task list (`src/types/{task,task_state,queue_state,queues}.rs`).
