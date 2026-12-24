@@ -16,7 +16,7 @@ use super::ids::IdSource;
 use super::queue_state::{QueueSm, Sleep, SleepStage, SleepToken};
 use super::task_state::TaskSet;
 use lion_executor_spec::events::Joined;
-use crate::tls;
+use crate::{coop, tls};
 
 verus! {
 
@@ -259,6 +259,7 @@ pub(crate) fn with_task_context<R>(task: &TaskRef, f: impl FnOnce(&mut Context<'
   }
   let data = task.raw() as *const ();
   let _restore = Restore(tls::CURRENT_TASK.replace(data));
+  let _outer_budget = coop::start_turn();
   let raw = RawWaker::new(data, TaskWaker::VTABLE);
   let waker = ManuallyDrop::new(unsafe { Waker::from_raw(raw) });
   f(&mut Context::from_waker(&waker))

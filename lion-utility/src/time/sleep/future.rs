@@ -10,6 +10,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use crate::time::Instant;
+use lion_executor::coop;
 use lion_reactor::{Instant as Tick, IoResult, ReactorHandle, ResourceId, Timer, Waker};
 use std::time::Duration;
 use std::sync::Arc;
@@ -87,7 +88,13 @@ impl Future for Sleep {
   type Output = ();
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-    let this = self.get_mut();
+    coop::limited(cx, coop::CHEAP, |cx| self.get_mut().poll_timer(cx))
+  }
+}
+
+impl Sleep {
+  fn poll_timer(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    let this = self;
     // Park-cycle cached clock (== wheel.elapsed == max logged timestamp):
     // avoids a clock_gettime per poll. Deciding against an older clock can
     // only delay completion by at most one reactor cycle — never early — and
