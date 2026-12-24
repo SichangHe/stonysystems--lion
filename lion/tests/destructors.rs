@@ -1,5 +1,6 @@
 //! Lion used in a destructor. A second panic there would end the whole process.
 
+use lion::sync::mpsc;
 use lion::task::block_in_place;
 use lion::{spawn, Runtime};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -31,6 +32,22 @@ fn a_refused_future_may_spawn() {
   }
   let guard = Spawns;
   assert!(catch_unwind(AssertUnwindSafe(|| spawn(async move { drop(guard) }))).is_err());
+}
+
+#[test]
+fn values_that_panic_when_the_receiver_goes() {
+  struct Panics;
+  impl Drop for Panics {
+    fn drop(&mut self) {
+      panic!("a value");
+    }
+  }
+  let (tx, rx) = mpsc::unbounded_channel();
+  for _ in 0..2 {
+    assert!(tx.send(Panics).is_ok());
+  }
+  let panic = catch_unwind(AssertUnwindSafe(|| drop(rx))).unwrap_err();
+  assert_eq!(panic.downcast_ref(), Some(&"a value"));
 }
 
 #[test]
