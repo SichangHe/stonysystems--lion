@@ -117,24 +117,42 @@ impl ReactorHandle {
     }
   }
 
-  /// `seen` is the look that found the resource not ready. Also works where the resource's reactor is
-  /// not the current one.
+  /// Whether `set_waker` would take a waker for `resource` here.
+  pub fn is_here(&self, resource: &IoResource) -> bool {
+    with_current_reactor(|reactor| Arc::ptr_eq(reactor.registrations.driver(), resource.driver())).unwrap_or(false)
+  }
+
+  /// Stores the waker in the reactor's own place, which its log shows. `seen` is the look that found
+  /// the resource not ready.
+  ///
+  /// Gives the waker back, and stores nothing, if the resource's reactor is not at hand: not the current
+  /// one, or in use, as in a waker that a park calls.
   ///
   /// Wakes at once if an event came since `seen`, which found the waker before or none: on that
   /// reactor's thread, or here, if code that the caller ran since then parked the reactor.
-  pub fn set_waker(&self, seen: Seen<'_>, interest: Interest, waker: Waker) {
+  pub fn set_waker(&self, seen: Seen<'_>, interest: Interest, waker: Waker) -> Result<(), Waker> {
     let resource = seen.resource();
     let mut waker = Some(waker);
     let old_wakers = with_current_reactor(|reactor| {
-      let ours = Arc::ptr_eq(reactor.registrations.driver(), resource.driver());
-      ours.then(|| reactor.set_waker(resource, interest, waker.take().unwrap()))
+      if !Arc::ptr_eq(reactor.registrations.driver(), resource.driver()) {
+        return None;
+      }
+      Some(reactor.set_waker(resource, interest, waker.take()?))
     });
-    let old_wakers = old_wakers.flatten().unwrap_or_else(|| {
-      resource.set_waker_elsewhere(interest, waker.take().unwrap())
-    });
+    if let Some(waker) = waker {
+      return Err(waker);
+    }
     // When nothing borrows the reactor: this can run any code. If that parks, an event from then finds
     // the new waker.
     drop(old_wakers);
+    seen.wake_if_event_since(interest);
+    Ok(())
+  }
+
+  /// As `set_waker`, but works anywhere: stores the waker in the second place, which no log shows. An
+  /// event wakes both places, and neither replaces the waker of the other.
+  pub fn set_waker_elsewhere(&self, seen: Seen<'_>, interest: Interest, waker: Waker) {
+    drop(seen.resource().set_waker_elsewhere(interest, waker));
     seen.wake_if_event_since(interest);
   }
 
