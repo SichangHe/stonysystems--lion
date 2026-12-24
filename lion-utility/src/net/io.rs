@@ -171,7 +171,9 @@ impl<S: OsSource> Io<S> {
           };
           // Wakes at once if an event came since `seen`. Another thread can have noted one, or a park of
           // this reactor in the code of a waker: the clone of `cx`'s, or the destructor of an earlier one.
-          ReactorHandle::new().set_waker(seen, interest, waker);
+          if let Err(waker) = ReactorHandle::new().set_waker(seen, interest, waker) {
+            ReactorHandle::new().set_waker_elsewhere(seen, interest, waker);
+          }
           if seen.resource().is_abandoned() {
             return Poll::Ready(Err(std::io::Error::other(ENDED)));
           }

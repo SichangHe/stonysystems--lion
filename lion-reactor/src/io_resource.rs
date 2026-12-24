@@ -89,7 +89,7 @@ struct Held {
   /// Only the reactor can change these: it has the other half of `half`, and its log has them.
   wakers: Wakers,
   half: Tracked<GhostVar<WakersView>>,
-  /// Set where the reactor is not at hand, as on another thread. Its log does not have them.
+  /// Set by who does not go through the reactor, as on another thread. Its log does not have them.
   elsewhere: Wakers,
 }
 
@@ -227,8 +227,8 @@ impl IoResource {
     (held.wakers.of(mode), held.elsewhere.of(mode), Tracked(marked))
   }
 
-  /// As `set_waker`, where the reactor is not at hand: on another thread, inside another runtime,
-  /// or during a park. Returns the wakers that this one replaces.
+  /// As `set_waker`, for who does not go through the reactor: it may be of another thread or runtime, or
+  /// in a park, or its place may be taken. Returns the wakers that this one replaces.
   pub(crate) fn set_waker_elsewhere(&self, interest: Interest, waker: Waker) -> (old_wakers: Wakers) {
     let mut write = if interest.writable { Some(waker.clone()) } else { None };
     let mut read = if interest.readable { Some(waker) } else { None };
@@ -422,7 +422,7 @@ mod tests {
     resource.look().clear_readable();
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
-    ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, waker);
+    assert!(ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, waker).is_ok());
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     assert_eq!(wakes.0.load(SeqCst), 1);
@@ -439,7 +439,7 @@ mod tests {
     let (a, mut b) = UnixStream::pair().unwrap();
     let resource = register(&a);
     let [here, there] = [(); 2].map(|_| Arc::new(CountWakes(AtomicUsize::new(0))));
-    ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, Waker::from_std(here.clone().into()));
+    assert!(ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, Waker::from_std(here.clone().into())).is_ok());
     let waker = Waker::from_std(there.clone().into());
     std::thread::scope(|scope| {
       scope.spawn(|| resource.set_waker_elsewhere(Interest::READABLE, waker));
@@ -448,6 +448,36 @@ mod tests {
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     assert_eq!([here, there].map(|wakes| wakes.0.load(SeqCst)), [1, 1]);
     deregister(resource, &a);
+  }
+
+  #[test]
+  fn a_waker_is_given_back_where_the_reactor_is_not_at_hand() {
+    let (home, other) = (reactor(), reactor());
+    let guard = ReactorGuard::new(&home);
+    let (a, mut b) = UnixStream::pair().unwrap();
+    let resource = register(&a);
+    resource.look().clear_readable();
+    let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
+    let is_given_back = || {
+      let waker = Waker::from_std(wakes.clone().into());
+      let given_back = ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, waker).is_err();
+      given_back && Arc::strong_count(&wakes) == 1
+    };
+    let in_use = home.borrow_mut();
+    assert!(is_given_back());
+    drop(in_use);
+    let inner = ReactorGuard::new(&other);
+    assert!(is_given_back());
+    drop(inner);
+    assert!(std::thread::scope(|scope| scope.spawn(is_given_back).join().unwrap()));
+    b.write_all(b"x").unwrap();
+    home.borrow_mut().park(Some(Duration::from_millis(1000)));
+    assert!(resource.look().is_readable());
+    assert_eq!(wakes.0.load(SeqCst), 0);
+    let waker = Waker::from_std(wakes.clone().into());
+    assert!(ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, waker).is_ok());
+    deregister(resource, &a);
+    drop(guard);
   }
 
   /// `mark_ready` on another thread is between the count and the bits when the poll looks, and is over
@@ -464,7 +494,7 @@ mod tests {
     assert!(!seen.is_readable());
     resource.readiness.set(READABLE);
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
-    ReactorHandle::new().set_waker(seen, Interest::READABLE, Waker::from_std(wakes.clone().into()));
+    assert!(ReactorHandle::new().set_waker(seen, Interest::READABLE, Waker::from_std(wakes.clone().into())).is_ok());
     assert_eq!(wakes.0.load(SeqCst), 1);
     deregister(resource, &a);
   }
@@ -504,8 +534,7 @@ mod tests {
     let waker = Waker::from_std(wakes.clone().into());
     std::thread::scope(|scope| {
       scope.spawn(|| {
-        resource.set_waker_elsewhere(Interest::READABLE, waker);
-        seen.wake_if_event_since(Interest::READABLE);
+        ReactorHandle::new().set_waker_elsewhere(seen, Interest::READABLE, waker);
       });
     });
     assert_eq!(wakes.0.load(SeqCst), 1);
@@ -520,7 +549,7 @@ mod tests {
     let resource = register(&a);
     let [here, there] = [(); 2].map(|_| Arc::new(CountWakes(AtomicUsize::new(0))));
     let [here2, there2] = [&here, &there].map(|wakes| Waker::from_std(wakes.clone().into()));
-    ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, here2);
+    assert!(ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, here2).is_ok());
     resource.set_waker_elsewhere(Interest::WRITABLE, there2);
     assert!(!resource.is_abandoned());
     drop(guard);
@@ -549,7 +578,7 @@ mod tests {
     for _ in 0..2 {
       let (a, mut b) = UnixStream::pair().unwrap();
       let resource = register(&a);
-      ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, Waker::from_std(all.clone().into()));
+      assert!(ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, Waker::from_std(all.clone().into())).is_ok());
       b.write_all(b"x").unwrap();
       resources.push((Arc::downgrade(&resource), b));
       all.0.lock().unwrap().push((resource, a));
@@ -584,7 +613,7 @@ mod tests {
     b.write_all(b"x").unwrap();
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
-    ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, waker);
+    assert!(ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, waker).is_ok());
     let weak = Arc::downgrade(&resource);
     drop(guard);
     std::thread::spawn(move || deregister(resource, &a)).join().unwrap();
