@@ -4,6 +4,10 @@ use crate::composed::spec::types::*;
 use crate::reactor::spec::log as reactor_log;
 use crate::reactor::spec::events::*;
 use crate::executor::spec::log as executor_log;
+#[allow(unused_imports)]
+use crate::executor::spec::events::{How, Joined};
+#[allow(unused_imports)]
+use crate::executor::spec::global_log::*;
 #[cfg(verus_keep_ghost)]
 use crate::executor::invariants::fifo_task_selection::fifo_queue_at;
 
@@ -70,22 +74,40 @@ pub open spec fn get_io_ready_bound(s: ComposedState, tid: TaskId) -> nat {
   arbitrary()
 }
 
-pub open spec fn get_max_queue_length(s: ComposedState) -> nat {
-  arbitrary()
-}
+// WHY THESE TWO ARE ASSUMPTIONS (not derived): what is in the queues comes from spawns and
+// wakes, which the model does not count. So bounding it is an assumption of bounded workload.
+// Deriving it would require modeling the workload's task population, not more system invariants.
+// The two numbers are independent, and the proof never fixes either of them.
 
-// WHY THIS IS AN ASSUMPTION (not derived): the runnable FIFO's length is
-// system-maintained, but its growth is driven by arrivals — spawns and wakes —
-// which are external inputs the model does not count (total task count is
-// unmodeled). Queue length <= tasks ever delivered + wakes ever fired, so
-// bounding it is a bounded-workload assumption, the same family as the
-// injection schedule. Deriving it would require modeling the workload's task
-// population, not more system invariants.
+/// The local queue never holds more than `max_local_q` entries.
 pub open spec fn queue_length_bounded(s: ComposedState) -> bool {
   forall |i: int|
     #![trigger fifo_queue_at(s.executor_log, i)]
     0 <= i <= s.executor_log.len() ==>
-    fifo_queue_at(s.executor_log, i).len() <= get_max_queue_length(s)
+    fifo_queue_at(s.executor_log, i).len() <= s.max_local_q
+}
+
+/// An entry of tid waits in the global queue, with at most `max_global_q` others before it.
+pub open spec fn waits_in_global_queue(s: ComposedState, tid: TaskId, how: How) -> bool {
+  let queue = global_queue(s.global_log);
+  exists |k: int| 0 <= k <= s.max_global_q && k < queue.len() &&
+    #[trigger] queue[k] == Joined { id: tid, how }
+}
+
+/// If a wake or a yield of tid is in the global queue, then with at most `max_global_q` entries
+/// before it. This says nothing about the length of the whole queue, nor about new tasks: how
+/// many entries wait before a new one is part of `end_to_end_arrival`.
+pub open spec fn global_queue_bounded(s: ComposedState, tid: TaskId) -> bool {
+  forall |how: How| !(how is Spawned) &&
+    #[trigger] global_queue(s.global_log).contains(Joined { id: tid, how })
+    ==> waits_in_global_queue(s, tid, how)
+}
+
+/// TEMPORARY: tid does not yield in its current poll. What a task that yields needs is not
+/// assumed yet.
+pub open spec fn does_not_yield(s: ComposedState, tid: TaskId) -> bool {
+  s.task_logs.contains_key(tid) ==> !crate::utilities::spec::log::has_defer_in_current_poll(
+    s.task_logs[tid], (s.task_logs[tid].len() - 1) as int)
 }
 
 // A4' (Resource Hold): every registered timer/IO resource remains active
@@ -166,11 +188,5 @@ pub open spec fn io_rid_current_poll_awaited(
 // wake delivery is assumed once, per-state and satisfiably, in
 // `task_wake_queued_within` (env_N), matching the paper's compositional design where
 // the unmodeled utility kernel's delivery is an environment assumption.)
-
-// (audit: injection_arrival_sched / arrival_bridges_hold removed from
-// end_to_end_env — discharged by every witness but consumed by no derivation
-// lemma; the theorem's delivery legs use the antecedent end_to_end_arrival and
-// composed_progress's pops_deliver_schedule instead. Removal strictly enlarges
-// the theorem domain.)
 
 }

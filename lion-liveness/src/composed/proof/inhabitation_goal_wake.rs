@@ -7,7 +7,6 @@ use crate::composed::spec::types::*;
 use crate::composed::spec::progress::*;
 #[allow(unused_imports)]
 use crate::composed::spec::alignment::*;
-use crate::executor::spec::events as ee;
 use crate::executor::spec::types::TID;
 use crate::executor::spec::log as el;
 use crate::reactor::spec::events as re;
@@ -22,8 +21,11 @@ use crate::composed::proof::assumption_satisfiable::{env_N, bounded_poll_count_h
 #[cfg(verus_keep_ghost)]
 use crate::composed::spec::assumptions::{
   timer_deadline_gap_bounded, timer_resources_remain_active,
-  queue_length_bounded, get_max_timer_deadline_gap,
-  get_max_queue_length};
+  queue_length_bounded, get_max_timer_deadline_gap};
+#[cfg(verus_keep_ghost)]
+use crate::composed::proof::inhabitation_exec::*;
+#[allow(unused_imports)]
+use crate::composed::proof::inhabitation_exec::Setting;
 
 verus! {
 
@@ -33,8 +35,9 @@ verus! {
 // real WakeTask (WakeTask states are
 // env-legal). cap = 2 (two polls: Pending then Ready).
 //
-//   s0 = arrival_witness(tid)
-//   tick 1 (s0 → bs1): PopInj Some(tid); poll(Pending) registering timer RID;
+//   s0 = bs0: another thread has spawned tid
+//   tick 1 (s0 → bs1): the worker takes tid from the global queue and polls it: it
+//                      registers timer RID and returns Pending;
 //                      reactor registers the timer, one park cycle (clock=1<2).
 //   tick 2 (bs1 → bs2): reactor clock reaches deadline 2 ⟹ WakeTask fires;
 //                       tid joins the queue in the park; poll(Ready).
@@ -80,40 +83,6 @@ pub open spec fn breac2() -> rl::Log {
   ]
 }
 
-// --- Executor log: tick 1 (spawn tid, poll Pending) ---
-pub open spec fn bexec1(tid: TID) -> el::Log {
-  seq![
-    ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: None }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::PopInjection {
-      task: Some(crate::executor::spec::types::TaskView { id: tid }),
-    }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::Deferred, task_ids: Seq::<TID>::empty(),
-    }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Park { joined: Seq::<TID>::empty() }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Pending, consumed: 1, joined: Seq::<TID>::empty()
-    }),
-    ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
-  ]
-}
-
-// --- Executor log: tick 1 + tick 2 (tid joins in the park, poll Ready) ---
-pub open spec fn bexec2(tid: TID) -> el::Log {
-  bexec1(tid) + seq![
-    ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: None }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::PopInjection { task: None }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::Deferred, task_ids: Seq::<TID>::empty(),
-    }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Park { joined: seq![tid] }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1, joined: Seq::<TID>::empty()
-    }),
-    ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
-  ]
-}
-
 // --- Task log: after tick 1 (PollBegin, RegisterTimer, PollEnd(Pending)) ---
 pub open spec fn btask_pending() -> ul::Log {
   seq![
@@ -137,26 +106,12 @@ pub open spec fn btask_ready() -> ul::Log {
   ]
 }
 
-pub open spec fn bsched(tid: TID) -> Seq<crate::executor::spec::types::TaskView> {
-  seq![crate::executor::spec::types::TaskView { id: tid }]
+pub open spec fn bs1(x: Setting, tid: TID) -> ComposedState {
+  example_state(x, bexec1(tid), bglob1(tid), breac1(), Map::empty().insert(tid, btask_pending()))
 }
 
-pub open spec fn bs1(tid: TID) -> ComposedState {
-  ComposedState {
-    executor_log: bexec1(tid),
-    reactor_log: breac1(),
-    task_logs: Map::<TaskId, ul::Log>::empty().insert(tid, btask_pending()),
-    injection_schedule: bsched(tid),
-  }
-}
-
-pub open spec fn bs2(tid: TID) -> ComposedState {
-  ComposedState {
-    executor_log: bexec2(tid),
-    reactor_log: breac2(),
-    task_logs: Map::<TaskId, ul::Log>::empty().insert(tid, btask_ready()),
-    injection_schedule: bsched(tid),
-  }
+pub open spec fn bs2(x: Setting, tid: TID) -> ComposedState {
+  example_state(x, bexec2(tid), bglob2(tid), breac2(), Map::empty().insert(tid, btask_ready()))
 }
 
 // ============================================================================
@@ -191,32 +146,6 @@ pub proof fn breac2_idx()
       timeout: None, result: Some(IoResultView::Ok(())) }),
 {
   breac1_idx();
-}
-
-pub proof fn bexec1_idx(tid: TID)
-  ensures
-    bexec1(tid).len() == 6,
-    bexec1(tid)[0] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: None }),
-    bexec1(tid)[1] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PopInjection {
-      task: Some(crate::executor::spec::types::TaskView { id: tid }) }),
-    bexec1(tid)[3] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park { joined: Seq::<TID>::empty() }),
-    bexec1(tid)[4] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Pending, consumed: 1, joined: Seq::<TID>::empty() }),
-    bexec1(tid)[5] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
-{
-}
-
-pub proof fn bexec2_idx(tid: TID)
-  ensures
-    bexec2(tid).len() == 12,
-    forall |k: int| 0 <= k < 6 ==> bexec2(tid)[k] == bexec1(tid)[k],
-    bexec2(tid)[6] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: None }),
-    bexec2(tid)[9] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park { joined: seq![tid] }),
-    bexec2(tid)[10] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1, joined: Seq::<TID>::empty() }),
-    bexec2(tid)[11] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
-{
-  bexec1_idx(tid);
 }
 
 pub proof fn btask_idx()
@@ -739,288 +668,9 @@ pub proof fn breac2_reac_progress()
 // Executor per-index flags + FIFO queue
 // ============================================================================
 
-pub proof fn bexec1_flags(tid: TID, k: int)
-  ensures
-    k != 0 ==> !el::is_tick_begin_at(bexec1(tid), k),
-    k != 5 ==> !el::is_tick_end_at(bexec1(tid), k),
-    k != 3 ==> !el::is_park_at(bexec1(tid), k),
-    k != 1 ==> !el::is_pop_injection_at(bexec1(tid), k),
-    k != 4 ==> !el::is_poll_task_at(bexec1(tid), k),
-{
-  bexec1_idx(tid);
-}
-
-pub proof fn bexec2_flags(tid: TID, k: int)
-  ensures
-    (k != 0 && k != 6) ==> !el::is_tick_begin_at(bexec2(tid), k),
-    (k != 5 && k != 11) ==> !el::is_tick_end_at(bexec2(tid), k),
-    (k != 3 && k != 9) ==> !el::is_park_at(bexec2(tid), k),
-    (k != 1 && k != 7) ==> !el::is_pop_injection_at(bexec2(tid), k),
-    (k != 4 && k != 10) ==> !el::is_poll_task_at(bexec2(tid), k),
-{
-  bexec2_idx(tid);
-  if 0 <= k < 6 { bexec1_idx(tid); }
-}
-
-// Queue: pop Some(tid)@1 pushes tid; poll@4 removes it (→ empty); the wake in
-// the park@9 pushes it again; poll@10 removes it.
-pub proof fn bexec1_queue(tid: TID)
-  ensures
-    crate::executor::invariants::fifo_task_selection::fifo_queue_at(bexec1(tid), 0) =~= Seq::<TID>::empty(),
-    crate::executor::invariants::fifo_task_selection::fifo_queue_at(bexec1(tid), 4) =~= seq![tid],
-    forall |i: int| 2 <= i <= 4 ==>
-      #[trigger] crate::executor::invariants::fifo_task_selection::fifo_queue_at(bexec1(tid), i) =~= seq![tid],
-{
-  let l = bexec1(tid);
-  bexec1_idx(tid);
-  use crate::executor::invariants::fifo_task_selection::fifo_queue_at;
-  assert(fifo_queue_at(l, 0) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 1) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 2) =~= seq![tid]);
-  assert(fifo_queue_at(l, 3) =~= seq![tid]);
-  assert(fifo_queue_at(l, 4) =~= seq![tid]);
-  assert forall |i: int| 2 <= i <= 4 implies #[trigger] fifo_queue_at(l, i) =~= seq![tid] by {
-    if i == 2 {} else if i == 3 {} else if i == 4 {}
-  }
-}
-
-pub proof fn bexec2_queue(tid: TID)
-  ensures
-    forall |i: int| 2 <= i <= 4 ==>
-      #[trigger] crate::executor::invariants::fifo_task_selection::fifo_queue_at(bexec2(tid), i) =~= seq![tid],
-    crate::executor::invariants::fifo_task_selection::fifo_queue_at(bexec2(tid), 0) =~= Seq::<TID>::empty(),
-    crate::executor::invariants::fifo_task_selection::fifo_queue_at(bexec2(tid), 4) =~= seq![tid],
-    crate::executor::invariants::fifo_task_selection::fifo_queue_at(bexec2(tid), 10) =~= seq![tid],
-    forall |i: int| 5 <= i <= 9 ==>
-      #[trigger] crate::executor::invariants::fifo_task_selection::fifo_queue_at(bexec2(tid), i) =~= Seq::<TID>::empty(),
-    crate::executor::invariants::fifo_task_selection::fifo_queue_at(bexec2(tid), 11) =~= Seq::<TID>::empty(),
-    crate::executor::invariants::fifo_task_selection::fifo_queue_at(bexec2(tid), 12) =~= Seq::<TID>::empty(),
-{
-  let l = bexec2(tid);
-  bexec2_idx(tid);
-  bexec1_idx(tid);
-  use crate::executor::invariants::fifo_task_selection::fifo_queue_at;
-  assert(fifo_queue_at(l, 0) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 1) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 2) =~= seq![tid]);
-  assert(fifo_queue_at(l, 3) =~= seq![tid]);
-  assert(fifo_queue_at(l, 4) =~= seq![tid]);
-  assert(fifo_queue_at(l, 5) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 6) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 7) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 8) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 9) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 10) =~= seq![tid]);
-  assert(fifo_queue_at(l, 11) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 12) =~= Seq::<TID>::empty());
-  assert forall |i: int| 2 <= i <= 4 implies #[trigger] fifo_queue_at(l, i) =~= seq![tid] by {
-    if i == 2 {} else if i == 3 {} else if i == 4 {}
-  }
-  assert forall |i: int| 5 <= i <= 9 implies #[trigger] fifo_queue_at(l, i) =~= Seq::<TID>::empty() by {
-    if i == 5 {} else if i == 6 {} else if i == 7 {} else if i == 8 {} else if i == 9 {}
-  }
-}
-
 // ============================================================================
 // Executor invariant + progress obligations
 // ============================================================================
-
-// Per-tick action-safety at the single poll `pi` (Pending or Ready) in a tick
-// whose park is `pk`, pop `pp`, drain-deferred `dd`,
-// tick-end `te`. Shared by both bexec1 and bexec2's ticks via direct index work.
-#[verifier::rlimit(100)]
-proof fn bexec1_exec_inv(tid: TID)
-  ensures
-    crate::executor::invariants::executor_inv(bexec1(tid)),
-{
-  let l = bexec1(tid);
-  bexec1_idx(tid);
-  bexec1_queue(tid);
-  let p_fifo = crate::executor::invariants::fifo_task_selection::fifo_task_selection();
-  assert(crate::framework::action_safety::action_safety_satisfied(p_fifo, l)) by {
-    assert forall |i: int| #[trigger] (p_fifo.acceptance)(l, i) implies (p_fifo.validity)(l, i) by {
-      bexec1_flags(tid, i);
-      if i == 4 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 4, tid, 1)); }
-    }
-  }
-  let p_vtp = crate::executor::invariants::valid_task_polling::valid_task_polling();
-  assert(crate::framework::action_safety::action_safety_satisfied(p_vtp, l)) by {
-    assert forall |i: int| #[trigger] (p_vtp.acceptance)(l, i) implies (p_vtp.validity)(l, i) by {
-      bexec1_flags(tid, i);
-      if i == 4 {
-        assert(el::is_pop_injection_at(l, 1) && ee::get_pop_injection_task(l[1]).unwrap().id == tid);
-        assert(crate::executor::invariants::valid_task_polling::tid_was_injected_before(l, 4, tid));
-        assert(!crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, 4, tid)) by {
-          assert forall |j: int| 0 <= j < 4 implies
-            !(el::is_poll_task_at(l, j) && ee::get_poll_task_id(l[j]) == tid
-              && ee::get_poll_result(l[j]) == crate::executor::spec::types::PollResult::Ready(())) by { bexec1_flags(tid, j); }
-        }
-        assert(!crate::executor::invariants::valid_task_polling::tid_is_invalid(l, 4, tid));
-      }
-    }
-  }
-  bexec1_tick_structure(tid);
-  let p_tpr = crate::executor::invariants::tick_polls_if_runnable::tick_polls_if_runnable();
-  assert(crate::framework::local_liveness::local_liveness_satisfied(p_tpr, l)) by {
-    assert forall |i: int| #[trigger] (p_tpr.acceptance)(l, i) implies
-      exists |j: int| #![trigger (p_tpr.fulfillment)(l, i, j)]
-        j > i && (p_tpr.fulfillment)(l, i, j) && (p_tpr.timely)(l, i, j) by {
-      bexec1_flags(tid, i);
-      if i == 0 {
-        assert(crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, 0) =~= Seq::<TID>::empty());
-      }
-    }
-  }
-}
-
-// Tick structure (park/pop/drain-deferred) at tick-end 5.
-proof fn bexec1_tick_structure(tid: TID)
-  ensures
-    crate::framework::action_safety::action_safety_satisfied(
-      crate::executor::invariants::tick_has_park::tick_has_park(), bexec1(tid)),
-    crate::framework::action_safety::action_safety_satisfied(
-      crate::executor::invariants::tick_has_pop_injection::tick_has_pop_injection(), bexec1(tid)),
-    crate::framework::action_safety::action_safety_satisfied(
-      crate::executor::invariants::tick_has_drain_deferred::tick_has_drain_deferred(), bexec1(tid)),
-{
-  let l = bexec1(tid);
-  bexec1_idx(tid);
-  let pk = crate::executor::invariants::tick_has_park::tick_has_park();
-  assert(crate::framework::action_safety::action_safety_satisfied(pk, l)) by {
-    assert forall |i: int| #[trigger] (pk.acceptance)(l, i) implies (pk.validity)(l, i) by {
-      bexec1_flags(tid, i);
-      if i == 5 { assert(el::is_park_at(l, 3)); assert forall |k: int| 3 < k < 5 implies !#[trigger] el::is_tick_begin_at(l, k) by { bexec1_flags(tid, k); } }
-    } }
-  let pp = crate::executor::invariants::tick_has_pop_injection::tick_has_pop_injection();
-  assert(crate::framework::action_safety::action_safety_satisfied(pp, l)) by {
-    assert forall |i: int| #[trigger] (pp.acceptance)(l, i) implies (pp.validity)(l, i) by {
-      bexec1_flags(tid, i);
-      if i == 5 { assert(el::is_pop_injection_at(l, 1)); assert forall |k: int| 1 < k < 5 implies !#[trigger] el::is_tick_begin_at(l, k) by { bexec1_flags(tid, k); } }
-    } }
-  let dd = crate::executor::invariants::tick_has_drain_deferred::tick_has_drain_deferred();
-  assert(crate::framework::action_safety::action_safety_satisfied(dd, l)) by {
-    assert forall |i: int| #[trigger] (dd.acceptance)(l, i) implies (dd.validity)(l, i) by {
-      bexec1_flags(tid, i);
-      if i == 5 { assert(el::is_drain_deferred_at(l, 2)); assert forall |k: int| 2 < k < 5 implies !#[trigger] el::is_tick_begin_at(l, k) by { bexec1_flags(tid, k); } }
-    } }
-}
-
-pub proof fn bexec1_exec_progress(tid: TID)
-  ensures
-    crate::executor::executor_progress(Seq::<ee::ExecutorEvent>::empty(), bexec1(tid)),
-{
-  let l = bexec1(tid);
-  bexec1_idx(tid);
-  bexec1_exec_inv(tid);
-  assert(Seq::<ee::ExecutorEvent>::empty() =~= l.subrange(0, 0));
-  assert(crate::executor::is_complete_tick_cycle(l, 0, 6)) by {
-    assert(el::is_tick_begin_at(l, 0));
-    assert(el::is_tick_end_at(l, 5));
-    assert forall |k: int| 0 < k < 5 implies
-      !#[trigger] el::is_tick_begin_at(l, k) && !el::is_tick_end_at(l, k) by { bexec1_flags(tid, k); }
-  }
-}
-
-// Tick structure for bexec2 (two ticks: ends @5 with park@3/pop@1/dd@2;
-// end @11 with park@9/pop@7/dd@8).
-proof fn bexec2_tick_structure(tid: TID)
-  ensures
-    crate::framework::action_safety::action_safety_satisfied(
-      crate::executor::invariants::tick_has_park::tick_has_park(), bexec2(tid)),
-    crate::framework::action_safety::action_safety_satisfied(
-      crate::executor::invariants::tick_has_pop_injection::tick_has_pop_injection(), bexec2(tid)),
-    crate::framework::action_safety::action_safety_satisfied(
-      crate::executor::invariants::tick_has_drain_deferred::tick_has_drain_deferred(), bexec2(tid)),
-{
-  let l = bexec2(tid);
-  bexec2_idx(tid);
-  let pk = crate::executor::invariants::tick_has_park::tick_has_park();
-  assert(crate::framework::action_safety::action_safety_satisfied(pk, l)) by {
-    assert forall |i: int| #[trigger] (pk.acceptance)(l, i) implies (pk.validity)(l, i) by {
-      bexec2_flags(tid, i);
-      if i == 5 { assert(el::is_park_at(l, 3)); assert forall |k: int| 3 < k < 5 implies !#[trigger] el::is_tick_begin_at(l, k) by { bexec2_flags(tid, k); } }
-      else if i == 11 { assert(el::is_park_at(l, 9)); assert forall |k: int| 9 < k < 11 implies !#[trigger] el::is_tick_begin_at(l, k) by { bexec2_flags(tid, k); } }
-    } }
-  let pp = crate::executor::invariants::tick_has_pop_injection::tick_has_pop_injection();
-  assert(crate::framework::action_safety::action_safety_satisfied(pp, l)) by {
-    assert forall |i: int| #[trigger] (pp.acceptance)(l, i) implies (pp.validity)(l, i) by {
-      bexec2_flags(tid, i);
-      if i == 5 { assert(el::is_pop_injection_at(l, 1)); assert forall |k: int| 1 < k < 5 implies !#[trigger] el::is_tick_begin_at(l, k) by { bexec2_flags(tid, k); } }
-      else if i == 11 { assert(el::is_pop_injection_at(l, 7)); assert forall |k: int| 7 < k < 11 implies !#[trigger] el::is_tick_begin_at(l, k) by { bexec2_flags(tid, k); } }
-    } }
-  let dd = crate::executor::invariants::tick_has_drain_deferred::tick_has_drain_deferred();
-  assert(crate::framework::action_safety::action_safety_satisfied(dd, l)) by {
-    assert forall |i: int| #[trigger] (dd.acceptance)(l, i) implies (dd.validity)(l, i) by {
-      bexec2_flags(tid, i);
-      if i == 5 { assert(el::is_drain_deferred_at(l, 2)); assert forall |k: int| 2 < k < 5 implies !#[trigger] el::is_tick_begin_at(l, k) by { bexec2_flags(tid, k); } }
-      else if i == 11 { assert(el::is_drain_deferred_at(l, 8)); assert forall |k: int| 8 < k < 11 implies !#[trigger] el::is_tick_begin_at(l, k) by { bexec2_flags(tid, k); } }
-    } }
-}
-
-#[verifier::rlimit(100)]
-pub proof fn bexec2_exec_inv(tid: TID)
-  ensures
-    crate::executor::invariants::executor_inv(bexec2(tid)),
-{
-  let l = bexec2(tid);
-  bexec2_idx(tid);
-  bexec2_queue(tid);
-  let p_fifo = crate::executor::invariants::fifo_task_selection::fifo_task_selection();
-  assert(crate::framework::action_safety::action_safety_satisfied(p_fifo, l)) by {
-    assert forall |i: int| #[trigger] (p_fifo.acceptance)(l, i) implies (p_fifo.validity)(l, i) by {
-      bexec2_flags(tid, i);
-      if i == 4 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 4, tid, 1)); }
-      else if i == 10 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 10, tid, 1)); }
-    }
-  }
-  let p_vtp = crate::executor::invariants::valid_task_polling::valid_task_polling();
-  assert(crate::framework::action_safety::action_safety_satisfied(p_vtp, l)) by {
-    assert forall |i: int| #[trigger] (p_vtp.acceptance)(l, i) implies (p_vtp.validity)(l, i) by {
-      bexec2_flags(tid, i);
-      if i == 4 || i == 10 {
-        assert(el::is_pop_injection_at(l, 1) && ee::get_pop_injection_task(l[1]).unwrap().id == tid);
-        assert(crate::executor::invariants::valid_task_polling::tid_was_injected_before(l, i, tid));
-        assert(!crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, i, tid)) by {
-          assert forall |j: int| 0 <= j < i implies
-            !(el::is_poll_task_at(l, j) && ee::get_poll_task_id(l[j]) == tid
-              && ee::get_poll_result(l[j]) == crate::executor::spec::types::PollResult::Ready(())) by { bexec2_flags(tid, j); }
-        }
-        assert(!crate::executor::invariants::valid_task_polling::tid_is_invalid(l, i, tid));
-      }
-    }
-  }
-  bexec2_tick_structure(tid);
-  let p_tpr = crate::executor::invariants::tick_polls_if_runnable::tick_polls_if_runnable();
-  assert(crate::framework::local_liveness::local_liveness_satisfied(p_tpr, l)) by {
-    assert forall |i: int| #[trigger] (p_tpr.acceptance)(l, i) implies
-      exists |j: int| #![trigger (p_tpr.fulfillment)(l, i, j)]
-        j > i && (p_tpr.fulfillment)(l, i, j) && (p_tpr.timely)(l, i, j) by {
-      bexec2_flags(tid, i);
-      if i == 0 {
-        assert(crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, 0) =~= Seq::<TID>::empty());
-      } else if i == 6 {
-        assert(crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, 6) =~= Seq::<TID>::empty());
-      }
-    }
-  }
-}
-
-pub proof fn bexec2_exec_progress(tid: TID)
-  ensures
-    crate::executor::executor_progress(bexec1(tid), bexec2(tid)),
-{
-  let l1 = bexec1(tid);
-  let l2 = bexec2(tid);
-  bexec2_idx(tid);
-  bexec2_exec_inv(tid);
-  assert(l1 =~= l2.subrange(0, 6));
-  assert(crate::executor::is_complete_tick_cycle(l2, 6, 12)) by {
-    assert(el::is_tick_begin_at(l2, 6));
-    assert(el::is_tick_end_at(l2, 11));
-    assert forall |k: int| 6 < k < 11 implies
-      !#[trigger] el::is_tick_begin_at(l2, k) && !el::is_tick_end_at(l2, k) by { bexec2_flags(tid, k); }
-  }
-}
 
 // ============================================================================
 // Cross-module alignment: the ONE timer registration (task btask[1] ⟷ reactor
@@ -1158,15 +808,27 @@ pub proof fn monotonic_alignment_holds_single(s: ComposedState, tid: TID)
 // cross_module_alignment for both steps
 // ============================================================================
 
+proof fn breac_parks()
+  ensures
+    crate::composed::spec::alignment::count_park_cycles_in(breac1(), 0, 5) == 1,
+    crate::composed::spec::alignment::count_park_cycles_in(breac2(), 5, 10) == 1,
+{
+  use crate::composed::spec::alignment::*;
+  breac1_idx(); breac2_idx();
+  reveal_with_fuel(count_park_cycles_in, 6);
+}
+
 #[verifier::rlimit(100)]
-pub proof fn bs1_cross(tid: TID)
+pub proof fn bs1_cross(x: Setting, tid: TID)
+  requires
+    x.ok(),
   ensures
     cross_module_alignment(
-      crate::composed::proof::assumption_satisfiable::arrival_witness(tid), bs1(tid)),
+      bs0(x, tid), bs1(x, tid)),
 {
   reveal(cross_module_alignment);
-  let s = crate::composed::proof::assumption_satisfiable::arrival_witness(tid);
-  let s2 = bs1(tid);
+  let s = bs0(x, tid);
+  let s2 = bs1(x, tid);
   bexec1_idx(tid); breac1_idx(); btask_idx(); btask_op_facts(); breg_matches(tid);
   use crate::composed::spec::alignment::*;
 
@@ -1228,107 +890,21 @@ pub proof fn bs1_cross(tid: TID)
       }
     }
   }
-  bs1_obs_consistency(tid);
-  bs1_park_alignment(tid);
-}
-
-// Observation consistency for step s0 → bs1 (poll@4 Pending).
-proof fn bs1_obs_consistency(tid: TID)
-  ensures
-    observation_consistency_state(bs1(tid)),
-    observation_consistency_step(
-      crate::composed::proof::assumption_satisfiable::arrival_witness(tid), bs1(tid)),
-{
-  let s = crate::composed::proof::assumption_satisfiable::arrival_witness(tid);
-  let s2 = bs1(tid);
-  bexec1_idx(tid); btask_idx();
-  use crate::composed::spec::alignment::*;
-  assert(observation_consistency_state(s2)) by {
-    assert(polled_task_has_log_inv(s2)) by {
-      assert forall |t2: TaskId| el::has_poll_for_id(s2.executor_log, t2) implies s2.task_logs.contains_key(t2) by {
-        if !s2.task_logs.contains_key(t2) {
-          assert forall |i: int| #![trigger s2.executor_log[i]] 0 <= i < s2.executor_log.len()
-            implies !el::is_poll_task_for_id_at(s2.executor_log, i, t2) by { bexec1_flags(tid, i); }
-        }
-      }
-    }
-    assert(pending_poll_inv(s2)) by {
-      assert forall |t2: TaskId| #![trigger s2.task_logs[t2]]
-        s2.task_logs.contains_key(t2) && el::last_poll_is_pending(s2.executor_log, t2)
-        implies task_log_ends_with_pending(s2.task_logs[t2]) by {
-        assert(t2 == tid);
-        assert(s2.task_logs[tid] == btask_pending());
-        assert(ue::is_poll_end_pending(btask_pending()[2]));
-      }
-    }
-  }
-  assert(observation_consistency_step(s, s2)) by {
-    assert(poll_alignment(s, s2)) by {
-      assert forall |t2: TaskId| #![trigger s2.task_logs[t2]]
-        s.task_logs.contains_key(t2) && s2.task_logs.contains_key(t2) &&
-        s.task_logs[t2].len() < s2.task_logs[t2].len()
-        implies el::has_poll_task_for_id_after(s2.executor_log, t2, s.executor_log.len() as int) by {
-        assert(!s.task_logs.contains_key(t2));
-      }
-    }
-    assert(pending_poll_alignment(s, s2)) by {
-      assert forall |t2: TaskId, i: int| #![trigger s2.executor_log[i], s2.task_logs[t2]]
-        s.executor_log.len() as int <= i < s2.executor_log.len() &&
-        el::is_poll_pending_for_id_at(s2.executor_log, i, t2) && s2.task_logs.contains_key(t2)
-        implies task_log_ends_with_pending(s2.task_logs[t2]) by {
-        assert(t2 == tid && i == 4);
-        assert(s2.task_logs[tid] == btask_pending());
-        assert(ue::is_poll_end_pending(btask_pending()[2]));
-      }
-    }
-    assert(new_poll_has_task_log(s, s2)) by {
-      assert forall |t2: TaskId, i: int| #![trigger s2.executor_log[i], s2.task_logs[t2]]
-        s.executor_log.len() as int <= i < s2.executor_log.len() &&
-        el::is_poll_task_for_id_at(s2.executor_log, i, t2)
-        implies s2.task_logs.contains_key(t2) by { assert(i == 4 && t2 == tid); }
-    }
-    assert(new_poll_changes_task_log(s, s2)) by {
-      assert forall |t2: TaskId, i: int| #![trigger s2.executor_log[i], s2.task_logs[t2]]
-        s.executor_log.len() as int <= i < s2.executor_log.len() &&
-        el::is_poll_task_for_id_at(s2.executor_log, i, t2) && s.task_logs.contains_key(t2)
-        implies s.task_logs[t2].len() < s2.task_logs[t2].len() by { assert(!s.task_logs.contains_key(t2)); }
-    }
-  }
-}
-
-proof fn bs1_park_alignment(tid: TID)
-  ensures
-    crate::composed::spec::alignment::park_alignment(
-      crate::composed::proof::assumption_satisfiable::arrival_witness(tid), bs1(tid)),
-{
-  let s2 = bs1(tid);
-  bexec1_idx(tid); breac1_idx();
-  use crate::composed::spec::alignment::*;
-  let e = bexec1(tid);
-  assert(count_park_events_in(e, 6, 6) == 0);
-  assert(count_park_events_in(e, 5, 6) == 0) by { bexec1_flags(tid, 5); }
-  assert(count_park_events_in(e, 4, 6) == 0) by { bexec1_flags(tid, 4); }
-  assert(count_park_events_in(e, 3, 6) == 1) by { bexec1_flags(tid, 3); }
-  assert(count_park_events_in(e, 2, 6) == 1) by { bexec1_flags(tid, 2); }
-  assert(count_park_events_in(e, 1, 6) == 1) by { bexec1_flags(tid, 1); }
-  assert(count_park_events_in(e, 0, 6) == 1) by { bexec1_flags(tid, 0); }
-  let r = breac1();
-  assert(count_park_cycles_in(r, 5, 5) == 0);
-  assert(count_park_cycles_in(r, 4, 5) == 1) by { breac1_flags(4); }
-  assert(count_park_cycles_in(r, 3, 5) == 1) by { breac1_flags(3); }
-  assert(count_park_cycles_in(r, 2, 5) == 1) by { breac1_flags(2); }
-  assert(count_park_cycles_in(r, 1, 5) == 1) by { breac1_flags(1); }
-  assert(count_park_cycles_in(r, 0, 5) == 1) by { breac1_flags(0); }
+  bobservation1(s, s2, tid);
+  bexec_parks(tid);
+  breac_parks();
 }
 
 #[verifier::rlimit(100)]
-pub proof fn bs2_cross(tid: TID)
+pub proof fn bs2_cross(x: Setting, tid: TID)
+  requires
+    x.ok(),
   ensures
-    cross_module_alignment(bs1(tid), bs2(tid)),
+    cross_module_alignment(bs1(x, tid), bs2(x, tid)),
 {
   reveal(cross_module_alignment);
-  let s = bs1(tid);
-  let s2 = bs2(tid);
+  let s = bs1(x, tid);
+  let s2 = bs2(x, tid);
   bexec2_idx(tid); breac2_idx(); btask_idx(); btask_op_facts(); breg_matches(tid);
   use crate::composed::spec::alignment::*;
 
@@ -1384,97 +960,9 @@ pub proof fn bs2_cross(tid: TID)
       }
     }
   }
-  bs2_obs_consistency(tid);
-  bs2_park_alignment(tid);
-}
-
-proof fn bs2_obs_consistency(tid: TID)
-  ensures
-    observation_consistency_state(bs2(tid)),
-    observation_consistency_step(bs1(tid), bs2(tid)),
-{
-  let s = bs1(tid);
-  let s2 = bs2(tid);
-  bexec2_idx(tid); bexec1_idx(tid); btask_idx();
-  use crate::composed::spec::alignment::*;
-  assert(observation_consistency_state(s2)) by {
-    assert(polled_task_has_log_inv(s2)) by {
-      assert forall |t2: TaskId| el::has_poll_for_id(s2.executor_log, t2) implies s2.task_logs.contains_key(t2) by {
-        if !s2.task_logs.contains_key(t2) {
-          assert forall |i: int| #![trigger s2.executor_log[i]] 0 <= i < s2.executor_log.len()
-            implies !el::is_poll_task_for_id_at(s2.executor_log, i, t2) by { bexec2_flags(tid, i); }
-        }
-      }
-    }
-    assert(pending_poll_inv(s2)) by {
-      assert forall |t2: TaskId| #![trigger s2.task_logs[t2]]
-        s2.task_logs.contains_key(t2) && el::last_poll_is_pending(s2.executor_log, t2)
-        implies task_log_ends_with_pending(s2.task_logs[t2]) by {
-        // last poll of tid in bexec2 is @10 (Ready) ⟹ last_poll_is_pending is false
-        assert(t2 == tid);
-        crate::composed::proof::end_to_end::last_poll_idx_properties(s2.executor_log, tid);
-        assert(el::is_poll_task_for_id_at(s2.executor_log, 10, tid));
-        assert(!el::is_poll_pending_for_id_at(s2.executor_log, 10, tid));
-      }
-    }
-  }
-  assert(observation_consistency_step(s, s2)) by {
-    assert(poll_alignment(s, s2)) by {
-      assert forall |t2: TaskId| #![trigger s2.task_logs[t2]]
-        s.task_logs.contains_key(t2) && s2.task_logs.contains_key(t2) &&
-        s.task_logs[t2].len() < s2.task_logs[t2].len()
-        implies el::has_poll_task_for_id_after(s2.executor_log, t2, s.executor_log.len() as int) by {
-        assert(t2 == tid);
-        assert(el::is_poll_task_for_id_at(s2.executor_log, 10, tid) && 6 <= 10);
-      }
-    }
-    assert(pending_poll_alignment(s, s2)) by {
-      assert forall |t2: TaskId, i: int| #![trigger s2.executor_log[i], s2.task_logs[t2]]
-        s.executor_log.len() as int <= i < s2.executor_log.len() &&
-        el::is_poll_pending_for_id_at(s2.executor_log, i, t2) && s2.task_logs.contains_key(t2)
-        implies task_log_ends_with_pending(s2.task_logs[t2]) by {
-        bexec2_flags(tid, i);  // the only new poll (@10) is Ready, not Pending ⟹ vacuous
-      }
-    }
-    assert(new_poll_has_task_log(s, s2)) by {
-      assert forall |t2: TaskId, i: int| #![trigger s2.executor_log[i], s2.task_logs[t2]]
-        s.executor_log.len() as int <= i < s2.executor_log.len() &&
-        el::is_poll_task_for_id_at(s2.executor_log, i, t2)
-        implies s2.task_logs.contains_key(t2) by { assert(i == 10 && t2 == tid); }
-    }
-    assert(new_poll_changes_task_log(s, s2)) by {
-      assert forall |t2: TaskId, i: int| #![trigger s2.executor_log[i], s2.task_logs[t2]]
-        s.executor_log.len() as int <= i < s2.executor_log.len() &&
-        el::is_poll_task_for_id_at(s2.executor_log, i, t2) && s.task_logs.contains_key(t2)
-        implies s.task_logs[t2].len() < s2.task_logs[t2].len() by {
-        assert(i == 10 && t2 == tid);
-        assert(s.task_logs[tid] == btask_pending() && s2.task_logs[tid] == btask_ready());
-      }
-    }
-  }
-}
-
-proof fn bs2_park_alignment(tid: TID)
-  ensures
-    crate::composed::spec::alignment::park_alignment(bs1(tid), bs2(tid)),
-{
-  bexec2_idx(tid); breac2_idx();
-  use crate::composed::spec::alignment::*;
-  let e = bexec2(tid);
-  assert(count_park_events_in(e, 12, 12) == 0);
-  assert(count_park_events_in(e, 11, 12) == 0) by { bexec2_flags(tid, 11); }
-  assert(count_park_events_in(e, 10, 12) == 0) by { bexec2_flags(tid, 10); }
-  assert(count_park_events_in(e, 9, 12) == 1) by { bexec2_flags(tid, 9); }
-  assert(count_park_events_in(e, 8, 12) == 1) by { bexec2_flags(tid, 8); }
-  assert(count_park_events_in(e, 7, 12) == 1) by { bexec2_flags(tid, 7); }
-  assert(count_park_events_in(e, 6, 12) == 1) by { bexec2_flags(tid, 6); }
-  let r = breac2();
-  assert(count_park_cycles_in(r, 10, 10) == 0);
-  assert(count_park_cycles_in(r, 9, 10) == 1) by { breac2_flags(9); }
-  assert(count_park_cycles_in(r, 8, 10) == 1) by { breac2_flags(8); }
-  assert(count_park_cycles_in(r, 7, 10) == 1) by { breac2_flags(7); }
-  assert(count_park_cycles_in(r, 6, 10) == 1) by { breac2_flags(6); }
-  assert(count_park_cycles_in(r, 5, 10) == 1) by { breac2_flags(5); }
+  bobservation2(s, s2, tid);
+  bexec_parks(tid);
+  breac_parks();
 }
 
 // ============================================================================
@@ -1537,79 +1025,24 @@ pub proof fn btask_utilities_inv()
   }
 }
 
-pub proof fn bexec_injected(tid: TID)
-  ensures
-    crate::executor::spec::injection_schedule::injected_tasks(bexec1(tid))
-      =~= seq![crate::executor::spec::types::TaskView { id: tid }],
-    crate::executor::spec::injection_schedule::injected_tasks(bexec2(tid))
-      =~= seq![crate::executor::spec::types::TaskView { id: tid }],
-{
-  use crate::executor::spec::injection_schedule::injected_tasks;
-  bexec1_idx(tid); bexec2_idx(tid);
-  let l1 = bexec1(tid);
-  assert(injected_tasks(l1.subrange(0, 0)) =~= Seq::<crate::executor::spec::types::TaskView>::empty());
-  assert(l1.subrange(0,1).subrange(0,0) =~= l1.subrange(0,0));
-  assert(injected_tasks(l1.subrange(0, 1)) =~= Seq::<crate::executor::spec::types::TaskView>::empty());
-  assert(l1.subrange(0,2).subrange(0,1) =~= l1.subrange(0,1));
-  assert(injected_tasks(l1.subrange(0, 2)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
-  assert(l1.subrange(0,3).subrange(0,2) =~= l1.subrange(0,2));
-  assert(injected_tasks(l1.subrange(0, 3)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
-  assert(l1.subrange(0,4).subrange(0,3) =~= l1.subrange(0,3));
-  assert(injected_tasks(l1.subrange(0, 4)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
-  assert(l1.subrange(0,5).subrange(0,4) =~= l1.subrange(0,4));
-  assert(injected_tasks(l1.subrange(0, 5)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
-  assert(l1.subrange(0,6).subrange(0,5) =~= l1.subrange(0,5));
-  assert(l1.subrange(0,6) =~= l1);
-  assert(injected_tasks(l1) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
-  let l2 = bexec2(tid);
-  assert(l2.subrange(0, 6) =~= l1);
-  assert(injected_tasks(l2.subrange(0, 6)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
-  assert(l2.subrange(0,7).subrange(0,6) =~= l2.subrange(0,6));
-  assert(injected_tasks(l2.subrange(0, 7)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);  // pop@7 = None
-  assert(l2.subrange(0,8).subrange(0,7) =~= l2.subrange(0,7));
-  assert(injected_tasks(l2.subrange(0, 8)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
-  assert(l2.subrange(0,9).subrange(0,8) =~= l2.subrange(0,8));
-  assert(injected_tasks(l2.subrange(0, 9)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
-  assert(l2.subrange(0,10).subrange(0,9) =~= l2.subrange(0,9));
-  assert(injected_tasks(l2.subrange(0, 10)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
-  assert(l2.subrange(0,11).subrange(0,10) =~= l2.subrange(0,10));
-  assert(injected_tasks(l2.subrange(0, 11)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
-  assert(l2.subrange(0,12).subrange(0,11) =~= l2.subrange(0,11));
-  assert(l2.subrange(0,12) =~= l2);
-  assert(injected_tasks(l2) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
-}
-
-pub proof fn bpops_deliver(tid: TID)
-  ensures
-    crate::executor::spec::injection_schedule::pops_deliver_schedule(bexec1(tid), bsched(tid)),
-    crate::executor::spec::injection_schedule::pops_deliver_schedule(bexec2(tid), bsched(tid)),
-{
-  use crate::executor::spec::injection_schedule::*;
-  bexec1_idx(tid); bexec2_idx(tid);
-  bexec_injected(tid);
-  let q = bsched(tid);
-  assert(injected_tasks(bexec1(tid)) =~= q.subrange(0, 1));
-  assert(is_task_prefix(injected_tasks(bexec1(tid)), q));
-  assert(injected_tasks(bexec2(tid)) =~= q.subrange(0, 1));
-  assert(is_task_prefix(injected_tasks(bexec2(tid)), q));
-}
-
-pub proof fn bs1_composed_progress(tid: TID)
+pub proof fn bs1_composed_progress(x: Setting, tid: TID)
+  requires
+    x.ok(),
   ensures
     composed_progress(
-      crate::composed::proof::assumption_satisfiable::arrival_witness(tid), bs1(tid)),
+      bs0(x, tid), bs1(x, tid)),
 {
   reveal(composed_progress);
-  let s = crate::composed::proof::assumption_satisfiable::arrival_witness(tid);
-  let s2 = bs1(tid);
+  let s = bs0(x, tid);
+  let s2 = bs1(x, tid);
   assert(el::is_prefix_of(s.executor_log, s2.executor_log)) by { assert(s.executor_log =~= s2.executor_log.subrange(0, 0)); }
   assert(rl::is_prefix_of(s.reactor_log, s2.reactor_log)) by { assert(s.reactor_log =~= s2.reactor_log.subrange(0, 0)); }
   assert(is_extension_of(s, s2));
-  bexec1_exec_progress(tid);
-  assert(s.executor_log =~= Seq::<ee::ExecutorEvent>::empty());
+  bexec1_exec_progress(tid, x.numbers);
+  assert(s.executor_log =~= Seq::empty());
   breac1_reac_progress();
   assert(s.reactor_log =~= Seq::<re::ReactorEvent>::empty());
-  bs1_cross(tid);
+  bs1_cross(x, tid);
   assert(crate::composed::spec::progress::task_logs_preserve_utilities_inv(s, s2)) by {
     btask_utilities_inv();
     assert forall |t2: TaskId| s2.task_logs.contains_key(t2) implies
@@ -1618,28 +1051,31 @@ pub proof fn bs1_composed_progress(tid: TID)
     }
   }
   monotonic_alignment_holds_single(s2, tid);
-  bpops_deliver(tid);
+  bqueue_logs_agree(s2, tid);
+  bglob_queue(tid);
   // fired_wake_queued_step vacuous: no WakeTask in the reactor log at s.
   crate::composed::proof::assumption_satisfiable::no_waketask_no_fired_wake(s, s2);
 }
 
-pub proof fn bs2_composed_progress(tid: TID)
+pub proof fn bs2_composed_progress(x: Setting, tid: TID)
+  requires
+    x.ok(),
   ensures
-    composed_progress(bs1(tid), bs2(tid)),
+    composed_progress(bs1(x, tid), bs2(x, tid)),
 {
   reveal(composed_progress);
-  let s = bs1(tid);
-  let s2 = bs2(tid);
+  let s = bs1(x, tid);
+  let s2 = bs2(x, tid);
   bexec2_idx(tid); breac2_idx(); btask_idx();
-  assert(el::is_prefix_of(s.executor_log, s2.executor_log)) by { assert(s.executor_log =~= s2.executor_log.subrange(0, 6)); }
+  assert(el::is_prefix_of(s.executor_log, s2.executor_log)) by { assert(s.executor_log =~= s2.executor_log.subrange(0, 7)); }
   assert(rl::is_prefix_of(s.reactor_log, s2.reactor_log)) by { assert(s.reactor_log =~= s2.reactor_log.subrange(0, 5)); }
   assert(is_extension_of(s, s2)) by {
     assert(s.task_logs[tid] == btask_pending() && s2.task_logs[tid] == btask_ready());
     assert(crate::composed::spec::state::is_task_log_prefix(btask_pending(), btask_ready()));
   }
-  bexec2_exec_progress(tid);
+  bexec2_exec_progress(tid, x.numbers);
   breac2_reac_progress();
-  bs2_cross(tid);
+  bs2_cross(x, tid);
   assert(crate::composed::spec::progress::task_logs_preserve_utilities_inv(s, s2)) by {
     btask_utilities_inv();
     assert forall |t2: TaskId| s2.task_logs.contains_key(t2) implies
@@ -1648,7 +1084,8 @@ pub proof fn bs2_composed_progress(tid: TID)
     }
   }
   monotonic_alignment_holds_single(s2, tid);
-  bpops_deliver(tid);
+  bqueue_logs_agree(s2, tid);
+  bglob_queue(tid);
   // fired_wake_queued_step vacuous: bs1's reactor log (breac1) has no WakeTask. The
   // timer fires WITHIN this step, at breac2[8], and the park@9 of the step names tid.
   assert forall |w: int| 0 <= w < s.reactor_log.len() implies
@@ -1803,138 +1240,19 @@ proof fn breac_env_facts(s: ComposedState, tid: TID)
   }
 }
 
-pub proof fn b_common_env_facts(s: ComposedState, tid: TID)
-  requires
-    (s.reactor_log == breac1() && s.executor_log == bexec1(tid) && s.task_logs == Map::<TaskId, ul::Log>::empty().insert(tid, btask_pending()) && s.injection_schedule == bsched(tid)) ||
-    (s.reactor_log == breac2() && s.executor_log == bexec2(tid) && s.task_logs == Map::<TaskId, ul::Log>::empty().insert(tid, btask_ready()) && s.injection_schedule == bsched(tid)),
-    get_max_queue_length(s) >= 1,
-  ensures
-    el::tid_unique(s.executor_log, tid),
-    queue_length_bounded(s),
-{
-  let is1 = s.executor_log == bexec1(tid);
-  bexec1_idx(tid); bexec2_idx(tid); btask_idx();
-  let l = s.executor_log;
-  assert(el::tid_unique(l, tid)) by {
-    assert forall |a: int, b: int| 0 <= a < b < l.len() &&
-      el::is_pop_injection_at(l, a) && ee::get_pop_injection_task(l[a]) == Some(crate::executor::spec::types::TaskView { id: tid }) &&
-      el::is_pop_injection_at(l, b) && ee::get_pop_injection_task(l[b]) == Some(crate::executor::spec::types::TaskView { id: tid })
-      implies false by {
-      if is1 { bexec1_flags(tid, a); bexec1_flags(tid, b); } else { bexec2_flags(tid, a); bexec2_flags(tid, b); }
-    }
-  }
-  if is1 { bexec1_queue_len(tid); } else { bexec2_queue_len(tid); }
-  assert(queue_length_bounded(s)) by {
-    assert forall |i: int|
-      #![trigger crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, i)]
-      0 <= i <= l.len() implies
-      crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, i).len() <= get_max_queue_length(s) by {
-      if is1 { bexec1_queue_len(tid); } else { bexec2_queue_len(tid); }
-    }
-  }
-}
-
-pub proof fn bexec1_queue_len(tid: TID)
-  ensures
-    forall |i: int| 0 <= i <= bexec1(tid).len() ==>
-      #[trigger] crate::executor::invariants::fifo_task_selection::fifo_queue_at(bexec1(tid), i).len() <= 1,
-    forall |i: int| 0 <= i <= bexec1(tid).len() ==>
-      #[trigger] el::fifo_queue_at_for_persistent(bexec1(tid), i).len() <= 1,
-{
-  use crate::executor::invariants::fifo_task_selection::fifo_queue_at;
-  bexec1_idx(tid);
-  let l = bexec1(tid);
-  bexec1_queue(tid);
-  assert(fifo_queue_at(l, 5) =~= Seq::<TID>::empty());
-  assert forall |i: int| 0 <= i <= l.len() implies #[trigger] fifo_queue_at(l, i).len() <= 1 by {
-    bexec1_queue(tid);
-    assert(fifo_queue_at(l, 5) =~= Seq::<TID>::empty());
-    if 2 <= i <= 4 { } else if i == 5 || i == 6 { assert(fifo_queue_at(l, i) =~= Seq::<TID>::empty()); }
-  }
-  assert forall |i: int| 0 <= i <= l.len() implies #[trigger] el::fifo_queue_at_for_persistent(l, i).len() <= 1 by {
-    bexec1_queue(tid);
-    assert(fifo_queue_at(l, 5) =~= Seq::<TID>::empty());
-    if 2 <= i <= 4 { } else if i == 5 || i == 6 { assert(fifo_queue_at(l, i) =~= Seq::<TID>::empty()); }
-  }
-}
-
-pub proof fn bexec2_queue_len(tid: TID)
-  ensures
-    forall |i: int| 0 <= i <= bexec2(tid).len() ==>
-      #[trigger] crate::executor::invariants::fifo_task_selection::fifo_queue_at(bexec2(tid), i).len() <= 1,
-    forall |i: int| 0 <= i <= bexec2(tid).len() ==>
-      #[trigger] el::fifo_queue_at_for_persistent(bexec2(tid), i).len() <= 1,
-{
-  use crate::executor::invariants::fifo_task_selection::fifo_queue_at;
-  bexec2_idx(tid);
-  let l = bexec2(tid);
-  bexec2_queue(tid);
-  assert forall |i: int| 0 <= i <= l.len() implies #[trigger] fifo_queue_at(l, i).len() <= 1 by {
-    bexec2_queue(tid);
-    if 2 <= i <= 4 { } else if 5 <= i <= 9 { } else if i == 10 { }
-    else if i == 11 || i == 12 { assert(fifo_queue_at(l, i) =~= Seq::<TID>::empty()); }
-  }
-  assert forall |i: int| 0 <= i <= l.len() implies #[trigger] el::fifo_queue_at_for_persistent(l, i).len() <= 1 by {
-    bexec2_queue(tid);
-    if 2 <= i <= 4 { } else if 5 <= i <= 9 { } else if i == 10 { }
-    else if i == 11 || i == 12 { assert(fifo_queue_at(l, i) =~= Seq::<TID>::empty()); }
-  }
-}
-
-pub proof fn bpoll_count_bexec1(tid: TID)
-  ensures
-    crate::composed::spec::assumptions::count_polls_for_tid(bexec1(tid), tid) == 1,
-{
-  bexec1_idx(tid);
-  use crate::composed::spec::assumptions::count_polls_for_tid;
-  let l = bexec1(tid);
-  assert(count_polls_for_tid(l.subrange(0, 0), tid) == 0);
-  assert(l.subrange(0,1).subrange(0,0) =~= l.subrange(0,0));
-  assert(count_polls_for_tid(l.subrange(0, 1), tid) == 0) by { bexec1_flags(tid, 0); }
-  assert(l.subrange(0,2).subrange(0,1) =~= l.subrange(0,1));
-  assert(count_polls_for_tid(l.subrange(0, 2), tid) == 0) by { bexec1_flags(tid, 1); }
-  assert(l.subrange(0,3).subrange(0,2) =~= l.subrange(0,2));
-  assert(count_polls_for_tid(l.subrange(0, 3), tid) == 0) by { bexec1_flags(tid, 2); }
-  assert(l.subrange(0,4).subrange(0,3) =~= l.subrange(0,3));
-  assert(count_polls_for_tid(l.subrange(0, 4), tid) == 0) by { bexec1_flags(tid, 3); }
-  assert(l.subrange(0,5).subrange(0,4) =~= l.subrange(0,4));
-  assert(count_polls_for_tid(l.subrange(0, 5), tid) == 1) by { bexec1_flags(tid, 4); }
-  assert(l.subrange(0, 6) =~= l);
-  assert(l.subrange(0,6).subrange(0,5) =~= l.subrange(0,5));
-  assert(count_polls_for_tid(l, tid) == 1) by { bexec1_flags(tid, 5); }
-}
-
-pub proof fn bs0_env(tid: TID)
-  ensures
-    env_N(crate::composed::proof::assumption_satisfiable::arrival_witness(tid), tid, 2nat),
-{
-  let s = crate::composed::proof::assumption_satisfiable::arrival_witness(tid);
-  crate::composed::proof::assumption_satisfiable::env_core_holds_empty_logs(s, tid);
-  assert(end_to_end_env(s, tid));
-  assert(bounded_poll_count_here_with_bound(s, tid, 2nat)) by {
-    assert(crate::composed::spec::assumptions::count_polls_for_tid(s.executor_log, tid) == 0);
-  }
-  assert forall |rid: ResourceIdView, n: nat|
-    #![trigger io_ready_forward_here(s.reactor_log, rid, n)]
-    io_ready_forward_here(s.reactor_log, rid, n) by {
-    assert(crate::reactor::contracts::bounded_io_wakeup::find_last_set_waker_for_rid(s.reactor_log, rid, 0) == -1);
-  }
-  assert(!s.task_logs.contains_key(tid));
-  crate::composed::proof::assumption_satisfiable::task_wake_queued_within_vacuous(s, tid, 3nat);
-}
-
 #[verifier::rlimit(100)]
-proof fn bs1_env(tid: TID)
+proof fn bs1_env(x: Setting, tid: TID)
   requires
-    get_max_queue_length(bs1(tid)) >= 1,
-    get_max_timer_deadline_gap(bs1(tid), tid) >= 3,
+    x.ok(),
+    get_max_timer_deadline_gap(bs1(x, tid), tid) >= 3,
   ensures
-    env_N(bs1(tid), tid, 2nat),
+    env_N(bs1(x, tid), tid, 2nat),
 {
-  let s = bs1(tid);
+  let s = bs1(x, tid);
   bexec1_idx(tid); breac1_idx(); btask_idx();
   breac_env_facts(s, tid);
-  b_common_env_facts(s, tid);
+  bexec_env(s, tid);
+  btask_no_yield();
   assert(bounded_poll_count_here_with_bound(s, tid, 2nat)) by { bpoll_count_bexec1(tid); }
   assert(env_holds_at_state_core(s, tid));
   assert(end_to_end_env(s, tid));
@@ -1950,79 +1268,53 @@ proof fn bs1_env(tid: TID)
 }
 
 #[verifier::rlimit(100)]
-proof fn bs2_env(tid: TID)
+proof fn bs2_env(x: Setting, tid: TID)
   requires
-    get_max_queue_length(bs2(tid)) >= 1,
-    get_max_timer_deadline_gap(bs2(tid), tid) >= 3,
+    x.ok(),
+    get_max_timer_deadline_gap(bs2(x, tid), tid) >= 3,
   ensures
-    env_N(bs2(tid), tid, 2nat),
+    env_N(bs2(x, tid), tid, 2nat),
 {
-  let s = bs2(tid);
+  let s = bs2(x, tid);
   bexec2_idx(tid); breac2_idx(); btask_idx();
   breac_env_facts(s, tid);
-  b_common_env_facts(s, tid);
-  assert(bounded_poll_count_here_with_bound(s, tid, 2nat)) by {
-    assert(el::is_poll_ready_for_id_at(s.executor_log, 10, tid));
-    assert(crate::composed::spec::assumptions::task_polled_to_ready(s.executor_log, tid));
-  }
+  bexec_env(s, tid);
+  btask_no_yield();
+  blast_poll(tid);
   assert(env_holds_at_state_core(s, tid));
   assert(end_to_end_env(s, tid));
-  assert(!el::last_poll_is_pending(s.executor_log, tid)) by {
-    crate::composed::proof::end_to_end::last_poll_idx_properties(s.executor_log, tid);
-    assert(el::is_poll_task_for_id_at(s.executor_log, 10, tid));
-    assert(!el::is_poll_pending_for_id_at(s.executor_log, 10, tid));
-  }
+  blast_poll(tid);
   crate::composed::proof::assumption_satisfiable::task_wake_queued_within_vacuous(s, tid, 3nat);
 }
 
-pub proof fn b_domain_inhabited(tid: TaskId)
+/// The example run: tid arrives, waits for its timer and finishes in the second tick, for any
+/// `fair` numbers of the runtime.
+pub proof fn b_domain_inhabited(x: Setting, tid: TaskId)
   requires
-    get_max_queue_length(bs1(tid)) >= 1,
-    get_max_timer_deadline_gap(bs1(tid), tid) >= 3,
+    x.ok(),
+    get_max_timer_deadline_gap(bs1(x, tid), tid) >= 3,
   ensures
-    crate::composed::proof::assumption_satisfiable::ete_reachable_N(
-      crate::composed::proof::assumption_satisfiable::arrival_witness(tid), bs2(tid), 2nat, 2nat, tid),
-    crate::composed::spec::contract::end_to_end_response(bs2(tid), tid),
-    !crate::composed::spec::contract::end_to_end_trigger(
-      crate::composed::proof::assumption_satisfiable::arrival_witness(tid), tid),
-    !crate::composed::spec::contract::end_to_end_response(
-      crate::composed::proof::assumption_satisfiable::arrival_witness(tid), tid),
+    crate::composed::proof::assumption_satisfiable::ete_reachable_N(bs0(x, tid), bs2(x, tid), 2, 2, tid),
+    crate::composed::proof::assumption_satisfiable::theorem_applies(bs0(x, tid), tid, 0),
+    crate::composed::spec::contract::end_to_end_response(bs2(x, tid), tid),
+    !crate::composed::spec::contract::end_to_end_response(bs0(x, tid), tid),
 {
-  let s0 = crate::composed::proof::assumption_satisfiable::arrival_witness(tid);
-  let s1 = bs1(tid);
-  let s2 = bs2(tid);
-  bexec2_idx(tid);
-  assert(get_max_queue_length(s2) == get_max_queue_length(s1));
-  assert(get_max_timer_deadline_gap(s2, tid) == get_max_timer_deadline_gap(s1, tid));
-  bs0_env(tid); bs1_env(tid); bs2_env(tid);
-  bs1_composed_progress(tid); bs2_composed_progress(tid);
-  let progress = crate::composed::spec::progress::composed_module_spec().progress;
-  let env = |x: ComposedState, t2: TaskId| env_N(x, t2, 2nat);
-  let trace: Seq<ComposedState> = seq![s0, s1, s2];
-  assert(crate::framework::module_spec::is_valid_trace(progress, trace)) by {
-    assert forall |i: int| 0 <= i < trace.len() - 1 implies progress(#[trigger] trace[i], trace[i + 1]) by {
-      if i == 0 { assert((progress)(s0, s1)); } else { assert(i == 1); assert((progress)(s1, s2)); }
-    }
-  }
-  assert(crate::framework::module_spec::env_holds_along(progress, trace, env, tid)) by {
-    assert forall |i: int| 0 <= i < trace.len() implies #[trigger] env(trace[i], tid) by {
-      if i == 0 { } else if i == 1 { } else { assert(i == 2); }
-    }
-  }
-  assert(crate::framework::module_spec::env_progress_n(progress, s0, s2, 2nat, env, tid)) by {
-    assert(trace.len() == 2nat + 1 && trace.first() == s0 && trace.last() == s2 &&
-      crate::framework::module_spec::is_valid_trace(progress, trace) &&
-      crate::framework::module_spec::env_holds_along(progress, trace, env, tid));
-  }
-  assert(crate::composed::spec::contract::end_to_end_response(s2, tid)) by {
-    assert(el::is_poll_ready_for_id_at(s2.executor_log, 10, tid));
-  }
-  assert(!crate::composed::spec::contract::end_to_end_trigger(s0, tid)) by {
-    assert forall |i: int| #![trigger s0.executor_log[i]] 0 <= i < s0.executor_log.len() implies false by {}
-  }
-  assert(!crate::composed::spec::contract::end_to_end_response(s0, tid)) by {
-    assert forall |i: int| #![trigger s0.executor_log[i]] 0 <= i < s0.executor_log.len() implies false by {}
-  }
+  assert(get_max_timer_deadline_gap(bs2(x, tid), tid) == get_max_timer_deadline_gap(bs1(x, tid), tid));
+  bs0_env(x, tid); bs1_env(x, tid); bs2_env(x, tid);
+  bs1_composed_progress(x, tid); bs2_composed_progress(x, tid);
+  two_steps_reach(bs0(x, tid), bs1(x, tid), bs2(x, tid), tid);
+  crate::composed::proof::assumption_satisfiable::env_precondition_satisfiable(
+    tid, x.numbers, x.max_local_q, x.max_global_q);
+  blast_poll(tid);
+}
+
+/// The task does not yield in the example.
+proof fn btask_no_yield()
+  ensures
+    !ul::has_defer_in_current_poll(btask_pending(), 2),
+    !ul::has_defer_in_current_poll(btask_ready(), 4),
+{
+  btask_idx();
 }
 
 }

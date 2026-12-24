@@ -229,20 +229,15 @@ pub open spec fn has_registered_rid(l: task_log::Log, rid: utilities_events::RID
     utilities_events::get_resource_id(l[i]) == Some(rid)
 }
 
-// MODELING NOTE (P6, resolved): this excludes an execution where, within a
-// SINGLE step, tid is polled Pending and then (same step) woken and re-polled to
-// a non-pending result — because that step's task log would NOT end with Pending
-// while still containing a new pending poll. This is INTENDED, not a bug: the
-// executor model does at most ONE poll of a given task per tick (see
-// tick_polls_if_runnable / fifo_task_selection; the P5a/P5b witnesses each poll
-// once per tick), so "new pending poll in this step" ⟹ it is the step's last
-// poll ⟹ the task log ends with Pending. A model that polled a task twice in one
-// tick would need this weakened to "the LAST new poll's result matches".
+// If the last poll of tid in the step is Pending, its task log ends with a Pending. A tick may
+// poll a task more than once, so the rule says nothing about the earlier ones.
 pub open spec fn pending_poll_alignment(s: ComposedState, s_prime: ComposedState) -> bool {
   forall |tid: TaskId, i: int|
     #![trigger s_prime.executor_log[i], s_prime.task_logs[tid]]
     s.executor_log.len() as int <= i < s_prime.executor_log.len() &&
     executor_log::is_poll_pending_for_id_at(s_prime.executor_log, i, tid) &&
+    (forall |j: int| i < j < s_prime.executor_log.len() ==>
+      !executor_log::is_poll_task_for_id_at(s_prime.executor_log, j, tid)) &&
     s_prime.task_logs.contains_key(tid)
     ==>
     task_log_ends_with_pending(s_prime.task_logs[tid])
@@ -563,7 +558,7 @@ pub open spec fn observation_consistency_state(s: ComposedState) -> bool {
 pub open spec fn observation_consistency_step(s: ComposedState, s_prime: ComposedState) -> bool {
   // (1) task_log grows ⟹ executor polled the task in this step
   poll_alignment(s, s_prime) &&
-  // (2) New poll with Pending result ⟹ task log ends with Pending
+  // (2) Last new poll with Pending result ⟹ task log ends with Pending
   pending_poll_alignment(s, s_prime) &&
   // (3) New poll ⟹ task log entry exists
   new_poll_has_task_log(s, s_prime) &&
@@ -571,21 +566,9 @@ pub open spec fn observation_consistency_step(s: ComposedState, s_prime: Compose
   new_poll_changes_task_log(s, s_prime)
 }
 
-// C_state — Wakeup Routing, state form. RETIRED (Phase D): this category carried NO
-// state-form content (was `≡ true`). Wake routing is in composed_progress (timer/io via
-// fired_wake_queued_step, deferred via deferred_drain_step) and in env_N (task wakes via
-// task_wake_queued_within), so the placeholder conjunct is dropped from
-// cross_module_alignment and the predicate deleted.
-
-// C_step — Wakeup Routing, step form.
-// Park sync between executor and reactor. The wake-routing "which task a drain
-// delivers" content used to be stated here too (waker_queue_alignment /
-// new_wake_new_drain_alignment / pending_defer_drain_alignment), but delivery
-// is now modeled by fired_wake_queued_step and
-// deferred_drain_step of composed_progress — the free-delivery predicate
-// this comment once pointed to (wake_routing_consequence_holds) is RETIRED.
-// Those alignment clauses were dead (only the never-called contract_chaining
-// consumed them), so they were removed.
+// C_step — Wakeup Routing, step form: park sync between executor and reactor. Where a wake goes
+// is not stated here but in composed_progress (timer and io: fired_wake_queued_step) and in
+// env_N (task wakes: task_wake_queued_within). There is no state form.
 pub open spec fn wakeup_routing_step(s: ComposedState, s_prime: ComposedState) -> bool {
   // Park sync: count of executor Park events == count of reactor park cycles
   park_alignment(s, s_prime)

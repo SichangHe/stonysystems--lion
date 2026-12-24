@@ -17,9 +17,25 @@ pub proof fn composed_progress_implies_executor_progress(
   requires
     composed_progress(s, s_prime),
   ensures
-    crate::executor::executor_progress(s.executor_log, s_prime.executor_log),
+    crate::executor::executor_progress(s.executor_log, s_prime.executor_log, s.numbers),
+    s_prime.numbers == s.numbers,
 {
   reveal(composed_progress);
+}
+
+proof fn numbers_stay(trace: Seq<ComposedState>, i: int)
+  requires
+    is_valid_trace(composed_module_spec().progress, trace),
+    0 <= i < trace.len(),
+  ensures
+    trace[i].numbers == trace[0].numbers,
+  decreases i,
+{
+  if i > 0 {
+    numbers_stay(trace, i - 1);
+    assert((composed_module_spec().progress)(trace[i - 1], trace[i]));
+    composed_progress_implies_executor_progress(trace[i - 1], trace[i]);
+  }
 }
 
 // k-step composed_progress projects to k-step executor_progress.
@@ -32,7 +48,7 @@ pub proof fn composed_progress_n_implies_executor_progress_n(
     progress_n(composed_module_spec().progress, s, s_prime, k),
   ensures
     progress_n(
-      crate::executor::executor_module_spec().progress,
+      crate::executor::executor_module_spec(s.numbers).progress,
       s.executor_log,
       s_prime.executor_log,
       k,
@@ -46,6 +62,10 @@ pub proof fn composed_progress_n_implies_executor_progress_n(
     trace.last() == s_prime &&
     is_valid_trace(composed_module_spec().progress, trace);
 
+  // The numbers stay the same.
+  assert forall |i: int| 0 <= i < trace.len() implies #[trigger] trace[i].numbers == s.numbers by {
+    numbers_stay(trace, i);
+  }
   // Project trace to executor_log component.
   let exec_trace: Seq<crate::executor::spec::log::Log> =
     Seq::new(trace.len(), |i: int| trace[i].executor_log);
@@ -57,10 +77,10 @@ pub proof fn composed_progress_n_implies_executor_progress_n(
     assert(exec_trace[exec_trace.len() - 1] == trace[trace.len() - 1].executor_log);
   };
   assert(is_valid_trace(
-    crate::executor::executor_module_spec().progress, exec_trace
+    crate::executor::executor_module_spec(s.numbers).progress, exec_trace
   )) by {
     assert forall |i: int| 0 <= i < exec_trace.len() - 1 implies
-      (crate::executor::executor_module_spec().progress)(
+      (crate::executor::executor_module_spec(s.numbers).progress)(
         #[trigger] exec_trace[i], exec_trace[i + 1]
       )
     by {

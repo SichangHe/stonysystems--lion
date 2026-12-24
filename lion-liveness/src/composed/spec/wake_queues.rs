@@ -5,7 +5,11 @@ use crate::composed::spec::state::*;
 use crate::composed::spec::types::*;
 use crate::executor::spec::log as executor_log;
 #[allow(unused_imports)]
-use crate::executor::spec::events as executor_events;
+use crate::executor::spec::events::{How, Joined};
+#[allow(unused_imports)]
+use crate::executor::spec::global_log::*;
+#[cfg(verus_keep_ghost)]
+use crate::executor::invariants::looks_at_global_queue::yields_waiting;
 use crate::reactor::spec::log as reactor_log;
 
 verus! {
@@ -31,65 +35,20 @@ pub open spec fn timer_wake_owned(s: ComposedState, tid: TaskId) -> bool {
   }
 }
 
-// ============================================================================
-// The Deferred queue, a DERIVED quantity
-//
-// It is modeled as a DERIVED spec function of the logs — pinned to
-// the actual wake/drain events, NOT a free ComposedState field or a free env
-// assumption. This is the dual of the injection queue's `injection_schedule` +
-// `pop_follows_schedule`, but for INTERNAL causes the queue content must be tied
-// to the events (here: the task's own `Defer` op and the `Drain{Deferred}`
-// events), so it is derived rather than a free schedule.
-// ============================================================================
-
-// An event at or after `start` put tid into the runnable FIFO.
+// An event at or after `start` put tid into the local queue.
 pub open spec fn joined_since(l: executor_log::Log, tid: TaskId, start: int) -> bool {
   exists |d: int|
     #![trigger l[d]]
     start <= d < l.len() && executor_log::task_joins_at(l, d, tid)
 }
 
-// tid currently sits in the (derived) Deferred queue: its most recent poll ended
-// Pending with a `Defer` in that poll, and it has not joined the runnable FIFO
-// since the poll began. Determined ENTIRELY by the logs (task self-defer +
-// executor events) — no free field, no owner resolution (Deferred is a self-wake).
-// A task that is also woken in the poll in which it yields is not in that queue: it
-// joins the FIFO at once, which the `joined` of that very poll shows.
-pub open spec fn in_deferred_queue(s: ComposedState, tid: TaskId) -> bool {
-  s.task_logs.contains_key(tid) &&
-  executor_log::last_poll_is_pending(s.executor_log, tid) &&
-  crate::utilities::spec::log::has_defer_in_current_poll(
-    s.task_logs[tid], (s.task_logs[tid].len() - 1) as int) &&
-  !joined_since(
-    s.executor_log, tid, executor_log::last_poll_idx_for_id(s.executor_log, tid))
-}
-
-// STEP constraint (goes in composed_progress): the MODELED routing for the
-// Deferred queue. A task
-// in the deferred queue at `s` is TAKEN by any Drain{Deferred} appended in the
-// step s → s_prime (one-shot: the deferred queue is drained entirely each tick).
-// Combined with tick_has_drain_deferred (a Drain{Deferred} occurs each tick) and
-// in_deferred_queue persistence (a not-yet-re-polled deferred task stays queued),
-// this DERIVES delivery: deferred task → next tick's drain → runnable FIFO → poll.
-// Pinned to the actual Defer event (via in_deferred_queue), not a free assumption.
-// Vacuous for traces with no deferred tasks (antecedent false).
-pub open spec fn deferred_drain_step(s: ComposedState, s_prime: ComposedState) -> bool {
-  forall |tid: TaskId, d: int|
-    #![trigger s_prime.executor_log[d], in_deferred_queue(s, tid)]
-    in_deferred_queue(s, tid) &&
-    s.executor_log.len() as int <= d < s_prime.executor_log.len() &&
-    executor_log::is_drain_deferred_at(s_prime.executor_log, d)
-    ==>
-    executor_log::task_id_in_drain_at(s_prime.executor_log, d, tid)
-}
-
 // ============================================================================
 // Timer and io wakes.
 //
-// A wake puts its task into the runnable FIFO at once: the reactor calls the waker on the
-// executor's thread, and the `joined` of the park names the task. lion-liveness does not see
+// A wake puts its task into the local queue at once, unless the task is marked as queued: the
+// reactor calls the waker on the executor's thread, and the `joined` of the park names the task. lion-liveness does not see
 // the waker's code, only that a WakeTask fired in the reactor log. So that the woken task is
-// in the FIFO is a rule of the model: fired_wake_queued_step.
+// in the queue is a rule of the model: fired_wake_queued_step.
 // ============================================================================
 
 // io analog of timer_wake_owned (moved here from assumption_satisfiable.rs, io
@@ -130,34 +89,38 @@ pub open spec fn in_run_queue(l: executor_log::Log, tid: TaskId) -> bool {
   crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, l.len() as int).contains(tid)
 }
 
-// tid is in the runnable FIFO before the step, or joins it during the step.
-pub open spec fn queued_or_joins_in_step(
-  l: executor_log::Log, l_prime: executor_log::Log, tid: TaskId,
-) -> bool {
-  ||| in_run_queue(l, tid)
-  ||| joined_since(l_prime, tid, l.len() as int)
+/// tid is in one of the two queues.
+pub open spec fn waits_in_a_queue(s: ComposedState, tid: TaskId) -> bool {
+  ||| in_run_queue(s.executor_log, tid)
+  // By `yields_are_queued`, an entry for the yield is in the global queue then.
+  ||| yields_waiting(s.executor_log, tid) > 0
+  ||| global_queue(s.global_log).contains(Joined { id: tid, how: How::Woken })
 }
 
 // STEP constraint (goes in composed_progress): ASSUMED routing of timer and io wakes. If a
-// timer or io that tid waits for has fired and tid was not polled since, tid is in the
-// runnable FIFO, or joins it during the step.
-// True of real runs: the waker queues the task at once, unless it is queued already. If it is
-// queued because it yielded, the next Drain{Deferred} moves it to the FIFO.
-// Not true if two tasks wait for one io resource, one to read and one to write:
-// io_wake_in_current_window compares the resource, not the waker, so the wake of one also counts
-// for the other. Such runs are outside of the theorem.
+// timer or io that tid waits for has fired and tid was not polled since, tid is in one of the
+// queues, or joins the local one during the step, or is in a queue after it.
+// Real runs do so, but for two cases, which are outside of the theorem:
+// - Another thread has won the wake of tid, but was held up for more than a tick before it put
+//   tid into the global queue. The timer or io then finds tid marked as queued and leaves it.
+// - Two tasks wait for one io resource, one to read and one to write: io_wake_in_current_window
+//   compares the resource, not the waker, so the wake of one also counts for the other.
 #[verifier::opaque]
 pub open spec fn fired_wake_queued_step(s: ComposedState, s_prime: ComposedState) -> bool {
   forall |tid: TaskId|
     #![trigger reactor_wake_arrival(s, tid)]
     reactor_wake_arrival(s, tid) &&
     executor_log::last_poll_is_pending(s.executor_log, tid)
-    ==> queued_or_joins_in_step(s.executor_log, s_prime.executor_log, tid)
+    ==> {
+      ||| waits_in_a_queue(s, tid)
+      ||| joined_since(s_prime.executor_log, tid, s.executor_log.len() as int)
+      ||| waits_in_a_queue(s_prime, tid)
+    }
 }
 
 // ============================================================================
 // Task wakes: another task or thread calls the waker. lion-liveness does not model who does,
-// so that it happens is ASSUMED (env_N), as for injection's "task is spawned".
+// so that it happens is ASSUMED (env_N).
 // ============================================================================
 
 // In its current poll the task asked for a task wake, and for nothing else that could wake it.
@@ -169,10 +132,10 @@ pub open spec fn waits_only_for_task_wake(l: crate::utilities::spec::log::Log) -
   !crate::utilities::spec::log::has_defer_in_current_poll(l, last)
 }
 
-// ASSUMED (env_N). A task that waits only for a task wake is in the runnable FIFO once n ticks
-// have ended since its last poll: by then somebody woke it. In a real run a wake puts the task
-// there, and it stays until its next poll. A run in which nobody wakes the task is outside of
-// env_N, as one with a socket that never gets ready is.
+// ASSUMED (env_N). Once n ticks have ended since its last poll, a task that waits only for a
+// task wake is in one of the queues: by then somebody woke it, and whoever won the wake has put
+// the task into a queue. A run in which nobody wakes the task is outside of env_N, as one with a
+// socket that never gets ready is.
 #[verifier::opaque]
 pub open spec fn task_wake_queued_within(s: ComposedState, tid: TaskId, n: nat) -> bool {
   s.task_logs.contains_key(tid) &&
@@ -180,7 +143,7 @@ pub open spec fn task_wake_queued_within(s: ComposedState, tid: TaskId, n: nat) 
   waits_only_for_task_wake(s.task_logs[tid]) &&
   executor_log::count_tick_ends_after(
     s.executor_log, executor_log::last_poll_idx_for_id(s.executor_log, tid)) >= n
-  ==> in_run_queue(s.executor_log, tid)
+  ==> waits_in_a_queue(s, tid)
 }
 
 }

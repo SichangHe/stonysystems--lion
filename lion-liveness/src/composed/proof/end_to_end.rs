@@ -13,6 +13,11 @@ use crate::composed::spec::assumptions::*;
 use crate::framework::async_contract::*;
 #[cfg(verus_keep_ghost)]
 use crate::framework::module_spec::progress_preserves_wf;
+#[cfg(verus_keep_ghost)]
+pub use crate::executor::proof::local_wait::{
+  last_poll_idx_properties, tid_in_fifo_queue_at, joining_adds_tid_to_queue,
+  tid_survives_or_polled_in_range,
+};
 
 verus! {
 
@@ -26,9 +31,8 @@ pub proof fn composed_progress_preserves_wf_lemma(s: ComposedState, s_prime: Com
 {
   reveal(composed_progress);
 
-  assert(crate::composed::spec::progress::executor_progress(s.executor_log, s_prime.executor_log));
-  assert(crate::executor::executor_progress(s.executor_log, s_prime.executor_log));
-  assert(crate::executor::invariants::executor_inv(s_prime.executor_log));
+  assert(crate::executor::executor_progress(s.executor_log, s_prime.executor_log, s.numbers));
+  assert(crate::executor::invariants::executor_inv(s_prime.executor_log, s_prime.numbers));
 
   assert(crate::composed::spec::progress::reactor_progress(s.reactor_log, s_prime.reactor_log));
   assert(crate::reactor::reactor_progress(s.reactor_log, s_prime.reactor_log));
@@ -270,56 +274,6 @@ proof fn operation_alignment_preserved_lemma(s: ComposedState, s_prime: Composed
     }
   };
   assert(reactor_outbound_to_task_exists(s_prime));
-}
-
-proof fn find_last_poll_scan(
-  l: crate::executor::spec::log::Log,
-  tid: TaskId,
-  pos: int,
-  best: int,
-)
-  requires
-    0 <= best < l.len(),
-    crate::executor::spec::log::is_poll_task_for_id_at(l, best, tid),
-    forall |j: int| best < j < pos ==>
-      !crate::executor::spec::log::is_poll_task_for_id_at(l, j, tid),
-    0 <= pos <= l.len(),
-    best < pos,
-  ensures
-    exists |i: int|
-      0 <= i < l.len() &&
-      crate::executor::spec::log::is_poll_task_for_id_at(l, i, tid) &&
-      forall |j: int| i < j < l.len() ==>
-        !crate::executor::spec::log::is_poll_task_for_id_at(l, j, tid),
-  decreases l.len() - pos,
-{
-  if pos == l.len() as int {
-  } else if crate::executor::spec::log::is_poll_task_for_id_at(l, pos, tid) {
-    find_last_poll_scan(l, tid, pos + 1, pos);
-  } else {
-    find_last_poll_scan(l, tid, pos + 1, best);
-  }
-}
-
-pub proof fn last_poll_idx_properties(
-  l: crate::executor::spec::log::Log,
-  tid: TaskId,
-)
-  requires
-    crate::executor::spec::log::has_poll_for_id(l, tid),
-  ensures
-    ({
-      let idx = crate::executor::spec::log::last_poll_idx_for_id(l, tid);
-      0 <= idx < l.len() &&
-      crate::executor::spec::log::is_poll_task_for_id_at(l, idx, tid) &&
-      forall |j: int| idx < j < l.len() ==>
-        !crate::executor::spec::log::is_poll_task_for_id_at(l, j, tid)
-    }),
-{
-  let first: int = choose |i: int|
-    #![trigger l[i]]
-    0 <= i < l.len() && crate::executor::spec::log::is_poll_task_for_id_at(l, i, tid);
-  find_last_poll_scan(l, tid, first + 1, first);
 }
 
 // If a's last poll of tid is Pending and b (a prefix-extension of a) adds NO new
@@ -692,50 +646,7 @@ proof fn extension_transitive(a: ComposedState, b: ComposedState, c: ComposedSta
 {
 }
 
-// ============================================================================
-// Step-Counting Induction: bound = n * max_wakeup_bound provides n polls
-// ============================================================================
-//
-// This section contains the core step-counting argument decomposed into
-// sub-lemmas. The proof proceeds by induction on n:
-//
-// Base case (n = 0): Trivially satisfied (0 polls needed)
-//
-// Inductive case (n > 0):
-//   1. First poll from bounded_injection_poll (arrival → first poll)
-//   2. If poll returns Ready: done (n = 1 suffices)
-//   3. If poll returns Pending:
-//      - wakeup_guarantee → active wakeup source exists
-//      - timer/io/defer/task wake → path fires within max_wakeup_bound steps
-//      - contract_chaining → WakeTask leads to queue arrival
-//      - bounded_drain_poll → next poll within bounded steps
-//   4. By IH on (n-1), remaining (n-1) * max_wakeup_bound steps give (n-1) more polls
-//
-// ============================================================================
-
-// (Removed: `first_poll_from_arrival` — replaced by
-// `contract_bridges::first_poll_from_arrival_via_contract`, which consumes
-// the verified `bounded_injection_poll_per_instance` executor lemma
-// instead of re-deriving the injection-arrival-to-poll argument inline.)
-
-// ============================================================================
-// Wakeup Cycle Sub-Lemmas
-// ============================================================================
-//
-// The wakeup cycle is decomposed into sub-lemmas:
-//
-// 1. pending_has_wakeup_source: Pending → has_active_wakeup_source
-//    (from wakeup_guarantee in utilities_inv)
-//
-// 2. timer_io_case_leads_to_poll: Timer/IO source → poll
-//    (reactor liveness → WakeTask → drain → poll)
-//
-// 3. wake_task_leads_to_poll: WakeTask → poll
-//    (from new_wake_new_drain_alignment + tick_drains_queue)
-//
-// ============================================================================
-
-// Sub-lemma 1: Pending implies active wakeup source
+// Pending implies active wakeup source
 // Uses pending_poll_inv + wakeup_guarantee from utilities_inv
 pub proof fn pending_has_wakeup_source(
   s: ComposedState,
@@ -814,126 +725,6 @@ pub proof fn pending_has_wakeup_source(
   assert((wg.validity)(task_log, last_task_idx));
 }
 
-// Helper: a task that joins at an event is in the queue after it
-pub proof fn joining_adds_tid_to_queue(
-  l: crate::executor::spec::log::Log,
-  tid: TaskId,
-  idx: int,
-)
-  requires
-    crate::executor::spec::log::task_joins_at(l, idx, tid),
-  ensures
-    tid_in_fifo_queue_at(l, idx + 1, tid),
-{
-  use crate::executor::invariants::fifo_task_selection::fifo_queue_at;
-  use crate::executor::spec::log::*;
-  use crate::executor::spec::events::*;
-
-  let queue_after = fifo_queue_at(l, idx + 1);
-  let e = l[idx];
-  let added = if is_drain(e) { get_drain_task_ids(e) } else { get_joined(e) };
-  let k: int = choose |k: int| 0 <= k < added.len() && added[k] == tid;
-  assert(queue_after[queue_after.len() - added.len() + k] == tid);
-}
-
-// Helper: unfinished tid in queue at start → either polled in [start, end) or
-// still in queue and unfinished at end
-pub proof fn tid_survives_or_polled_in_range(
-  l: crate::executor::spec::log::Log,
-  tid: TaskId,
-  start: int,
-  end: int,
-)
-  requires
-    crate::executor::invariants::executor_inv(l),
-    0 < start <= end <= l.len(),
-    tid_in_fifo_queue_at(l, start, tid),
-    !crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, start, tid),
-  ensures
-    (exists |poll_idx: int|
-      start <= poll_idx < end &&
-      crate::executor::spec::log::is_poll_task_for_id_at(l, poll_idx, tid))
-    ||
-    (tid_in_fifo_queue_at(l, end, tid) && !crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, end, tid)),
-  decreases end - start
-{
-  if start == end {
-  } else {
-    if crate::executor::spec::log::is_poll_task_at(l, start) &&
-       crate::executor::spec::events::get_poll_task_id(l[start]) == tid {
-      assert(crate::executor::spec::log::is_poll_task_for_id_at(l, start, tid));
-    } else {
-      tid_preserved_in_queue_step(l, tid, start);
-      crate::executor::proof::bounded_liveness::not_finished_extends(l, tid, start, start + 1);
-      tid_survives_or_polled_in_range(l, tid, start + 1, end);
-    }
-  }
-}
-
-// Helper: Check if tid is in the FIFO queue at position i
-pub open spec fn tid_in_fifo_queue_at(
-  l: crate::executor::spec::log::Log,
-  i: int,
-  tid: TaskId
-) -> bool {
-  let queue = crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, i);
-  exists |k: int| 0 <= k < queue.len() && #[trigger] queue[k] == tid
-}
-
-// Helper: If unfinished tid is in queue at i and event at i is not PollTask(tid), tid is in queue at i+1
-pub proof fn tid_preserved_in_queue_step(
-  l: crate::executor::spec::log::Log,
-  tid: TaskId,
-  i: int,
-)
-  requires
-    crate::executor::invariants::executor_inv(l),
-    0 <= i < l.len(),
-    tid_in_fifo_queue_at(l, i, tid),
-    !crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, i, tid),
-    !(crate::executor::spec::log::is_poll_task_at(l, i) &&
-      crate::executor::spec::events::get_poll_task_id(l[i]) == tid),
-  ensures
-    tid_in_fifo_queue_at(l, i + 1, tid),
-{
-  use crate::executor::invariants::fifo_task_selection::*;
-  use crate::executor::spec::log::*;
-  use crate::executor::spec::events::*;
-
-  let queue_i = fifo_queue_at(l, i);
-  let queue_next = fifo_queue_at(l, i + 1);
-  let e = l[i];
-
-  // tid is in queue_i
-  let k: int = choose |k: int| 0 <= k < queue_i.len() && queue_i[k] == tid;
-
-  if is_pop_injection(e) && get_pop_injection_task(e).is_some() {
-    // Entry: queue_next = queue_i + [new_tid]
-    // tid was in queue_i, so tid is in queue_next
-    assert(queue_next =~= queue_i.push(get_pop_injection_task(e).unwrap().id));
-    assert(queue_next[k] == queue_i[k]);
-    assert(queue_next[k] == tid);
-  } else if is_drain(e) {
-    // Entry: queue_next = queue_i + drain_tids
-    let drain_tids = get_drain_task_ids(e);
-    assert(queue_next =~= queue_i + drain_tids);
-    assert(queue_next[k] == queue_i[k]);
-    assert(queue_next[k] == tid);
-  } else if is_poll_task(e) {
-    // The used-up entries are tid's only if tid is polled or finished; neither holds.
-    crate::executor::proof::bounded_liveness::poll_ok_from_inv(l, i);
-    let c = get_poll_consumed(e);
-    assert(k >= c) by {
-      if k < c - 1 { assert(crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, i, queue_i[k])); }
-    }
-    assert(queue_next[k - c] == tid);
-  } else {
-    // Park and Wakes add at the back; other events don't affect the queue
-    assert(queue_next =~= queue_i + get_joined(e));
-    assert(queue_next[k] == tid);
-  }
-}
-
 // Helper: Progress chain preserves well-formedness
 proof fn progress_n_preserves_wf_chain(trace: Seq<ComposedState>, k: int)
   requires
@@ -945,6 +736,11 @@ proof fn progress_n_preserves_wf_chain(trace: Seq<ComposedState>, k: int)
     composed_well_formed(trace[k]),
   decreases k
 {
+  hide(crate::executor::invariants::executor_inv);
+  hide(queue_logs_agree);
+  hide(crate::composed::spec::alignment::observation_consistency_state);
+  hide(crate::composed::spec::alignment::action_mediation_state);
+  hide(crate::reactor::invariants::reactor_inv);
   if k == 0 {
     // Base case
   } else {
@@ -972,6 +768,11 @@ proof fn trace_executor_log_extension(
     ),
   decreases k
 {
+  hide(crate::executor::invariants::executor_inv);
+  hide(queue_logs_agree);
+  hide(crate::composed::spec::alignment::observation_consistency_state);
+  hide(crate::composed::spec::alignment::action_mediation_state);
+  hide(crate::reactor::invariants::reactor_inv);
   reveal(composed_progress);
   if k == 0 {
     // trace[0].executor_log is prefix of itself
@@ -1021,6 +822,11 @@ proof fn trace_preserves_task_log_key(
     trace[k].task_logs[tid].len() >= trace[0].task_logs[tid].len(),
   decreases k
 {
+  hide(crate::executor::invariants::executor_inv);
+  hide(queue_logs_agree);
+  hide(crate::composed::spec::alignment::observation_consistency_state);
+  hide(crate::composed::spec::alignment::action_mediation_state);
+  hide(crate::reactor::invariants::reactor_inv);
   reveal(composed_progress);
   if k == 0 {
   } else {
@@ -1096,6 +902,11 @@ proof fn poll_preserved_by_progress(
     poll_idx < trace[n].executor_log.len(),
     crate::executor::spec::log::is_poll_task_for_id_at(trace[n].executor_log, poll_idx, tid),
 {
+  hide(crate::executor::invariants::executor_inv);
+  hide(queue_logs_agree);
+  hide(crate::composed::spec::alignment::observation_consistency_state);
+  hide(crate::composed::spec::alignment::action_mediation_state);
+  hide(crate::reactor::invariants::reactor_inv);
   reveal(composed_progress);
   assert(composed_progress(trace[n - 1], trace[n]));
   assert(is_extension_of(trace[n - 1], trace[n]));
@@ -1124,6 +935,11 @@ pub proof fn task_log_growth_implies_poll(
       crate::executor::spec::log::is_poll_task_for_id_at(trace[n].executor_log, poll_idx, tid),
   decreases n
 {
+  hide(crate::executor::invariants::executor_inv);
+  hide(queue_logs_agree);
+  hide(crate::composed::spec::alignment::observation_consistency_state);
+  hide(crate::composed::spec::alignment::action_mediation_state);
+  hide(crate::reactor::invariants::reactor_inv);
   reveal(composed_progress);
   trace_preserves_task_log_key(trace, tid, (n - 1) as int);
   assert(composed_progress(trace[n - 1], trace[n]));
@@ -1166,6 +982,11 @@ pub proof fn progress_n_has_n_tick_ends(
     ) >= n,
   decreases n
 {
+  hide(crate::executor::invariants::executor_inv);
+  hide(queue_logs_agree);
+  hide(crate::composed::spec::alignment::observation_consistency_state);
+  hide(crate::composed::spec::alignment::action_mediation_state);
+  hide(crate::reactor::invariants::reactor_inv);
   use crate::executor::spec::log::*;
 
   if n == 0 {
@@ -1188,25 +1009,18 @@ pub proof fn progress_n_has_n_tick_ends(
     assert((composed_module_spec().progress)(trace[prev], trace[n as int]));
     assert(composed_progress(trace[prev], trace[n as int]));
     reveal(composed_progress);
-    assert(crate::composed::spec::progress::executor_progress(
-      trace[prev].executor_log, trace[n as int].executor_log
-    ));
-    assert(crate::executor::executor_progress(
-      trace[prev].executor_log, trace[n as int].executor_log
-    ));
-
-    crate::executor::proof::bounded_drain_poll::single_progress_has_tick_end(
-      trace[prev].executor_log, trace[n as int].executor_log
+    crate::executor::proof::progress::single_progress_has_tick_end(
+      trace[prev].executor_log, trace[n as int].executor_log, trace[prev].numbers
     );
 
     let base = trace[0].executor_log.len() as int;
     let mid = trace[prev].executor_log.len() as int;
     let end = trace[n as int].executor_log.len() as int;
 
-    crate::executor::proof::bounded_drain_poll::count_tick_ends_prefix_equals(
+    crate::executor::proof::progress::count_tick_ends_prefix_equals(
       trace[prev].executor_log, trace[n as int].executor_log, base, mid
     );
-    crate::executor::proof::bounded_drain_poll::count_tick_ends_additivity_range(
+    crate::executor::proof::progress::count_tick_ends_additivity_range(
       trace[n as int].executor_log, base, mid, end
     );
   }
@@ -1245,6 +1059,11 @@ pub proof fn progress_n_preserves_wf(
     composed_well_formed(s_prime),
   decreases n
 {
+  hide(crate::executor::invariants::executor_inv);
+  hide(queue_logs_agree);
+  hide(crate::composed::spec::alignment::observation_consistency_state);
+  hide(crate::composed::spec::alignment::action_mediation_state);
+  hide(crate::reactor::invariants::reactor_inv);
   if n == 0 {
     assert(s == s_prime);
   } else {
@@ -1304,9 +1123,9 @@ pub proof fn last_pending_poll_from_count(
   };
   // PollResult exhaustiveness: poll_task_for_id && !Ready && !Invalid → Pending
   // Invalid is ruled out by VALID_TASK_POLLING:
-  //   validity_fn gives tid_was_injected_before && (Invalid ⟺ tid_is_invalid)
+  //   validity_fn gives tid_was_spawned_before && (Invalid ⟺ tid_is_invalid)
   //   !task_polled_to_ready → !tid_returned_ready_before
-  //   tid_was_injected_before ∧ !tid_returned_ready_before → !tid_is_invalid → !Invalid
+  //   tid_was_spawned_before ∧ !tid_returned_ready_before → !tid_is_invalid → !Invalid
   assert(crate::executor::spec::log::is_poll_pending_for_id_at(s.executor_log, pidx, tid)) by {
     let l = s.executor_log;
     let e = l[pidx];
@@ -1320,7 +1139,7 @@ pub proof fn last_pending_poll_from_count(
     assert((vtp.acceptance)(l, pidx));
     assert((vtp.validity)(l, pidx));
     assert(crate::executor::invariants::valid_task_polling::validity_fn(l, pidx));
-    assert(crate::executor::invariants::valid_task_polling::tid_was_injected_before(l, pidx, tid));
+    assert(crate::executor::invariants::valid_task_polling::tid_was_spawned_before(l, pidx, tid));
 
     match result {
       crate::executor::spec::types::PollResult::Ready(u) => {
@@ -1333,8 +1152,8 @@ pub proof fn last_pending_poll_from_count(
         assert(crate::executor::spec::log::is_poll_pending_for_id_at(l, pidx, tid));
       },
       crate::executor::spec::types::PollResult::Invalid => {
-        // Invalid ⟺ tid_is_invalid = tid_returned_ready_before || !tid_was_injected_before
-        // We have tid_was_injected_before (from validity_fn), so !tid_was_injected_before is false
+        // Invalid ⟺ tid_is_invalid = tid_returned_ready_before || !tid_was_spawned_before
+        // We have tid_was_spawned_before (from validity_fn), so !tid_was_spawned_before is false
         // We have !task_polled_to_ready, so !tid_returned_ready_before
         // Therefore !tid_is_invalid, contradicting Invalid
         assert(crate::executor::invariants::valid_task_polling::tid_is_invalid(l, pidx, tid));

@@ -7,6 +7,22 @@ use crate::reactor::spec::events::get_set_waker_interest;
 use crate::reactor::spec::log as reactor_log;
 use crate::reactor::spec::types::ResourceIdView;
 use crate::executor::spec::log as executor_log;
+#[cfg(verus_keep_ghost)]
+use crate::composed::spec::progress::*;
+#[allow(unused_imports)]
+use crate::executor::invariants::Numbers;
+#[cfg(verus_keep_ghost)]
+use crate::executor::invariants::looks_at_global_queue::yields_waiting;
+#[cfg(verus_keep_ghost)]
+use crate::executor::invariants::valid_task_polling::{tid_returned_ready_before, tid_was_spawned_before};
+#[cfg(verus_keep_ghost)]
+use crate::executor::proof::global_wait::*;
+#[cfg(verus_keep_ghost)]
+use crate::executor::proof::local_wait::*;
+#[allow(unused_imports)]
+use crate::executor::spec::events::{How, Joined};
+#[allow(unused_imports)]
+use crate::executor::spec::global_log::*;
 
 verus! {
 
@@ -74,26 +90,51 @@ pub open spec fn contract_io_assumption_here(s: ComposedState) -> bool {
 
 // The satisfiable core: every clause is a genuine single-state fact; on the
 // empty state they are jointly satisfiable (proved below).
-// The top theorem's precondition is satisfiable — witness {empty logs, schedule=[tid]}.
-// Three of the four conjuncts (composed_well_formed, !end_to_end_trigger, end_to_end_env)
-// are GENUINE, non-vacuous facts about the concrete witness. The fourth, end_to_end_arrival,
-// holds via witness_arrival_holds, a ∀ whose successor domain is not shown non-empty (SOFT
-// vacuity — see that lemma). So this establishes HARD non-vacuity (domain inhabited); the
-// soft-vacuity of the arrival/goal ∀-filters is out of scope.
-pub proof fn env_precondition_satisfiable()
+
+/// What the theorem requires of the state it starts from. k: how many entries wait before a new
+/// task in the global queue.
+pub open spec fn theorem_applies(s: ComposedState, tid: TaskId, k: nat) -> bool {
+  crate::composed::spec::progress::composed_well_formed(s) &&
+  s.numbers.fair() &&
+  end_to_end_env(s, tid) &&
+  crate::composed::spec::contract::end_to_end_arrival(s, tid, k)
+}
+
+/// Another thread has spawned tid, and nothing has run yet.
+pub open spec fn arrival_witness(
+  tid: TaskId, numbers: Numbers, max_local_q: nat, max_global_q: nat,
+) -> ComposedState {
+  ComposedState {
+    global_log: seq![GlobalEvent::Joined(Joined { id: tid, how: How::Spawned })],
+    ..empty_composed_state(numbers, max_local_q, max_global_q)
+  }
+}
+
+pub proof fn witness_arrival_holds(tid: TaskId, numbers: Numbers, max_local_q: nat, max_global_q: nat)
   ensures
-    exists |s: ComposedState, tid: TaskId|
-      crate::composed::spec::progress::composed_well_formed(s) &&
-      !crate::composed::spec::contract::end_to_end_trigger(s, tid) &&
-      #[trigger] end_to_end_env(s, tid) &&
-      crate::composed::spec::contract::end_to_end_arrival(s, tid),
+    crate::composed::spec::contract::end_to_end_arrival(
+      arrival_witness(tid, numbers, max_local_q, max_global_q), tid, 0),
+    queue_logs_agree(arrival_witness(tid, numbers, max_local_q, max_global_q)),
 {
-  let tid: TaskId = 0;
-  let w = arrival_witness(tid);
-  witness_arrival_holds(tid);
-  assert(!crate::composed::spec::contract::end_to_end_trigger(w, tid));
+  let w = arrival_witness(tid, numbers, max_local_q, max_global_q);
+  let g = w.global_log;
+  assert(global_queue_at(g, 0) =~= Seq::empty());
+  assert(global_queue(g) =~= seq![Joined { id: tid, how: How::Spawned }]);
+  assert(g.drop_last() =~= Seq::empty());
+  assert(looks_in_global_log(g.drop_last()) =~= Seq::empty());
+}
+
+// The top theorem's precondition is satisfiable, whatever numbers the runtime was built with.
+pub proof fn env_precondition_satisfiable(tid: TaskId, numbers: Numbers, max_local_q: nat, max_global_q: nat)
+  requires
+    numbers.fair(),
+  ensures
+    theorem_applies(arrival_witness(tid, numbers, max_local_q, max_global_q), tid, 0),
+{
+  let w = arrival_witness(tid, numbers, max_local_q, max_global_q);
+  witness_arrival_holds(tid, numbers, max_local_q, max_global_q);
   assert(crate::composed::spec::progress::composed_well_formed(w)) by {
-    assert(crate::executor::invariants::executor_inv(w.executor_log));
+    assert(crate::executor::invariants::executor_inv(w.executor_log, w.numbers));
     assert(crate::reactor::invariants::reactor_inv(w.reactor_log));
     assert(crate::composed::spec::alignment::action_mediation_state(w)) by {
       assert(crate::composed::spec::alignment::operation_to_reactor_exists(w));
@@ -116,120 +157,23 @@ pub proof fn env_precondition_satisfiable()
     }
     assert(crate::composed::spec::alignment::observation_consistency_state(w));
   }
+  let q = global_queue(w.global_log);
+  assert(global_queue_at(w.global_log, 0) =~= Seq::empty());
+  assert(q =~= seq![Joined { id: tid, how: How::Spawned }]);
   env_core_holds_empty_logs(w, tid);
-  assert(end_to_end_env(w, tid));
-  assert(
-    crate::composed::spec::progress::composed_well_formed(w) &&
-    !crate::composed::spec::contract::end_to_end_trigger(w, tid) &&
-    end_to_end_env(w, tid) &&
-    crate::composed::spec::contract::end_to_end_arrival(w, tid));
 }
 
-// HARD non-vacuity: the top theorem holds AND its precondition is satisfiable (there is a
-// real state meeting all four antecedent clauses), so the theorem is not a ∀ over an empty
-// domain / contradictory precondition.
-//
-// SCOPE (honest): this closes HARD vacuity only. SOFT vacuity is partially closed by the
-// four wake-path witnesses: the arrival ∀'s successor set IS exhibited (bs1_composed_progress
-// proves composed_progress(arrival_witness(tid), bs1(tid))), and each witness shows a real
-// env_N-good trace reaching Ready at n=2 (ete_reachable_N(arrival_witness, ·, 2, 2, tid)).
-// BUDGET GAP CLOSED (F-A): b_domain_inhabited_at_any_n (inhabitation_budget.rs) extends the
-// wake witness with idle stuttering ticks, so the response-filter domain is inhabited at
-// EVERY budget n >= 2 — in particular at the proof-instantiated n* = chunk + cap·chunk
-// (chunk >= cap + 2 >= 3, so n* >= 2 always). What remains open: □env ⇒ ◇goal realizability
-// from ARBITRARY qualifying states (not just the constructed witnesses) — deliberately out
-// of scope (same as the paper's Scope-of-Trust section).
+// The theorem holds, and its precondition is satisfiable, so it is not a ∀ over an empty domain.
+// That runs exist from there on which env_N holds and the task finishes is shown by the example
+// runs (inhabitation_*.rs), for every budget n >= 2 (inhabitation_budget.rs).
 pub proof fn top_theorem_precondition_satisfiable()
   ensures
     end_to_end_liveness_env_N_trace(),
-    exists |s: ComposedState, tid: TaskId|
-      crate::composed::spec::progress::composed_well_formed(s) &&
-      !crate::composed::spec::contract::end_to_end_trigger(s, tid) &&
-      #[trigger] end_to_end_env(s, tid) &&
-      crate::composed::spec::contract::end_to_end_arrival(s, tid),
+    exists |s: ComposedState, tid: TaskId, k: nat| #[trigger] theorem_applies(s, tid, k),
 {
   end_to_end_liveness_env_N_trace_holds();
-  env_precondition_satisfiable();
-}
-
-// Non-vacuity witness: empty logs + committed schedule [tid]. Delivers tid to every
-// successor's first pop, so end_to_end_arrival holds WITH !trigger (tid not popped yet).
-pub open spec fn arrival_witness(tid: TaskId) -> ComposedState {
-  ComposedState {
-    executor_log: Seq::empty(),
-    reactor_log: Seq::empty(),
-    task_logs: Map::empty(),
-    injection_schedule: seq![crate::executor::spec::types::TaskView { id: tid }],
-  }
-}
-
-// Every progress successor of the witness delivers tid (its first pop), so
-// task_delivered_next_tick holds even though tid is not yet popped in the witness.
-// NON-VACUITY: this ∀ over composed_progress successors is NOT vacuous — the successor set
-// is exhibited by bs1_composed_progress (inhabitation_goal_wake.rs), which proves
-// composed_progress(arrival_witness(tid), bs1(tid)) for a real pop+poll tick delivering tid.
-pub proof fn witness_arrival_holds(tid: TaskId)
-  ensures
-    crate::composed::spec::contract::end_to_end_arrival(arrival_witness(tid), tid),
-{
-  let w = arrival_witness(tid);
-  assert forall |s2: ComposedState|
-    #[trigger] crate::composed::spec::progress::composed_progress(w, s2)
-    implies crate::composed::spec::contract::task_spawned_in(s2.executor_log, tid) by {
-    reveal(crate::composed::spec::progress::composed_progress);
-    // 1 pop happened
-    crate::executor::proof::bounded_injection_poll::single_progress_has_pop(
-      w.executor_log, s2.executor_log);
-    // schedule fixed = [tid]
-    assert(s2.injection_schedule == w.injection_schedule);
-    let inj = crate::executor::spec::injection_schedule::injected_tasks(s2.executor_log);
-    // pops_deliver_schedule (schedule len 1 > 0) gives prefix + (pops>=1 => injected>=1)
-    assert(inj.len() >= 1);
-    assert(crate::executor::spec::injection_schedule::is_task_prefix(inj, w.injection_schedule));
-    assert(inj[0] == w.injection_schedule[0]);
-    assert(inj[0].id == tid);
-    injected_is_spawned(s2.executor_log, 0);
-  }
-}
-
-// Any task the schedule-model reports as delivered (in injected_tasks) was in fact
-// produced by a Some-yielding PopInjection event, i.e. it is `task_spawned_in`.
-pub proof fn injected_is_spawned(l: executor_log::Log, i: int)
-  requires
-    0 <= i < crate::executor::spec::injection_schedule::injected_tasks(l).len(),
-  ensures
-    crate::composed::spec::contract::task_spawned_in(
-      l, crate::executor::spec::injection_schedule::injected_tasks(l)[i].id),
-  decreases l.len(),
-{
-  let inj = crate::executor::spec::injection_schedule::injected_tasks(l);
-  let sub = l.subrange(0, (l.len() - 1) as int);
-  let last = l[(l.len() - 1) as int];
-  let subinj = crate::executor::spec::injection_schedule::injected_tasks(sub);
-  if crate::executor::spec::events::is_pop_injection(last)
-    && crate::executor::spec::events::get_pop_injection_task(last).is_some() {
-    if i < subinj.len() {
-      injected_is_spawned(sub, i);
-      // task_spawned_in(sub, ..) => task_spawned_in(l, ..): sub is a prefix of l
-      let j: int = choose |j: int| 0 <= j < sub.len()
-        && crate::executor::spec::log::is_pop_injection_at(sub, j)
-        && crate::executor::spec::events::get_pop_injection_task(sub[j]).is_some()
-        && crate::executor::spec::events::get_pop_injection_task(sub[j]).unwrap().id == inj[i].id;
-      assert(l[j] == sub[j]);
-    } else {
-      // i is the last delivered task = `last`, at position l.len()-1
-      assert(crate::executor::spec::log::is_pop_injection_at(l, (l.len() - 1) as int));
-      assert(crate::executor::spec::events::get_pop_injection_task(
-        l[(l.len() - 1) as int]).unwrap().id == inj[i].id);
-    }
-  } else {
-    injected_is_spawned(sub, i);
-    let j: int = choose |j: int| 0 <= j < sub.len()
-      && crate::executor::spec::log::is_pop_injection_at(sub, j)
-      && crate::executor::spec::events::get_pop_injection_task(sub[j]).is_some()
-      && crate::executor::spec::events::get_pop_injection_task(sub[j]).unwrap().id == inj[i].id;
-    assert(l[j] == sub[j]);
-  }
+  let numbers = Numbers { every: 61, per_tick: 128 };
+  env_precondition_satisfiable(0, numbers, 1, 1);
 }
 
 pub open spec fn env_holds_at_state_core(s: ComposedState, tid: TaskId) -> bool {
@@ -238,17 +182,16 @@ pub open spec fn env_holds_at_state_core(s: ComposedState, tid: TaskId) -> bool 
   timer_deadline_gap_bounded(s, tid) &&
   timer_resources_remain_active(s) &&
   queue_length_bounded(s) &&
+  global_queue_bounded(s, tid) &&
+  does_not_yield(s, tid) &&
   // DOCUMENTATION CONJUNCT (audit): tid_unique is consumed by no
-  // derivation lemma — it mirrors the ledger-enforced pop-uniqueness the impl
+  // derivation lemma — it mirrors the uniqueness of spawns the impl
   // proves, keeps the executor contracts' assumption_fn meaningful, and excludes
   // no real trace. Retained deliberately; every witness discharges it.
   executor_log::tid_unique(s.executor_log, tid) &&
   // t4b: contract_timer_assumption_here (leftmost find_register, reuse-EXCLUDING) removed
   // from env core — it was consumed only by now-deleted rid-keyed helpers, and the
   // timer resource-hold is carried by the reuse-tolerant timer_resources_remain_active.
-  // (audit: pop_follows_schedule removed too — discharged everywhere,
-  // consumed nowhere; delivery derivations use composed_progress's
-  // pops_deliver_schedule instead. Removal strictly enlarges the theorem domain.)
   contract_io_assumption_here(s)
 }
 
@@ -261,6 +204,7 @@ pub proof fn env_core_holds_empty_logs(s: ComposedState, tid: TaskId)
     s.executor_log =~= Seq::empty(),
     s.reactor_log =~= Seq::empty(),
     s.task_logs =~= Map::empty(),
+    global_queue_bounded(s, tid),
   ensures
     env_holds_at_state_core(s, tid),
 {
@@ -314,12 +258,10 @@ pub open spec fn end_to_end_env(s: ComposedState, tid: TaskId) -> bool {
 //     the CURRENT registration window, and an armed-but-unfired source imposes
 //     nothing (this kills the instantaneous-delivery disease: waiting states
 //     are env-legal);
-//   - defer: the Defer op itself is the fire (delivered when the next tick begins);
 //   - pass-waker: no event stands for the fire. That somebody wakes the task in time is
 //     assumed: task_wake_queued_within. See also the pass_waker TEMPLATE-ONLY note.
-// Delivery itself (fired ⇒ in the runnable FIFO) is ASSUMED, as a rule of the
-// model in composed_progress: fired_wake_queued_step for timers and io,
-// deferred_drain_step for yields. FIFO -> poll is proved.
+// Delivery itself (fired ⇒ in a queue) is ASSUMED for timers and io, as a rule of the
+// model in composed_progress: fired_wake_queued_step. Queue -> poll is proved.
 // Window anchoring mirrors the module machinery: timer at the canonical
 // (leftmost) registration find_register_timer_idx — under rid reuse this is the
 // same scope limitation as the reactor's leftmost-anchored timer proofs (the
@@ -387,10 +329,8 @@ pub open spec fn env_N(s: ComposedState, tid: TaskId, cap: nat) -> bool {
 
 // env_N is strictly stronger than end_to_end_env, so an env_N-good trace is in
 // particular an env-good trace — env_N reuses all existing end_to_end_env
-// machinery, only adding the uniform poll bound. (Queue needs no cap: its bound
-// get_max_queue_length is arbitrary() — a state-independent constant — so
-// queue_length_bounded already gives a uniform bound; only the poll-count
-// bound was a per-state existential, hence the single `cap`.)
+// machinery, only adding the uniform poll bound. (The queues need no cap: their bounds are
+// fields of the state that stay the same along a run.)
 pub proof fn env_N_implies_env(s: ComposedState, tid: TaskId, cap: nat)
   requires
     env_N(s, tid, cap),
@@ -406,8 +346,9 @@ pub proof fn env_N_satisfiable()
     exists |s: ComposedState, tid: TaskId, cap: nat| #[trigger] env_N(s, tid, cap),
 {
   let tid: TaskId = arbitrary();
-  env_core_holds_empty_logs(empty_composed_state(), tid);
-  let s = crate::composed::spec::state::empty_composed_state();
+  let s = empty_composed_state(Numbers { every: 61, per_tick: 128 }, 0, 0);
+  assert(global_queue(s.global_log) =~= Seq::empty());
+  env_core_holds_empty_logs(s, tid);
   assert(end_to_end_env(s, tid));
   let cap: nat = 1nat;
   assert(count_polls_for_tid(s.executor_log, tid) == 0);
@@ -447,9 +388,8 @@ pub open spec fn ete_reachable_N(s: ComposedState, l2: ComposedState, n: nat, ca
 // At the endpoint of an env_N-good trace, env_N holds with the SAME fixed cap —
 // so the scheduling proof has BOTH uniform bounds at the reached state:
 // bounded_poll_count_here_with_bound(l', tid, cap) (poll, uniform via cap) and,
-// via env_N ⟹ end_to_end_env, queue_length_bounded(l') (queue, uniform via the
-// state-independent get_max_queue_length constant). This is the clean uniform-
-// bound interface the re-plumbed scheduling consumes at the endpoint.
+// via env_N ⟹ end_to_end_env, queue_length_bounded(l') (queue, uniform as max_local_q stays
+// the same).
 // Composed split: an env_N-good (n1+n2)-trace to l' passes through some l_mid at
 // n1 steps, with env_N-good sub-traces s→l_mid (n1) and l_mid→l' (n2). This is
 // how the wake loop reaches the wake point l_mid then drains to l'.
@@ -525,7 +465,7 @@ pub proof fn ete_reachable_N_grows_tick_ends(
   crate::framework::module_spec::env_progress_n_implies_progress_n(progress, s, l_wake, n, env, tid);
   crate::composed::proof::end_to_end::progress_n_implies_extension(s, l_wake, n);
   assert(base <= end);
-  crate::executor::proof::bounded_drain_poll::count_tick_ends_additivity_range(
+  crate::executor::proof::progress::count_tick_ends_additivity_range(
     l_wake.executor_log, k, base, end);
 }
 
@@ -626,150 +566,210 @@ pub proof fn not_polled_preserves_pending(
     s.executor_log, l_x.executor_log, tid);
 }
 
-// A task that is in the runnable FIFO at s, or joins it in the first step, is polled:
-// queue_member_eventually_polled_on_trace drains it to a poll.
-proof fn queued_or_joins_to_poll(
-  s: ComposedState, l_prime: ComposedState, chunk: nat, cap: nat, tid: TaskId,
+
+/// The wait of a woken or yielded task: first in the global queue, then in the local one.
+pub open spec fn queue_wait(s: ComposedState) -> nat {
+  global_wait(s.numbers, s.max_global_q) + local_wait(s.max_local_q, s.numbers.every)
+}
+
+/// What a run of n steps is for the executor.
+proof fn trace_facts(s: ComposedState, l2: ComposedState, n: nat, cap: nat, tid: TaskId)
+  requires
+    composed_well_formed(s),
+    ete_reachable_N(s, l2, n, cap, tid),
+  ensures
+    is_extension_of(s, l2),
+    composed_well_formed(l2),
+    env_N(l2, tid, cap),
+    env_N(s, tid, cap),
+    crate::framework::module_spec::progress_n(
+      crate::executor::executor_module_spec(s.numbers).progress, s.executor_log, l2.executor_log, n),
+{
+  let progress = composed_module_spec().progress;
+  let env = |s2: ComposedState, tid2: TaskId| env_N(s2, tid2, cap);
+  ete_reachable_N_gives_env_N_at_start(s, l2, n, cap, tid);
+  ete_reachable_N_gives_env_N_at_end(s, l2, n, cap, tid);
+  crate::framework::module_spec::env_progress_n_implies_progress_n(progress, s, l2, n, env, tid);
+  crate::composed::proof::end_to_end::progress_n_implies_extension(s, l2, n);
+  crate::composed::proof::end_to_end::progress_n_preserves_wf(s, l2, n);
+  crate::composed::proof::contract_bridges::composed_progress_n_implies_executor_progress_n(s, l2, n);
+}
+
+/// A poll after s stays one in every longer log.
+proof fn poll_persists(a: executor_log::Log, b: executor_log::Log, tid: TaskId, start: int)
+  requires
+    executor_log::is_prefix_of(a, b),
+    executor_log::has_poll_task_for_id_after(a, tid, start),
+    0 <= start,
+  ensures
+    executor_log::has_poll_task_for_id_after(b, tid, start),
+{
+  let i = choose |i: int| #![trigger a[i]]
+    start <= i < a.len() && executor_log::is_poll_task_for_id_at(a, i, tid);
+  assert(a[i] == b[i]);
+}
+
+/// An entry of tid at place k of the global queue: tid is polled within `global_wait` and
+/// `local_wait` steps. Not for wakes, which can come to nothing: see `waiting_task_to_poll`.
+pub proof fn global_entry_to_poll(
+  s: ComposedState, l_prime: ComposedState, n: nat, cap: nat, tid: TaskId, how: How, k: nat,
 )
   requires
-    crate::composed::spec::progress::composed_well_formed(s),
-    s.task_logs.contains_key(tid),
-    executor_log::last_poll_is_pending(s.executor_log, tid),
-    forall |s1: ComposedState| crate::composed::spec::progress::composed_progress(s, s1) ==>
-      #[trigger] crate::composed::spec::wake_queues::queued_or_joins_in_step(s.executor_log, s1.executor_log, tid),
-    forall |j: int|
-      executor_log::last_poll_idx_for_id(s.executor_log, tid) < j < s.executor_log.len() ==>
-      !crate::executor::spec::log::is_poll_task_for_id_at(s.executor_log, j, tid),
-    ete_reachable_N(s, l_prime, chunk, cap, tid),
-    chunk > get_max_queue_length(s) + 1,
-    cap >= 1,
-    0 < s.executor_log.len(),
+    composed_well_formed(s),
+    s.numbers.fair(),
+    ete_reachable_N(s, l_prime, n, cap, tid),
+    n >= global_wait(s.numbers, k) + local_wait(s.max_local_q, s.numbers.every),
+    k < global_queue(s.global_log).len(),
+    global_queue(s.global_log)[k as int] == (Joined { id: tid, how }),
+    !tid_returned_ready_before(s.executor_log, s.executor_log.len() as int, tid),
   ensures
     executor_log::has_poll_task_for_id_after(l_prime.executor_log, tid, s.executor_log.len() as int),
 {
-  use crate::composed::spec::wake_queues::*;
-  let n = s.executor_log.len() as int;
-  crate::executor::proof::bounded_liveness::last_pending_not_finished(s.executor_log, tid);
-  if in_run_queue(s.executor_log, tid) {
-    assert(crate::composed::proof::end_to_end::tid_in_fifo_queue_at(s.executor_log, n, tid));
-    queue_member_eventually_polled_on_trace(s, l_prime, chunk, cap, tid);
-    return;
-  }
-  let progress = crate::composed::spec::progress::composed_module_spec().progress;
-  let env = |s2: ComposedState, tid2: TaskId| end_to_end_env(s2, tid2);
-  ete_reachable_N_split(s, l_prime, 1, (chunk - 1) as nat, cap, tid);
-  let s1: ComposedState = choose |s1: ComposedState|
-    ete_reachable_N(s, s1, 1, cap, tid) && ete_reachable_N(s1, l_prime, (chunk - 1) as nat, cap, tid);
-  ete_reachable_one_step(s, s1, cap, tid);
-  assert(queued_or_joins_in_step(s.executor_log, s1.executor_log, tid));
-  let d: int = choose |d: int|
-    #![trigger s1.executor_log[d]]
-    n <= d < s1.executor_log.len() && executor_log::task_joins_at(s1.executor_log, d, tid);
-  crate::composed::proof::end_to_end::joining_adds_tid_to_queue(s1.executor_log, tid, d);
-  crate::composed::proof::end_to_end::progress_n_preserves_wf(s, s1, 1);
-  crate::composed::proof::end_to_end::progress_n_implies_extension(s, s1, 1);
-  if exists |pidx: int| n <= pidx < s1.executor_log.len()
-    && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid) {
-    let pidx: int = choose |pidx: int| n <= pidx < s1.executor_log.len()
-      && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid);
-    ete_reachable_N_implies_env(s1, l_prime, (chunk - 1) as nat, cap, tid);
-    crate::framework::module_spec::env_progress_n_implies_progress_n(progress, s1, l_prime, (chunk - 1) as nat, env, tid);
-    crate::composed::proof::end_to_end::progress_n_implies_extension(s1, l_prime, (chunk - 1) as nat);
-    assert(crate::executor::spec::log::is_prefix_of(s1.executor_log, l_prime.executor_log));
-    assert(s1.executor_log[pidx] == l_prime.executor_log[pidx]);
+  let first = global_wait(s.numbers, k);
+  let second = (n - first) as nat;
+  ete_reachable_N_split(s, l_prime, first, second, cap, tid);
+  let mid: ComposedState = choose |mid: ComposedState|
+    #[trigger] ete_reachable_N(s, mid, first, cap, tid) && ete_reachable_N(mid, l_prime, second, cap, tid);
+  trace_facts(s, mid, first, cap, tid);
+  trace_facts(mid, l_prime, second, cap, tid);
+  entry_reaches_local_queue(
+    s.executor_log, mid.executor_log, s.global_log, mid.global_log, k, first, s.numbers);
+  if executor_log::has_poll_task_for_id_after(mid.executor_log, tid, s.executor_log.len() as int) {
+    poll_persists(mid.executor_log, l_prime.executor_log, tid, s.executor_log.len() as int);
   } else {
+    queue_member_eventually_polled_on_trace(mid, l_prime, second, cap, tid);
+  }
+}
+
+pub proof fn waiting_task_to_poll(
+  s: ComposedState, l_prime: ComposedState, n: nat, cap: nat, tid: TaskId,
+)
+  requires
+    composed_well_formed(s),
+    s.numbers.fair(),
+    executor_log::last_poll_is_pending(s.executor_log, tid),
+    crate::composed::spec::wake_queues::waits_in_a_queue(s, tid),
+    ete_reachable_N(s, l_prime, n, cap, tid),
+    n >= queue_wait(s),
+  ensures
+    executor_log::has_poll_task_for_id_after(l_prime.executor_log, tid, s.executor_log.len() as int),
+{
+  hide(crate::executor::invariants::executor_inv);
+  hide(crate::composed::spec::alignment::observation_consistency_state);
+  hide(crate::composed::spec::alignment::action_mediation_state);
+  hide(crate::reactor::invariants::reactor_inv);
+  let l = s.executor_log;
+  let queue = global_queue(s.global_log);
+  last_pending_not_finished(l, tid, s.numbers);
+  trace_facts(s, l_prime, n, cap, tid);
+  if crate::composed::spec::wake_queues::in_run_queue(l, tid) {
+    let q = crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, l.len() as int);
+    assert(q[q.index_of(tid)] == tid);
+    queue_member_eventually_polled_on_trace(s, l_prime, n, cap, tid);
+  } else {
+    let how = if yields_waiting(l, tid) > 0 { How::Yielded } else { How::Woken };
+    assert(queue.contains(Joined { id: tid, how })) by {
+      if yields_waiting(l, tid) > 0 {
+        assert(queue.to_multiset().count(Joined { id: tid, how: How::Yielded }) > 0);
+        queue.to_multiset_ensures();
+      }
+    }
+    assert(global_queue_bounded(s, tid));
+    assert(waits_in_global_queue(s, tid, how));
+    let k = choose |k: int| 0 <= k <= s.max_global_q && k < queue.len()
+      && #[trigger] queue[k] == (Joined { id: tid, how });
+    global_wait_monotone(s.numbers, k as nat, s.max_global_q);
+    global_entry_to_poll(s, l_prime, n, cap, tid, how, k as nat);
+  }
+}
+
+// TIMER and IO: a task whose owned WakeTask has fired (reactor_wake_arrival) is in a queue after
+// one more step, by fired_wake_queued_step (in composed_progress), or that step polls it. The
+// WakeTask itself is established upstream by the timer/io reactor contract.
+proof fn fired_wake_is_queued(s: ComposedState, s1: ComposedState, cap: nat, tid: TaskId)
+  requires
+    composed_well_formed(s),
+    s.numbers.fair(),
+    executor_log::last_poll_is_pending(s.executor_log, tid),
+    crate::composed::spec::wake_queues::reactor_wake_arrival(s, tid),
+    !crate::composed::spec::wake_queues::waits_in_a_queue(s, tid),
+    ete_reachable_N(s, s1, 1, cap, tid),
+  ensures
+    executor_log::has_poll_task_for_id_after(s1.executor_log, tid, s.executor_log.len() as int)
+      || crate::composed::spec::wake_queues::waits_in_a_queue(s1, tid),
+{
+  use crate::composed::spec::wake_queues::*;
+  hide(crate::executor::invariants::executor_inv);
+  hide(crate::composed::spec::alignment::observation_consistency_state);
+  hide(crate::composed::spec::alignment::action_mediation_state);
+  hide(crate::reactor::invariants::reactor_inv);
+  let n = s.executor_log.len() as int;
+  ete_reachable_one_step(s, s1, cap, tid);
+  assert(joined_since(s1.executor_log, tid, n) || waits_in_a_queue(s1, tid)) by {
+    reveal(composed_progress);
+    reveal(fired_wake_queued_step);
+  }
+  if joined_since(s1.executor_log, tid, n)
+    && !executor_log::has_poll_task_for_id_after(s1.executor_log, tid, n) {
+    let d: int = choose |d: int|
+      #![trigger s1.executor_log[d]]
+      n <= d < s1.executor_log.len() && executor_log::task_joins_at(s1.executor_log, d, tid);
+    trace_facts(s, s1, 1, cap, tid);
+    joining_adds_tid_to_queue(s1.executor_log, tid, d);
+    last_pending_not_finished(s.executor_log, tid, s.numbers);
     crate::executor::invariants::fifo_task_selection::returned_ready_prefix(
       s.executor_log, s1.executor_log, n, tid);
-    crate::executor::proof::bounded_liveness::not_finished_extends(s1.executor_log, tid, n, d + 1);
-    crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
-      s1.executor_log, tid, d + 1, s1.executor_log.len() as int);
-    assert(crate::composed::proof::end_to_end::tid_in_fifo_queue_at(
-      s1.executor_log, s1.executor_log.len() as int, tid));
-    assert(get_max_queue_length(s1) == get_max_queue_length(s));
-    queue_member_eventually_polled_on_trace(s1, l_prime, (chunk - 1) as nat, cap, tid);
-  }
-}
-
-// DEFER: a task whose current poll deferred is in the Deferred queue, unless it joined the
-// runnable FIFO since that poll began. The modeled deferred_drain_step (in composed_progress)
-// takes it in the next tick's Drain{Deferred}, which exists by tick_has_drain_deferred.
-pub proof fn composed_defer_pending_to_poll(
-  s: ComposedState, l_prime: ComposedState, chunk: nat, cap: nat, tid: TaskId,
-)
-  requires
-    crate::composed::spec::progress::composed_well_formed(s),
-    s.task_logs.contains_key(tid),
-    executor_log::last_poll_is_pending(s.executor_log, tid),
-    crate::utilities::spec::log::has_defer_in_current_poll(
-      s.task_logs[tid], (s.task_logs[tid].len() - 1) as int),
-    forall |j: int|
-      executor_log::last_poll_idx_for_id(s.executor_log, tid) < j < s.executor_log.len() ==>
-      !crate::executor::spec::log::is_poll_task_for_id_at(s.executor_log, j, tid),
-    ete_reachable_N(s, l_prime, chunk, cap, tid),
-    chunk > get_max_queue_length(s) + 1,
-    cap >= 1,
-    0 < s.executor_log.len(),
-  ensures
-    executor_log::has_poll_task_for_id_after(l_prime.executor_log, tid, s.executor_log.len() as int),
-{
-  use crate::composed::spec::wake_queues::*;
-  let lpi = executor_log::last_poll_idx_for_id(s.executor_log, tid);
-  crate::composed::proof::end_to_end::last_poll_idx_properties(s.executor_log, tid);
-  if joined_since(s.executor_log, tid, lpi) {
-    let d: int = choose |d: int|
-      #![trigger s.executor_log[d]]
-      lpi <= d < s.executor_log.len() && executor_log::task_joins_at(s.executor_log, d, tid);
-    crate::composed::proof::end_to_end::joining_adds_tid_to_queue(s.executor_log, tid, d);
-    crate::executor::proof::bounded_liveness::last_pending_not_finished(s.executor_log, tid);
-    crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
-      s.executor_log, tid, d + 1, s.executor_log.len() as int);
-    assert(in_run_queue(s.executor_log, tid));
-  } else {
-    assert(in_deferred_queue(s, tid));
-    assert forall |s1: ComposedState| crate::composed::spec::progress::composed_progress(s, s1) implies
-      #[trigger] queued_or_joins_in_step(s.executor_log, s1.executor_log, tid) by {
-      reveal(crate::composed::spec::progress::composed_progress);
-      crate::executor::proof::bounded_drain_poll::single_progress_has_drain_deferred(
-        s.executor_log, s1.executor_log);
-      let d: int = choose |d: int|
-        s.executor_log.len() as int <= d < s1.executor_log.len()
-        && executor_log::is_drain_deferred_at(s1.executor_log, d);
-      assert(executor_log::task_id_in_drain_at(s1.executor_log, d, tid));
-      assert(executor_log::task_joins_at(s1.executor_log, d, tid));
+    assert forall |j: int| n <= j < s1.executor_log.len() implies
+      !#[trigger] executor_log::is_poll_task_for_id_at(s1.executor_log, j, tid) by {
+      assert(s1.executor_log[j] == s1.executor_log[j]);
     }
+    not_finished_extends(s1.executor_log, tid, n, d + 1);
+    tid_survives_or_polled_in_range(
+      s1.executor_log, tid, d + 1, s1.executor_log.len() as int, s1.numbers);
   }
-  queued_or_joins_to_poll(s, l_prime, chunk, cap, tid);
 }
 
-// TIMER and IO: a task whose owned WakeTask has fired (reactor_wake_arrival) is in the
-// runnable FIFO, or joins it in the next step, by fired_wake_queued_step (in
-// composed_progress). The WakeTask itself is established upstream by the timer/io reactor
-// contract.
 pub proof fn composed_reactor_wake_pending_to_poll(
   s: ComposedState, l_prime: ComposedState, chunk: nat, cap: nat, tid: TaskId,
 )
   requires
-    crate::composed::spec::progress::composed_well_formed(s),
-    s.task_logs.contains_key(tid),
+    composed_well_formed(s),
+    s.numbers.fair(),
     executor_log::last_poll_is_pending(s.executor_log, tid),
     crate::composed::spec::wake_queues::reactor_wake_arrival(s, tid),
-    forall |j: int|
-      executor_log::last_poll_idx_for_id(s.executor_log, tid) < j < s.executor_log.len() ==>
-      !crate::executor::spec::log::is_poll_task_for_id_at(s.executor_log, j, tid),
     ete_reachable_N(s, l_prime, chunk, cap, tid),
-    chunk > get_max_queue_length(s) + 1,
-    cap >= 1,
-    0 < s.executor_log.len(),
+    chunk > queue_wait(s),
   ensures
     executor_log::has_poll_task_for_id_after(l_prime.executor_log, tid, s.executor_log.len() as int),
 {
-  use crate::composed::spec::wake_queues::*;
-  assert forall |s1: ComposedState| crate::composed::spec::progress::composed_progress(s, s1) implies
-    #[trigger] queued_or_joins_in_step(s.executor_log, s1.executor_log, tid) by {
-    reveal(crate::composed::spec::progress::composed_progress);
-    reveal(fired_wake_queued_step);
+  hide(crate::executor::invariants::executor_inv);
+  hide(crate::composed::spec::alignment::observation_consistency_state);
+  hide(crate::composed::spec::alignment::action_mediation_state);
+  hide(crate::reactor::invariants::reactor_inv);
+  hide(composed_well_formed);
+  hide(crate::composed::spec::wake_queues::waits_in_a_queue);
+  hide(executor_log::last_poll_is_pending);
+  let n = s.executor_log.len() as int;
+  if crate::composed::spec::wake_queues::waits_in_a_queue(s, tid) {
+    waiting_task_to_poll(s, l_prime, chunk, cap, tid);
+  } else {
+    let rest = (chunk - 1) as nat;
+    ete_reachable_N_split(s, l_prime, 1, rest, cap, tid);
+    let s1: ComposedState = choose |s1: ComposedState|
+      #[trigger] ete_reachable_N(s, s1, 1, cap, tid) && ete_reachable_N(s1, l_prime, rest, cap, tid);
+    fired_wake_is_queued(s, s1, cap, tid);
+    trace_facts(s, s1, 1, cap, tid);
+    if executor_log::has_poll_task_for_id_after(s1.executor_log, tid, n) {
+      trace_facts(s1, l_prime, rest, cap, tid);
+      poll_persists(s1.executor_log, l_prime.executor_log, tid, n);
+    } else {
+      assert(s.task_logs.contains_key(tid)) by {
+        reveal(crate::composed::spec::wake_queues::reactor_wake_arrival);
+      }
+      not_polled_preserves_pending(s, s1, 1, cap, tid);
+      waiting_task_to_poll(s1, l_prime, rest, cap, tid);
+    }
   }
-  queued_or_joins_to_poll(s, l_prime, chunk, cap, tid);
 }
 
 // The same from an earlier state s: if tid's wake has fired at l_wake, tid is polled after s.
@@ -778,13 +778,13 @@ proof fn fired_wake_to_poll(
 )
   requires
     crate::composed::spec::progress::composed_well_formed(s),
-    0 < s.executor_log.len(),
+    s.numbers.fair(),
     ete_reachable_N(s, l_wake, n, cap, tid),
     ete_reachable_N(l_wake, l_prime, m, cap, tid),
     l_wake.task_logs.contains_key(tid),
     executor_log::last_poll_is_pending(l_wake.executor_log, tid),
     crate::composed::spec::wake_queues::reactor_wake_arrival(l_wake, tid),
-    m > get_max_queue_length(s) + 1,
+    m > queue_wait(s) + 1,
     cap >= 1,
   ensures
     executor_log::has_poll_task_for_id_after(l_prime.executor_log, tid, s.executor_log.len() as int),
@@ -795,8 +795,6 @@ proof fn fired_wake_to_poll(
   crate::framework::module_spec::env_progress_n_implies_progress_n(progress, s, l_wake, n, env, tid);
   crate::composed::proof::end_to_end::progress_n_implies_extension(s, l_wake, n);
   crate::composed::proof::end_to_end::progress_n_preserves_wf(s, l_wake, n);
-  assert(get_max_queue_length(l_wake) == get_max_queue_length(s));
-  crate::composed::proof::end_to_end::last_poll_idx_properties(l_wake.executor_log, tid);
   composed_reactor_wake_pending_to_poll(l_wake, l_prime, m, cap, tid);
 }
 
@@ -805,9 +803,9 @@ proof fn fired_wake_to_poll(
 // ⊆ reactor timer liveness); io is likewise derived (io_ready_forward_here is the
 // env readiness clause, delivery is fire→FIFO→poll); pass-waker rests
 // on the task-wake clause of env_N (who wakes is unmodeled).
-// chunk > K + B + cap + C + 1 with K = get_max_timer_deadline_gap
+// chunk > K + B + cap + queue_wait + 1 with K = get_max_timer_deadline_gap
 // (uniform), B = get_io_ready_bound (uniform io readiness bound, decoupled from
-// cap), C = get_max_queue_length (uniform) — a state-independent chunk size.
+// cap), and queue_wait, the wait in the two queues: the same all along a run.
 pub proof fn composed_pending_to_poll_derived(
   s: ComposedState, l_prime: ComposedState, chunk: nat, cap: nat, tid: TaskId, pending_idx: int,
 )
@@ -818,8 +816,9 @@ pub proof fn composed_pending_to_poll_derived(
     forall |j: int| pending_idx < j < s.executor_log.len() ==>
       !crate::executor::spec::log::is_poll_task_for_id_at(s.executor_log, j, tid),
     ete_reachable_N(s, l_prime, chunk, cap, tid),
+    s.numbers.fair(),
     chunk > get_max_timer_deadline_gap(s, tid) + get_io_ready_bound(s, tid)
-      + cap + get_max_queue_length(s) + 1,
+      + cap + queue_wait(s) + 1,
     cap >= 1,
   ensures
     executor_log::has_poll_task_for_id_after(l_prime.executor_log, tid, s.executor_log.len() as int),
@@ -853,7 +852,7 @@ pub proof fn composed_pending_to_poll_derived(
     let rid: crate::reactor::spec::types::ResourceIdView = choose |rid: crate::reactor::spec::types::ResourceIdView|
       crate::utilities::spec::log::is_io_active(s.task_logs[tid], rid, last) &&
       crate::utilities::spec::log::has_waker_set_in_current_poll(s.task_logs[tid], rid, last);
-    assert(chunk > get_io_ready_bound(s, tid) + get_max_queue_length(s) + 2);
+    assert(chunk > get_io_ready_bound(s, tid) + queue_wait(s) + 2);
     // tid genuinely holds rid: is_io_active gives no deregister before `last`, and the
     // task log ends with a pending Poll (pending_poll_inv), which is not a deregister —
     // so there is no deregister of rid in tid's whole log.
@@ -864,13 +863,10 @@ pub proof fn composed_pending_to_poll_derived(
     assert(!crate::utilities::spec::log::is_io_deregistered_before(
       s.task_logs[tid], rid, s.task_logs[tid].len() as int));
     composed_io_pending_to_poll(s, l_prime, chunk, cap, tid, rid);
-  } else if crate::utilities::spec::log::has_defer_in_current_poll(s.task_logs[tid], last) {
-    // ---- DEFER: DERIVED via the modeled Deferred queue ----
-    assert(0 < s.executor_log.len());
-    composed_defer_pending_to_poll(s, l_prime, chunk, cap, tid);
   } else {
     // ---- pass-waker: via the task-wake clause of env_N ----
-    // pending_has_wakeup_source + excluded timer/io/defer ⟹ pass_waker is the source.
+    // pending_has_wakeup_source + excluded timer/io/yield ⟹ pass_waker is the source.
+    assert(does_not_yield(s, tid));
     assert(crate::composed::spec::wake_queues::waits_only_for_task_wake(s.task_logs[tid]));
     assert(executor_log::last_poll_idx_for_id(s.executor_log, tid) == pending_idx) by {
       crate::composed::proof::end_to_end::last_poll_idx_properties(s.executor_log, tid);
@@ -937,8 +933,7 @@ proof fn taskwake_pending_facts_at(
 }
 
 // TASK WAKE: pass-waker pending → tid POLLED. After cap + 1 ticks the task-wake clause of
-// env_N has tid in the runnable FIFO; queue_member_eventually_polled_on_trace drains it to a
-// poll. That somebody wakes the task is assumed, everything after that is derived.
+// env_N has tid in one of the queues; then waiting_task_to_poll. That somebody wakes the task is assumed, everything after that is derived.
 #[verifier::rlimit(50)]
 pub proof fn composed_taskwake_pending_to_poll(
   s: ComposedState, l_prime: ComposedState, chunk: nat, cap: nat, tid: TaskId, pending_idx: int,
@@ -951,7 +946,8 @@ pub proof fn composed_taskwake_pending_to_poll(
     executor_log::last_poll_idx_for_id(s.executor_log, tid) == pending_idx,
     0 <= pending_idx < s.executor_log.len(),
     ete_reachable_N(s, l_prime, chunk, cap, tid),
-    chunk > cap + get_max_queue_length(s) + 1,
+    s.numbers.fair(),
+    chunk > cap + queue_wait(s) + 1,
     cap >= 1,
   ensures
     executor_log::has_poll_task_for_id_after(l_prime.executor_log, tid, s.executor_log.len() as int),
@@ -985,15 +981,11 @@ pub proof fn composed_taskwake_pending_to_poll(
   taskwake_pending_facts_at(s, s1, n, cap, tid, pending_idx);
   ete_reachable_N_grows_tick_ends(s, s1, n, cap, tid, pending_idx);
   ete_reachable_N_gives_env_N_at_end(s, s1, n, cap, tid);
-  assert(crate::composed::spec::wake_queues::in_run_queue(s1.executor_log, tid)) by {
+  assert(crate::composed::spec::wake_queues::waits_in_a_queue(s1, tid)) by {
     reveal(task_wake_queued_within);
   }
-  assert(crate::composed::proof::end_to_end::tid_in_fifo_queue_at(
-    s1.executor_log, s1.executor_log.len() as int, tid));
-  assert(get_max_queue_length(s1) == get_max_queue_length(s));
-  crate::composed::proof::end_to_end::last_poll_idx_properties(s1.executor_log, tid);
-  crate::executor::proof::bounded_liveness::last_pending_not_finished(s1.executor_log, tid);
-  queue_member_eventually_polled_on_trace(s1, l_prime, (chunk - n) as nat, cap, tid);
+  crate::composed::proof::end_to_end::progress_n_implies_extension(s, s1, n);
+  waiting_task_to_poll(s1, l_prime, (chunk - n) as nat, cap, tid);
   assert(executor_log::has_poll_task_for_id_after(l_prime.executor_log, tid, s.executor_log.len() as int)) by {
     let pj = choose |pj: int|
       s1.executor_log.len() as int <= pj < l_prime.executor_log.len() &&
@@ -1165,7 +1157,8 @@ pub proof fn composed_timer_pending_to_poll_via_contract(
     ete_reachable_N(s, l_prime, chunk, cap, tid),
     // +2: fired_wake_queued_step leaves the wake one step to reach the FIFO.
     // The caller's +cap (cap>=1) slack covers this.
-    chunk > get_max_timer_deadline_gap(s, tid) + get_max_queue_length(s) + 2,
+    s.numbers.fair(),
+    chunk > get_max_timer_deadline_gap(s, tid) + queue_wait(s) + 2,
     cap >= 1,
   ensures
     executor_log::has_poll_task_for_id_after(l_prime.executor_log, tid, s.executor_log.len() as int),
@@ -1181,7 +1174,7 @@ pub proof fn composed_timer_pending_to_poll_via_contract(
   let (i, t): (int, int) = composed_timer_reg_reactor_idx(s, tid, rid);
   // bounded split point n_c (the timer wake bound); l_wake is where the wake fires
   let n_c: nat = composed_timer_contract_gives_response(s, tid, cap, rid, i, t);
-  assert((chunk - n_c) as nat > get_max_queue_length(s) + 1);
+  assert((chunk - n_c) as nat > queue_wait(s) + 1);
   ete_reachable_N_split(s, l_prime, n_c, (chunk - n_c) as nat, cap, tid);
   let l_wake: ComposedState = choose |l_wake: ComposedState|
     ete_reachable_N(s, l_wake, n_c, cap, tid) && ete_reachable_N(l_wake, l_prime, (chunk - n_c) as nat, cap, tid);
@@ -1762,7 +1755,8 @@ pub proof fn composed_io_pending_to_poll(
     cap >= 1,
     // +1 for the step in which the wake reaches the FIFO, +1 for the
     // (get_io_ready_bound + 1)-round wake window (see via_contract).
-    chunk > get_io_ready_bound(s, tid) + get_max_queue_length(s) + 2,
+    s.numbers.fair(),
+    chunk > get_io_ready_bound(s, tid) + queue_wait(s) + 2,
   ensures
     executor_log::has_poll_task_for_id_after(l_prime.executor_log, tid, s.executor_log.len() as int),
 {
@@ -1864,7 +1858,8 @@ pub proof fn composed_io_pending_to_poll_via_contract(
     cap >= 1,
     // +1 for the step in which the wake reaches the FIFO, +1 because the
     // wake window is get_io_ready_bound + 1 (dedicated io bound, decoupled from cap).
-    chunk > get_io_ready_bound(s, tid) + get_max_queue_length(s) + 2,
+    s.numbers.fair(),
+    chunk > get_io_ready_bound(s, tid) + queue_wait(s) + 2,
   ensures
     executor_log::has_poll_task_for_id_after(l_prime.executor_log, tid, s.executor_log.len() as int),
 {
@@ -2466,78 +2461,33 @@ pub proof fn io_assumption_here_gives_active(s: ComposedState, tid: TaskId, rid:
   assert(io_assumption_here(s.reactor_log, rid));
 }
 
-pub proof fn spawned_implies_in_fifo(l: crate::executor::spec::log::Log, tid: TaskId)
-  requires
-    crate::composed::spec::contract::task_spawned_in(l, tid),
-  ensures
-    exists |enter_idx: int| 0 < enter_idx <= l.len()
-      && #[trigger] crate::composed::proof::end_to_end::tid_in_fifo_queue_at(l, enter_idx, tid),
-{
-  let i: int = choose |i: int|
-    0 <= i < l.len() &&
-    crate::executor::spec::log::is_pop_injection_at(l, i) &&
-    crate::executor::spec::events::get_pop_injection_task(l[i]).is_some() &&
-    crate::executor::spec::events::get_pop_injection_task(l[i]).unwrap().id == tid;
-  crate::executor::proof::bounded_injection_poll::pop_injection_adds_to_queue(l, i, tid);
-  assert(crate::composed::proof::end_to_end::tid_in_fifo_queue_at(l, i + 1, tid));
-  assert(0 < i + 1 <= l.len());
-}
-
-// MAJOR piece, fully env-sourced: tid already in the runnable FIFO queue at s +
-// n > C env_N-good steps ⟹ tid is polled by l'. Reuses the assumption-FREE
-// progress_yields_polled_or_count (n steps ⟹ polled OR count ≥ n) and, in the
-// count≥n>C branch, the re-plumbed fifo_member_eventually_polled_b with the
-// uniform C. No external_assumptions anywhere.
+// A task in the local queue is polled within local_wait steps, by the executor's drainage
+// contract; env's queue_length_bounded gives its bound.
 pub proof fn queue_member_eventually_polled_on_trace(
   s: ComposedState, l_prime: ComposedState, n: nat, cap: nat, tid: TaskId,
 )
   requires
     crate::composed::spec::progress::composed_well_formed(s),
     ete_reachable_N(s, l_prime, n, cap, tid),
-    0 < s.executor_log.len(),
-    crate::composed::proof::end_to_end::tid_in_fifo_queue_at(
-      s.executor_log, s.executor_log.len() as int, tid),
+    s.numbers.fair(),
+    tid_in_fifo_queue_at(s.executor_log, s.executor_log.len() as int, tid),
     !crate::executor::invariants::valid_task_polling::tid_returned_ready_before(
       s.executor_log, s.executor_log.len() as int, tid),
-    n > get_max_queue_length(s),
+    n >= local_wait(s.max_local_q, s.numbers.every),
   ensures
     executor_log::has_poll_task_for_id_after(l_prime.executor_log, tid, s.executor_log.len() as int),
 {
-  // CONSUME the executor's env-form drainage contract:
-  // env_progress_n ⟹ executor progress_n; env's single-state queue bound gives
-  // queue_bound_at; the module lemma drains the queued tid to a poll.
-  let ms = crate::composed::spec::progress::composed_module_spec();
-  let env = |s2: ComposedState, tid2: TaskId| end_to_end_env(s2, tid2);
-  ete_reachable_N_implies_env(s, l_prime, n, cap, tid);
-  crate::framework::module_spec::env_progress_n_implies_progress_n(ms.progress, s, l_prime, n, env, tid);
-  crate::composed::proof::contract_bridges::composed_progress_n_implies_executor_progress_n(s, l_prime, n);
-  crate::composed::proof::end_to_end::progress_n_preserves_wf(s, l_prime, n);
-  assert(crate::executor::invariants::executor_inv(s.executor_log));
-  assert(crate::executor::invariants::executor_inv(l_prime.executor_log));
-  trace_reachable_gives_clauses_at_end(s, l_prime, n, tid);
-  queue_length_bounded_gives_queue_bound_at(l_prime);
-  assert(get_max_queue_length(l_prime) == get_max_queue_length(s));
-  // Attest the executor's bounded_liveness_env drainage contract, then consume its
-  // bound-explicit response for the concrete endpoint.
-  crate::executor::proof::bounded_liveness::executor_drain_satisfies_liveness_env(
-    s.executor_log, get_max_queue_length(l_prime));
-  crate::executor::proof::bounded_liveness::executor_drain_env_response_within(
-    s.executor_log, l_prime.executor_log, tid, get_max_queue_length(l_prime), n);
+  trace_facts(s, l_prime, n, cap, tid);
+  // env's queue_length_bounded IS queue_bound_at with b = max_local_q.
+  assert(crate::executor::proof::queue_bound_single_state::queue_bound_at(
+    l_prime.executor_log, s.max_local_q));
+  // Attest the executor's contract, then consume its bound for the concrete endpoint.
+  executor_drain_satisfies_liveness_env(s.executor_log, s.max_local_q, s.numbers);
+  executor_drain_env_response_within(
+    s.executor_log, l_prime.executor_log, tid, s.max_local_q, n, s.numbers);
 }
 
-// env's queue_length_bounded(s) IS queue_bound_at(s.executor_log, C) with the
-// uniform constant C = get_max_queue_length(s) — same forall, so the executor
-// FIFO lemma (fifo_member_eventually_polled_b) applies with b = C from env.
-pub proof fn queue_length_bounded_gives_queue_bound_at(s: ComposedState)
-  requires
-    queue_length_bounded(s),
-  ensures
-    crate::executor::proof::queue_bound_single_state::queue_bound_at(
-      s.executor_log, get_max_queue_length(s)),
-{
-}
-
-// From an env-good trace to l', all 17 single-state clauses hold at l' (env at
+// From an env-good trace to l', the single-state clauses hold at l' (env at
 // endpoint + projection). The `_here` clauses are exactly the single-state facts
 // the scheduling proof uses at each reached state, so this is the env-sourced
 // replacement for the (vacuous) assumption_persists + assumption_for_self chain.
@@ -2629,63 +2579,48 @@ pub proof fn count_polls_grows_with_new_poll(
   }
 }
 
-// Entry: an ARRIVING task (in the injection queue) gets its FIRST poll. First
-// step spawns tid (task_delivered_next_tick); spawned_implies_in_fifo puts it in
-// the runnable FIFO; tid_survives_or_polled_in_range says it is either already
-// polled in that tick or still in the FIFO at the step end — in which case
-// queue_member drains it to a poll. Assumption-free (the executor spawn+drain is
-// modeled).
-pub proof fn composed_arrival_to_poll(s: ComposedState, l_prime: ComposedState, n: nat, cap: nat, tid: TaskId)
+/// The budget of the first poll: k entries wait before a new task in the global queue.
+pub open spec fn first_wait(s: ComposedState, k: nat) -> nat {
+  global_wait(s.numbers, k) + local_wait(s.max_local_q, s.numbers.every)
+}
+
+// Entry: a task that has arrived gets its FIRST poll, or has had it.
+pub proof fn composed_arrival_to_poll(
+  s: ComposedState, l_prime: ComposedState, n: nat, cap: nat, tid: TaskId, k: nat,
+)
   requires
-    crate::composed::spec::progress::composed_well_formed(s),
-    crate::composed::spec::contract::end_to_end_arrival(s, tid),
+    composed_well_formed(s),
+    s.numbers.fair(),
+    crate::composed::spec::contract::end_to_end_arrival(s, tid, k),
     ete_reachable_N(s, l_prime, n, cap, tid),
-    n >= 1,
-    (n - 1) as nat > get_max_queue_length(s),
+    n >= first_wait(s, k),
   ensures
     crate::executor::spec::log::has_poll_for_id(l_prime.executor_log, tid),
 {
-  let progress = crate::composed::spec::progress::composed_module_spec().progress;
-  let env = |s2: ComposedState, tid2: TaskId| end_to_end_env(s2, tid2);
-  ete_reachable_N_split(s, l_prime, 1, (n - 1) as nat, cap, tid);
-  let s1: ComposedState = choose |s1: ComposedState|
-    ete_reachable_N(s, s1, 1, cap, tid) && ete_reachable_N(s1, l_prime, (n - 1) as nat, cap, tid);
-  // composed_progress(s, s1)
-  ete_reachable_N_implies_env(s, s1, 1, cap, tid);
-  crate::framework::module_spec::env_progress_n_implies_progress_n(progress, s, s1, 1, env, tid);
-  assert(crate::composed::spec::progress::composed_progress(s, s1)) by {
-    let tr: Seq<ComposedState> = choose |tr: Seq<ComposedState>|
-      tr.len() == 2 && tr.first() == s && tr.last() == s1 &&
-      crate::framework::module_spec::is_valid_trace(progress, tr);
-    assert((progress)(tr[0], tr[1]));
-    assert(tr[0] == s && tr[1] == s1);
-  };
-  // arrival ⟹ spawned at s1
-  assert(crate::composed::spec::contract::task_spawned_in(s1.executor_log, tid));
-  spawned_implies_in_fifo(s1.executor_log, tid);
-  let enter_idx: int = choose |ei: int| 0 < ei <= s1.executor_log.len()
-    && crate::composed::proof::end_to_end::tid_in_fifo_queue_at(s1.executor_log, ei, tid);
-  crate::composed::proof::end_to_end::progress_n_preserves_wf(s, s1, 1);
-  if exists |pidx: int| 0 <= pidx < s1.executor_log.len()
-    && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid) {
-    // already polled in the spawn tick — persists to l' (prefix)
-    let pidx: int = choose |pidx: int| 0 <= pidx < s1.executor_log.len()
-      && crate::executor::spec::log::is_poll_task_for_id_at(s1.executor_log, pidx, tid);
-    ete_reachable_N_implies_env(s1, l_prime, (n - 1) as nat, cap, tid);
-    crate::framework::module_spec::env_progress_n_implies_progress_n(progress, s1, l_prime, (n - 1) as nat, env, tid);
-    crate::composed::proof::end_to_end::progress_n_implies_extension(s1, l_prime, (n - 1) as nat);
-    assert(crate::executor::spec::log::is_prefix_of(s1.executor_log, l_prime.executor_log));
-    assert(s1.executor_log[pidx] == l_prime.executor_log[pidx]);
+  let l = s.executor_log;
+  let end = l.len() as int;
+  trace_facts(s, l_prime, n, cap, tid);
+  if executor_log::has_poll_for_id(l, tid) {
+    let i = choose |i: int| #![trigger l[i]] 0 <= i < end && executor_log::is_poll_task_for_id_at(l, i, tid);
+    assert(l_prime.executor_log[i] == l[i]);
   } else {
-    // never polled, so unfinished and still in FIFO at s1's end — queue_member drains it
-    crate::executor::proof::bounded_liveness::not_finished_extends(s1.executor_log, tid, 0, enter_idx);
-    crate::composed::proof::end_to_end::tid_survives_or_polled_in_range(
-      s1.executor_log, tid, enter_idx, s1.executor_log.len() as int);
-    assert(crate::composed::proof::end_to_end::tid_in_fifo_queue_at(
-      s1.executor_log, s1.executor_log.len() as int, tid));
-    assert(0 < s1.executor_log.len());
-    assert(get_max_queue_length(s1) == get_max_queue_length(s));
-    queue_member_eventually_polled_on_trace(s1, l_prime, (n - 1) as nat, cap, tid);
+    if crate::composed::spec::contract::new_in_global_queue(s, tid, k) {
+      assert(!tid_returned_ready_before(l, end, tid)) by {
+        if tid_returned_ready_before(l, end, tid) {
+          let j = choose |j: int| #![trigger l[j]] 0 <= j < end && executor_log::is_poll_task_at(l, j)
+            && crate::executor::spec::events::get_poll_task_id(l[j]) == tid;
+          assert(executor_log::is_poll_task_for_id_at(l, j, tid));
+        }
+      }
+      global_entry_to_poll(s, l_prime, n, cap, tid, How::Spawned, k);
+    } else {
+      let q = crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, end);
+      assert(q[q.index_of(tid)] == tid);
+      queue_member_eventually_polled_on_trace(s, l_prime, n, cap, tid);
+    }
+    let i = choose |i: int| #![trigger l_prime.executor_log[i]] end <= i < l_prime.executor_log.len()
+      && executor_log::is_poll_task_for_id_at(l_prime.executor_log, i, tid);
+    assert(0 <= i && l_prime.executor_log[i] == l_prime.executor_log[i]);
   }
 }
 
@@ -2697,8 +2632,9 @@ pub proof fn ete_reaches_goal_N_from_polled(s: ComposedState, tid: TaskId, cap: 
   requires
     crate::composed::spec::progress::composed_well_formed(s),
     crate::executor::spec::log::has_poll_for_id(s.executor_log, tid),
+    s.numbers.fair(),
     chunk > get_max_timer_deadline_gap(s, tid) + get_io_ready_bound(s, tid)
-      + cap + get_max_queue_length(s) + 1,
+      + cap + queue_wait(s) + 1,
     cap >= 1,
   ensures
     ete_reaches_goal_N(s, tid, cap, (cap * chunk) as nat),
@@ -2724,8 +2660,9 @@ pub proof fn uniform_chunks(s: ComposedState, l_prime: ComposedState, tid: TaskI
     crate::composed::spec::progress::composed_well_formed(s),
     crate::executor::spec::log::has_poll_for_id(s.executor_log, tid),
     ete_reachable_N(s, l_prime, (j * chunk) as nat, cap, tid),
+    s.numbers.fair(),
     chunk > get_max_timer_deadline_gap(s, tid) + get_io_ready_bound(s, tid)
-      + cap + get_max_queue_length(s) + 1,
+      + cap + queue_wait(s) + 1,
     cap >= 1,
   ensures
     crate::composed::spec::contract::end_to_end_response(l_prime, tid) ||
@@ -2768,7 +2705,6 @@ pub proof fn uniform_chunks(s: ComposedState, l_prime: ComposedState, tid: TaskI
     assert(crate::executor::spec::log::is_prefix_of(s.executor_log, s_mid.executor_log));
     count_polls_grows_with_new_poll(s.executor_log, s_mid.executor_log, tid, poll_idx);
     assert(crate::executor::spec::log::has_poll_for_id(s_mid.executor_log, tid));
-    assert(get_max_queue_length(s_mid) == get_max_queue_length(s));
     assert(get_max_timer_deadline_gap(s_mid, tid) == get_max_timer_deadline_gap(s, tid));
     assert(get_io_ready_bound(s_mid, tid) == get_io_ready_bound(s, tid));
     uniform_chunks(s_mid, l_prime, tid, cap, (j - 1) as nat, chunk);
@@ -2789,10 +2725,7 @@ pub proof fn cap_polls_gives_ready(l_prime: ComposedState, tid: TaskId, cap: nat
 }
 
 // env_N-based goal (fixed uniform bound cap): every env_N-good n-step
-// continuation polls tid to Ready. The not-ready scheduling proof establishes
-// this for EVERY cap >= 1 (see ete_reaches_goal_for_cap), with n a function of
-// cap: n = chunk + cap*chunk, chunk = K + B + C + cap + 2 (B = the io readiness
-// bound get_io_ready_bound, carried separately from cap).
+// continuation polls tid to Ready.
 pub open spec fn ete_reaches_goal_N(s: ComposedState, tid: TaskId, cap: nat, n: nat) -> bool {
   forall |l2: ComposedState| #[trigger] ete_reachable_N(s, l2, n, cap, tid)
     ==> crate::composed::spec::contract::end_to_end_response(l2, tid)
@@ -2820,154 +2753,64 @@ pub proof fn ete_reaches_goal_N_when_already_ready(s: ComposedState, tid: TaskId
   };
 }
 
-// The env_N target theorem (composed-local, □env ⇒ ◇goal with a uniform bound):
-// for every qualifying (s,tid) and EVERY task completion bound cap >= 1, some n
-// such that all env_N(cap)-good n-step continuations reach Ready. Precondition
-// uses end_to_end_env (satisfiable), since ∃cap. env_N(s,tid,cap) ⇔
-// end_to_end_env(s,tid).
-pub open spec fn end_to_end_liveness_env_N_trace() -> bool {
-  crate::framework::module_spec::progress_preserves_wf(
-    crate::composed::spec::progress::composed_module_spec()) &&
-  forall |s: ComposedState, tid: TaskId, cap: nat|
-    #![trigger ete_reaches_goal_for_cap(s, tid, cap)]
-    crate::composed::spec::progress::composed_well_formed(s) &&
-    !crate::composed::spec::contract::end_to_end_trigger(s, tid) &&
-    end_to_end_env(s, tid) &&
-    crate::composed::spec::contract::end_to_end_arrival(s, tid) &&
-    cap >= 1
-    ==> ete_reaches_goal_for_cap(s, tid, cap)
+/// The steps that one wait of the task takes at most, from one poll to the next: until its timer,
+/// socket or waker fires, and then the wait in the two queues.
+pub open spec fn poll_to_poll(s: ComposedState, tid: TaskId, cap: nat) -> nat {
+  get_max_timer_deadline_gap(s, tid) + get_io_ready_bound(s, tid) + cap + queue_wait(s) + 2
 }
 
-// The SOLE remaining obligation: not-yet-ready qualifying states reach the goal
-// for every cap >= 1. (Ready states discharge at n=0 for any cap.)
-pub open spec fn ete_goal_obligation_N_not_ready() -> bool {
-  forall |s: ComposedState, tid: TaskId, cap: nat|
-    #![trigger ete_reaches_goal_for_cap(s, tid, cap)]
-    crate::composed::spec::progress::composed_well_formed(s) &&
-    !crate::composed::spec::contract::end_to_end_trigger(s, tid) &&
-    end_to_end_env(s, tid) &&
-    crate::composed::spec::contract::end_to_end_arrival(s, tid) &&
-    cap >= 1 &&
-    !crate::composed::spec::contract::end_to_end_response(s, tid)
-    ==> ete_reaches_goal_for_cap(s, tid, cap)
+/// The limit of the theorem: the wait for the first poll, and then up to cap times from one poll
+/// to the next.
+pub open spec fn steps_to_ready(s: ComposedState, tid: TaskId, k: nat, cap: nat) -> nat {
+  first_wait(s, k) + cap * poll_to_poll(s, tid, cap)
 }
 
-pub proof fn end_to_end_liveness_env_N_trace_from_goal()
+/// THE END-TO-END THEOREM (□env ⇒ ◇Ready, with its limit): once tid has arrived, every run of
+/// `steps_to_ready` steps in which env_N holds all along finishes it. For every cap >= 1, every
+/// place k in the global queue, every two bounds of the queues, and every `fair` numbers of the
+/// runtime.
+#[verifier::rlimit(50)]
+pub proof fn ete_reaches_goal_explicit_bound(s: ComposedState, tid: TaskId, k: nat, cap: nat)
   requires
-    ete_goal_obligation_N_not_ready(),
+    theorem_applies(s, tid, k),
+    cap >= 1,
   ensures
-    end_to_end_liveness_env_N_trace(),
+    ete_reaches_goal_N(s, tid, cap, steps_to_ready(s, tid, k, cap)),
 {
-  crate::composed::proof::end_to_end::progress_preserves_wf_helper();
-  assert forall |s: ComposedState, tid: TaskId, cap: nat|
-    crate::composed::spec::progress::composed_well_formed(s) &&
-    !crate::composed::spec::contract::end_to_end_trigger(s, tid) &&
-    end_to_end_env(s, tid) &&
-    crate::composed::spec::contract::end_to_end_arrival(s, tid) &&
-    cap >= 1
-    implies #[trigger] ete_reaches_goal_for_cap(s, tid, cap) by {
-    if crate::composed::spec::contract::end_to_end_response(s, tid) {
-      ete_reaches_goal_N_when_already_ready(s, tid, cap, 0nat);
-      assert(ete_reaches_goal_N(s, tid, cap, 0nat));
-    }
+  let chunk = poll_to_poll(s, tid, cap);
+  let first = first_wait(s, k);
+  assert forall |l2: ComposedState|
+    #[trigger] ete_reachable_N(s, l2, steps_to_ready(s, tid, k, cap), cap, tid)
+    implies crate::composed::spec::contract::end_to_end_response(l2, tid) by {
+    ete_reachable_N_split(s, l2, first, (cap * chunk) as nat, cap, tid);
+    let s1: ComposedState = choose |s1: ComposedState|
+      #[trigger] ete_reachable_N(s, s1, first, cap, tid) &&
+      ete_reachable_N(s1, l2, (cap * chunk) as nat, cap, tid);
+    composed_arrival_to_poll(s, s1, first, cap, tid, k);
+    trace_facts(s, s1, first, cap, tid);
+    assert(poll_to_poll(s1, tid, cap) == chunk);
+    ete_reaches_goal_N_from_polled(s1, tid, cap, chunk);
   };
 }
 
-// THE (II) OBLIGATION, PROVEN for every cap >= 1: chunk = K + B + C + cap + 2,
-// n = chunk + cap*chunk; for every env_N(cap)-good n-continuation l2: split at
-// chunk into s→s1 (composed_arrival_to_poll: s1 is polled) and s1→l2
-// (ete_reaches_goal_N_from_polled: cap chunks accumulate cap polls, then
-// env_N's uniform poll bound yields Ready). Fully env-sourced, zero axioms.
-pub proof fn ete_goal_obligation_N_not_ready_holds()
-  ensures
-    ete_goal_obligation_N_not_ready(),
-{
-  let progress = crate::composed::spec::progress::composed_module_spec().progress;
-  let env = |s2: ComposedState, tid2: TaskId| end_to_end_env(s2, tid2);
-  assert forall |s: ComposedState, tid: TaskId, cap: nat|
-    crate::composed::spec::progress::composed_well_formed(s) &&
-    !crate::composed::spec::contract::end_to_end_trigger(s, tid) &&
-    end_to_end_env(s, tid) &&
-    crate::composed::spec::contract::end_to_end_arrival(s, tid) &&
-    cap >= 1 &&
-    !crate::composed::spec::contract::end_to_end_response(s, tid)
-    implies #[trigger] ete_reaches_goal_for_cap(s, tid, cap) by {
-    let chunk: nat = (get_max_timer_deadline_gap(s, tid) + get_io_ready_bound(s, tid)
-      + get_max_queue_length(s) + cap + 2) as nat;
-    let n: nat = (chunk + cap * chunk) as nat;
-    assert forall |l2: ComposedState| #[trigger] ete_reachable_N(s, l2, n, cap, tid)
-      implies crate::composed::spec::contract::end_to_end_response(l2, tid) by {
-      ete_reachable_N_split(s, l2, chunk, (cap * chunk) as nat, cap, tid);
-      let s1: ComposedState = choose |s1: ComposedState|
-        ete_reachable_N(s, s1, chunk, cap, tid) &&
-        ete_reachable_N(s1, l2, (cap * chunk) as nat, cap, tid);
-      composed_arrival_to_poll(s, s1, chunk, cap, tid);
-      ete_reachable_N_implies_env(s, s1, chunk, cap, tid);
-      crate::framework::module_spec::env_progress_n_implies_progress_n(progress, s, s1, chunk, env, tid);
-      crate::composed::proof::end_to_end::progress_n_preserves_wf(s, s1, chunk);
-      assert(get_max_timer_deadline_gap(s1, tid) == get_max_timer_deadline_gap(s, tid));
-      assert(get_io_ready_bound(s1, tid) == get_io_ready_bound(s, tid));
-      assert(get_max_queue_length(s1) == get_max_queue_length(s));
-      ete_reaches_goal_N_from_polled(s1, tid, cap, chunk);
-    };
-    assert(ete_reaches_goal_N(s, tid, cap, n));
-  };
+/// The theorem without the number of steps, as one closed statement.
+pub open spec fn end_to_end_liveness_env_N_trace() -> bool {
+  crate::framework::module_spec::progress_preserves_wf(composed_module_spec()) &&
+  forall |s: ComposedState, tid: TaskId, k: nat, cap: nat|
+    #![trigger theorem_applies(s, tid, k), ete_reaches_goal_for_cap(s, tid, cap)]
+    theorem_applies(s, tid, k) && cap >= 1 ==> ete_reaches_goal_for_cap(s, tid, cap)
 }
 
-// The FINAL non-vacuous end-to-end liveness theorem, PROVEN outright (no
-// hypothesis): satisfiable env precondition (end_to_end_env) + □env_N ⇒ ◇Ready,
-// via the proven obligation. Zero axioms.
 pub proof fn end_to_end_liveness_env_N_trace_holds()
   ensures
     end_to_end_liveness_env_N_trace(),
 {
-  ete_goal_obligation_N_not_ready_holds();
-  end_to_end_liveness_env_N_trace_from_goal();
-}
-
-// Explicit-bound corollary: the top theorem packages the step budget as ∃n;
-// this spells the witness out in the signature — n = chunk + cap·chunk with
-// chunk = K + B + C + cap + 2 (K = get_max_timer_deadline_gap, B =
-// get_io_ready_bound, C = get_max_queue_length). Same proof as the not-ready
-// obligation, plus the already-Ready case at the same n.
-pub proof fn ete_reaches_goal_explicit_bound(s: ComposedState, tid: TaskId, cap: nat)
-  requires
-    crate::composed::spec::progress::composed_well_formed(s),
-    !crate::composed::spec::contract::end_to_end_trigger(s, tid),
-    end_to_end_env(s, tid),
-    crate::composed::spec::contract::end_to_end_arrival(s, tid),
-    cap >= 1,
-  ensures
-    ete_reaches_goal_N(s, tid, cap, ({
-      let chunk: nat = (get_max_timer_deadline_gap(s, tid) + get_io_ready_bound(s, tid)
-        + get_max_queue_length(s) + cap + 2) as nat;
-      (chunk + cap * chunk) as nat
-    })),
-{
-  let progress = crate::composed::spec::progress::composed_module_spec().progress;
-  let env = |s2: ComposedState, tid2: TaskId| end_to_end_env(s2, tid2);
-  let chunk: nat = (get_max_timer_deadline_gap(s, tid) + get_io_ready_bound(s, tid)
-    + get_max_queue_length(s) + cap + 2) as nat;
-  let n: nat = (chunk + cap * chunk) as nat;
-  if crate::composed::spec::contract::end_to_end_response(s, tid) {
-    ete_reaches_goal_N_when_already_ready(s, tid, cap, n);
-  } else {
-    assert forall |l2: ComposedState| #[trigger] ete_reachable_N(s, l2, n, cap, tid)
-      implies crate::composed::spec::contract::end_to_end_response(l2, tid) by {
-      ete_reachable_N_split(s, l2, chunk, (cap * chunk) as nat, cap, tid);
-      let s1: ComposedState = choose |s1: ComposedState|
-        ete_reachable_N(s, s1, chunk, cap, tid) &&
-        ete_reachable_N(s1, l2, (cap * chunk) as nat, cap, tid);
-      composed_arrival_to_poll(s, s1, chunk, cap, tid);
-      ete_reachable_N_implies_env(s, s1, chunk, cap, tid);
-      crate::framework::module_spec::env_progress_n_implies_progress_n(progress, s, s1, chunk, env, tid);
-      crate::composed::proof::end_to_end::progress_n_preserves_wf(s, s1, chunk);
-      assert(get_max_timer_deadline_gap(s1, tid) == get_max_timer_deadline_gap(s, tid));
-      assert(get_io_ready_bound(s1, tid) == get_io_ready_bound(s, tid));
-      assert(get_max_queue_length(s1) == get_max_queue_length(s));
-      ete_reaches_goal_N_from_polled(s1, tid, cap, chunk);
-    };
-  }
+  crate::composed::proof::end_to_end::progress_preserves_wf_helper();
+  assert forall |s: ComposedState, tid: TaskId, k: nat, cap: nat|
+    #[trigger] theorem_applies(s, tid, k) && cap >= 1
+    implies #[trigger] ete_reaches_goal_for_cap(s, tid, cap) by {
+    ete_reaches_goal_explicit_bound(s, tid, k, cap);
+  };
 }
 
 pub proof fn env_gives_core_clauses(s: ComposedState, tid: TaskId)
@@ -2979,6 +2822,8 @@ pub proof fn env_gives_core_clauses(s: ComposedState, tid: TaskId)
     timer_deadline_gap_bounded(s, tid),
     timer_resources_remain_active(s),
     queue_length_bounded(s),
+    global_queue_bounded(s, tid),
+    does_not_yield(s, tid),
     executor_log::tid_unique(s.executor_log, tid),
     contract_io_assumption_here(s),
 {

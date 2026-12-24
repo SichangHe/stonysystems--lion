@@ -11,7 +11,7 @@
 //    Each module's implementation has been formally verified against its
 //    specification with zero remaining assumptions:
 //    - The executor correctly schedules tasks: FIFO selection, tick structure,
-//      draining of all wakeup queues, and polling when tasks are runnable.
+//      looks at the global queue, and polling when tasks are runnable.
 //    - The reactor correctly manages timers and IO: registration uniqueness,
 //      waker validity, timely wakeup on timer expiration or IO readiness.
 //    - Each task correctly tracks its own resource lifecycle: ownership of
@@ -36,13 +36,13 @@
 //    runnable queue:
 //    - A timer wakeup (WakeTask) causes the owning task to be queued.
 //    - An IO readiness event causes the waiting task to be queued.
-//    - Tasks appearing in a drain batch have valid waker registrations.
 //
 // 4. ENVIRONMENT BEHAVIOR — external, cannot be derived from system internals
 //
 //    The proof assumes that the external environment cooperates within bounds.
 //    Time is modeled as a bounded, strictly increasing integer. The executor's
-//    runnable queue has bounded length. Each wakeup source that a task
+//    local queue has bounded length, and so has the line before a woken task in
+//    the global queue. Each wakeup source that a task
 //    registers will eventually fire:
 //    - A registered IO resource becomes ready within a bounded number of
 //      polling cycles.
@@ -73,15 +73,15 @@
 //       extension at step). 2 conjuncts at state, 4 at step.
 //    C. Wakeup Routing: park sync between executor and reactor
 //       (wakeup_routing_step). Queue delivery itself is not an alignment
-//       clause: that wakes and yields reach the queue is modeled by
-//       fired_wake_queued_step and deferred_drain_step of
-//       composed_progress below.
+//       clause: that wakes reach a queue is modeled by
+//       fired_wake_queued_step of composed_progress below.
+//    D. The global queue: its log and the worker's fit together
+//       (queue_logs_agree).
 //
 // 3. Environment behavior (assumptions.rs + env_N in assumption_satisfiable.rs)
 //    - timestamps_strictly_increasing, timestamps_positive
 //    - timer_deadline_gap_bounded, timer_resources_remain_active
-//    - queue_length_bounded, tid_unique
-//    - injection schedule (pop_follows_schedule, arrival_bridges_hold)
+//    - queue_length_bounded, global_queue_bounded, tid_unique
 //    - contract_io_assumption_here / io_ready_forward_here (env_N)
 //    - bounded_poll_count_here_with_bound (env_N)
 //    - task_wake_queued_within (env_N)
@@ -95,6 +95,8 @@ use crate::composed::spec::types::*;
 use crate::executor::spec::log as executor_log;
 #[allow(unused_imports)]
 use crate::executor::spec::events::*;
+#[allow(unused_imports)]
+use crate::executor::spec::global_log::*;
 use crate::reactor::spec::log as reactor_log;
 #[cfg(verus_keep_ghost)]
 use crate::executor::invariants::executor_inv;
@@ -118,8 +120,14 @@ pub open spec fn is_complete_tick_cycle(l: executor_log::Log, start: int, end: i
 }
 
 
-pub open spec fn executor_progress(l: executor_log::Log, l_prime: executor_log::Log) -> bool {
-  crate::executor::executor_progress(l, l_prime)
+/// The worker's log and that of the global queue fit together.
+pub open spec fn queue_logs_agree(s: ComposedState) -> bool {
+  // The worker writes each look at the global queue into both.
+  logs_agree(s.executor_log, s.global_log) &&
+  // TRUSTED of the channel.
+  first_in_first_out(s.global_log) &&
+  // A task that yields goes into the global queue.
+  yields_are_queued(s.executor_log, s.global_log)
 }
 
 pub open spec fn reactor_progress(l: crate::reactor::spec::log::Log, l_prime: crate::reactor::spec::log::Log) -> bool {
@@ -135,23 +143,21 @@ pub open spec fn task_logs_preserve_utilities_inv(s: ComposedState, s_prime: Com
 #[verifier::opaque]
 pub open spec fn composed_progress(s: ComposedState, s_prime: ComposedState) -> bool {
   is_extension_of(s, s_prime) &&
-  executor_progress(s.executor_log, s_prime.executor_log) &&
+  crate::executor::executor_progress(s.executor_log, s_prime.executor_log, s.numbers) &&
   reactor_progress(s.reactor_log, s_prime.reactor_log) &&
   crate::composed::spec::alignment::cross_module_alignment(s, s_prime) &&
   task_logs_preserve_utilities_inv(s, s_prime) &&
   crate::composed::spec::alignment::monotonic_task_reactor_alignment(s_prime) &&
-  crate::executor::spec::injection_schedule::pops_deliver_schedule(
-    s_prime.executor_log, s_prime.injection_schedule) &&
-  // MODELED Deferred-wake routing: a deferred task is taken by this step's
-  // Drain{Deferred}. Vacuous when no task is in the deferred queue at s.
-  crate::composed::spec::wake_queues::deferred_drain_step(s, s_prime) &&
+  queue_logs_agree(s_prime) &&
   // ASSUMED routing of timer and io wakes: a task whose timer or io fired is in the
-  // runnable FIFO, or joins it during the step. Vacuous when nothing has fired at s.
+  // local queue, or joins it during the step, or waits in the global queue as it yielded.
+  // Vacuous when nothing has fired at s.
   crate::composed::spec::wake_queues::fired_wake_queued_step(s, s_prime)
 }
 
 pub open spec fn composed_well_formed(s: ComposedState) -> bool {
-  crate::executor::invariants::executor_inv(s.executor_log) &&
+  crate::executor::invariants::executor_inv(s.executor_log, s.numbers) &&
+  queue_logs_agree(s) &&
   crate::reactor::invariants::reactor_inv(s.reactor_log) &&
   // A. Action Mediation (task ops ⟷ reactor events bijection)
   crate::composed::spec::alignment::action_mediation_state(s) &&
