@@ -86,6 +86,13 @@ fn a_channel_that_is_never_empty() {
       rx.changed().await.unwrap();
     }
   });
+  gives_way("watch, value there", async || {
+    let (tx, mut rx) = watch::channel(true);
+    async move || {
+      let _ = &tx;
+      assert!(*rx.wait_for(|is_open| *is_open).await.unwrap());
+    }
+  });
   gives_way("oneshot", async || async || {
     let (tx, rx) = oneshot::channel();
     tx.send(1).unwrap();

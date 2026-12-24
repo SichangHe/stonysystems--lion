@@ -12,7 +12,8 @@
 //!    another task that has to wait takes it over. If its task
 //!    joins with another one, both places call it
 //! 3. a new holder leaves the list, and its older waker is dropped after that of now is stored
-//! 4. each poll that ends `Pending` stores its waker again, even the same one: the theorem needs a new entry each time
+//! 4. each poll that ends `Pending` stores its waker again, even the same one: the theorem needs a new entry each time.
+//!    A poll that the budget of the task refuses (`coop`) does not come here: it wakes its waker itself
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use lion_executor::{contain, tls::is_own_waker};

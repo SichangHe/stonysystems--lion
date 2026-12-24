@@ -262,7 +262,7 @@ theorems:
     the next deadline. `park` also looks for due timers with the time from before its poll, so a
     timer that became due during the poll needs one more `park`.
 - **A task may keep the others waiting** if it computes for long without an `await`, or awaits only what is not counted
-  below, such as a `JoinHandle` or a future of its own. The theorem has no bound on the length of a poll: it counts
+  below, such as a `JoinHandle`, a future of its own, a channel of another crate, or a reader in memory like `tokio::io::repeat`. The theorem has no bound on the length of a poll: it counts
   ticks, and a poll that never ends is a tick that never ends.
 - **The task budget** (`lion-executor/src/coop.rs`, plain Rust) lets a task pause after many operations in a row that
   were ready at once. A poll has 1024 units. A lock, channel or timer that was ready costs 1, a read or write of a socket 8. With
@@ -270,7 +270,10 @@ theorems:
   the theorem that is a yield. *Trusted*: that each poll starts with a full budget, and that the wake comes in
   the poll that says `Pending`. Tests: `lion/tests/budget.rs`. Each pause costs one more poll of the task, for which the
   theorem's `max_polls` must have room. Missing, though `everything` has them: `consume_budget`, `unconstrained` and the
-  like. The timer in a `timeout` has no limit, so a task that is always busy cannot outrun it.
+  like. The timer in a `timeout` has no limit, so a task that is busy with counted operations cannot outrun it.
+  Looking for a change in a `watch` or `broadcast` costs 1 even if there is none. Only a new poll of the task brings a new
+  budget: **another executor inside a task**, such as `futures::executor::block_on`, polls without end once the budget is
+  used up. Tokio has the same limit.
 - **Memory errors in safe code, fixed** in cd9b122, c3e5a74, 849a2b4 and 0971dfe: a mutex guard that
   threads shared though its data is not `Sync`, the counter of the blocking pool, sockets that two
   threads use at once, and a second guard from a `lock()` that is polled again. The branch

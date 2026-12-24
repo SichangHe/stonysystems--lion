@@ -2,6 +2,9 @@
 //! A budget for each poll of a task: once operations that were ready at once have used it up, the next ones say
 //! `Pending`, and the task goes on after the others, as if it had called `yield_now`. As Tokio's `task::coop`, but
 //! cheap operations use less: the end of a turn takes about as long as 40 of them.
+//!
+//! Only a new poll of the task brings a new budget. So another executor inside a task, such as
+//! `futures::executor::block_on`, polls without end once the budget is used up. Tokio has the same limit.
 
 use std::cell::Cell;
 use std::task::{Context, Poll};
@@ -35,7 +38,7 @@ pub(crate) fn start_turn() -> Restore {
   Restore(N_LEFT.replace(BUDGET))
 }
 
-/// Polls `operation` if the task has budget left. Only a ready one costs budget.
+/// Polls `operation` if the task has budget left. Only a ready one costs budget: one that has to wait ends the turn anyway.
 #[inline]
 pub fn limited<T>(
   cx: &mut Context<'_>,

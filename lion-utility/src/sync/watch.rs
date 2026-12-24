@@ -7,7 +7,10 @@
 
 use crate::sync::notify::Notify;
 use crate::sync::watch_kernel::WatchKernel;
+use lion_executor::coop;
+use std::future::poll_fn;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
+use std::task::Poll;
 
 pub mod error {
   #[derive(Clone, Debug)]
@@ -253,6 +256,8 @@ impl<T> Receiver<T> {
 
   /// Until `is_wanted` accepts the current value.
   pub async fn wait_for(&mut self, mut is_wanted: impl FnMut(&T) -> bool) -> Result<Ref<'_, T>, RecvError> {
+    // The value may be wanted at once, each time this is called.
+    poll_fn(|cx| coop::limited(cx, coop::CHEAP, |_| Poll::Ready(()))).await;
     let Receiver { channel, version } = self;
     let mut result = Ok(());
     loop {
