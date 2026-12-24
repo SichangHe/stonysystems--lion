@@ -171,7 +171,8 @@ theorems:
     - A panic in a spawned task leaves `block_on`. A handle of a task whose runtime was dropped, or of a
       blocking closure that panicked, waits for ever. Nothing ever produces `JoinError`. A blocking
       closure that waits for a later one may hang although a thread of the pool is free.
-    - Of two tasks that accept on one listener, one is never woken. A dropped write half does not end
+    - A socket holds one waker per direction, so of two tasks in `accept` or `recv_from` on one
+      socket, one is never woken. A dropped write half does not end
       the stream for the peer. A read after the socket's runtime ended waits for ever, as does a UDP
       read whose peer refuses. `try_io` for a write makes a later read wait for ever.
       `poll_read_ready` polls without a pause. `connect` tries only the first address, and names are
@@ -181,6 +182,7 @@ theorems:
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
     than its reactor's can miss an event between the failed read and `set_waker`, and then
     sleeps forever.
+  - *Shown*: `JoinHandle::abort` does nothing: the task goes on.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped. Their memory
     then stays as long as the reactor.
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
@@ -191,6 +193,10 @@ theorems:
   task whose locks, channels, timers or sockets are always ready can go on in one poll for as long as it
   likes, and the other tasks of its worker wait. The theorem's limit on one poll does not hold for such
   a task.
+- **Memory errors in safe code, fixed** in cd9b122, c3e5a74, 849a2b4 and 0971dfe: a mutex guard that
+  threads shared though its data is not `Sync`, the counter of the blocking pool, sockets that two
+  threads use at once, and a second guard from a `lock()` that is polled again. The branch
+  `one-queue-arc` still has all four. It is a step in the history and stays as it is.
 - **What Miri does not run** (`cargo +nightly miri test`, with `-Zmiri-disable-isolation`). It has no UDP, so six tests
   are marked to be ignored there: `threads_share_a_udp_socket` in `lion-utility/tests/socket_races.rs`, `a_socket_dropped_in_another_runtime_silences_no_other`,
   `a_socket_polled_in_another_runtime_silences_no_other` and
@@ -588,8 +594,8 @@ Except for the semaphore and the mutex, lion-utility's trust is
 structured differently from the other crates. Each utility is a VERIFIED KERNEL (a
 pure Verus state machine; ~2,700 verified lines total) plus WHOLE-MODULE TRUSTED
 GLUE (~2,200 lines): every glue file carries
-`#![cfg_attr(verus_keep_ghost, verus::trusted)]` and contains no `verus!{}` code at
-all — it is plain Rust that Verus never sees. Consequently the kernels' `requires`
+`#![cfg_attr(verus_keep_ghost, verus::trusted)]` and nothing in it is
+checked, also not the `verus!{}` part of `sync/notify.rs`. Consequently the kernels' `requires`
 clauses (e.g. `signal_step`'s `permit < u64::MAX`, `ChannelKernel::fill`'s
 `reserved > 0`) are upheld by convention at glue call sites, not checked statically
 or at runtime; regression tests (`tests/cancel.rs`, `tests/decisions.rs`, 24 tests
