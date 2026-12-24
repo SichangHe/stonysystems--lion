@@ -450,24 +450,6 @@ impl Seen<'_> {
   }
 }
 
-/// As `Seen`, but it keeps the resource.
-pub struct Kept {
-  resource: Arc<IoResource>,
-  word: u32,
-}
-
-impl Kept {
-  /// Panics if `seen` is of another resource.
-  pub fn new(resource: Arc<IoResource>, seen: Seen<'_>) -> Self {
-    assert!(std::ptr::eq(resource.as_ref(), seen.resource), "a look at another resource");
-    Kept { resource, word: seen.word }
-  }
-
-  pub fn seen(&self) -> Seen<'_> {
-    Seen { resource: &self.resource, word: self.word }
-  }
-}
-
 impl IoResource {
   /// The reactor is gone: wakes who waits, for good.
   pub(crate) fn abandon(&self) {
