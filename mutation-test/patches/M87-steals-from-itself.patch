@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/types/table.rs b/lion-executor/src/types/table.rs
-index 7ba2ec0..4671251 100644
+index 34b7aaa..d90131c 100644
 --- a/lion-executor/src/types/table.rs
 +++ b/lion-executor/src/types/table.rs
-@@ -117,7 +117,7 @@ impl WorkerRef {
+@@ -121,7 +121,7 @@ impl WorkerRef {
    pub fn other(&self, w: u16) -> (r: Option<&Arc<WakeCtx>>)
      ensures r matches Some(ctx) ==> w != self.number() && self.table_ids().of(w as WorkerId) == Some(ctx.ids()),
    {

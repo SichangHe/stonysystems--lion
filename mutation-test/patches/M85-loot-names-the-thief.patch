@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/types/queues/steal.rs b/lion-executor/src/types/queues/steal.rs
-index 9d6bb00..7e8836f 100644
+index f647c0b..d599207 100644
 --- a/lion-executor/src/types/queues/steal.rs
 +++ b/lion-executor/src/types/queues/steal.rs
-@@ -354,7 +354,7 @@ impl Locked<'_> {
+@@ -355,7 +355,7 @@ impl Locked<'_> {
        let ids = q0.take(i as int);
        assert forall |j: int| 0 <= j < ids.len() implies #[trigger] ids[j] == q0[j] by { }
      }

@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/types/queues/steal.rs b/lion-executor/src/types/queues/steal.rs
-index 9d6bb00..77a6d47 100644
+index f647c0b..1631466 100644
 --- a/lion-executor/src/types/queues/steal.rs
 +++ b/lion-executor/src/types/queues/steal.rs
-@@ -239,7 +239,7 @@ impl Locked<'_> {
+@@ -240,7 +240,7 @@ impl Locked<'_> {
        proof { use_type_invariant(self.queue); }
        let ghost mid = self.tokens@;
        let ghost id = q0[i as int];

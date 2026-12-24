@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/types/queues/steal.rs b/lion-executor/src/types/queues/steal.rs
-index 9d6bb00..9ce6c84 100644
+index f647c0b..d2a8d03 100644
 --- a/lion-executor/src/types/queues/steal.rs
 +++ b/lion-executor/src/types/queues/steal.rs
-@@ -524,7 +524,7 @@ impl Locked<'_> {
+@@ -525,7 +525,7 @@ impl Locked<'_> {
        let ghost h = e.header;
        self.enlist(ptr, Ghost(id), Tracked(e));
        proof { use_type_invariant(self.queue); }

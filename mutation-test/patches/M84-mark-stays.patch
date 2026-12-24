@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/types/queues/steal.rs b/lion-executor/src/types/queues/steal.rs
-index 9d6bb00..77bb368 100644
+index f647c0b..3cbba75 100644
 --- a/lion-executor/src/types/queues/steal.rs
 +++ b/lion-executor/src/types/queues/steal.rs
-@@ -393,7 +393,7 @@ impl Locked<'_> {
+@@ -394,7 +394,7 @@ impl Locked<'_> {
          word = header.word.load(Tracked(&held.perm));
          proof { shared.sm.word_says_place(place.value(), &held.word, &place); }
        });
