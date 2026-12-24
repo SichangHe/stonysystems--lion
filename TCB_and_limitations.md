@@ -672,8 +672,8 @@ Under the lock it is proven who is in the line after each step (`served`, `left`
 given, and all others stay until they are served or the semaphore is closed. Also checked: whoever is served there, or sent away, has
 its waker called after the lock is released, also if another one panics. `Wakers::wake` gives a receipt
 (`Called`), and the functions of `Semaphore` that serve must return one for the wakers of a step that this lock has seen.
-Verus does not check that it is the step of this same call: code written to deceive could name an earlier one in which nobody was
-served. Not covered is the plain Rust that calls these functions: that a dropped `Acquire` leaves the line, and that `close`
+Verus does not check that it is the step which served: code written to deceive could name any other step of this lock, also an
+extra one of its own that does nothing. Not covered is the plain Rust that calls these functions: that a dropped `Acquire` leaves the line, and that `close`
 sends all away.
 Not proven: that a permit is ever given back, that an `Acquire` polls with its own ID and not that of another
 who asked for as many,
