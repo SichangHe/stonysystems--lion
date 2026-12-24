@@ -150,7 +150,7 @@ pub struct IoResource {
   driver: Arc<IoDriver>,
   /// Set when it is registered: what the OS returns with its events. For `IoDriver` only.
   pub(crate) key: AtomicUsize,
-  /// Whether TCP urgent data ever came. For `IoDriver` and `Seen::may_stop_early` only.
+  /// Whether the driver ever saw TCP urgent data come. For `IoDriver` and `Seen::may_stop_early` only.
   pub(crate) has_urgent: AtomicBool,
 }
 
