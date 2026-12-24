@@ -536,32 +536,33 @@ impl<G> Queue<G> {
         Turn::Served(_) => final(self).line().contains(old(self).line()[i]),
       },
   {
-    let mut rest = Vec::new();
+    let mut wakers = Wakers { first: None, rest: Vec::new() };
     while !self.is_empty()
       invariant
+        wakers.first is None ==> wakers.rest@.len() == 0,
         self.wf() && self.gives() == old(self).gives() && self.has_permit() == old(self).has_permit(),
         forall |i: int| 0 <= i < old(self).line().len() ==> self.line().contains(#[trigger] old(self).line()[i])
-          || old(self).line()[i].turn is Waits && rest@.contains(old(self).line()[i].turn->Waits_0),
+          || old(self).line()[i].turn is Waits && wakers.all().contains(old(self).line()[i].turn->Waits_0),
         forall |i: int| 0 <= i < self.line().len() ==> old(self).line().contains(#[trigger] self.line()[i]),
       decreases self.n_unserved(),
     {
-      let ghost (line, first, wakers) = (self.waiters@, self.first as int, rest@);
+      let ghost (line, first, before) = (self.waiters@, self.first as int, wakers.all());
       if let Some(Waiter { turn: Turn::Waits(waker), .. }) = self.waiters.remove(self.first) {
-        rest.push(waker);
+        wakers.push(waker);
       }
       self.skip_served();
       proof {
-        assert(rest@[wakers.len() as int] == line[first].turn->Waits_0);
+        assert(wakers.all()[before.len() as int] == line[first].turn->Waits_0);
         assert forall |x: Waiter<G>| #[trigger] line.contains(x) && x != line[first] implies self.waiters@.contains(x) by {
           let i = line.index_of(x);
           assert(self.waiters@[if i > first { i - 1 } else { i }] == x);
         }
-        assert forall |w: Waker| wakers.contains(w) implies rest@.contains(w) by {
-          assert(rest@[wakers.index_of(w)] == w);
+        assert forall |w: Waker| before.contains(w) implies wakers.all().contains(w) by {
+          assert(wakers.all()[before.index_of(w)] == w);
         }
       }
     }
-    Wakers { first: None, rest }
+    wakers
   }
 
   /// For the next that comes, if nobody waits. At most one is kept.
@@ -598,6 +599,19 @@ pub(crate) struct Wakers {
 impl Wakers {
   pub(crate) closed spec fn all(self) -> Seq<Waker> {
     (if self.first is Some { seq![self.first.unwrap()] } else { Seq::empty() }) + self.rest@
+  }
+
+  /// The first needs no memory of its own.
+  fn push(&mut self, waker: Waker)
+    requires old(self).first is None ==> old(self).rest@.len() == 0,
+    ensures final(self).first is Some && final(self).all() == old(self).all().push(waker),
+  {
+    if self.first.is_none() {
+      self.first = Some(waker);
+    } else {
+      self.rest.push(waker);
+    }
+    assert(self.all() =~= old(self).all().push(waker));
   }
 
   #[verifier::external_body]

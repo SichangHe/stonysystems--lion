@@ -1,5 +1,5 @@
-//! A user's waker that panics, inside a park or while `sync` wakes several. In a park, the OS does not send the other events of that park
-//! again, so they must be handled all the same.
+//! A user's waker that panics, inside a park or while `sync` wakes several. The OS does not send the other
+//! events of a park again, and who is to be woken has left its queue: so all must be handled all the same.
 
 use lion_executor::Runtime;
 use lion_utility::net::TcpStream;
