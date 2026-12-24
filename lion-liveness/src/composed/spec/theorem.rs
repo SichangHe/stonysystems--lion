@@ -16,11 +16,11 @@ use crate::executor::proof::local_wait::local_wait;
 use crate::executor::spec::events::*;
 use crate::executor::spec::log::*;
 #[cfg(verus_keep_ghost)]
-use crate::framework::module_spec::env_progress_n;
+use crate::framework::{action_safety::action_safety_satisfied, module_spec::env_progress_n};
 #[cfg(verus_keep_ghost)]
 use crate::reactor::{invariants::reactor_inv, reactor_progress};
 #[cfg(verus_keep_ghost)]
-use crate::utilities::invariants::wakeup_guarantee::utilities_inv;
+use crate::utilities::invariants::{resource_ownership::resource_ownership, wakeup_guarantee::utilities_inv};
 
 // The theorem follows one task and counts only the ticks of the worker w that owns it.
 
@@ -48,6 +48,10 @@ pub open spec fn runtime_ok(s: RuntimeState, w: Wid) -> bool {
   &&& action_mediation_state(s.view_with_others(w))
   &&& observation_consistency_state(s.view(w))
   &&& forall |tid: TaskId| #[trigger] l.tasks.contains_key(tid) ==> utilities_inv(l.tasks[tid])
+  // A future that is no task keeps the rule on timers and sockets too: it uses only its own. Else it could set its waker for
+  // a socket of tid again and again, and tid would never hear of it.
+  &&& forall |tid: TaskId| #[trigger] l.others.contains_key(tid)
+        ==> action_safety_satisfied(resource_ownership(), l.others[tid])
 }
 
 /// Nothing is ever removed from a log, and the numbers stay.

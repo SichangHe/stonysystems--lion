@@ -209,7 +209,7 @@ pub proof fn one_round_has_at_least_one_timestamp(l: Log, l_prime: Log)
   count_ge_one_if_exists(l_prime, l.len() as int, l_prime.len() as int, ts_idx);
 }
 
-proof fn count_split_additive(l: Log, start: int, mid: int, end: int)
+pub proof fn count_split_additive(l: Log, start: int, mid: int, end: int)
   requires
     0 <= start <= mid,
     mid <= end <= l.len(),
@@ -226,7 +226,7 @@ proof fn count_split_additive(l: Log, start: int, mid: int, end: int)
   }
 }
 
-proof fn count_on_prefix_eq(l: Log, l_prime: Log, start: int, end: int)
+pub proof fn count_on_prefix_eq(l: Log, l_prime: Log, start: int, end: int)
   requires
     is_prefix_of(l, l_prime),
     0 <= start <= end,

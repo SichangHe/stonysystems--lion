@@ -683,7 +683,7 @@ pub proof fn k_rounds_imply_k_poll_events(l: Log, l_prime: Log, k: nat)
   }
 }
 
-proof fn one_round_has_at_least_one_poll_events(l: Log, l_prime: Log)
+pub proof fn one_round_has_at_least_one_poll_events(l: Log, l_prime: Log)
   requires
     reactor_inv(l),
     extends_by_one_round(l, l_prime),

@@ -205,11 +205,17 @@ theorems:
   of workers (`every_task_finishes`). Nothing may rely on it yet. Proven so far: that its assumptions
   do not contradict each other (two whole runs: `the_assumptions_can_hold` with one timer, and
   `the_assumptions_can_hold_with_a_socket` with a socket, a timeout dropped early, and a wake by another thread that is held
-  up before the task joins), the wait in the queue (`waiting_task_is_polled`), and what the reactor does. The theorem
+  up before the task joins), the wait in the queue, from the log of the queue on (`composed/proof/queue_place.rs`), and that a
+  task that waits for a timer or a socket has its waker called in time (`composed/proof/reactor_wakes.rs`). Not proven:
+  that the called waker puts the task into its queue (assumed), and the induction over the polls. The theorem
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
   below about the theorem, its assumptions and its environment is about the version before. What the new statement assumes
   is marked ASSUMED in that file. Known limits:
   - Each worker has its own reactor and its own task numbers, as in the code. One reactor for all workers does not fit.
+  - **Only the task that registered a socket may use it.** So the usual server is outside: `accept` registers the
+    connection for the task that accepts, and a spawned task then uses it. So is a listener in an `Arc` that two tasks use,
+    or the halves of a stream in two tasks. As `runtime_ok` asks this of all tasks of the worker, one such task is enough,
+    and the theorem says nothing about any task of that worker.
   - It assumes that the reactor does one round per tick, and that each timer or socket operation of a task has its event in
     the reactor's log. No proof links the logs of the crates.
   - Within one worker the logs fit for timers that are set again, dropped early, or dropped after they fired. This is
