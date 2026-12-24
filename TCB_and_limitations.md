@@ -197,7 +197,8 @@ theorems:
     no proof would see it. **So `collect_io_events` is tested, not proven**: the tests in `io_driver.rs` compare what a poll gives with what the
     OS has to say of sockets and pipes that are ready, closed or have an error (a refused
     UDP datagram, a pipe that nobody reads, a reset TCP connection), and of 300 at once, three times as many as one look at the OS
-    takes there. Also that the poll keeps to its limit, that a logged wake
+    takes there. No test sees whether it reports *urgent data* of TCP: Lion does not ask the OS for that, so no such event comes, and urgent data
+    alone wakes nobody. Also that the poll keeps to its limit, that a logged wake
     wakes, and that `free_released` frees all that was released before the call.
   - It cannot clear a readiness bit, of any direction: `Readiness::clear` (`readiness.rs`) requires `os_has_no_more`, an
     uninterpreted claim that no verified code can show. The sockets are plain Rust, where nothing checks it: they must clear a

@@ -346,21 +346,49 @@ mod tests {
     assert!(events.iter().any(|&(id, reads, error, _, closed)| id == 2 && !reads && error && closed), "{events:?}");
   }
 
-  /// The other end refuses the datagram. Only the next read can give that error.
-  #[test]
-  #[cfg_attr(miri, ignore = "Miri has no UDP")]
-  fn an_error_is_reported_to_who_reads() {
-    let (mut registrations, _interrupt) = registrations();
-    let bind = || UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+  /// A socket whose datagram the other end refused, and that end.
+  fn refused(registrations: &Registrations, has_data: bool) -> (UdpSocket, std::net::UdpSocket) {
+    let bind = || std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let socket = bind();
+    if has_data {
+      bind().send_to(b"x", socket.local_addr().unwrap()).unwrap();
+      // Waits until it is there: once connected, the socket would not take it.
+      socket.peek_from(&mut [0]).unwrap();
+    }
     // It takes datagrams only from where it is connected to. It stays open, so that nobody else gets its port.
     let deaf = bind();
-    deaf.connect("127.0.0.1:9".parse().unwrap()).unwrap();
+    deaf.connect("127.0.0.1:9").unwrap();
     socket.connect(deaf.local_addr().unwrap()).unwrap();
-    let _resource = register(&registrations, 1, &socket, Interest::READABLE);
+    socket.set_nonblocking(true).unwrap();
+    let socket = UdpSocket::from_std(socket);
+    register(registrations, 1, &socket, Interest::READABLE);
     socket.send(b"x").unwrap();
+    (socket, deaf)
+  }
+
+  /// Only the next read can give that error.
+  #[test]
+  #[cfg_attr(miri, ignore = "Miri has no UDP")]
+  fn an_error_alone_is_reported_to_who_reads() {
+    let (mut registrations, _interrupt) = registrations();
+    let _sockets = refused(&registrations, false);
     let events = poll(&mut registrations);
     assert!(events.iter().any(|&(id, reads, error, ..)| id == 1 && reads && error), "{events:?}");
+  }
+
+  /// With a datagram there, too, Linux does not say that the write side is closed.
+  #[test]
+  #[cfg(target_os = "linux")]
+  #[cfg_attr(miri, ignore = "Miri has no UDP")]
+  fn an_error_is_not_reported_to_who_writes() {
+    let (mut registrations, _interrupt) = registrations();
+    let _sockets = refused(&registrations, true);
+    let mut events = poll(&mut registrations);
+    if events == [(1, true, false, false, false)] {
+      // The error came later than the look.
+      events = poll(&mut registrations);
+    }
+    assert_eq!(events, [(1, true, true, false, false)]);
   }
 
   /// The other end resets the connection, as it is closed with data that it has not read.
