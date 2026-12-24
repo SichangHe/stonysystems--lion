@@ -5,6 +5,7 @@ use crate::sync::waiter::kernel::{WaitAction, WaiterKernel};
 use crate::sync::channel_kernel::ChannelKernel;
 #[cfg(verus_keep_ghost)]
 use crate::sync::channel_kernel::ch_wf;
+use lion_executor::contain;
 use std::collections::VecDeque;
 use std::task::Waker;
 use vstd::prelude::*;
@@ -614,11 +615,48 @@ impl Wakers {
   }
 
   #[verifier::external_body]
-  pub(crate) fn wake(self) {
-    self.first.into_iter().chain(self.rest).for_each(Waker::wake);
+  pub(crate) fn wake(self) -> (r: Tracked<Called>)
+    ensures r@.wakers() == self.all(),
+  {
+    let mut wakers = WakeAll(self.first.into_iter().chain(self.rest));
+    while let Some(waker) = wakers.0.next() {
+      waker.wake();
+    }
+    Tracked::assume_new()
   }
 }
 
+/// Shows that these wakers were called. Only `Wakers::wake` makes one, and nothing outside this file can.
+pub(crate) tracked struct Called {
+  ghost wakers: Seq<Waker>,
+}
+
+impl Called {
+  pub(crate) closed spec fn wakers(self) -> Seq<Waker> {
+    self.wakers
+  }
+}
+
+/// Those of `wakers`, if there are any.
+pub(crate) open spec fn all_of(wakers: Option<Wakers>) -> Seq<Waker> {
+  match wakers { Some(wakers) => wakers.all(), None => Seq::empty() }
+}
+
+pub(crate) open spec fn called_by(called: Option<Called>) -> Seq<Waker> {
+  match called { Some(called) => called.wakers(), None => Seq::empty() }
+}
+
+}
+
+/// If a waker panics, the others are woken before the panic goes on: they have left the queue, so nobody else would.
+struct WakeAll<I: Iterator<Item = Waker>>(I);
+
+impl<I: Iterator<Item = Waker>> Drop for WakeAll<I> {
+  fn drop(&mut self) {
+    for waker in &mut self.0 {
+      contain(|| waker.wake());
+    }
+  }
 }
 
 /// For the only receiver or sender of a channel.

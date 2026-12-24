@@ -1,8 +1,9 @@
-//! A user's waker that panics inside a park. The OS does not send the other events of that park
-//! again, so they must be handled all the same.
+//! A user's waker that panics, inside a park or while `sync` wakes several. The OS does not send the other
+//! events of a park again, and who is to be woken has left its queue: so all must be handled all the same.
 
 use lion_executor::Runtime;
 use lion_utility::net::TcpStream;
+use lion_utility::sync::{Notify, Semaphore};
 use lion_utility::time::{sleep, timeout};
 use std::future::Future;
 use std::io::Write;
@@ -106,4 +107,39 @@ fn nested_parks_raise_their_own_panics() {
   let outer = catch_unwind(|| block_on_with_timers([nests(), panics, nests()]));
   assert_eq!(message(outer), "an outer waker");
   assert_eq!(*nesting.0.lock().unwrap(), ["an inner waker"; 2]);
+}
+
+/// Three wait, and the wakers of the first two panic. All must be called: they have left the queue. The
+/// panic of the first goes on.
+#[track_caller]
+fn a_panic_keeps_no_other_from_its_wake<F: Future>(wait: impl Fn() -> F, serve_all: impl FnOnce()) {
+  let n_wakes = Arc::new(AtomicUsize::new(0));
+  let waker = |message: Option<&'static str>| {
+    struct Wakes(Arc<AtomicUsize>, Option<&'static str>);
+    impl Wake for Wakes {
+      fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, SeqCst);
+        if let Some(message) = self.1 {
+          std::panic::panic_any(message);
+        }
+      }
+    }
+    Waker::from(Arc::new(Wakes(n_wakes.clone(), message)))
+  };
+  let mut waiters = [Some("first"), Some("second"), None].map(|message| (Box::pin(wait()), waker(message)));
+  for (future, waker) in &mut waiters {
+    assert!(future.as_mut().poll(&mut Context::from_waker(waker)).is_pending());
+  }
+  let panic = catch_unwind(AssertUnwindSafe(serve_all)).unwrap_err();
+  assert_eq!(panic.downcast_ref(), Some(&"first"));
+  assert_eq!(n_wakes.load(SeqCst), 3);
+}
+
+#[test]
+fn a_waker_that_panics() {
+  let semaphore = Semaphore::new(0);
+  a_panic_keeps_no_other_from_its_wake(|| semaphore.acquire(), || semaphore.add_permits(3));
+  a_panic_keeps_no_other_from_its_wake(|| semaphore.acquire_many(9), || semaphore.close());
+  let notify = Notify::new();
+  a_panic_keeps_no_other_from_its_wake(|| notify.notified(), || notify.notify_waiters());
 }

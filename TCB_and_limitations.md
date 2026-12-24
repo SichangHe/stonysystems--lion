@@ -28,8 +28,8 @@ that task's waker nor that it was called, so the theorem says nothing of such a 
 (`lion-utility/tests/{socket_threads,socket_threads_review,other_thread}.rs`). More in §2.
 
 **Count**: 133 trusted `external_body` items: lion-reactor 52, lion-executor 57,
-lion-timer-wheel 6, lion-slab 4, lion-utility 14. By trust kind: 49 `semantic`,
-17 `ghost-log`, 40 `raw`, 27 `view` (definitions in §3). The ghost-log family of
+lion-timer-wheel 6, lion-slab 4, lion-utility 14. By trust kind: 50 `semantic`,
+17 `ghost-log`, 39 `raw`, 27 `view` (definitions in §3). The ghost-log family of
 lion-reactor is macro-generated, so a raw grep undercounts (122 attribute lines for 133
 items); the §3 tables plus the macro-invocation list are the authoritative
 inventory. lion-executor writes its log in verified code. Beyond these: one axiom and the plain-Rust glue of
@@ -410,7 +410,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 133 items = 49 semantic + 17 ghost-log + 40 raw + 27 view.
+Tally: 133 items = 50 semantic + 17 ghost-log + 39 raw + 27 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -619,19 +619,19 @@ so its behavior is still invisible to verification.
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
 | src/sync/guarded.rs:22 | `struct Lock` | view | `std::sync::Mutex` with an invariant; vstd has none |
-| src/sync/guarded.rs:29 | `Lock::new` | semantic | requires the invariant |
-| src/sync/guarded.rs:39 | `Lock::with` | semantic | runs a closure on the contents, which satisfy the invariant; Verus checks that the closure keeps it. Trusted: the closure runs none of the user's code (a waker's `clone`, `drop` and `wake` are), which may take the lock again or panic. `tests/waker_code.rs` tests it |
-| src/sync/guarded.rs:61 | `struct Data` | view | a mutex's data. Not a `PCell`: then an `Arc<Mutex<[u8; 3]>>` would not turn into an `Arc<Mutex<[u8]>>` |
-| src/sync/guarded.rs:66 | `Data::new` | semantic | belongs to the semaphore that it is told |
-| src/sync/guarded.rs:82 | `Data::whole` | semantic | a pointer to the data, of the same semaphore |
-| src/sync/guarded.rs:100 | `struct Part` | view | a raw pointer to a part of a `Data`. Trusted: whoever has it keeps the mutex alive and in its place |
-| src/sync/guarded.rs:108 | `Part::get` | raw | no ensures; requires the only permit of the part's semaphore |
-| src/sync/guarded.rs:117 | `Part::get_mut` | semantic | the same, borrowed exclusively; leaves the permit as it is |
-| src/sync/guarded.rs:130 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
-| src/sync/queue.rs:162 | `clone_waker` | raw | no ensures |
-| src/sync/queue.rs:169 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
-| src/sync/queue.rs:602 | `Wakers::wake` | raw | no ensures |
-| src/sync/semaphore.rs:399 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
+| src/sync/guarded.rs:32 | `Lock::new` | semantic | requires the invariant |
+| src/sync/guarded.rs:42 | `Lock::with` | semantic | runs a closure on the contents, which satisfy the invariant; Verus checks that the closure keeps it. Also says that the contents have changed so at some time (`has_changed`, uninterpreted). Trusted: the closure runs none of the user's code (a waker's `clone`, `drop` and `wake` are), which may take the lock again or panic. `tests/waker_code.rs` tests it |
+| src/sync/guarded.rs:65 | `struct Data` | view | a mutex's data. Not a `PCell`: then an `Arc<Mutex<[u8; 3]>>` would not turn into an `Arc<Mutex<[u8]>>` |
+| src/sync/guarded.rs:70 | `Data::new` | semantic | belongs to the semaphore that it is told |
+| src/sync/guarded.rs:86 | `Data::whole` | semantic | a pointer to the data, of the same semaphore |
+| src/sync/guarded.rs:104 | `struct Part` | view | a raw pointer to a part of a `Data`. Trusted: whoever has it keeps the mutex alive and in its place |
+| src/sync/guarded.rs:112 | `Part::get` | raw | no ensures; requires the only permit of the part's semaphore |
+| src/sync/guarded.rs:121 | `Part::get_mut` | semantic | the same, borrowed exclusively; leaves the permit as it is |
+| src/sync/guarded.rs:134 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
+| src/sync/queue.rs:163 | `clone_waker` | raw | no ensures |
+| src/sync/queue.rs:170 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
+| src/sync/queue.rs:617 | `Wakers::wake` | semantic | calls each of the wakers, and gives a `Called` that says so. If one panics, it calls the rest before the panic goes on, which `tests/waker_panics.rs` tests |
+| src/sync/semaphore.rs:486 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
 
 Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
 trust-free: most of the crate is whole-module trusted glue. See the
@@ -687,7 +687,7 @@ total) guard the conventions the verifier cannot.
 | mpsc | 169 | ~720 |
 | broadcast | 97 | ~360 |
 | watch | 69 | ~310 |
-| semaphore | 381 + ~436 | ~190 (passes calls on) |
+| semaphore | 381 + ~540 | ~190 (passes calls on) |
 | mutex | ~190 | ~139 + 160 (`guarded.rs`, listed in §3) |
 | notify | reuses queue (0 own) | ~170 |
 | sleep | 505 | 86 |
@@ -714,7 +714,15 @@ Proven too: whoever asks for `n` permits never gets another number, also after w
 is checked when it runs: if the number were wrong, the permits would go back and the waiter would be told
 that the semaphore is closed. That this never happens is argued (the queue finds a waiter by its own ID, and
 an `Acquire` keeps the ID that it got), not proven.
-Not proven: that a permit is ever given back, that a waiter gets its own grant and not that of another
+Under the lock it is proven who is in the line after each step (`served`, `left`, `closed` and `polled` in
+`sync/semaphore.rs`): a waiter that leaves takes nobody else along, a poll takes only the grant of the ID that it was
+given, and all others stay until they are served or the semaphore is closed. Also checked: whoever is served there, or sent away, has
+its waker called after the lock is released, also if another one panics. `Wakers::wake` gives a receipt
+(`Called`), and the functions of `Semaphore` that serve must return one for the wakers of a step that this lock has seen.
+Verus does not check that it is the step which served: code written to deceive could name any other step of this lock, also an
+extra one of its own that does nothing. Not covered is the plain Rust that calls these functions: that a dropped `Acquire` leaves the line, and that `close`
+sends all away.
+Not proven: that a permit is ever given back, that an `Acquire` polls with its own ID and not that of another
 who asked for as many,
 and what plain Rust promises: `add_permits` needs a semaphore that may grow, so a mutex's semaphore
 must not be reachable from outside (`sync/owner.rs`); `Notify` and `mpsc` call the queue unchecked.
@@ -724,9 +732,9 @@ IDs, which are distinct; the first that waits is served (by `notify_last` the la
 waker is handed out; who waits stays in the line until it is served, leaves or all are sent away. The invariant
 under the semaphore's lock says that nobody waits for permits that are there. After 2^64 waits in one
 queue there are no more IDs, and the next wait panics (580 years at one per ns).
-Not proven: that a waker that is handed out is woken (plain or trusted code does it), and that
-`poll` replaces an old waker, as `Waker::will_wake` has no specification; `tests/waker_code.rs`
-tests both.
+Not proven: that `Notify` and `mpsc`, in plain Rust, wake each waker that is handed out (the semaphore must, see
+above), that the call of a waker reaches its task, and that `poll` replaces an old waker, as `Waker::will_wake` has no
+specification. `tests/waker_code.rs` tests this.
 
 Also not stated or weak: `lemma_waiter_bounded_liveness_env` concludes that a parked waiter is woken from the
 assumption that it is; `PermitKernel::give_back` promises the count only if it does not overflow;

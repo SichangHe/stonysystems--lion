@@ -1,0 +1,18 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -402,10 +402,13 @@
+         #[trigger] self.state.has_changed(before, after) && served(before, after, called_by(r@)),
+   {
+     let ghost id = self.id();
+-    wake(self.state.with(|state: &mut State| -> (r: Option<Wakers>)
++    let _ = (self.state.with(|state: &mut State| -> (r: Option<Wakers>)
+       requires old(state).inv(id),
+       ensures final(state).inv(id) && served(*old(state), *final(state), all_of(r)),
+-      { state.give_back(grant) }))
++      { state.give_back(grant) }));
++    let ghost state: State = arbitrary();
++    assert(served(state, state, Seq::empty()));
++    wake(None)
+   }
+ 
+   fn leave(&self, waiter: u64) -> (r: Tracked<Option<Called>>)
