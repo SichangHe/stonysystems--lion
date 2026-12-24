@@ -25,17 +25,17 @@ pub open spec fn is_complete_tick_cycle(l: Log, start: int, end: int) -> bool {
 // it is: in the implementation, as the postcondition of `Executor::tick`
 // (lion-executor/src/executor/tick.rs), which proves that the events one tick
 // appends preserve `executor_inv`.
-pub open spec fn executor_progress(l: Log, l_prime: Log) -> bool {
+pub open spec fn executor_progress(l: Log, l_prime: Log, c: invariants::Numbers) -> bool {
   l_prime.len() > l.len() &&
   l =~= l_prime.subrange(0, l.len() as int) &&
   is_complete_tick_cycle(l_prime, l.len() as int, l_prime.len() as int) &&
-  invariants::executor_inv(l_prime)
+  invariants::executor_inv(l_prime, c)
 }
 
-pub open spec fn executor_module_spec() -> ModuleSpec<Log> {
+pub open spec fn executor_module_spec(c: invariants::Numbers) -> ModuleSpec<Log> {
   ModuleSpec {
-    well_formed: |l: Log| invariants::executor_inv(l),
-    progress: |l: Log, l_prime: Log| executor_progress(l, l_prime),
+    well_formed: |l: Log| invariants::executor_inv(l, c),
+    progress: |l: Log, l_prime: Log| executor_progress(l, l_prime, c),
   }
 }
 

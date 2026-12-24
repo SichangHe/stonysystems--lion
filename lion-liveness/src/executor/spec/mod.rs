@@ -1,7 +1,7 @@
 pub mod types;
 pub mod events;
 pub mod log;
-pub mod injection_schedule;
+pub mod global_log;
 
 #[allow(unused_imports)]
 pub use types::*;
