@@ -225,13 +225,10 @@ theorems:
   deadline); weakening it to non-decreasing would require a replacement
   progress source (e.g. a time-advances-across-park clause) and is left as
   future work.
-- **One loop is not proven to end** (`exec_allows_no_decreases_clause`):
-  `lion-timer-wheel/src/timer.rs::TimerPlaces::new`, which runs once per
-  runtime and takes the wheel's number from a static counter by compare-and-exchange. A try
-  fails if another thread takes a number at that moment, and may fail for no reason, so no
-  bound on the tries can be proven. `fetch_add` has no loop but wraps, and then two wheels
-  could have one number. If all 2^64 numbers were used, the loop would never end. All others
-  are proven to end: a tick has a fixed number of turns, however many tasks other threads add.
+- **All loops are proven to end.** No `exec_allows_no_decreases_clause` is left. A tick has a
+  fixed number of turns, however many tasks other threads add. The loop that picks a wheel's
+  number (`lion-timer-wheel/src/timer.rs::TimerPlaces::new`) tries again only if another wheel
+  took the number, so the next one is higher. When all 2^64 are used, `Reactor::new` gives an error.
 - **SMT resource-limit (`rlimit`) debt**: the project policy is
   `#[verifier::rlimit(N)]` with N ≤ 50 for new proofs. A legacy corpus of ~68
   items exceeds 50, concentrated where quantifier density is inherent:
@@ -458,11 +455,11 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
-| src/timer.rs:101 | `numbers_static` | semantic | a reference to the static counter that gives each wheel its number; its ghost constant is `numbers()`. Only because a spec cannot name a static. What the counter guarantees is proven with vstd's atomics |
+| src/timer.rs:111 | `numbers_static` | semantic | a reference to the static counter that gives each wheel its number; its ghost constant is `numbers()`. Only because a spec cannot name a static. What the counter guarantees is proven with vstd's atomics |
 | src/wheel.rs:32 | `struct ExWaker` | view | tells Verus that `std::task::Waker` exists; opaque |
-| src/wheel.rs:3532 | `TimerWheel::slot_push` | semantic | exactly slot `[level][slot]` gains the entry at the end; all other slots/fields unchanged; structural_wf preserved; `level_counts[level]` exactly +1, other levels unchanged |
-| src/wheel.rs:3564 | `TimerWheel::slot_swap_remove` | semantic | returns element at `idx`; slot shrinks by 1 with swap-remove semantics; all other state unchanged; `level_counts[level]` exactly −1 |
-| src/wheel.rs:3610 | `TimerWheel::slot_drain` | semantic | returns exactly the old slot contents; slot becomes empty; all other state unchanged; `level_counts[level]` exactly −len |
+| src/wheel.rs:3539 | `TimerWheel::slot_push` | semantic | exactly slot `[level][slot]` gains the entry at the end; all other slots/fields unchanged; structural_wf preserved; `level_counts[level]` exactly +1, other levels unchanged |
+| src/wheel.rs:3571 | `TimerWheel::slot_swap_remove` | semantic | returns element at `idx`; slot shrinks by 1 with swap-remove semantics; all other state unchanged; `level_counts[level]` exactly −1 |
+| src/wheel.rs:3617 | `TimerWheel::slot_drain` | semantic | returns exactly the old slot contents; slot becomes empty; all other state unchanged; `level_counts[level]` exactly −len |
 | src/helpers.rs:5 | `wrapping_sub_u64` | semantic | if `a >= b` then result equals `a - b` (wrapping case unconstrained) |
 
 Everything about a timer's place, deadline and waker is verified (`timers_wf`): each entry has

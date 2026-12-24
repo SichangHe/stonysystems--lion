@@ -48,9 +48,7 @@
       to its declared trust category (utility whole-module glue / type wrappers / OS
       boundary), that it contains **no verus!{} proof code counted as verified**, and
       no undisclosed executable logic.
-- [ ] `grep -rn "exec_allows_no_decreases_clause"` returns one site, the timer wheel's
-      `TimerPlaces::new`, with a comment that says why it ends in practice, as does
-      TCB_and_limitations.md. Every other exec loop is proven to end.
+- [ ] `grep -rn "exec_allows_no_decreases_clause"` returns empty: every exec loop is proven to end.
 - [ ] `grep -rn "Ghost::assume_new"` returns empty (ghost values must be legitimately
       constructed via Ghost(..)).
 - [ ] Full unsafe inventory (not just slab): `grep -rn "unsafe" <crate>/src` — currently

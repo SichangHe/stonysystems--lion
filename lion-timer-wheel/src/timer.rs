@@ -11,7 +11,7 @@ use vstd::atomic_with_ghost;
 use vstd::cell::pcell::{PCell, PointsTo};
 use vstd::cell::CellId;
 use vstd::prelude::*;
-use vstd::resource::map::{GhostMapAuth, GhostPersistentPointsTo};
+use vstd::resource::map::{GhostMapAuth, GhostPersistentPointsTo, GhostPersistentSubmap};
 use vstd::resource::Loc;
 
 verus! {
@@ -79,20 +79,30 @@ impl WheelNumber {
   }
 }
 
+/// The numbers that wheels have.
+tracked struct Taken {
+  tracked auth: GhostMapAuth<u64, Loc>,
+  /// The same numbers, to give away copies: they show that the next number never falls.
+  tracked all: GhostPersistentSubmap<u64, Loc>,
+}
+
 struct Numbers;
 
-impl vstd::atomic_ghost::AtomicInvariantPredicate<Loc, u64, GhostMapAuth<u64, Loc>> for Numbers {
-  closed spec fn atomic_inv(k: Loc, next: u64, taken: GhostMapAuth<u64, Loc>) -> bool {
-    taken.id() == k && forall |n: u64| #[trigger] taken@.contains_key(n) ==> n < next
+impl vstd::atomic_ghost::AtomicInvariantPredicate<Loc, u64, Taken> for Numbers {
+  closed spec fn atomic_inv(k: Loc, next: u64, taken: Taken) -> bool {
+    &&& taken.auth.id() == k
+    &&& taken.all.id() == k
+    &&& taken.all@ == taken.auth@
+    &&& forall |n: u64| #[trigger] taken.all@.contains_key(n) <==> n < next
   }
 }
 
 /// The next number for a wheel.
-exec static NUMBERS: AtomicU64<Loc, GhostMapAuth<u64, Loc>, Numbers>
+exec static NUMBERS: AtomicU64<Loc, Taken, Numbers>
   ensures NUMBERS.well_formed(),
 {
-  let tracked (taken, _) = GhostMapAuth::new(Map::empty());
-  AtomicU64::new(Ghost(taken.id()), 0, Tracked(taken))
+  let tracked (auth, none) = GhostMapAuth::new(Map::empty());
+  AtomicU64::new(Ghost(auth.id()), 0, Tracked(Taken { auth, all: none.persist() }))
 }
 
 /// `NUMBERS.constant()`: a spec cannot read a static.
@@ -100,7 +110,7 @@ uninterp spec fn numbers() -> Loc;
 
 #[verifier::external_body]
 #[inline(always)]
-fn numbers_static() -> (r: &'static AtomicU64<Loc, GhostMapAuth<u64, Loc>, Numbers>)
+fn numbers_static() -> (r: &'static AtomicU64<Loc, Taken, Numbers>)
   ensures
     r.well_formed(),
     r.constant() == numbers(),
@@ -138,34 +148,49 @@ impl TimerPlaces {
     &&& forall |c: CellId| #[trigger] self.places@.contains_key(c) ==> self.places@[c].id() == c
   }
 
-  /// Never returns if there are no numbers left.
-  #[verifier::exec_allows_no_decreases_clause]
-  pub(crate) fn new() -> (r: Self)
+  /// `None` if there are no numbers left. A try fails only if another wheel took the number, so the
+  /// next one is higher.
+  pub(crate) fn new() -> (r: Option<Self>)
     ensures
-      r.wf(),
-      r@ == Map::<CellId, WheelPos>::empty(),
+      r matches Some(places) ==> places.wf() && places@ == Map::<CellId, WheelPos>::empty(),
   {
     let tracked (made, _) = GhostMapAuth::new(Map::empty());
     let next = numbers_static();
-    loop
+    let tracked mut seen;
+    let mut number = atomic_with_ghost!(
+      next => load();
+      ghost taken => { seen = taken.all.duplicate(); }
+    );
+    while number < u64::MAX
       invariant
         made@ == Map::<CellId, ()>::empty(),
         next.well_formed(),
         next.constant() == numbers(),
+        seen.id() == numbers(),
+        forall |n: u64| #[trigger] seen@.contains_key(n) <==> n < number,
+      decreases u64::MAX - number,
     {
-      let number = next.load();
-      if number < u64::MAX {
-        let tracked mut is_number = None;
-        let result = atomic_with_ghost!(
-          next => compare_exchange_weak(number, number + 1);
-          returning result;
-          ghost taken => {
-            if result is Ok {
-              is_number = Some(WheelNumber { entry: taken.insert(number, made.id()).persist() });
+      let tracked mut is_number = None;
+      let result = atomic_with_ghost!(
+        next => compare_exchange(number, number + 1);
+        returning result;
+        ghost taken => {
+          if result is Ok {
+            let tracked entry = taken.auth.insert(number, made.id()).persist();
+            taken.all.combine_points_to(entry.duplicate());
+            is_number = Some(WheelNumber { entry });
+          } else {
+            seen.agree(&taken.auth);
+            if number > 0 {
+              assert(seen@.contains_key((number - 1) as u64));
+              assert(taken.all@.contains_key((number - 1) as u64));
             }
+            seen = taken.all.duplicate();
           }
-        );
-        if result.is_ok() {
+        }
+      );
+      match result {
+        Ok(_) => {
           let r = TimerPlaces {
             number,
             is_number: Tracked(is_number.tracked_unwrap()),
@@ -173,10 +198,12 @@ impl TimerPlaces {
             places: Tracked(Map::tracked_empty()),
           };
           assert(r@ =~= Map::<CellId, WheelPos>::empty());
-          return r;
+          return Some(r);
         }
+        Err(now) => number = now,
       }
     }
+    None
   }
 
   pub(crate) fn new_timer(&mut self) -> (r: Arc<Timer>)

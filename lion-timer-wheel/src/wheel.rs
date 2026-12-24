@@ -729,14 +729,21 @@ impl TimerWheel {
 
   // ---- public methods ----
 
-  pub exec fn new() -> (result: Self)
+  /// `None` if there are no numbers for wheels left.
+  pub exec fn new() -> (result: Option<Self>)
     ensures
-      result@ == IMap::<nat, int>::empty(),
-      result.wf(),
-      result.full_wf(),
-      result.pending@.len() == 0,
-      result.elapsed == 0,
+      result matches Some(wheel) ==> {
+        &&& wheel@ == IMap::<nat, int>::empty()
+        &&& wheel.wf()
+        &&& wheel.full_wf()
+        &&& wheel.pending@.len() == 0
+        &&& wheel.elapsed == 0
+      },
   {
+    let places = match TimerPlaces::new() {
+      Some(places) => places,
+      None => return None,
+    };
     let mut levels: Vec<Vec<Vec<Entry>>> = Vec::with_capacity(NUM_LEVELS);
     let mut li: usize = 0;
     while li < NUM_LEVELS
@@ -771,7 +778,7 @@ impl TimerWheel {
     level_counts.push(0);
     level_counts.push(0);
     let result = TimerWheel {
-      places: TimerPlaces::new(),
+      places,
       levels,
       elapsed: 0,
       pending: Vec::new(),
@@ -803,7 +810,7 @@ impl TimerWheel {
       assert(result.pending@.len() == 0);
       reveal(TimerWheel::timers_wf);
     }
-    result
+    Some(result)
   }
 
   pub fn new_timer(&mut self) -> (r: Arc<Timer>)

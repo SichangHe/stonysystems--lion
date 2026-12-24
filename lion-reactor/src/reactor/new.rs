@@ -2,7 +2,7 @@ use crate::reactor::Reactor;
 use crate::resource_slab::ResourceSlab;
 use crate::io_driver::Registrations;
 use lion_timer_wheel::TimerWheel;
-use crate::types::{InterruptHandle, IoResult};
+use crate::types::{InterruptHandle, IoError, IoResult};
 use crate::invariants::*;
 use crate::invariants::data_inv::*;
 use crate::spec::predicates::*;
@@ -41,7 +41,10 @@ impl Reactor {
       IoResult::Err(e) => return IoResult::Err(e),
     };
 
-    let wheel = TimerWheel::new();
+    let wheel = match TimerWheel::new() {
+      Some(wheel) => wheel,
+      None => return IoResult::Err(IoError::resource_id_overflow()),
+    };
     let resources = ResourceSlab::new();
 
     let reactor = Reactor {
