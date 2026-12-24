@@ -22,6 +22,7 @@ CRATES = [
 TRUSTED = "#![cfg_attr(verus_keep_ghost, verus::trusted)]"
 LINUX = '#[cfg(all(target_os = "linux", not(miri)))]'
 NOT_LINUX = '#[cfg(not(all(target_os = "linux", not(miri))))]'
+LINUX_LIKE = '#[cfg(any(target_os = "linux", target_os = "android"))]'
 POOL = "lion-executor/src/blocking.rs"
 
 # (file, mark, the line that it stands before or in). Each says why it is harmless.
@@ -36,6 +37,10 @@ ALLOWED_CFG = [
     ("lion-utility/src/sync/mod.rs", "#[cfg_attr(verus_keep_ghost, verus::trusted)]", "fn block_on<F: std::future::Future>(future: F) -> F::Output {"),
     # Only looks, in debug builds.
     ("lion-utility/src/sync/queue.rs", "debug_assert!", "debug_assert!(matches!(action, WaitAction::Park(_)));"),
+    # Only Linux tells of TCP urgent data. Trusted, plain Rust. Elsewhere any short read may have more behind it.
+    ("lion-reactor/src/io_driver.rs", LINUX_LIKE, "let readable = readable.add(mio::Interest::PRIORITY);"),
+    ("lion-reactor/src/io_driver.rs", LINUX_LIKE, "if e.is_priority() {"),
+    ("lion-reactor/src/io_resource.rs", "cfg!", '!cfg!(any(target_os = "linux", target_os = "android")) || self.resource.has_urgent.load(std::sync::atomic::Ordering::SeqCst)'),
     # The pool of threads is trusted, plain Rust. It measures its load on Linux only, and its tests let a start fail.
     (POOL, "#[cfg(test)]", "failing: std::sync::atomic::AtomicI64,"),
     (POOL, "#[cfg(test)]", "failing: Default::default(),"),

@@ -156,11 +156,15 @@ impl Registrations {
 }
 
 fn interest_to_mio(interest: Interest) -> mio::Interest {
+  let readable = mio::Interest::READABLE;
+  #[cfg(any(target_os = "linux", target_os = "android"))]
+  // To know of urgent data (`Seen::may_stop_early`).
+  let readable = readable.add(mio::Interest::PRIORITY);
   match (interest.readable, interest.writable) {
-    (true, true) => mio::Interest::READABLE.add(mio::Interest::WRITABLE),
-    (true, false) => mio::Interest::READABLE,
+    (true, true) => readable.add(mio::Interest::WRITABLE),
+    (true, false) => readable,
     (false, true) => mio::Interest::WRITABLE,
-    (false, false) => mio::Interest::READABLE,
+    (false, false) => readable,
   }
 }
 
@@ -173,6 +177,11 @@ fn collect_io_events(
   for e in mio_events.iter() {
     // None also for `INTERRUPT`.
     let Some(resource) = resources.get(&e.token().0) else { continue };
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // mio says that such an event is also readable, so urgent data alone wakes the reader in vain.
+    if e.is_priority() {
+      resource.has_urgent.store(true, Ordering::SeqCst);
+    }
     let error = e.is_error();
     let read_closed = e.is_read_closed();
     let write_closed = e.is_write_closed();
@@ -409,6 +418,32 @@ mod tests {
     assert_eq!(poll(&mut registrations), [(1, false, false, false, false)]);
     drop(theirs);
     assert_eq!(poll(&mut registrations), [(1, false, true, true, true), (1, true, true, true, true)]);
+  }
+
+  /// Whether normal data came, too, does not show, so a reader has to look.
+  #[test]
+  #[cfg(target_os = "linux")]
+  #[cfg_attr(miri, ignore = "Miri has no urgent data")]
+  fn urgent_data_is_noted_and_reported_to_who_reads() {
+    extern "C" {
+      fn send(socket: i32, data: *const u8, len: usize, flags: i32) -> isize;
+    }
+    const MSG_OOB: i32 = 1;
+    let (mut registrations, _interrupt) = registrations();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut theirs = listener.accept().unwrap().0;
+    ours.set_nonblocking(true).unwrap();
+    let ours = mio::net::TcpStream::from_std(ours);
+    let resource = register(&registrations, 1, &ours, Interest::READABLE);
+    theirs.write_all(b"x").unwrap();
+    assert_eq!(poll(&mut registrations), [(1, true, false, false, false)]);
+    assert!(!resource.has_urgent.load(Ordering::SeqCst));
+    assert_eq!((&ours).read(&mut [0; 9]).unwrap(), 1);
+    assert_eq!(unsafe { send(theirs.as_raw_fd(), b"!".as_ptr(), 1, MSG_OOB) }, 1);
+    assert_eq!(poll(&mut registrations), [(1, true, false, false, false)]);
+    assert!(resource.has_urgent.load(Ordering::SeqCst));
+    assert_eq!((&ours).read(&mut [0; 9]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
   }
 
   /// More than fit into the first allocation of the list, and into one look at the OS. That is made smaller here, as many systems let a

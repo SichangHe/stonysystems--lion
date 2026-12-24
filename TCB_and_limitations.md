@@ -217,14 +217,16 @@ theorems:
     no proof would see it. **So `collect_io_events` is tested, not proven**: the tests in `io_driver.rs` compare what a poll gives with what the
     OS has to say of sockets and pipes that are ready, closed or have an error (a refused
     UDP datagram, a pipe that nobody reads, a reset TCP connection), and of 300 at once, three times as many as one look at the OS
-    takes there. No test sees whether it reports *urgent data* of TCP: Lion does not ask the OS for that, so no such event comes, and urgent data
-    alone wakes nobody. *Trusted*, too: that the poll keeps to its limit, that a logged wake
+    takes there. On Linux it also asks for *urgent data* of TCP: an event for it counts as readable, as mio cannot tell whether normal
+    data came, too. So urgent data alone wakes the reader in vain, which then waits on (tested). *Trusted*, too: that the poll keeps to its limit, that a logged wake
     wakes, and that `free_released` frees all that was released before the call.
   - It cannot clear a readiness bit, of any direction: `Readiness::clear` (`readiness.rs`) requires `os_has_no_more`, an
     uninterpreted claim that no verified code can show. The sockets are plain Rust, where nothing checks it: they must clear a
-    bit only if the OS had no more when it was asked after the look (`Seen`) that they clear with. **They do not always keep to that**: after a short read or write
-    (`poll_read_in`, `poll_write_with` in `net/stream.rs`) they take it that the OS had no more. But Linux also ends a read at TCP urgent data, so **a peer that sends one urgent byte
-    can stall a read**: what came after it is not read before more comes (measured). The OS also caps each call at about 2 GiB. And `try_io` and `async_io` believe the closure that says `WouldBlock`. **`clear` takes away only that one bit, and only while
+    bit only if the OS had no more when it was asked after the look (`Seen`) that they clear with. After a read that gave less than asked they clear it at once, unless `Seen::may_stop_early`: Linux
+    ends a read at urgent data, with more behind it. After a write that took less than it was given they clear it at once, too. **`IoResource::has_urgent`, which says whether the driver ever saw urgent data come, is
+    plain Rust that decides whether a bit is cleared: tested (`lion-utility/tests/short_reads.rs`), not proven.** A read or write that ends at the
+    OS's cap of one call, just below 2 GiB, clears nothing. That is tested only by
+    its rule (`is_short` in `net/stream.rs`), not with a call of that size. But `try_io` and `async_io` believe the closure that says `WouldBlock`. **`clear` takes away only that one bit, and only while
     the word has the count of that look**, so not the bit of an event that was counted since. Each change of the word is one of the three steps in
     `readiness/word.rs`: an event is counted, bits are set, or a bit is cleared so. An event is whatever the code counts as one. The count begins again after 2^27 events: if exactly so many come in between, or a multiple,
     `clear` does not notice. *Not proven*: that `clear` clears anything; one that does nothing verifies, and costs a core. `Marked` shows that exactly the event's bits were set (`BitsSet`, which only `readiness/word.rs` makes),
