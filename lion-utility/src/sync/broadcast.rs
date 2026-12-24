@@ -1,8 +1,9 @@
 //! A channel whose every receiver gets every value, unless it falls behind. The verified
 //! `BroadcastKernel` decides what each one gets next.
 //!
-//! TODO: slow: with 1 receiver, 0.71 of the throughput of the version before (median 140 ns instead of 110); no
-//! difference with 64. Neither the cause nor a better way is known.
+//! TODO: slow: with 1 receiver, a message costs 139 ns instead of 112 in the version before. That cloned a value under the
+//! channel's lock, so a `clone` that uses the channel hung. Here each value has memory and a lock of its own. To try: the
+//! last receiver takes the value instead of cloning it.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::sync::block_on;

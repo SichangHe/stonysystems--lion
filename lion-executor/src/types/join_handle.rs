@@ -107,8 +107,9 @@ const STARTED: u8 = 1;
 const ABORTED: u8 = 2;
 
 /// TODO: slow: spawning and joining an empty task takes 124 ns instead of 74 in batches of 100, and 169 instead of 129
-/// one at a time. A guess, not measured: the waker in the `JoinHandle` keeps the memory of a finished task, so the next
-/// one cannot reuse it. To try: give that waker up when the task ends, or put this and the task in one allocation.
+/// one at a time. About a third of that in batches, and nothing one at a time, is the waker in the `JoinHandle`, for `abort`.
+/// Tried without effect: no `fetch_or` for `STARTED`, no `catch_unwind` here, a smaller `JoinError`. The rest is not
+/// explained. To try: put this and the task in one allocation.
 ///
 /// What a task and its handles share. An output is here only while the `JoinHandle` exists, so
 /// the output never goes to a thread that the `JoinHandle` could not go to.
@@ -155,7 +156,7 @@ impl<T> Shared<T> {
   }
 
   pub(crate) fn handle(self: Arc<Self>, task: Option<Waker>) -> JoinHandle<T> {
-    JoinHandle { shared: self, task }
+    JoinHandle { shared: self, task, is_taken: false }
   }
 
   fn cancelled(&self) -> JoinError {
@@ -260,6 +261,8 @@ pub struct JoinHandle<T> {
   shared: Arc<Shared<T>>,
   /// `None` for a blocking closure.
   task: Option<Waker>,
+  /// Whether it gave the result out. Then nothing is left in `shared` that `drop` would have to take the lock for.
+  is_taken: bool,
 }
 
 impl<T> JoinHandle<T> {
@@ -313,14 +316,15 @@ impl<T> Future for JoinHandle<T> {
 
   #[track_caller]
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    let JoinHandle { shared, is_taken, .. } = self.get_mut();
     // Declared before the lock is taken, so dropped after it is released.
     let mut own = None;
-    let mut stage = lock(&self.shared.stage);
+    let mut stage = lock(&shared.stage);
     if matches!(&*stage, Stage::Running(waker) if !waker.as_ref().is_some_and(|w| w.will_wake(cx.waker()))) {
       // Not under the lock: this can run any code.
       drop(stage);
       own = Some(cx.waker().clone());
-      stage = lock(&self.shared.stage);
+      stage = lock(&shared.stage);
       if let Stage::Running(waker) = &mut *stage {
         std::mem::swap(waker, &mut own);
       }
@@ -328,7 +332,10 @@ impl<T> Future for JoinHandle<T> {
     match &mut *stage {
       Stage::Running(_) => Poll::Pending,
       Stage::Done(_) => match std::mem::replace(&mut *stage, Stage::Detached) {
-        Stage::Done(result) => Poll::Ready(result),
+        Stage::Done(result) => {
+          *is_taken = true;
+          Poll::Ready(result)
+        }
         _ => unreachable!(),
       },
       Stage::Detached => {
@@ -341,6 +348,9 @@ impl<T> Future for JoinHandle<T> {
 
 impl<T> Drop for JoinHandle<T> {
   fn drop(&mut self) {
+    if self.is_taken {
+      return;
+    }
     // Dropped after the lock: it may be the task's output.
     let _old = std::mem::replace(&mut *lock(&self.shared.stage), Stage::Detached);
   }

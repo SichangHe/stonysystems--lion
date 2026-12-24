@@ -6,6 +6,7 @@ use lion_executor::coop;
 use std::future::{poll_fn, Future};
 use std::ops::Deref;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use vstd::prelude::*;
@@ -56,15 +57,13 @@ impl Gives<End> for Always {
 
 }
 
-struct State {
-  /// Keeps the permit of a `notify_one` that found nobody.
-  queue: Queue<End>,
-  /// How many times `notify_waiters` ran: it also reaches a `Notified` that waits only later.
-  n_broadcasts: u64,
-}
-
 pub struct Notify {
-  state: Mutex<State>,
+  /// Keeps the permit of a `notify_one` that found nobody.
+  queue: Mutex<Queue<End>>,
+  /// How many times `notify_waiters` ran: it also reaches a `Notified` that waits only later. Changes only under the
+  /// lock of `queue`, so who holds that sees the last one. Read without it, an old number is harmless: then the
+  /// `Notified` finds a newer one when it is polled.
+  n_broadcasts: AtomicU64,
 }
 
 impl Default for Notify {
@@ -81,25 +80,25 @@ impl std::fmt::Debug for Notify {
 
 impl Notify {
   pub const fn new() -> Self {
-    Notify { state: Mutex::new(State { queue: Queue::new(any_end()), n_broadcasts: 0 }) }
+    Notify { queue: Mutex::new(Queue::new(any_end())), n_broadcasts: AtomicU64::new(0) }
   }
 
   pub const fn const_new() -> Self {
     Self::new()
   }
 
-  fn lock(&self) -> MutexGuard<'_, State> {
-    self.state.lock().unwrap_or_else(PoisonError::into_inner)
+  fn lock(&self) -> MutexGuard<'_, Queue<End>> {
+    self.queue.lock().unwrap_or_else(PoisonError::into_inner)
   }
 
   /// Wakes who `serve` finds, or keeps one permit.
   fn notify(&self, serve: impl FnOnce(&mut Queue<End>) -> Option<Waker>) {
-    let mut state = self.lock();
-    if state.queue.is_empty() {
-      return state.queue.store_permit();
+    let mut queue = self.lock();
+    if queue.is_empty() {
+      return queue.store_permit();
     }
-    let waker = serve(&mut state.queue);
-    drop(state);
+    let waker = serve(&mut queue);
+    drop(queue);
     waker.map(Waker::wake);
   }
 
@@ -115,10 +114,11 @@ impl Notify {
 
   /// Wakes all that called `notified` before.
   pub fn notify_waiters(&self) {
-    let mut state = self.lock();
-    state.n_broadcasts += 1;
-    let wakers = state.queue.send_away();
-    drop(state);
+    let mut queue = self.lock();
+    // Who reads the new number without the lock also sees what the caller did before.
+    self.n_broadcasts.fetch_add(1, Ordering::Release);
+    let wakers = queue.send_away();
+    drop(queue);
     wakers.wake();
   }
 
@@ -132,13 +132,10 @@ impl Notify {
 
   /// Until `look` finds something. Each change it looks for must call `notify_waiters` after.
   pub(crate) async fn wait_until<R>(&self, mut look: impl FnMut() -> Option<R>) -> R {
-    if let Some(found) = poll_fn(|cx| coop::limited(cx, coop::CHEAP, |_| Poll::Ready(look()))).await {
-      return found;
-    }
     loop {
+      // Before the look: a change after that wakes it.
       let notified = self.notified();
-      // Again: a change after this wakes `notified`.
-      if let Some(found) = look() {
+      if let Some(found) = poll_fn(|cx| coop::limited(cx, coop::CHEAP, |_| Poll::Ready(look()))).await {
         return found;
       }
       notified.await;
@@ -165,18 +162,18 @@ pub type OwnedNotified = NotifiedBy<Arc<Notify>>;
 
 impl<N: Deref<Target = Notify> + Unpin> NotifiedBy<N> {
   fn new(notify: N) -> Self {
-    let n_broadcasts = notify.lock().n_broadcasts;
+    let n_broadcasts = notify.n_broadcasts.load(Ordering::Acquire);
     NotifiedBy { notify, step: Step::Made(n_broadcasts) }
   }
 
   fn poll_with(&mut self, waker: &Waker) -> Poll<()> {
-    // Declared before the lock is taken, so dropped after it is released.
-    let mut own = None;
+    // Declared before the lock is taken, so dropped after it is released. The first poll mostly waits, and then needs it.
+    let mut own = matches!(self.step, Step::Made(_)).then(|| waker.clone());
     loop {
-      let mut state = self.notify.lock();
+      let mut queue = self.notify.lock();
       let is_done = match self.step {
-        Step::Made(n) => state.n_broadcasts != n || state.queue.take_permit(),
-        Step::Waits(id) => match state.queue.poll(id, waker, &mut own) {
+        Step::Made(n) => self.notify.n_broadcasts.load(Ordering::Relaxed) != n || queue.take_permit(),
+        Step::Waits(id) => match queue.poll(id, waker, &mut own) {
           Look::Ready(_) => true,
           Look::Pending => return Poll::Pending,
           Look::NeedsWaker => false,
@@ -188,17 +185,17 @@ impl<N: Deref<Target = Notify> + Unpin> NotifiedBy<N> {
         return Poll::Ready(());
       }
       if let (Step::Made(_), Some(waker)) = (&self.step, own.take()) {
-        match state.queue.park(1, waker) {
+        match queue.park(1, waker) {
           Ok(id) => self.step = Step::Waits(id),
           Err(waker) => {
             own = Some(waker);
-            drop(state);
+            drop(queue);
             panic!("{USED_UP}");
           }
         }
         return Poll::Pending;
       }
-      drop(state);
+      drop(queue);
       own = Some(waker.clone());
     }
   }
@@ -221,7 +218,7 @@ impl<N: Deref<Target = Notify> + Unpin> Future for NotifiedBy<N> {
 impl<N: Deref<Target = Notify>> Drop for NotifiedBy<N> {
   fn drop(&mut self) {
     if let Step::Waits(id) = self.step {
-      let (unseen, _waker) = self.notify.lock().queue.leave(id);
+      let (unseen, _waker) = self.notify.lock().leave(id);
       match unseen {
         Some(End::First) => self.notify.notify_one(),
         Some(End::Last) => self.notify.notify_last(),
