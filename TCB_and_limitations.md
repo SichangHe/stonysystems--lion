@@ -99,7 +99,9 @@ theorems:
     the log nor the token.
   - That a thread which won a wake ever goes on. Proven is that its wake cannot return before the task has
     joined, and that each `Joined` of a woken task has its own `Waking` before it. How long it may
-    take, which includes its wait for the lock, is not bounded yet. The theorem will need a bound, in ticks.
+    take, which includes its wait for the lock, is not proven. The
+    theorem assumes a bound: the same number of ticks as for a wake by another thread to arrive
+    (`woken_task_joins_in_time` in lion-liveness), counted in ticks of the worker that owns the task.
   - That shutdown and the last reference free everything. Tests under Miri check that.
 - **Memory ordering is only tested.** vstd's atomics, which hold a task's bits and its count, are
   sequentially consistent, but its contracts say nothing about what else one thread sees of another's writes.
@@ -135,11 +137,18 @@ theorems:
   fix is being made.
 - **A sleep of less than 1 ms does not wait**: `lion::time::sleep` returns at once, so a task that loops over it
   never gives up its turn. The fix is on branch `everything`.
-- **The top theorem is not on this branch.** The joined liveness theorem over executor, reactor and tasks
-  fits the executor from before this queue, and its files are removed here. A version for exactly one
-  worker is on branch `one-worker-theorem`. What this file says below about the theorem, its
-  assumptions and its environment is about the version before. On this branch lion-liveness proves the
-  parts: the wait in the queue (`waiting_task_is_polled`), and what the reactor does.
+- **The top theorem is stated but not proven.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
+  of workers (`every_task_finishes`). Nothing may rely on it yet. Proven so far: that it has a state to start from
+  (`theorem_has_a_start`), the wait in the queue (`waiting_task_is_polled`), and what the reactor does. The theorem
+  before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
+  below about the theorem, its assumptions and its environment is about the version before. What the new statement assumes
+  is marked ASSUMED in that file. Known limits:
+  - Each worker has its own reactor and its own task numbers, as in the code. One reactor for all workers does not fit.
+  - It assumes that the reactor does one round per tick, and that each timer or socket operation of a task has its event in
+    the reactor's log. No proof links the logs of the crates.
+  - So a run is outside of the theorem if a task sets a timer again with the same deadline: `ReactorHandle::register_timer`
+    then keeps the old one and logs nothing. A timeout around a read does this. The same holds for the timer that
+    `deregister_timer` only marks, as it is removed later without an event.
 - **The top theorem (before) is a bounded, filtered (□env ⇒ ◇goal) statement** (theorem statement scope): it quantifies
   over runs that maintain the environment assumptions at every state, and does not
   itself assert such runs exist from every qualifying state. Non-vacuity is

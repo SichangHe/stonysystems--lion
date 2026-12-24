@@ -23,8 +23,8 @@
 
 ---
 
-**On this branch the module `composed`, the end-to-end theorem, is not there** (see
-`TCB_and_limitations.md` §2). Items about it are for branch `one-worker-theorem`.
+**On this branch the module `composed` only states the end-to-end theorem** (see
+`TCB_and_limitations.md` §2). Items about its proof are for branch `one-worker-theorem`.
 
 ## §0. Mechanical gate (first step of every audit; must be all green)
 
