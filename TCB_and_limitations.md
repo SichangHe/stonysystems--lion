@@ -159,7 +159,8 @@ theorems:
   the reactor of `block_on` is polled only during `block_on`, a worker's always is. The reactors of one such
   runtime, with those of `Handle::block_on` on it, share a `Group` (`RuntimeBuilder::group`). A socket of
   one that is no worker's moves, at most once, to the first worker of the same group that waits for it:
-  `Io::move_here`, plain Rust. Sockets of other runtimes never move, as their own may outlive this one. The
+  `Io::move_here`, plain Rust. In a `StealingRuntime`, a worker that has clearly more sockets than the others
+  first hands the task over to another worker, at most 8 times for each socket (`Io::finds_other_worker`). Sockets of other runtimes never move, as their own may outlive this one. The
   new reactor and a fresh `IoKernel` start as for a new socket, and their proofs hold for it from there. The
   old reactor's log does not hear that it left, as for a socket dropped on another thread. Argued at
   `move_here`, not proven: that the second call of the `unsafe` `deregister_io_resource` happens once and with

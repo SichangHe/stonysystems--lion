@@ -146,6 +146,11 @@ impl ReactorHandle {
     is_better
   }
 
+  /// Whether the current reactor is a worker's that has clearly more sockets than the others of its runtime.
+  pub fn has_many_sockets(&self) -> bool {
+    with_current_reactor(|reactor| reactor.registrations.driver().has_many_sockets()).unwrap_or(false)
+  }
+
   /// Uses the allocation of the timer that was deregistered last, if it can. A deadline that
   /// has passed is due at the next `park` after the clock's next step.
   ///
@@ -303,6 +308,35 @@ mod tests {
     assert_eq!(Arc::strong_count(&waker), 2);
     drop(guard);
     assert_eq!(Arc::strong_count(&waker), 1);
+  }
+
+  #[test]
+  fn a_worker_knows_that_it_has_many_sockets() {
+    use crate::{io_driver::SocketCount, types::Source};
+    let sockets = SocketCount::new(2);
+    let (first, second) = (reactor(), reactor());
+    [&first, &second].map(|r| r.borrow().count_sockets(sockets.clone()));
+    let mut pairs: Vec<_> = (0..4).map(|_| mio::net::UnixStream::pair().unwrap()).collect();
+    let mut has_many = Vec::new();
+    let mut resources = Vec::new();
+    // The first gets three, then the second one.
+    for (i, (socket, _)) in pairs.iter_mut().enumerate() {
+      let _guard = ReactorGuard::new(Some(if i < 3 { first.clone() } else { second.clone() }));
+      match ReactorHandle::new().register_io_resource(&mut Source::new(socket), Interest::READABLE) {
+        IoResult::Ok(resource) => resources.push(resource),
+        IoResult::Err(e) => panic!("{e:?}"),
+      }
+      has_many.push(ReactorHandle::new().has_many_sockets());
+    }
+    assert_eq!(has_many, [false, false, true, false]);
+    let _guard = ReactorGuard::new(Some(first));
+    assert!(!ReactorHandle::new().has_many_sockets());
+    for ((socket, _), resource) in pairs.iter_mut().zip(&resources) {
+      // SAFETY: once for each, and with its own source.
+      let result = unsafe { ReactorHandle::new().deregister_io_resource(resource, &mut Source::new(socket)) };
+      assert!(matches!(result, IoResult::Ok(())));
+    }
+    assert!(!ReactorHandle::new().has_many_sockets());
   }
 
   #[test]

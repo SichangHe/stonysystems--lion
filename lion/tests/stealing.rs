@@ -741,6 +741,101 @@ fn poll_a_socket_over_and_over(worker_connects: bool) {
   peer.join().unwrap();
 }
 
+/// Notes the thread of each wake, which for a socket is that of its reactor.
+struct NoteWake {
+  waker: Waker,
+  threads: Mutex<Vec<ThreadId>>,
+}
+
+impl std::task::Wake for NoteWake {
+  fn wake(self: Arc<Self>) {
+    self.threads.lock().unwrap().push(thread::current().id());
+    self.waker.wake_by_ref();
+  }
+}
+
+/// Accepts `n` sockets in `block_on`, whose clients then send twice. Returns the worker that has each.
+/// With `one_by_one`, the workers sleep before each. With `is_waker_foreign`, even the first poll has another
+/// waker than that of the task.
+fn workers_of_new_sockets(rt: &StealingRuntime, n: usize, one_by_one: bool, is_waker_foreign: bool) -> Vec<ThreadId> {
+  let workers = rt.block_on(async {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let clients: Vec<_> = (0..n).map(|_| std::net::TcpStream::connect(addr).unwrap()).collect();
+    let mut servers = Vec::new();
+    for _ in 0..n {
+      if one_by_one {
+        sleep(Duration::from_millis(1)).await;
+      }
+      let (mut stream, _) = listener.accept().await.unwrap();
+      servers.push(spawn(async move {
+        let mut threads = Vec::new();
+        for is_noted in [is_waker_foreign, true] {
+          let mut note = None;
+          let mut buf = [0];
+          let mut read = pin!(stream.read(&mut buf));
+          let n_read = poll_fn(|cx| {
+            if !is_noted {
+              return read.as_mut().poll(cx);
+            }
+            let new = Arc::new(NoteWake { waker: cx.waker().clone(), threads: Mutex::default() });
+            let result = read.as_mut().poll(&mut Context::from_waker(&new.clone().into()));
+            if result.is_pending() {
+              note = Some(new);
+            }
+            result
+          })
+          .await;
+          assert_eq!(n_read.unwrap(), 1);
+          threads = note.map_or(Vec::new(), |note| note.threads.lock().unwrap().clone());
+        }
+        threads.last().copied()
+      }));
+    }
+    for _ in 0..2 {
+      sleep(Duration::from_millis(10)).await;
+      for mut client in &clients {
+        std::io::Write::write_all(&mut client, &[1]).unwrap();
+      }
+    }
+    let mut workers = Vec::new();
+    for server in servers {
+      workers.extend(server.await.unwrap());
+    }
+    workers
+  });
+  // None stayed with the reactor of `block_on`. A read whose bytes were there first noted no thread.
+  assert!(!workers.contains(&thread::current().id()));
+  workers
+}
+
+/// Else the few workers that have most sockets are the only ones that wake tasks.
+#[test]
+fn new_sockets_spread_over_the_workers() {
+  let n_tries = if cfg!(miri) { 1 } else { 9 };
+  let most = [true, false].map(|one_by_one| {
+    let mut most = Vec::new();
+    for _ in 0..n_tries {
+      let workers = workers_of_new_sockets(&runtime(4), 40, one_by_one, false);
+      let n_of = |worker| workers.iter().filter(|w| **w == worker).count();
+      most.push(workers.iter().map(|w| n_of(*w)).max().unwrap_or(0));
+    }
+    most.sort();
+    most
+  });
+  // Mostly 11 of 40. But if all come at once, and the other workers have no core, one takes many. So only the
+  // first is certain enough. There, one worker would have all 40 if no task went to another one.
+  assert!(cfg!(miri) || most[0][n_tries / 2] <= 14, "most sockets of one worker: {most:?}");
+}
+
+/// A task whose socket has another waker cannot go to the shared queue, so that socket moves at once.
+#[test]
+fn new_sockets_work_with_foreign_wakers_and_with_a_single_worker() {
+  for (n_workers, is_waker_foreign) in [(1, false), (1, true), (4, true)] {
+    workers_of_new_sockets(&runtime(n_workers), 10, false, is_waker_foreign);
+  }
+}
+
 #[test]
 #[cfg_attr(miri, ignore)]
 fn a_socket_made_in_block_on_works_afterwards() {

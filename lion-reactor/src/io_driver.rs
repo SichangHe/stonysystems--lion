@@ -12,7 +12,7 @@ use crate::types::{
 };
 use mio::unix::SourceFd;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use vstd::prelude::*;
 
@@ -26,6 +26,8 @@ pub struct IoDriver {
   role: OnceLock<Role>,
   /// Empty if tasks of this reactor's thread never move to others.
   returned_timers: OnceLock<Arc<ReturnedTimers>>,
+  /// Empty if tasks of this reactor's thread never move to others.
+  sockets: OnceLock<Arc<SocketCount>>,
 }
 
 /// The address of the resource that an event is for.
@@ -117,6 +119,7 @@ impl Registrations {
       registered: Mutex::default(),
       role: OnceLock::new(),
       returned_timers: OnceLock::new(),
+      sockets: OnceLock::new(),
     });
     let waker = mio::Waker::new(poll.registry(), INTERRUPT)?;
     let interrupt = InterruptHandleInner::new(waker);
@@ -154,6 +157,11 @@ impl crate::reactor::Reactor {
   /// From now on, `deregister_returned` finds the timers of this reactor that sleeps on other threads leave.
   pub fn accept_returned_timers(&self) {
     let _ = self.registrations.driver.returned_timers.set(Arc::default());
+  }
+
+  /// Has this reactor's sockets counted with those of the other workers. To be called before it has any.
+  pub fn count_sockets(&self, sockets: Arc<SocketCount>) {
+    let _ = self.registrations.driver.sockets.set(sockets);
   }
 
   /// Whether the last park saw an event of a source, or there was an interrupt.
@@ -247,6 +255,18 @@ impl std::fmt::Display for Group {
   }
 }
 
+/// How many sockets the reactors of all workers of one runtime have.
+pub struct SocketCount {
+  n_workers: usize,
+  n_sockets: AtomicUsize,
+}
+
+impl SocketCount {
+  pub fn new(n_workers: usize) -> Arc<Self> {
+    Arc::new(SocketCount { n_workers, n_sockets: AtomicUsize::new(0) })
+  }
+}
+
 struct Role {
   group: Group,
   is_worker: bool,
@@ -276,6 +296,15 @@ impl IoDriver {
     }
   }
 
+  /// Whether this has over one socket more than the workers have on average. So it is not true of all of them,
+  /// unless others change the count meanwhile: it only helps to spread the sockets.
+  pub(crate) fn has_many_sockets(&self) -> bool {
+    self.sockets.get().is_some_and(|all| {
+      let ours = lock(&self.registered).resources.len();
+      ours.saturating_sub(1) * all.n_workers > all.n_sockets.load(Ordering::Relaxed)
+    })
+  }
+
   #[inline]
   pub(crate) fn returned_timers(&self) -> Option<&Arc<ReturnedTimers>> {
     self.returned_timers.get()
@@ -290,7 +319,12 @@ impl IoDriver {
     let address = Arc::as_ptr(resource).expose_provenance();
     lock(&self.registered).resources.insert(address, resource.clone());
     match self.registry.register(&mut SourceFd(&source.fd), mio::Token(address), interest_to_mio(interest)) {
-      Ok(()) => IoResult::Ok(()),
+      Ok(()) => {
+        if let Some(all) = self.sockets.get() {
+          all.n_sockets.fetch_add(1, Ordering::Relaxed);
+        }
+        IoResult::Ok(())
+      }
       Err(e) => {
         lock(&self.registered).resources.remove(&address);
         IoResult::Err(IoError { inner: e })
@@ -310,6 +344,9 @@ impl IoDriver {
     if let Err(e) = self.registry.deregister(&mut SourceFd(&source.fd)) {
       // The OS may still know the address, so the resource stays as long as the reactor.
       return IoResult::Err(IoError { inner: e });
+    }
+    if let Some(all) = self.sockets.get() {
+      all.n_sockets.fetch_sub(1, Ordering::Relaxed);
     }
     let mut registered = lock(&self.registered);
     let resource = registered.resources.remove(&Arc::as_ptr(resource).addr());

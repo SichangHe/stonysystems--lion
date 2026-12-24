@@ -15,12 +15,17 @@
 //!
 //! A socket or timer stays with the reactor of the worker that registered it. That worker's
 //! thread then wakes the task, wherever it is. A socket of `block_on`'s thread moves to the first worker that
-//! waits for it. While the worker is inside a long poll, its
+//! waits for it. But if that has clearly more sockets than the others, it first hands the task over to another
+//! worker, a few times at most. Else few workers get most sockets, for as long as those live: the move wakes its
+//! task, so a worker whose only task is a new connection looks for work and takes more new connections.
+//!
+//! While the worker is inside a long poll, its
 //! sockets and timers wait: others can take its tasks, but not its reactor.
 
 mod task;
 
 pub(crate) use task::{current_poll, current_task_id, yield_current};
+pub use task::yield_to_all;
 
 use crate::blocking::{BlockingPool, ThreadConfig};
 use crate::handle::Host;
@@ -28,7 +33,7 @@ use crate::types::join_handle::contain;
 use crate::types::{Duration, Reactor, WakeCtx};
 use crate::{tls, EnterGuard, ExecutorHandle};
 use lion_reactor::clock::Clock;
-use lion_reactor::{Group, InterruptHandle, IoResult};
+use lion_reactor::{Group, InterruptHandle, IoResult, SocketCount};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::future::Future;
@@ -39,7 +44,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Relaxed, SeqCst}};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::task::{Poll, Wake, Waker};
 use std::thread;
-use task::{with_context, AfterPoll, TaskRef};
+use task::{with_context, AfterPoll, TaskRef, Yielded};
 
 /// As Tokio's rule.
 const BLOCKS_A_WORKER: &str = "cannot start a runtime inside a task of another one: `block_on` \
@@ -314,6 +319,14 @@ impl Shared {
     }
   }
 
+  /// Queues a task for any other worker. Returns whether one was woken, or searches already: it will look at
+  /// all queues. Else all are busy, and the caller may take the task again.
+  fn hand_over(&self, task: TaskRef) -> bool {
+    self.injected().push(task);
+    self.wake_a_worker();
+    self.with_idle(|idle| idle.n_searching > 0)
+  }
+
   /// Drops all tasks. Only once nothing polls any more. The current runtime must be this one, so
   /// that a spawn in a destructor is refused.
   fn finish_tasks(&self) {
@@ -455,6 +468,8 @@ impl Worker {
     let mut yielding = None;
     // Whether the last task came from the shared queue.
     let mut was_shared = false;
+    // Whether another worker is to take the last task, so that this one must leave the shared queue alone.
+    let mut has_handed_over = false;
     while !self.shared.shuts_down.load(SeqCst) {
       let is_due = event_timer.is_due(ticks);
       if is_due {
@@ -463,8 +478,10 @@ impl Worker {
       // One task of the shared queue then goes ahead of those in the own queue, so that none waits forever.
       // `was_shared` may skip that, which delays nobody: the shared queue had its turn one poll earlier.
       let shared_first = is_due && !(was_shared && self.has_own());
-      let Some((task, is_shared)) = self.next_task(yielding.take(), shared_first) else {
-        is_searching = self.sleep(is_searching);
+      let hands_over = std::mem::take(&mut has_handed_over);
+      let next = if hands_over { self.next_private_task() } else { self.next_task(yielding.take(), shared_first) };
+      let Some((task, is_shared)) = next else {
+        is_searching = self.sleep(is_searching, hands_over);
         event_timer.restart(ticks());
         continue;
       };
@@ -482,6 +499,7 @@ impl Worker {
             yielding = Some(task);
           }
         }
+        AfterPoll::Share(task) => has_handed_over = self.shared.hand_over(task),
         AfterPoll::Finished(task) => self.shared.remove_live(&task),
       }
     }
@@ -523,19 +541,37 @@ impl Worker {
     let (shared, idx) = (&self.shared, self.idx);
     let n = shared.n_workers();
     let batch = shared.take_batch(n, idx).map(|task| (task, true));
-    batch.or_else(|| Some(((1..n).find_map(|i| shared.take_batch((idx + i) % n, idx))?, false)))
+    batch.or_else(|| self.steal())
+  }
+
+  /// The own queue must be empty.
+  fn steal(&self) -> Option<(TaskRef, bool)> {
+    let (shared, idx) = (&self.shared, self.idx);
+    let n = shared.n_workers();
+    Some(((1..n).find_map(|i| shared.take_batch((idx + i) % n, idx))?, false))
+  }
+
+  /// As `next_task`, but not from the shared queue.
+  fn next_private_task(&self) -> Option<(TaskRef, bool)> {
+    self.shared.queues[self.idx].pop().map(|task| (task, false)).or_else(|| self.steal())
   }
 
   /// Sleeps until there may be something to do. Returns whether this worker is counted as
   /// searching now. See `Shared::wake_a_worker`.
-  fn sleep(&mut self, is_searching: bool) -> bool {
+  ///
+  /// After it handed a task over, this one sleeps although that is still queued, if another worker searches
+  /// once this one is listed: that will stop in one of the two ways, and look. This is then the last one to
+  /// be woken, so a task that goes on to be handed over gets to all workers.
+  fn sleep(&mut self, is_searching: bool, has_handed_over: bool) -> bool {
     let (shared, idx) = (&self.shared, self.idx);
     self.driver.interrupt.reset();
-    shared.with_idle(|idle| {
+    let others_look = shared.with_idle(|idle| {
       idle.n_searching -= is_searching as usize;
-      idle.sleeping.push(idx);
+      let place = if has_handed_over { 0 } else { idle.sleeping.len() };
+      idle.sleeping.insert(place, idx);
+      has_handed_over && idle.n_searching > 0
     });
-    let may_sleep = !shared.has_queued() && !shared.shuts_down.load(SeqCst);
+    let may_sleep = (others_look || !shared.has_queued()) && !shared.shuts_down.load(SeqCst);
     self.driver.park(may_sleep);
     self.shared.with_idle(|idle| {
       match idle.sleeping.iter().position(|w| *w == idx) {
@@ -636,6 +672,10 @@ impl StealingRuntime {
     assert!(n_workers >= 1, "need at least 1 worker");
     let group = Group::new();
     let drivers = (0..n_workers).map(|_| Driver::new(group, true)).collect::<std::io::Result<Vec<_>>>()?;
+    let sockets = SocketCount::new(n_workers);
+    for driver in &drivers {
+      driver.reactor.shared().borrow().count_sockets(sockets.clone());
+    }
     let guest = Guest::Here(Driver::new(group, false)?);
     let pool = pool.unwrap_or_else(BlockingPool::shared);
     let event_interval = event_interval.unwrap_or(EVENT_INTERVAL);
@@ -703,14 +743,14 @@ impl StealingRuntime {
     let mut future = pin!(future);
     loop {
       state.is_woken.swap(false, SeqCst);
-      let (result, has_yielded) = with_context(&waker, |cx| future.as_mut().poll(cx));
+      let (result, yielded) = with_context(&waker, |cx| future.as_mut().poll(cx));
       if let Poll::Ready(output) = result {
         return output;
       }
       loop {
         // Before the look at `is_woken`: a wake sets that, then interrupts.
         driver.interrupt.reset();
-        let is_due = has_yielded || state.is_woken.load(SeqCst);
+        let is_due = yielded != Yielded::No || state.is_woken.load(SeqCst);
         driver.park(!is_due);
         if is_due {
           break;

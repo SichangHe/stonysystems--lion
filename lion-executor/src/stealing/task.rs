@@ -46,6 +46,8 @@ pub(super) enum AfterPoll {
   Idle,
   /// The task yielded or was woken: the ticket is still there, so queue it.
   Queue(TaskRef),
+  /// As `Queue`, but in the shared queue.
+  Share(TaskRef),
   /// The future is gone.
   Finished(TaskRef),
 }
@@ -75,16 +77,16 @@ impl Task<dyn Future<Output = ()> + Send> {
     // Borrows this reference, so that a task that stores no waker leaves the count alone.
     let raw = RawWaker::new(Arc::as_ptr(&self).cast(), self.waker_vtable);
     let waker = ManuallyDrop::new(unsafe { Waker::from_raw(raw) });
-    let (result, has_yielded) =
+    let (result, yielded) =
       with_context(&waker, |cx| unsafe { Pin::new_unchecked(&mut **self.future.get()) }.poll(cx));
     match result {
       Poll::Pending => {
-        if !has_yielded && self.state.compare_exchange(RUNNING, 0, SeqCst, SeqCst).is_ok() {
+        if yielded == Yielded::No && self.state.compare_exchange(RUNNING, 0, SeqCst, SeqCst).is_ok() {
           return AfterPoll::Idle;
         }
         // Reads as well, as above.
         self.state.swap(WOKEN, SeqCst);
-        AfterPoll::Queue(self)
+        if yielded == Yielded::ToAll { AfterPoll::Share(self) } else { AfterPoll::Queue(self) }
       }
       Poll::Ready(()) => {
         self.finish();
@@ -143,11 +145,21 @@ impl<F: Future<Output = ()> + Send + 'static> Task<F> {
   }
 }
 
+/// Whether a poll asked for another one, however it was woken.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Yielded {
+  No,
+  /// On this worker, if no other steals the task.
+  Here,
+  /// On whichever worker takes it from the shared queue.
+  ToAll,
+}
+
 /// The poll that is running on this thread.
 struct Polling {
   /// Of its waker.
   data: *const (),
-  has_yielded: Cell<bool>,
+  yielded: Cell<Yielded>,
 }
 
 thread_local! {
@@ -163,13 +175,13 @@ impl Drop for Restore {
   }
 }
 
-/// Polls with `f`, as one turn of a task. Returns also whether it called `yield_current`.
-pub(super) fn with_context<R>(waker: &Waker, f: impl FnOnce(&mut Context<'_>) -> R) -> (R, bool) {
-  let polling = Polling { data: waker.data(), has_yielded: Cell::new(false) };
+/// Polls with `f`, as one turn of a task. Returns also whether it called `yield_current` or `yield_to_all`.
+pub(super) fn with_context<R>(waker: &Waker, f: impl FnOnce(&mut Context<'_>) -> R) -> (R, Yielded) {
+  let polling = Polling { data: waker.data(), yielded: Cell::new(Yielded::No) };
   let _restore = Restore(POLLING.replace(&polling));
   let _budget = coop::start_turn();
   let result = f(&mut Context::from_waker(waker));
-  (result, polling.has_yielded.get())
+  (result, polling.yielded.get())
 }
 
 /// Names the poll of a stealing runtime that this thread is in, or null.
@@ -185,6 +197,16 @@ pub(crate) fn current_task_id() -> Option<usize> {
 
 /// Has the current task queued again behind the others, if `cx` is its own. Else returns false.
 pub(crate) fn yield_current(cx: &Context<'_>) -> bool {
+  yield_as(cx, Yielded::Here)
+}
+
+/// Has the current task queued behind those in the shared queue, so that another worker may take it. Returns
+/// false if `cx` is not its own. If any worker sleeps, another one than this looks at the task next.
+pub fn yield_to_all(cx: &Context<'_>) -> bool {
+  yield_as(cx, Yielded::ToAll)
+}
+
+fn yield_as(cx: &Context<'_>, how: Yielded) -> bool {
   let polling = POLLING.get();
   if polling.is_null() {
     return false;
@@ -192,8 +214,9 @@ pub(crate) fn yield_current(cx: &Context<'_>) -> bool {
   // SAFETY: `with_context` keeps it alive for as long as the pointer is set.
   let polling = unsafe { &*polling };
   let is_own = polling.data == cx.waker().data();
-  if is_own {
-    polling.has_yielded.set(true);
+  // If a part of the task yields as usual, that decides.
+  if is_own && (how == Yielded::Here || polling.yielded.get() == Yielded::No) {
+    polling.yielded.set(how);
   }
   is_own
 }

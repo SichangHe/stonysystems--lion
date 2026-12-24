@@ -10,6 +10,7 @@ use lion_reactor::{IoResource, IoResult, OsSource, ReactorHandle, Seen, Source};
 use std::future::poll_fn;
 use std::io::{ErrorKind, Result};
 use std::mem::MaybeUninit;
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 use tokio::io::{Interest, Ready};
@@ -20,6 +21,13 @@ const ENDED: &str = "the runtime of this socket has ended, or the `Handle::block
 /// The key of whoever calls a `poll_*` method of a socket. Only the last one is woken.
 pub(crate) const POLLER: usize = 0;
 
+/// Each search mostly reaches a worker that was not asked yet, if some sleep.
+///
+/// TODO: slow, one more poll of the task for each search, and perhaps a wake of a thread. Better: register the
+/// socket at once with the reactor that has the fewest, from any thread. But then that one's log, on which the
+/// proofs stand, would miss a socket.
+const MAX_SEARCHES: u8 = 8;
+
 pub(crate) struct Io<S: OsSource> {
   /// `None` only once `into_source` took it.
   source: Option<S>,
@@ -28,6 +36,8 @@ pub(crate) struct Io<S: OsSource> {
   /// What a worker of a runtime of several threads registered it with instead. The reactor of
   /// `resource` may be polled only during `block_on`, a worker's always is.
   moved: OnceLock<Arc<IoResource>>,
+  /// How often a task went on to look for a worker with fewer sockets.
+  n_searches: AtomicU8,
   interest: lion_reactor::Interest,
   /// Whether it may be used before the first event.
   starts_ready: bool,
@@ -79,6 +89,7 @@ impl<S: OsSource> Io<S> {
         kernel: Mutex::new(IoKernel::new(resource.id().0)),
         resource,
         moved: OnceLock::new(),
+        n_searches: AtomicU8::new(0),
         interest,
         starts_ready: true,
         readers: Arc::default(),
@@ -164,6 +175,14 @@ impl<S: OsSource> Io<S> {
     self.writers.wake_all();
   }
 
+  /// Whether the current task will be polled again, perhaps by a worker with fewer sockets than this one.
+  /// Only a few times: until the move, the socket works only while `block_on` polls its reactor.
+  fn finds_other_worker(&self, cx: &Context<'_>) -> bool {
+    ReactorHandle::new().has_many_sockets()
+      && self.n_searches.fetch_add(1, Relaxed) < MAX_SEARCHES
+      && lion_executor::yield_to_all(cx)
+  }
+
   fn waiters(&self, method: IoMethod) -> &Arc<Waiters> {
     match method {
       IoMethod::Read | IoMethod::Accept => &self.readers,
@@ -214,6 +233,9 @@ impl<S: OsSource> Io<S> {
           // Wakes at once if an event came since `seen`. Another thread can have noted one, or a park of
           // this reactor in the code of a waker: the clone of `cx`'s, or the destructor of an earlier one.
           if ReactorHandle::new().set_waker(seen, interest, waker) {
+            if self.finds_other_worker(cx) {
+              return Poll::Pending;
+            }
             self.move_here();
           }
           // After this added itself to the waiters: see `move_here`.

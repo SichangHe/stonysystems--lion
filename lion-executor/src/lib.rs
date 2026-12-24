@@ -181,7 +181,7 @@ pub fn try_id() -> Option<Id> {
   tls::current_task_id().map(Id)
 }
 
-pub use stealing::StealingRuntime;
+pub use stealing::{yield_to_all, StealingRuntime};
 pub use types::JoinHandle;
 pub use types::join_handle::{contain, AbortHandle, Id, JoinError};
 pub use types::waker::reactor_waker;
