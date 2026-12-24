@@ -90,7 +90,7 @@ impl Readiness {
     let tracked set;
     open_atomic_invariant!(self.held.borrow() => held => {
       self.bits.fetch_or(Tracked(&mut held.0), bits);
-      proof { set = held.1.set_of_event(bits, &counted); }
+      proof { set = held.1.set_of_event(bits, counted); }
     });
     Tracked(set)
   }

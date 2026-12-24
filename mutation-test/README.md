@@ -70,7 +70,7 @@ A third found M37 to M42, where such a contract was missing or too weak.
 An attack on the reactor's proof found M43 and M44. Verus rejects them since `park` and `set_waker` promise more.
 M47 is of the same attack. Verus rejects it since `readiness/word.rs` says in which steps the word may change.
 A review found M48 to M51, which it still accepted. Verus rejects M48 to M50 since only `Word` makes the proof that an event was counted and its bits set, and
-M51 since `park` says that it deregisters nothing.
+M51 since `park` says that it deregisters nothing. Its second round found M57: `Word::set_of_event` now uses the proof up.
 An attack on all of Lion found M53 to M56. Verus rejects M53 and M54 since the reactor's functions say what they log, and M55 and M56 since five trusted functions
 of the timer wheel and the slab require more. They need no `assert(false)`: it only shows that Verus believed anything there.
 Verus accepts M45, M46 and M52, and always will: `tools/check_source.py`, which `ci.sh` and `run.sh` run first, rejects them.
