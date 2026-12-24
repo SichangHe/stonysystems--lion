@@ -90,7 +90,11 @@ impl Executor {
     let tracked (_, _, _, _, _, _, Tracked(mut seen), _, _, _, _) = QueueSm::Instance::initialize();
     proof { vstd::modes::tracked_swap(self.seen.borrow_mut(), &mut seen); }
     let mut locked = ctx.queue().lock();
+    #[cfg(feature = "steal-stats")]
+    let start = std::time::Instant::now();
     let r = locked.steal_first(&self.me, self.steal_limit, &mut self.carried, Tracked(seen));
+    #[cfg(feature = "steal-stats")]
+    crate::steal_stats::robbed(self.me.worker(), start, self.carried.len());
     locked.unlock();
     match r {
       Ok(loot) => Some(loot),
@@ -192,7 +196,11 @@ impl Executor {
       if v > u16::MAX as usize { return false; }
       if let Some(ctx) = self.me.other(v as u16) {
         let locked = ctx.queue().lock();
+        #[cfg(feature = "steal-stats")]
+        let start = std::time::Instant::now();
         let has_task = locked.len() > 0;
+        #[cfg(feature = "steal-stats")]
+        crate::steal_stats::looked(self.me.worker(), start, has_task);
         locked.unlock();
         if has_task { return true; }
       }
