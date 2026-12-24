@@ -78,6 +78,7 @@ async fn run_batch(batch: u64, echo_addr: std::net::SocketAddr) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no UDP")]
 fn id_churn_keeps_memory_bounded() {
   let warmup_batches: u64 = std::env::var("LION_BOUNDED_WARMUP")
     .ok().and_then(|v| v.parse().ok()).unwrap_or(20);

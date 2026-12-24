@@ -235,11 +235,13 @@ fn a_sleep_ends_in_the_runtime_that_polls_it() {
 
 /// As above, with the first socket of each runtime.
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no UDP")]
 fn a_socket_dropped_in_another_runtime_silences_no_other() {
   a_foreign_socket_leaves_the_own_one_alone(false);
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no UDP")]
 fn a_socket_polled_in_another_runtime_silences_no_other() {
   a_foreign_socket_leaves_the_own_one_alone(true);
 }
@@ -267,6 +269,7 @@ fn a_foreign_socket_leaves_the_own_one_alone(polls: bool) {
 
 /// Only its own runtime sees the event, as in Tokio. The waker is the one set last, in the other runtime.
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no UDP")]
 fn a_socket_polled_in_another_runtime_is_woken_when_its_own_runs() {
   run(|| {
     let (first, second) = (Runtime::new().unwrap(), Runtime::new().unwrap());
