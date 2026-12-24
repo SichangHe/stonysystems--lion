@@ -398,7 +398,8 @@ impl Semaphore {
   #[inline(never)]
   fn give_back(&self, grant: Grant) -> (r: Tracked<Option<Called>>)
     requires grant.id() == self.id(),
-    ensures exists |before: State, after: State| #[trigger] served(before, after, called_by(r@)),
+    ensures exists |before: State, after: State|
+        #[trigger] self.state.has_changed(before, after) && served(before, after, called_by(r@)),
   {
     let ghost id = self.id();
     wake(self.state.with(|state: &mut State| -> (r: Option<Wakers>)
@@ -408,7 +409,8 @@ impl Semaphore {
   }
 
   fn leave(&self, waiter: u64) -> (r: Tracked<Option<Called>>)
-    ensures exists |before: State, after: State| #[trigger] left(before, after, waiter, called_by(r@)),
+    ensures exists |before: State, after: State|
+        #[trigger] self.state.has_changed(before, after) && left(before, after, waiter, called_by(r@)),
   {
     let ghost id = self.id();
     let (wakers, _waker) = self.state.with(|state: &mut State| -> (r: (Option<Wakers>, Option<Waker>))
@@ -432,7 +434,8 @@ impl Semaphore {
   fn try_add(&self, n: usize) -> (r: Result<Tracked<Option<Called>>, ()>)
     requires self.id().limit is None,
     ensures r matches Ok(called) ==>
-      exists |before: State, after: State| #[trigger] served(before, after, called_by(called@)),
+      exists |before: State, after: State|
+        #[trigger] self.state.has_changed(before, after) && served(before, after, called_by(called@)),
   {
     let ghost id = self.id();
     let wakers = self.state.with(|state: &mut State| -> (r: Result<Option<Wakers>, ()>)
@@ -461,12 +464,9 @@ impl Semaphore {
       { state.permits.free() as usize })
   }
 
-  pub fn close(&self) {
-    let _ = self.send_away();
-  }
-
   fn send_away(&self) -> (r: Tracked<Called>)
-    ensures exists |before: State, after: State| #[trigger] closed(before, after, r@.wakers()),
+    ensures exists |before: State, after: State|
+        #[trigger] self.state.has_changed(before, after) && closed(before, after, r@.wakers()),
   {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: Wakers)
@@ -514,6 +514,10 @@ impl Semaphore {
 
   pub fn add_permits(&self, n: usize) {
     self.try_add(n).expect("too many permits");
+  }
+
+  pub fn close(&self) {
+    let _ = self.send_away();
   }
 
   pub fn acquire(&self) -> Acquire<&Self> {

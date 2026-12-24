@@ -572,15 +572,15 @@ so its behavior is still invisible to verification.
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
 | src/sync/guarded.rs:22 | `struct Lock` | view | `std::sync::Mutex` with an invariant; vstd has none |
-| src/sync/guarded.rs:29 | `Lock::new` | semantic | requires the invariant |
-| src/sync/guarded.rs:39 | `Lock::with` | semantic | runs a closure on the contents, which satisfy the invariant; Verus checks that the closure keeps it. Trusted: the closure runs none of the user's code (a waker's `clone`, `drop` and `wake` are), which may take the lock again or panic. `tests/waker_code.rs` tests it |
-| src/sync/guarded.rs:61 | `struct Data` | view | a mutex's data. Not a `PCell`: then an `Arc<Mutex<[u8; 3]>>` would not turn into an `Arc<Mutex<[u8]>>` |
-| src/sync/guarded.rs:66 | `Data::new` | semantic | belongs to the semaphore that it is told |
-| src/sync/guarded.rs:82 | `Data::whole` | semantic | a pointer to the data, of the same semaphore |
-| src/sync/guarded.rs:100 | `struct Part` | view | a raw pointer to a part of a `Data`. Trusted: whoever has it keeps the mutex alive and in its place |
-| src/sync/guarded.rs:108 | `Part::get` | raw | no ensures; requires the only permit of the part's semaphore |
-| src/sync/guarded.rs:117 | `Part::get_mut` | semantic | the same, borrowed exclusively; leaves the permit as it is |
-| src/sync/guarded.rs:130 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
+| src/sync/guarded.rs:32 | `Lock::new` | semantic | requires the invariant |
+| src/sync/guarded.rs:42 | `Lock::with` | semantic | runs a closure on the contents, which satisfy the invariant; Verus checks that the closure keeps it. Also says that the contents have changed so at some time (`has_changed`, uninterpreted). Trusted: the closure runs none of the user's code (a waker's `clone`, `drop` and `wake` are), which may take the lock again or panic. `tests/waker_code.rs` tests it |
+| src/sync/guarded.rs:65 | `struct Data` | view | a mutex's data. Not a `PCell`: then an `Arc<Mutex<[u8; 3]>>` would not turn into an `Arc<Mutex<[u8]>>` |
+| src/sync/guarded.rs:70 | `Data::new` | semantic | belongs to the semaphore that it is told |
+| src/sync/guarded.rs:86 | `Data::whole` | semantic | a pointer to the data, of the same semaphore |
+| src/sync/guarded.rs:104 | `struct Part` | view | a raw pointer to a part of a `Data`. Trusted: whoever has it keeps the mutex alive and in its place |
+| src/sync/guarded.rs:112 | `Part::get` | raw | no ensures; requires the only permit of the part's semaphore |
+| src/sync/guarded.rs:121 | `Part::get_mut` | semantic | the same, borrowed exclusively; leaves the permit as it is |
+| src/sync/guarded.rs:134 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
 | src/sync/queue.rs:162 | `clone_waker` | raw | no ensures |
 | src/sync/queue.rs:169 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
 | src/sync/queue.rs:602 | `Wakers::wake` | semantic | calls each of the wakers, and gives a `Called` that says so. If one panics, the rest are only dropped |
@@ -669,10 +669,12 @@ that the semaphore is closed. That this never happens is argued (the queue finds
 an `Acquire` keeps the ID that it got), not proven.
 Under the lock it is proven who is in the line after each step (`served`, `left`, `closed` and `polled` in
 `sync/semaphore.rs`): a waiter that leaves takes nobody else along, a poll takes only the grant of the ID that it was
-given, and all others stay until they are served or the semaphore is closed. Also proven: whoever is served there, or sent away, has
-its waker called after the lock is released. `Wakers::wake` gives a receipt (`Called`), and the functions of `Semaphore` that
-serve must return one for the wakers of such a step. Not covered is the plain Rust that calls them: that a dropped
-`Acquire` leaves the line.
+given, and all others stay until they are served or the semaphore is closed. Also checked: whoever is served there, or sent away, has
+its waker called after the lock is released, unless one that is called before it panics. `Wakers::wake` gives a receipt
+(`Called`), and the functions of `Semaphore` that serve must return one for the wakers of a step that this lock has seen.
+Verus does not check that it is the step of this same call: code written to deceive could name an earlier one in which nobody was
+served. Not covered is the plain Rust that calls these functions: that a dropped `Acquire` leaves the line, and that `close`
+sends all away.
 Not proven: that a permit is ever given back, that an `Acquire` polls with its own ID and not that of another
 who asked for as many,
 and what plain Rust promises: `add_permits` needs a semaphore that may grow, so a mutex's semaphore

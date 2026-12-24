@@ -58,7 +58,7 @@ A review then found M19 and M20, which that proof still accepted. Verus rejects 
 A second review found M22 and M23. Verus rejects them since the bits are in a module of their own (`readiness.rs`).
 
 M24 and M25 are in the semaphore. Verus accepted both before, and rejects them since the semaphore says who leaves its line, and
-returns a receipt for the wakers that it called.
+returns a receipt for the wakers that it called. A review found M26, which a first version of that receipt would have accepted.
 
 ## Expected output
 
