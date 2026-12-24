@@ -1,0 +1,10 @@
+--- a/lion-reactor/src/readiness.rs
++++ b/lion-reactor/src/readiness.rs
+@@ -150,7 +150,6 @@
+       // Fails also if another task just cleared the other bit.
+       match result {
+         Ok(_) => return,
+-        Err(now) if now / ONE_EVENT != seen / ONE_EVENT => return,
+         Err(now) => word = now,
+       }
+     }

@@ -219,6 +219,7 @@ impl IoResource {
       (IoMode::Writable, false) => WRITABLE,
       (IoMode::Writable, true) => WRITABLE | WRITE_CLOSED,
     };
+    assert(READABLE | READ_CLOSED < ONE_EVENT && WRITABLE | WRITE_CLOSED < ONE_EVENT) by (compute);
     let Tracked(set) = self.readiness.note_event(set);
     let locked = self.wakers.lock();
     let held = locked.get();
@@ -299,6 +300,7 @@ impl Seen<'_> {
   pub closed spec fn has_no_more(self, mode: IoMode) -> bool {
     os_has_no_more(
       self.resource.readiness.id(),
+      self.word,
       match mode { IoMode::Readable => READABLE, IoMode::Writable => WRITABLE },
     )
   }

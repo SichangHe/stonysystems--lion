@@ -1,10 +1,9 @@
-diff --git a/lion-reactor/src/io_resource.rs b/lion-reactor/src/io_resource.rs
 --- a/lion-reactor/src/io_resource.rs
 +++ b/lion-reactor/src/io_resource.rs
-@@ -219,6 +219,8 @@
-       (IoMode::Writable, false) => WRITABLE,
+@@ -220,6 +220,8 @@
        (IoMode::Writable, true) => WRITABLE | WRITE_CLOSED,
      };
+     assert(READABLE | READ_CLOSED < ONE_EVENT && WRITABLE | WRITE_CLOSED < ONE_EVENT) by (compute);
 +    // M23: ready for all, for good
 +    let set = set | READ_CLOSED | WRITE_CLOSED;
      let Tracked(set) = self.readiness.note_event(set);
