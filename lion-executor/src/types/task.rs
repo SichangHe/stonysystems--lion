@@ -58,11 +58,12 @@ impl TaskRef {
     self.wake_by_ref()
   }
 
-  /// Whoever finds nothing to do has held the lock all the same: that orders what this thread wrote
-  /// before the next poll.
+  /// Who finds `woken` set leaves without the lock: whoever set it brings about a poll, and that poll swaps
+  /// it before it starts, so it sees what this thread wrote. A look is enough on the worker's own thread.
   pub fn wake_by_ref(&self) {
     let header = self.header();
     let mut word = header.word.load(Ordering::Acquire);
+    let mut has_swapped = false;
     loop {
       match owner(word) {
         DONE => return,
@@ -72,6 +73,12 @@ impl TaskRef {
       }
       if tls::wake_own_task(self.ptr as *const ()) {
         return;
+      }
+      if !has_swapped {
+        has_swapped = true;
+        if header.ctx.is_here() && header.woken.load(Ordering::Relaxed) || header.woken.swap(true, Ordering::AcqRel) {
+          return;
+        }
       }
       let mut waiting = header.ctx.queue_of(owner(word)).lock();
       let now = header.word.load(Ordering::Relaxed);
@@ -262,6 +269,8 @@ impl LiveTasks {
   /// Polls the task that `next` gave. If it panicked, the caller must `settle` and then continue the panic.
   #[inline(always)]
   pub fn poll(&mut self, task: TaskRef) -> Option<PanicPayload> {
+    // A swap, not a store: the poll must see what those wrote before who woke the task.
+    task.header().woken.swap(false, Ordering::AcqRel);
     // SAFETY: only the worker polls, and only a task that `next` took out.
     let (is_finished, woke_itself, panic) = unsafe { poll_future(&task) };
     if !is_finished {

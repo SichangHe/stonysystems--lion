@@ -56,6 +56,12 @@ impl WakeCtx {
     self.block_on_woken.swap(false, Ordering::AcqRel)
   }
 
+  /// Whether the caller is on the worker's thread.
+  #[inline(always)]
+  pub(super) fn is_here(&self) -> bool {
+    tls::thread_id() == self.thread_id
+  }
+
   /// Ends the worker's sleep, unless this is its thread.
   pub fn tell(&self) {
     if tls::thread_id() != self.thread_id {

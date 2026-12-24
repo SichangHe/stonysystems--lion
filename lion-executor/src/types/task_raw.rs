@@ -5,7 +5,7 @@ use std::future::Future;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use super::task::TaskRef;
 use super::waker::with_task_context;
@@ -32,6 +32,8 @@ pub struct TaskHeader {
   /// The task's index in `LiveTasks`. The owner's lock guards this and `flags`.
   pub live_idx: UnsafeCell<usize>,
   pub flags: UnsafeCell<u8>,
+  /// Whether a wake came that no poll has started after.
+  pub woken: AtomicBool,
 }
 
 pub struct TaskVTable {
@@ -55,6 +57,7 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
       ctx,
       live_idx: UnsafeCell::new(0),
       flags: UnsafeCell::new(NEW),
+      woken: AtomicBool::new(false),
     },
     future: UnsafeCell::new(Some(future)),
   }))
