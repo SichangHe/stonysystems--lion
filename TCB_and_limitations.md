@@ -144,17 +144,20 @@ theorems:
   - That a steal takes as many as it could, nor that it takes any task. It stops early at the limit (`steal_limit`, 128 unless the builder says
     otherwise) and at a task that was stolen 2^45 - 1 times.
   - That a worker without tasks tries to steal, and whom it asks. `Executor::steal` asks all others once, from a random one on, each under
-    its lock. Before a sleep `Executor::park` asks all once more. If one has a task, it does not sleep. Tested in
+    its lock. It does so only right after `Executor::park` asked all before a sleep, and saw a task. Then it does not sleep. Tested in
     `steal_tests.rs` and `lion/tests/stealing.rs`.
   - **That a sleeping worker learns of a task that comes to a busy one.** `src/crew.rs` wakes it: plain Rust, called by `WakeCtx::tell`,
     `block_on_woken_before_sleep`, `awake` and the poll. **Nothing of it is proven.** A mistake there loses no task, but costs time: such a task
     may wait up to 100 ms for a thief, or until its own worker is free. It can also cost a whole CPU for ever, if workers without tasks wake each other
     in a ring. Such a mistake was there, and `lion/tests/idle.rs` now looks for it. The wake of a task's own worker comes first and does not depend on it.
-    Whoever sends a task looks at the list of sleepers after the task joined; a worker looks at all queues after it entered the list. The first is so in
-    `tell`, which needs the proof that the task joined. The second is so in `Executor::park`, by reading. Miri tests both on a
-    copy of these steps (`crew.rs`, 32 seeds), and finds each of them turned round. `lion/tests/wakes_end_sleeps.rs` tests the real ones, also that
-    a task does not wait for a woken worker that has one of its own.
+    It remembers only which workers sleep. Its four rules stand at its top. All orders of their steps were tried with a program, for 2 and 3 workers, but not
+    those that only a weak memory allows. That `Executor::park` looks at all queues after the worker entered the list, and that a worker steals only once
+    after a look that saw a task (`Executor::may_steal`), is so by reading. Miri tests a copy of these steps (`crew.rs`, 32 seeds), and finds each of
+    them turned round. `lion/tests/wakes_end_sleeps.rs` tests the real ones, and `steal_tests.rs` that nobody overlooks what a thief brought.
     With one worker or `never_steal` there is no crew.
+  - **`poll_future` first looks into the queues, if `crew.rs` asks for it** (`Table::has_waiting`): only their lengths, one lock after the other. It promises
+    nothing of this, and no proof uses it. No lock is held then, and no code of the user runs in the look: by reading.
+  - A panic while a thread holds the lock of a queue would leave it locked for ever, and whoever wants it then waits. Nothing in a hold is known to panic.
   - **Known cost, not measured in detail:** before a sleep, an idle worker takes the lock of each other queue. Two tasks that wake each other in turn, beside
     idle workers, are stolen again and again.
   - That these pairs come in the same order in both logs, and that at most one `StolenBy` per thief, the last, has no `StolenFrom` yet. Both are
@@ -730,12 +733,12 @@ invariants, which every function of `Reactor` keeps:
 | src/types/task_raw.rs:75 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
 | src/types/task_raw.rs:108 | `deallocate` | raw | no ensures; requires both permissions back |
 | src/types/task_raw.rs:119 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
-| src/types/task_raw.rs:155 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn. The caller lends the owner's reference, which the count includes, so the memory stays during the call even if all wakers go. Before the poll it notes that this worker no longer searches (`crew.rs`, nothing proven) |
-| src/types/task_raw.rs:192 | `struct PanicPayload` | view | opaque panic payload |
-| src/types/task_raw.rs:197 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
-| src/types/task_raw.rs:218 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
-| src/types/task_raw.rs:237 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/task_raw.rs:251 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop` |
+| src/types/task_raw.rs:155 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn. The caller lends the owner's reference, which the count includes, so the memory stays during the call even if all wakers go. Before the poll, a worker that was woken to steal or has just stolen reads the lengths of all queues, and wakes the next one if a task waits (`crew.rs`, nothing proven) |
+| src/types/task_raw.rs:193 | `struct PanicPayload` | view | opaque panic payload |
+| src/types/task_raw.rs:198 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
+| src/types/task_raw.rs:219 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
+| src/types/task_raw.rs:238 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:252 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop` |
 | src/types/waker.rs:33 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> table -> context -> queue -> task; uninterpreted `ids`: the worker's number, and which queue, log and sets are its own |
 | src/types/waker.rs:51 | `WakeCtx::from_parts` | semantic | the context carries the IDs given |
 | src/types/waker.rs:84 | `WakeCtx::queue` | semantic | returns the queue that the IDs name; does not unwind |
@@ -767,7 +770,7 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 - The vtable functions behind the leaves above, and `block_on`.
 - `src/workers.rs`: which worker gets a new task or socket. Also that the worker with number i gets the interrupt of its own reactor: `Workers::start`, `StartingWorker` and, though Verus reads it, `Seat::for_all` in `src/types/table.rs`. With a wrong one, wakes wait for up to 100 ms. `lion/tests/wakes_end_sleeps.rs` tests it.
 - A waker that outlives its runtime keeps the table of all workers, and with it one open file per worker: the interrupt of its reactor. They close when the last such waker is dropped.
-- `src/crew.rs`: which workers sleep, and whom to wake for a task of a busy one. It has only numbers of workers, counts and interrupts: no queue, task or token.
+- `src/crew.rs`: which workers sleep, and whom to wake for a task of a busy one. It has only numbers of workers, one count and interrupts: no queue, task or token.
 - `src/local_set.rs`: `LocalSet`.
 - `src/lib.rs`: `block_on_beside`, the `block_on` of a runtime of several threads.
 - `src/current.rs`: which runtime is the current one. It shares each reactor of the thread through an

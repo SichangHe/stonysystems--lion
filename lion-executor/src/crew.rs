@@ -1,57 +1,41 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 //! Which workers of a runtime sleep, so that a task at a busy worker gets another one woken, which steals it.
 //!
-//! A worker that sleeps is in the list. Who gives a task to a worker that does not sleep wakes one from the list, unless a woken one still
-//! searches. Then it only leaves a mark (`LEFT`). The woken one finds the task, or finds another one. In the second case, if it is the last that searches and the
-//! mark is there, it wakes the next. So tasks that come in a burst wake one worker after the other, until one finds nothing.
+//! This remembers only who sleeps, and nothing about tasks: for those, workers look into the queues, which are always right. The rules:
 //!
-//! The woken one may take a task of its own first. Then the mark must be there, so that it wakes the next. If its own task came before it was chosen, whoever
-//! chose it leaves the mark. If it came after that, its sender does, as the chosen one counts as busy.
-//! Not right would be to choose another one instead: a sender may be slow to say so, and then a worker counts as busy that has done its task and sleeps again.
+//! 1. **A task comes** (`has_task`) to a worker in the list of sleepers: whoever sent it takes that worker out, *then* ends its sleep. Is the worker not
+//!    in the list, then any other one from the list. Always in this order, also if the sleep was ended before: a sender may be slow, and the worker sleep again.
+//! 2. **A worker that somebody took out of the list, or that is about to steal**, looks into all queues, its own too, right before its next poll
+//!    (`before_poll`). If a task waits, it takes the next one out of the list and wakes it. What it stole is in its own queue by then.
+//! 3. **Before a sleep** a worker enters the list, and then looks into the queues of all others (`Executor::park`). If it sees a task, it does not sleep.
+//! 4. **A worker steals** only as its first turn after such a look that saw a task, and once (`Executor::may_steal`). So rule 2 holds for each thief. Else nobody
+//!    would hear of the tasks that it had in its hands, between two locks, while another one looked.
 //!
-//! Without the mark, workers would chase a single task that yields for ever: each that steals it would wake the next.
+//! **Why no task is overlooked.** Whoever sends a task takes a worker out of the list, unless the list is empty. Who enters later looks after that, and sees the
+//! task. Who was taken out either takes the task, or sees it in the look of rule 2, or somebody has taken it. All orders of these
+//! steps were tried with a program, for 2 and 3 workers. Each rule is needed, as is each half of rule 1.
 //!
-//! **Why no task is overlooked.** A worker enters the list, and leaves the count of those that search, before it looks at each queue under
-//! its lock. The task joins under the same lock before whoever sent it reads the counts here. So if the worker looked too early for the task, the sender
-//! sees it in the list, or somebody who searches, for whom the same holds. That is why `Relaxed` is enough for that read.
+//! **Why nobody wakes others for ever.** Rule 2 wakes only for a task that it saw.
+//!
+//! **Memory order.** A worker enters the list before it looks at a queue under its lock. A task joins under the same lock before its sender reads
+//! `n_sleepers`. So if the worker looked too early for the task, the sender sees it in the list. That is why `Relaxed` is enough.
 //!
 //! Nothing here is proven. A mistake loses no task: each worker looks at all queues every 100 ms, and the wake of a task's own worker
-//! does not depend on this. But it can also cost a CPU: workers without tasks could wake each other in a ring. The crew has only numbers of workers, counts and interrupts. It runs no code of the user. Nobody may call it
-//! with the lock of a queue.
-//!
-//! Why no verified atomics with two counts: the list and its lock are needed to choose who is woken, and verified code cannot call an interrupt without a new
-//! trusted function.
+//! does not depend on this. But a task can wait that long, or workers could use a CPU for nothing. It runs no code of the user. Nobody may call it with the
+//! lock of a queue.
 
 use std::cell::{Cell, OnceCell};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use lion_reactor::InterruptHandle;
 
 pub(crate) struct Crew {
-  /// All workers, by their number.
-  workers: Vec<OneOfAll>,
-  idle: Mutex<Idle>,
-  /// What `idle` says, to read without the lock: how many sleep, times 2^32, and how many search, times 2. And `LEFT`.
-  counts: AtomicU64,
-}
-
-/// Somebody has left a task to those who search. Goes only when the last of them has nothing, before its last look.
-const LEFT: u64 = 1;
-
-fn n_searching(counts: u64) -> u32 {
-  counts as u32 >> 1
-}
-
-struct OneOfAll {
-  interrupt: InterruptHandle,
-  /// It is awake, or since it entered the list somebody has sent it a task, or has chosen it to steal one. So it has something to do, and further tasks are for others.
-  is_busy: AtomicBool,
-}
-
-struct Idle {
+  /// Of all workers, by their number.
+  interrupts: Vec<InterruptHandle>,
   /// The last to fall asleep is woken first: most of what it needs is still in the caches.
-  sleepers: Vec<u16>,
-  n_searching: u32,
+  sleepers: Mutex<Vec<u16>>,
+  /// The length of `sleepers`, to read without the lock.
+  n_sleepers: AtomicUsize,
 }
 
 /// One worker, as its `WakeCtx` knows it.
@@ -63,68 +47,45 @@ pub(crate) struct Member {
 thread_local! {
   /// This worker entered the list, and has not left it itself. Others may have taken it out since.
   static LISTED: Cell<bool> = const { Cell::new(false) };
-  static SEARCHES: Cell<bool> = const { Cell::new(false) };
-  /// This worker took `LEFT` away as it entered the list.
-  static TOOK_LEFT: Cell<bool> = const { Cell::new(false) };
+  /// Rule 2.
+  static MUST_LOOK: Cell<bool> = const { Cell::new(false) };
   /// Set while this thread is a worker.
   static LEAVES: OnceCell<Leaves> = const { OnceCell::new() };
 }
 
-/// A worker's thread ends, also by a panic. Else others could wait for it to search.
+/// A worker's thread ends, also by a panic. Then nobody may wake it in vain.
 struct Leaves(Member);
 
 impl Drop for Leaves {
   fn drop(&mut self) {
     self.0.leave_list(false);
-    if SEARCHES.get() {
-      self.0.end_search();
-      // Somebody chose it for a task, which it will not take.
-      self.0.crew.wake_one();
-    }
+    // Somebody chose it for a task, which it will not take. The next one looks for it.
+    if MUST_LOOK.get() { self.0.crew.wake_any(); }
   }
 }
 
 impl Crew {
   pub(crate) fn new(interrupts: Vec<InterruptHandle>) -> Arc<Self> {
-    let idle = Mutex::new(Idle { sleepers: Vec::with_capacity(interrupts.len()), n_searching: 0 });
-    let workers = interrupts.into_iter().map(|interrupt| OneOfAll { interrupt, is_busy: AtomicBool::new(true) }).collect();
-    Arc::new(Crew { workers, idle, counts: AtomicU64::new(0) })
+    let sleepers = Mutex::new(Vec::with_capacity(interrupts.len()));
+    Arc::new(Crew { interrupts, sleepers, n_sleepers: AtomicUsize::new(0) })
   }
 
-  /// Then `LEFT` is as `left` makes it from what it was. Gives that, too.
-  fn change<R>(&self, f: impl FnOnce(&mut Idle) -> R, left: impl Fn(&Idle, bool) -> bool) -> (R, bool) {
+  fn change<R>(&self, f: impl FnOnce(&mut Vec<u16>) -> R) -> R {
     // Nothing in here panics.
-    let mut idle: MutexGuard<'_, Idle> = self.idle.lock().unwrap_or_else(|e| e.into_inner());
-    let r = f(&mut idle);
-    let new = (idle.sleepers.len() as u64) << 32 | u64::from(idle.n_searching) << 1;
-    let mut old = self.counts.load(Ordering::Relaxed);
-    // Others may set `LEFT` meanwhile.
-    while let Err(now) = self.counts.compare_exchange_weak(old, new | u64::from(left(&idle, old & LEFT != 0)), Ordering::Relaxed, Ordering::Relaxed) {
-      old = now;
-    }
-    (r, old & LEFT != 0)
+    let mut sleepers = self.sleepers.lock().unwrap_or_else(|e| e.into_inner());
+    let r = f(&mut sleepers);
+    self.n_sleepers.store(sleepers.len(), Ordering::Relaxed);
+    r
   }
 
-  /// A task waits at a worker that is busy. The caller has let go of the lock of that queue.
-  fn wake_one(&self) {
-    loop {
-      let counts = self.counts.load(Ordering::Relaxed);
-      if counts >> 32 == 0 { return; }
-      if n_searching(counts) > 0 {
-        if counts & LEFT != 0 || self.counts.compare_exchange(counts, counts | LEFT, Ordering::Relaxed, Ordering::Relaxed).is_ok() { return; }
-        // One of them may have been the last, and be done. So again.
-        continue;
-      }
-      let has_own = Cell::new(false);
-      let (one, _) = self.change(|idle| {
-        let one = if idle.n_searching == 0 { idle.sleepers.pop() } else { None };
-        idle.n_searching += u32::from(one.is_some());
-        has_own.set(one.is_some_and(|one| self.workers[one as usize].is_busy.swap(true, Ordering::Relaxed)));
-        one
-      }, |_, left| left || has_own.get());
-      // Else somebody was faster.
-      if let Some(one) = one { return self.workers[one as usize].interrupt.wake(); }
-    }
+  fn nobody_sleeps(&self) -> bool {
+    self.n_sleepers.load(Ordering::Relaxed) == 0
+  }
+
+  /// Whoever is taken out will look into all queues.
+  fn wake_any(&self) {
+    if self.nobody_sleeps() { return; }
+    if let Some(one) = self.change(|sleepers| sleepers.pop()) { self.interrupts[one as usize].wake(); }
   }
 }
 
@@ -133,71 +94,67 @@ impl Member {
     Member { crew, me }
   }
 
-  fn is_busy(&self) -> &AtomicBool {
-    &self.crew.workers[self.me as usize].is_busy
-  }
-
   /// The worker found nothing to do for itself and will sleep, unless it now finds a task at another worker.
   pub(crate) fn enter_list(&self) {
     let Ok(()) = LEAVES.try_with(|leaves| { leaves.get_or_init(|| Leaves(Member { crew: self.crew.clone(), me: self.me })); }) else { return };
-    self.is_busy().store(false, Ordering::Relaxed);
     LISTED.set(true);
-    let searched = SEARCHES.replace(false);
-    let (_, left) = self.crew.change(|idle| {
-      idle.n_searching -= u32::from(searched);
-      idle.sleepers.push(self.me);
-    }, |idle, left| left && idle.n_searching > 0);
-    TOOK_LEFT.set(left);
+    // It will look now.
+    MUST_LOOK.set(false);
+    self.crew.change(|sleepers| sleepers.push(self.me));
   }
 
-  /// The worker is awake. `saw_task`: it saw one at another worker, and will search for it.
+  /// The worker is awake. `saw_task`: it saw one at another worker, and may steal it.
   pub(crate) fn leave_list(&self, saw_task: bool) {
     if !LISTED.replace(false) { return; }
-    self.is_busy().store(true, Ordering::Relaxed);
-    let took_left = TOOK_LEFT.replace(false);
-    let (searches, _) = self.crew.change(|idle| {
-      match idle.sleepers.iter().position(|&one| one == self.me) {
-        Some(i) => {
-          idle.sleepers.remove(i);
-          idle.n_searching += u32::from(saw_task);
-          saw_task
-        },
-        // `wake_one` has counted it already.
-        None => true,
-      }
-    // It saw one of the tasks, and there may be more.
-    }, |_, left| left || took_left && saw_task);
-    SEARCHES.set(searches);
+    let was_in = self.crew.change(|sleepers| {
+      let at = sleepers.iter().position(|&one| one == self.me);
+      if let Some(i) = at { sleepers.remove(i); }
+      at.is_some()
+    });
+    MUST_LOOK.set(saw_task || !was_in);
   }
 
-  /// It has a task, or ends. If nobody else searches, somebody must look for the rest.
-  fn end_search(&self) {
-    if SEARCHES.replace(false) {
-      let (is_last, left) = self.crew.change(|idle| { idle.n_searching -= 1; idle.n_searching == 0 }, |_, left| left);
-      if is_last && left { self.crew.wake_one(); }
-    }
-  }
-
-  /// A task joined the queue of this worker, whose sleep the caller has ended. The first task after a sleep is for the worker itself.
+  /// Rule 1: a task joined the queue of this worker, whose sleep the caller has ended.
   pub(crate) fn has_task(&self, on_own_thread: bool) {
-    let was_busy = self.is_busy().load(Ordering::Relaxed) || self.is_busy().swap(true, Ordering::Relaxed);
-    // Its reactor has called the waker, so it is awake.
-    if on_own_thread { self.leave_list(false); }
-    if was_busy { self.crew.wake_one(); }
+    if self.crew.nobody_sleeps() { return; }
+    let one = self.crew.change(|sleepers| match sleepers.iter().position(|&one| one == self.me) {
+      Some(i) => Some(sleepers.remove(i)),
+      None => sleepers.pop(),
+    });
+    let Some(one) = one else { return };
+    // Its reactor has called the waker, so it is awake, and has left the list by this.
+    if on_own_thread && one == self.me { return LISTED.set(false); }
+    self.crew.interrupts[one as usize].wake();
   }
 }
 
-/// This thread is about to poll a task. If it is a worker that searched, it has found something. Not to be called without a task: then workers that find
-/// nothing would wake each other for ever.
+/// Rule 2. This thread is about to poll a task. `task_waits`: whether one waits in any queue of this runtime. That is asked only of a worker that must look.
 #[inline(always)]
-pub(crate) fn before_poll() {
-  if SEARCHES.get() { found_task(); }
+pub(crate) fn before_poll(task_waits: impl FnOnce() -> bool) {
+  if MUST_LOOK.get() { look(task_waits); }
 }
 
 #[cold]
-fn found_task() {
+fn look(task_waits: impl FnOnce() -> bool) {
+  MUST_LOOK.set(false);
   // Not while the thread ends: then `Leaves` does it.
-  let _ = LEAVES.try_with(|leaves| leaves.get().map(|leaves| leaves.0.end_search()));
+  let _ = LEAVES.try_with(|leaves| {
+    let Some(Leaves(Member { crew, .. })) = leaves.get() else { return };
+    // Who enters the list from now on sees all that waits.
+    if !crew.nobody_sleeps() && task_waits() { crew.wake_any(); }
+  });
+}
+
+#[cfg(test)]
+impl Crew {
+  /// As if that worker had a thread of its own, and slept.
+  pub(crate) fn sleeps_elsewhere(&self, worker: u16) {
+    self.change(|sleepers| sleepers.push(worker));
+  }
+
+  pub(crate) fn sleepers(&self) -> Vec<u16> {
+    self.sleepers.lock().unwrap().clone()
+  }
 }
 
 #[cfg(test)]
@@ -210,11 +167,11 @@ mod tests {
   /// A worker without the executor: takes one task at a time from a queue that is not its own, and polls it. No sleep has a limit, so a wake
   /// that is missing hangs the test, and under Miri is reported as a deadlock.
   fn work(me: &Member, mut reactor: Reactor, queue: &Mutex<Vec<Task>>) {
-    let interrupt = me.crew.workers[me.me as usize].interrupt.clone();
+    let interrupt = me.crew.interrupts[me.me as usize].clone();
     loop {
       let task = queue.lock().unwrap().pop();
       if let Some(task) = task {
-        before_poll();
+        before_poll(|| !queue.lock().unwrap().is_empty());
         match task {
           Task::WaitsForAll(all) => { all.wait(); },
           Task::Ends => return,
@@ -268,8 +225,7 @@ mod tests {
       for _ in 0..n_thieves { push(Task::Ends); }
     });
     // They left when their threads ended.
-    let idle = crew.idle.lock().unwrap();
-    assert!(idle.sleepers.is_empty() && idle.n_searching == 0);
+    assert!(crew.sleepers().is_empty());
   }
 
   /// Two workers sleep, and two tasks come: then none may sleep on. The one that would be woken first may get a task of its own,
@@ -288,38 +244,67 @@ mod tests {
       let (_reactors, interrupts): (Vec<_>, Vec<_>) = (0..3).map(|_| new_reactor().unwrap()).unzip();
       let crew = Crew::new(interrupts);
       let (busy, last) = (Member::new(crew.clone(), 0), Member::new(crew.clone(), 2));
-      // Worker 1 has no thread here, so it sleeps until somebody takes it out.
-      crew.workers[1].is_busy.store(false, Ordering::Relaxed);
-      crew.change(|idle| idle.sleepers.push(1), |_, left| left);
+      crew.sleeps_elsewhere(1);
       std::thread::scope(|scope| {
         scope.spawn(|| {
           last.enter_list();
           tasks_come(&last, &busy);
           if name != "it ends" {
             last.leave_list(false);
-            // It takes its own task.
-            before_poll();
+            // It takes one, and the other waits.
+            before_poll(|| true);
           }
         }).join().unwrap();
       });
-      assert!(crew.idle.lock().unwrap().sleepers.is_empty(), "{name}: nobody comes for the other task");
+      assert!(crew.sleepers().is_empty(), "{name}: nobody comes for the other task");
     }
   }
 
-  /// A sender was slow: when it says that it gave a task, the worker has done it and sleeps again. It is still good for other tasks.
+  /// A worker that was woken and sees no task wakes nobody.
   #[test]
-  fn a_late_word_of_a_task_does_not_hide_a_sleeper() {
-    let (_reactors, interrupts): (Vec<_>, Vec<_>) = (0..2).map(|_| new_reactor().unwrap()).unzip();
+  fn no_task_no_wake() {
+    let (_reactors, interrupts): (Vec<_>, Vec<_>) = (0..3).map(|_| new_reactor().unwrap()).unzip();
     let crew = Crew::new(interrupts);
-    let (busy, sleeper) = (Member::new(crew.clone(), 0), Member::new(crew.clone(), 1));
+    let (busy, last) = (Member::new(crew.clone(), 0), Member::new(crew.clone(), 2));
+    crew.sleeps_elsewhere(1);
     std::thread::scope(|scope| {
       scope.spawn(|| {
-        sleeper.enter_list();
-        sleeper.has_task(false);
+        last.enter_list();
         busy.has_task(false);
-        assert!(crew.idle.lock().unwrap().sleepers.is_empty(), "nobody comes");
+        last.leave_list(false);
+        before_poll(|| false);
+        assert_eq!(crew.sleepers(), [1]);
+        // It looks once.
+        before_poll(|| panic!("looks again"));
+        last.enter_list();
+        last.leave_list(false);
+        before_poll(|| panic!("looks, though nobody took it out"));
       }).join().unwrap();
     });
+  }
+
+  /// A sender is slow: when it says that it gave a task, the worker has done it and sleeps again. It is taken out of the list, so it must wake. Else it would
+  /// sleep on, and nobody would find it. No sleep has a limit here.
+  #[test]
+  fn a_late_word_of_a_task_ends_the_next_sleep() {
+    let (mut reactors, interrupts): (Vec<_>, Vec<_>) = (0..2).map(|_| new_reactor().unwrap()).unzip();
+    let (interrupt, crew) = (interrupts[1].clone(), Crew::new(interrupts));
+    let sleeper = Member::new(crew.clone(), 1);
+    let reactor = Moves(reactors.pop().unwrap());
+    std::thread::scope(|scope| {
+      let late = Member::new(crew.clone(), 1);
+      scope.spawn(move || {
+        let mut reactor = reactor;
+        interrupt.will_sleep();
+        sleeper.enter_list();
+        reactor.0.park(None);
+        interrupt.awake();
+        sleeper.leave_list(false);
+      });
+      while crew.sleepers().is_empty() { std::thread::yield_now(); }
+      late.has_task(false);
+    });
+    assert!(crew.sleepers().is_empty());
   }
 
   struct Moves(Reactor);

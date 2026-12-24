@@ -1,5 +1,5 @@
 diff --git a/lion-executor/src/executor/park.rs b/lion-executor/src/executor/park.rs
-index 93d6b3f..1a9f060 100644
+index 47b3a57..0fec591 100644
 --- a/lion-executor/src/executor/park.rs
 +++ b/lion-executor/src/executor/park.rs
 @@ -29,10 +29,10 @@ impl Executor {

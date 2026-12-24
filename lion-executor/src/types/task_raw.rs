@@ -181,7 +181,8 @@ pub fn poll_future(
   // Not counted, and never dropped: `owner` keeps the task.
   let task = ManuallyDrop::new(TaskRef::from_raw(ptr, Tracked::assume_new()));
   // Not for `block_on`'s future: that is polled after each tick, also if the worker found no task.
-  before_poll();
+  // This thread holds no lock of a queue here: `next_task` and `put_loot` let go of it before they give the task.
+  before_poll(|| task.header().ctx.has_waiting());
   let poll = || with_task_context(&task, |cx| unsafe { ((*ptr).vtable.poll)(ptr, cx) });
   match catch_unwind(AssertUnwindSafe(poll)) {
     Ok(result) => (result.into(), None, Tracked::assume_new()),

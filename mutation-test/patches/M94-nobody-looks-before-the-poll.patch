@@ -1,0 +1,13 @@
+diff --git a/lion-executor/src/crew.rs b/lion-executor/src/crew.rs
+index 04d73a7..a5a7c6f 100644
+--- a/lion-executor/src/crew.rs
++++ b/lion-executor/src/crew.rs
+@@ -131,7 +131,7 @@ impl Member {
+ /// Rule 2. This thread is about to poll a task. `task_waits`: whether one waits in any queue of this runtime. That is asked only of a worker that must look.
+ #[inline(always)]
+ pub(crate) fn before_poll(task_waits: impl FnOnce() -> bool) {
+-  if MUST_LOOK.get() { look(task_waits); }
++  if false { look(task_waits); } // M94
+ }
+ 
+ #[cold]

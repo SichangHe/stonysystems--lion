@@ -60,10 +60,10 @@ In between, the tasks are in a `Loot`. It also holds the thief's `seen` token, w
 not hold before the tasks are down.
 
 A worker may steal only if it found its queue empty since its last steal (`Seen::found_empty`). `next_turn` tries it when
-`next_task` finds nothing: `Executor::steal` asks all other workers, from a random one on, until one has tasks. It takes at most
+`next_task` finds nothing, but only as the first turn after a look before a sleep that saw a task (`may_steal`), and once: see `src/crew.rs`. `Executor::steal` asks all other workers, from a random one on, until one has tasks. It takes at most
 `steal_limit` of them. The space for that many is there before any lock is taken, up to 1024.
 
-Before a sleep, after the worker has raised its flag, `park` looks at all other queues once more (`sees_loot`). If one has a task, it does not sleep.
+Before a sleep, after the worker has raised its flag, `park` looks at all other queues once more (`sees_loot`). If one has a task, it does not sleep, and may steal.
 Before this look it has entered the list of sleepers (`src/crew.rs`). Whoever gives a task to a busy worker afterwards wakes one from the list.
 
 Every task has a reference to one table of all workers of its runtime (`src/types/table.rs`), so that a wake finds the owner's queue
@@ -109,7 +109,7 @@ and ensures both.
 ## A tick
 
 1. Log the begin.
-2. Poll until the tick had its turns (`event_interval`, 128) or the queue is empty. `next_turn` steals if there is nothing. `next_task` ends one poll and takes the
+2. Poll until the tick had its turns (`event_interval`, 128) or the queue is empty. `next_turn` may steal if there is nothing. `next_task` ends one poll and takes the
    next task in the same hold of the lock. A poll that panicked is ended alone, so that no poll is open when the panic goes on.
 3. `park`: run the reactor. Sleep only if there is nothing to do.
 4. Poll again, with the turns that are left.

@@ -4,6 +4,7 @@
 mod tests {
   use super::super::Executor;
   use crate::config::RuntimeConfig;
+  use crate::crew::{Crew, Member};
   use crate::handle::InnerHandle;
   use crate::types::Seat;
   use crate::{new_reactor, ExecutorHandle, RuntimeBuilder, Workers};
@@ -39,6 +40,11 @@ mod tests {
   fn put_and_poll(thief: &mut Executor, loot: vstd::prelude::Tracked<crate::types::queues::Loot>) {
     let turn = thief.put_loot(loot);
     assert!(thief.next_task(Some(turn.poll()), false).is_none());
+  }
+
+  fn find_and_poll(executor: &mut Executor) {
+    let turn = executor.next_task(None, true).unwrap();
+    assert!(executor.next_task(Some(turn.poll()), false).is_none());
   }
 
   fn shut_down(workers: Vec<(Executor, InnerHandle)>) {
@@ -103,14 +109,60 @@ mod tests {
   }
 
   #[test]
-  fn a_tick_steals_until_nothing_is_left() {
+  fn a_worker_steals_once_after_each_look() {
     let mut all = workers(2);
     let seen = Seen::default();
-    for i in 0..7 { drop(all[0].1.spawn(note(&seen, i))); }
+    for i in 0..8 { drop(all[0].1.spawn(note(&seen, i))); }
     all[1].0.steal_limit = LIMIT;
-    tick(&mut all[1].0);
-    assert_eq!(*seen.lock().unwrap(), (0..7).collect::<Vec<_>>());
-    assert_eq!(waiting(&all[0].0), 0);
+    // The third and the fourth take one task each, so no poll in between would end the right to steal.
+    for left in [4, 2, 1, 0] {
+      tick(&mut all[1].0);
+      assert_eq!((waiting(&all[0].0), waiting(&all[1].0)), (left, 0));
+    }
+    assert_eq!(*seen.lock().unwrap(), (0..8).collect::<Vec<_>>());
+    shut_down(all);
+  }
+
+  /// With a task of its own to poll between the look and the theft, the thief would not look again.
+  #[test]
+  fn a_poll_ends_the_right_to_steal() {
+    let mut all = workers(2);
+    let seen = Seen::default();
+    for i in 0..2 { drop(all[0].1.spawn(note(&seen, i))); }
+    all[1].0.steal_limit = LIMIT;
+    all[1].0.may_steal = true;
+    drop(all[1].1.spawn(async {}));
+    let turn = all[1].0.next_turn(None, true).unwrap();
+    assert!(all[1].0.next_turn(Some(turn.poll()), true).is_none());
+    assert_eq!(waiting(&all[0].0), 2);
+    shut_down(all);
+  }
+
+  /// What a thief has in its hands, nobody sees. A worker that looks then goes to sleep. Afterwards the thief sees what it brought, and wakes it.
+  #[test]
+  fn a_thief_wakes_one_for_the_rest_that_it_brought() {
+    let (reactors, interrupts): (Vec<_>, Vec<_>) = (0..3).map(|_| new_reactor().unwrap()).unzip();
+    let crew = Crew::new(interrupts.clone());
+    let seats = Seat::for_all(interrupts, 0).unwrap();
+    for seat in &seats { seat.me().ctx().join_crew(Member::new(crew.clone(), seat.me().worker())); }
+    let mut all: Vec<_> = reactors.into_iter().zip(seats).map(|(reactor, seat)| {
+      let handle = InnerHandle::new(seat.me().clone());
+      (Executor::new(reactor, seat, RuntimeConfig { steal_limit: 0, ..RuntimeConfig::default() }), handle)
+    }).collect();
+    let seen = Seen::default();
+    for i in 0..3 { drop(all[0].1.spawn(note(&seen, i))); }
+    let loot = take(&mut all[1].0, 0).unwrap();
+    // The victim takes what is left.
+    find_and_poll(&mut all[0].0);
+    // The mark that `park` left on the thief. All workers are on this thread, so that poll would have taken it away.
+    let thief = Member::new(crew.clone(), 1);
+    thief.enter_list();
+    thief.leave_list(true);
+    all[2].0.steal_limit = LIMIT;
+    assert!(!all[2].0.sees_loot());
+    crew.sleeps_elsewhere(2);
+    put_and_poll(&mut all[1].0, loot);
+    assert_eq!((waiting(&all[1].0), crew.sleepers()), (1, vec![]));
     shut_down(all);
   }
 
@@ -266,12 +318,8 @@ mod tests {
         let (starting, newcomer) = RuntimeBuilder::new().start_worker().unwrap();
         tx.send(newcomer).unwrap();
         let runtime = starting.finish(seat_rx.recv().unwrap(), shared);
-        // Stays awake, so that it steals again and again.
-        runtime.block_on(poll_fn(|cx| {
-          if n_done.load(Ordering::SeqCst) == n_tasks { return Poll::Ready(()); }
-          cx.waker().wake_by_ref();
-          Poll::Pending
-        }));
+        // Polled after each tick. Must not wake itself: then the worker never looks for tasks elsewhere, and so never steals.
+        runtime.block_on(poll_fn(|_| if n_done.load(Ordering::SeqCst) == n_tasks { Poll::Ready(()) } else { Poll::Pending }));
       }));
       newcomers.push(rx.recv().unwrap());
       seat_txs.push(seat_tx);

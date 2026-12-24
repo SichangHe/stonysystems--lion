@@ -1,13 +1,13 @@
 diff --git a/lion-executor/src/executor/park.rs b/lion-executor/src/executor/park.rs
-index 93d6b3f..28634bc 100644
+index 47b3a57..3dc3322 100644
 --- a/lion-executor/src/executor/park.rs
 +++ b/lion-executor/src/executor/park.rs
 @@ -36,7 +36,7 @@ impl Executor {
      let block_on_woken = self.wake_ctx.block_on_woken_before_sleep(has_task, Tracked(self.sleep.borrow_mut()));
      // If others have too much, this tick still has turns to steal it, or the next one has. After the call above: whoever adds a task after
      // this look wakes this worker.
--    let may_wait = !has_task && !block_on_woken && !self.sees_loot();
-+    let may_wait = !has_task && !block_on_woken; /* M91 */
+-    let sees_loot = !has_task && !block_on_woken && self.sees_loot();
++    let sees_loot = !has_task && false; /* M91 */
+     self.may_steal = sees_loot;
+     let may_wait = !has_task && !block_on_woken && !sees_loot;
      self.park_action(may_wait);
-     self.log_park_action();
-     let ghost mid = *self;
