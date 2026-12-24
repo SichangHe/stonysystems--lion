@@ -447,6 +447,5 @@ tests! {
   read_after_the_runtime_ended
   udp_refused
   try_io_of_a_write_stops_a_read
-  #[ignore = "known problem: `spawn` panics"]
   spawn_in_a_thread_local_destructor
 }

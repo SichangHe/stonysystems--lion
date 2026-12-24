@@ -225,7 +225,7 @@ theorems:
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
   - *Shown* by the ignored tests in `lion/tests/old_bugs.rs`, in the words of each test's name:
     - `#[lion::main(flavor = "multi_thread")]` starts one thread. Some tasks of a runtime with several
-      threads run only during `block_on`. `spawn` panics in the destructor of a thread-local.
+      threads run only during `block_on`.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped. It means that
     somebody else closed the descriptor. Their memory
     then stays as long as the reactor.

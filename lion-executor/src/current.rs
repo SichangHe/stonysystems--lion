@@ -3,6 +3,7 @@
 
 use lion_reactor::{set_current_reactor, Reactor};
 use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::Arc;
 use crate::ExecutorHandle;
@@ -21,28 +22,33 @@ struct Entries {
 }
 
 impl Entries {
+  const EMPTY: Self = Entries { running: Vec::new(), built: Vec::new() };
+
   fn current(&self) -> Option<&Entry> {
     self.running.last().or(self.built.last())
   }
 }
 
 thread_local! {
-  static ENTRIES: RefCell<Entries> = const { RefCell::new(Entries { running: Vec::new(), built: Vec::new() }) };
+  /// Without a destructor, so that it still works in those of other thread-locals. `change` frees it.
+  static ENTRIES: ManuallyDrop<RefCell<Entries>> = const { ManuallyDrop::new(RefCell::new(Entries::EMPTY)) };
 }
 
 pub(crate) fn with_handle<R>(f: impl FnOnce(Option<&ExecutorHandle>) -> R) -> R {
-  ENTRIES.with_borrow(|entries| f(entries.current().map(|entry| &entry.handle)))
+  ENTRIES.with(|entries| f(entries.borrow().current().map(|entry| &entry.handle)))
 }
 
 /// Changes the entries, and the current reactor with them.
 fn change(f: impl FnOnce(&mut Entries)) {
-  // A runtime kept in a thread-local may outlive the entries.
-  let reactor = ENTRIES.try_with(|entries| {
+  let reactor = ENTRIES.with(|entries| {
     let mut entries = entries.borrow_mut();
     f(&mut entries);
+    if entries.current().is_none() {
+      *entries = Entries::EMPTY;
+    }
     entries.current().map(|entry| entry.reactor.clone())
   });
-  set_current_reactor(reactor.unwrap_or(None));
+  set_current_reactor(reactor);
 }
 
 /// A runtime keeps this as long as it lives.
@@ -58,8 +64,6 @@ impl Built {
   /// Until the guard is dropped, this runtime is the current one.
   pub(crate) fn enter(&self) -> Entered<'_> {
     change(|entries| entries.running.push(self.0.clone()));
-    // Also if there are no entries any more.
-    set_current_reactor(Some(self.0.reactor.clone()));
     Entered(self)
   }
 }
