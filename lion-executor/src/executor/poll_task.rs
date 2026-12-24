@@ -1,4 +1,4 @@
-use crate::types::{IdPair, PollResult, TID};
+use crate::types::{IdPair, PollResult, Polled, TID};
 #[cfg(verus_keep_ghost)]
 use crate::types::queue_state::spawned_in;
 use crate::spec::log::*;
@@ -13,7 +13,7 @@ verus! {
 
 impl Executor {
   /// Polls a task that uses up the first entry of the queue.
-  pub fn poll_task(&mut self, pair: IdPair)
+  pub fn poll_task(&mut self, pair: IdPair) -> (polled: Tracked<Polled>)
     requires
       old(self).inv_with(drop_n(old(self).queue(), 1)),
       old(self).is_live(pair),
@@ -24,10 +24,12 @@ impl Executor {
       final(self).wake_ctx.ids() == old(self).wake_ctx.ids(),
       final(self).log@ == old(self).log@.push(final(self).log@.last()),
       is_poll_task(final(self).log@.last()),
+      polled@.sm_id() == old(self).task_slab.sm_id(pair.exec_id@),
+      polled@.turn() == old(self).task_slab.n_turns(pair.exec_id@) + 1,
   {
     let IdPair { exec_id: ticket, ghost_id } = pair;
     let ghost r = ticket@;
-    let (result, panic) = self.task_slab.poll(
+    let (result, panic, polled) = self.task_slab.poll(
       &self.wake_ctx, ticket, Tracked(self.turn.borrow_mut()), Tracked(self.seen.borrow_mut()));
     self.log_poll_task_action(ghost_id, Ghost(1), &result);
     proof {
@@ -69,6 +71,7 @@ impl Executor {
     if let Some(payload) = panic {
       self.continue_panic(payload);
     }
+    polled
   }
 }
 

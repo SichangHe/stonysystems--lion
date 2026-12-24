@@ -65,11 +65,13 @@ pub open spec fn joined_in(events: Seq<QueueEvent>) -> Seq<Joined>
 pub ghost struct Seen {
   pub log: Seq<QueueEvent>,
   pub queue: Seq<Entry>,
+  /// The executor went away.
+  pub over: bool,
 }
 
 impl Seen {
   pub open spec fn empty() -> Seen {
-    Seen { log: Seq::empty(), queue: Seq::empty() }
+    Seen { log: Seq::empty(), queue: Seq::empty(), over: false }
   }
 
   /// What came into the log after `old`.
@@ -85,6 +87,7 @@ impl Seen {
   /// Tasks only joined since `old`, and the log says which.
   pub open spec fn extends(self, old: Seen) -> bool {
     &&& self.log == old.log + self.news(old)
+    &&& self.over == old.over
     &&& self.queue == old.queue + self.fresh(old)
     &&& joined_in(self.news(old)) == joined_of(self.fresh(old))
     &&& forall |i: int| 0 <= i < self.news(old).len() ==> !(#[trigger] self.news(old)[i] is FoundEmpty)
@@ -150,6 +153,12 @@ QueueSm {
     &&& forall |i: int| 0 <= i < self.log.len() ==> !(#[trigger] self.log[i] is FoundEmpty)
   }
 
+  /// Whoever shows `closed` shows that the executor's own state says so.
+  #[invariant]
+  pub fn closed_means_over(&self) -> bool {
+    self.closed.contains(()) ==> self.seen.over
+  }
+
   #[invariant]
   pub fn tokens_are_logged(&self) -> bool {
     &&& forall |i: nat| #[trigger] self.on_the_way.dom().contains(i) ==>
@@ -212,7 +221,7 @@ QueueSm {
 
   transition! {
     look() {
-      update seen = Seen { log: pre.log, queue: pre.queue };
+      update seen = Seen { log: pre.log, queue: pre.queue, over: pre.seen.over };
       update n_seen = pre.queue.len();
     }
   }
@@ -267,7 +276,7 @@ QueueSm {
     look_after_sleep() {
       require(pre.sleep.stage is Asleep);
       update sleep = Sleep { stage: SleepStage::Awake, n_over: pre.sleep.n_over + 1 };
-      update seen = Seen { log: pre.log, queue: pre.queue };
+      update seen = Seen { log: pre.log, queue: pre.queue, over: pre.seen.over };
       update n_seen = pre.queue.len();
     }
   }
@@ -276,7 +285,7 @@ QueueSm {
     take_first() {
       require(pre.n_seen > 0);
       update queue = pre.queue.drop_first();
-      update seen = Seen { log: pre.seen.log, queue: pre.seen.queue.drop_first() };
+      update seen = Seen { log: pre.seen.log, queue: pre.seen.queue.drop_first(), over: pre.seen.over };
       update n_seen = (pre.n_seen - 1) as nat;
     }
   }
@@ -286,7 +295,7 @@ QueueSm {
     take_all() {
       add closed (union)= set { () };
       update queue = Seq::empty();
-      update seen = Seen { log: pre.log, queue: Seq::empty() };
+      update seen = Seen { log: pre.log, queue: Seq::empty(), over: true };
       update n_seen = 0;
     }
   }
@@ -313,8 +322,8 @@ QueueSm {
 
   property! {
     now_extends_seen() {
-      assert((Seen { log: pre.log, queue: pre.queue }).extends(pre.seen)) by {
-        let now = Seen { log: pre.log, queue: pre.queue };
+      assert((Seen { log: pre.log, queue: pre.queue, over: pre.seen.over }).extends(pre.seen)) by {
+        let now = Seen { log: pre.log, queue: pre.queue, over: pre.seen.over };
         assert(now.log =~= pre.seen.log + now.news(pre.seen));
         assert(now.queue =~= pre.seen.queue + now.fresh(pre.seen));
       };
@@ -347,7 +356,7 @@ QueueSm {
   #[inductive(take_all)] fn take_all_inductive(pre: Self, post: Self) { Self::all_seen(post); }
 
   proof fn all_seen(post: Self)
-    requires post.seen == (Seen { log: post.log, queue: post.queue }),
+    requires post.seen == (Seen { log: post.log, queue: post.queue, over: post.seen.over }),
     ensures
       post.seen.queue == post.queue.take(post.queue.len() as int),
       joined_in(post.log.skip(post.log.len() as int)) == joined_of(post.queue.skip(post.queue.len() as int)),
@@ -454,7 +463,7 @@ impl SleepToken {
       final(self)@ == (Sleep { stage: SleepStage::Awake, n_over: old(self)@.n_over + 1 }),
       final(n_seen).instance_id() == old(n_seen).instance_id() && final(n_seen).value() == queue.value().len(),
       final(seen).instance_id() == old(seen).instance_id(),
-      final(seen).value() == (Seen { log: log.value(), queue: queue.value() }),
+      final(seen).value() == (Seen { log: log.value(), queue: queue.value(), over: old(seen).value().over }),
   {
     use_type_invariant(&*self);
     self.sm.look_after_sleep(log, queue, n_seen, seen, &mut self.state);

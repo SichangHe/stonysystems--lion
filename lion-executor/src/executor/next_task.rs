@@ -18,7 +18,7 @@ proof fn inv_after_pop(pre: Executor, post: Executor, entry: Entry)
     ({
       let queue = pre.seen@.value().queue;
       &&& queue.len() > 0 && queue[0] == entry
-      &&& post.seen@.value() == (Seen { log: pre.seen@.value().log, queue: queue.drop_first() })
+      &&& post.seen@.value() == (Seen { log: pre.seen@.value().log, queue: queue.drop_first(), over: pre.seen@.value().over })
     }),
     post == (Executor { task_slab: post.task_slab, turn: post.turn, seen: post.seen, ..pre }),
     post.parts_ok(),

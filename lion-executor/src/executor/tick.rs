@@ -1,6 +1,6 @@
 use super::Executor;
 use super::inv::*;
-use crate::types::QueueSm;
+use crate::types::{Polled, QueueSm};
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;
@@ -84,8 +84,10 @@ proof fn parts_of_inv(e: Executor)
 
 impl Executor {
   /// Polls until this tick had all its turns, or nothing is left to poll.
-  fn poll_loop(&mut self, count: &mut usize)
+  fn poll_loop(&mut self, count: &mut usize, Ghost(from): Ghost<int>, Tracked(polls): Tracked<&mut Map<int, Polled>>)
     requires
+      from <= old(self).log@.len(),
+      has_receipts(old(self).log@, from, *old(polls)),
       *old(count) <= old(self).event_interval,
       old(self).inv(),
     ensures
@@ -98,6 +100,7 @@ impl Executor {
       *final(count) == final(self).event_interval
         || finds_empty_between(final(self).log@, old(self).log@.len() as int, final(self).log@.len() as int),
       old(self).queue().len() > 0 && *old(count) < old(self).event_interval ==> *final(count) > *old(count),
+      has_receipts(final(self).log@, from, *final(polls)),
   {
     while *count < self.event_interval
       invariant
@@ -108,6 +111,8 @@ impl Executor {
         grows_by(old(self).log@, self.log@, in_loop()),
         n_polls(self.log@) - n_polls(old(self).log@) == *count - *old(count),
         *count == *old(count) ==> self.queue() == old(self).queue(),
+        from <= self.log@.len(),
+        has_receipts(self.log@, from, *polls),
       decreases self.event_interval - *count,
     {
       let ghost pre = self.log@;
@@ -123,6 +128,11 @@ impl Executor {
           grows_trans(pre, l, mid, is_prep(), in_loop());
           grows_trans(old(self).log@, pre, mid, in_loop(), in_loop());
           assert(is_found_empty_at(mid, mid.len() - 1));
+          assert(pre =~= mid.subrange(0, pre.len() as int)) by { assert(pre =~= l.subrange(0, pre.len() as int)); }
+          assert forall |k: int| pre.len() <= k < mid.len() implies !is_poll_task(#[trigger] mid[k]) by {
+            if k < l.len() { assert(is_prep()(l[k])); }
+          }
+          receipts_kept(pre, mid, from, *polls);
         }
         return;
       };
@@ -130,9 +140,18 @@ impl Executor {
         grows_trans(pre, mid, mid, is_prep(), in_loop());
         grows_trans(old(self).log@, pre, mid, in_loop(), in_loop());
         queue_grows(pre, mid, is_prep());
+        assert forall |k: int| pre.len() <= k < mid.len() implies !is_poll_task(#[trigger] mid[k]) by {
+          assert(is_prep()(mid[k]));
+        }
+        receipts_kept(pre, mid, from, *polls);
       }
-      self.poll_task(p);
+      let Tracked(polled) = self.poll_task(p);
       proof {
+        let ghost before = *polls;
+        polls.tracked_insert(mid.len() as int, polled);
+        assert forall |i: int| from <= i && #[trigger] is_poll_task_at(self.log@, i) implies polls.contains_key(i) by {
+          if i < mid.len() { assert(is_poll_task_at(mid, i)); assert(before.contains_key(i)); }
+        }
         after_push(mid, self.log@.last());
         grows_trans(old(self).log@, mid, self.log@, in_loop(), in_loop());
       }
@@ -141,8 +160,9 @@ impl Executor {
   }
 
   /// `earlier`: what was in the queue's log at some time before the tick. The worker's log has all of it afterwards.
+  /// Returns the receipts of the polls.
   #[verifier::spinoff_prover]
-  pub fn tick(&mut self, earlier: Tracked<QueueSm::logged>)
+  pub fn tick(&mut self, earlier: Tracked<QueueSm::logged>) -> (polls: Tracked<Map<int, Polled>>)
     requires
       old(self).inv(),
       earlier@.instance_id() == old(self).wake_ctx.ids().queue.sm,
@@ -154,6 +174,8 @@ impl Executor {
       executor_inv(final(self).log@, final(self).event_interval as nat),
       // The step that lion-liveness assumes: the log grew by one whole tick.
       executor_progress(old(self).log@, final(self).log@, final(self).event_interval as nat),
+      // And each poll in it was a real one.
+      has_receipts(final(self).log@, old(self).log@.len() as int, polls@),
       earlier@.element().is_prefix_of(queue_log(final(self).log@)),
   {
     hide(executor_inv);
@@ -167,14 +189,28 @@ impl Executor {
     }
 
     let mut count: usize = 0;
-    self.poll_loop(&mut count);
+    let ghost from = l0.len() as int;
+    let tracked mut polls = Map::tracked_empty();
+    self.poll_loop(&mut count, Ghost(from), Tracked(&mut polls));
     let ghost l3 = self.log@;
     let ghost polled = count > 0;
 
     self.park(Tracked(earlier.borrow()));
     let ghost l4 = self.log@;
+    proof {
+      let l3p = l3.push(l4[l3.len() as int]);
+      assert(l3 =~= l4.subrange(0, l3.len() as int)) by {
+        assert forall |k: int| 0 <= k < l3.len() implies l3[k] == l4[k] by {
+          assert(l3p[k] == l4.subrange(0, l3p.len() as int)[k]);
+        }
+      }
+      assert forall |k: int| l3.len() <= k < l4.len() implies !is_poll_task(#[trigger] l4[k]) by {
+        if k > l3.len() { assert(is_prep()(l4[k])); }
+      }
+      receipts_kept(l3, l4, from, polls);
+    }
 
-    self.poll_loop(&mut count);
+    self.poll_loop(&mut count, Ghost(from), Tracked(&mut polls));
     let ghost l5 = self.log@;
     let ghost pre_end = *self;
 
@@ -185,7 +221,9 @@ impl Executor {
       queue_log_grows(l4, l5);
       after_push(l5, self.log@.last());
       after_tick(l0, l1, l3, l4, l5, self.log@, self.event_interval as nat, polled);
+      receipts_kept(l5, self.log@, from, polls);
     }
+    Tracked(polls)
   }
 }
 

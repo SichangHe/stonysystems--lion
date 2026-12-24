@@ -17,6 +17,7 @@ pub(crate) use instant::Instant;
 pub(crate) use id_pair::IdPair;
 pub(crate) use ids::IdLog;
 pub(crate) use task_raw::PanicPayload;
+pub(crate) use task_raw::Polled;
 pub(crate) use task_state::TaskSet;
 #[cfg(verus_keep_ghost)]
 pub(crate) use task_state::Place;

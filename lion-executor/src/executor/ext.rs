@@ -2,6 +2,7 @@ use crate::types::{Duration, PanicPayload, PollResult, Reactor, Sleep, SleepStag
 use crate::spec::log::*;
 use super::Executor;
 use vstd::prelude::*;
+use vstd::tokens::InstanceId;
 
 // Ghost-log action macro: every expansion appends exactly the given event to the
 // log and leaves every other Executor field unchanged. Verified, not trusted: what
@@ -85,9 +86,11 @@ impl Executor {
   /// Raw sleep in the reactor, which wakes tasks meanwhile. Takes only the reactor, no claims.
   /// `wait`: until something happens, or 100 ms pass. Only for `park_action`. No code of the
   /// user runs between `flush_dropped_timers` and this, so no dropped timer is left.
+  /// `queue`: that of this worker. Nothing proves that `reactor` is the one of this worker.
   #[verifier::external_body]
-  fn park_raw(reactor: &mut Reactor, wait: bool, Tracked(sleep): Tracked<&mut SleepToken>)
+  fn park_raw(reactor: &mut Reactor, wait: bool, Ghost(queue): Ghost<InstanceId>, Tracked(sleep): Tracked<&mut SleepToken>)
     requires
+      old(sleep).id() == queue,
       old(sleep)@.stage matches SleepStage::Asleep { may_wait } && may_wait == wait,
     ensures
       final(sleep).id() == old(sleep).id(),
@@ -110,11 +113,11 @@ impl Executor {
   {
     proof { self.sleep.borrow_mut().fall_asleep(wait); }
     if wait {
-      Self::park_raw(&mut self.reactor, true, Tracked(self.sleep.borrow_mut()));
+      Self::park_raw(&mut self.reactor, true, Ghost(self.wake_ctx.ids().queue.sm), Tracked(self.sleep.borrow_mut()));
       self.wake_ctx.awake(Tracked(self.sleep.borrow()));
     } else {
       self.wake_ctx.awake(Tracked(self.sleep.borrow()));
-      Self::park_raw(&mut self.reactor, false, Tracked(self.sleep.borrow_mut()));
+      Self::park_raw(&mut self.reactor, false, Ghost(self.wake_ctx.ids().queue.sm), Tracked(self.sleep.borrow_mut()));
     }
   }
 

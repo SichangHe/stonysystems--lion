@@ -139,7 +139,9 @@ theorems:
   `WakeCtx::will_sleep` raises a flag in `InterruptHandle`, and whoever brings work reads it. Proven,
   with `SleepToken`: before each wait the worker raises the flag, then looks at the queue under the lock and at the
   flag of `block_on`, and finds both empty; it lowers its flag only when it will not wait. So a look before the
-  flag is raised does not verify. Trusted: `will_sleep` raises the flag, `tell` and `wake_block_on` read it after the
+  flag is raised does not verify. `park_raw` also asks that the token is of the queue that its caller names. Verus checks its only
+  caller, `Executor::park_action`, which names the queue of its own worker. But nothing ties a `Reactor` to a `WakeCtx`: code that
+  names another queue and shows that queue's token would pass, and then sleep in this worker's reactor. Trusted: `will_sleep` raises the flag, `tell` and `wake_block_on` read it after the
   task joined or the other flag was set, and the system call ends the wait. Nothing
   forbids verified code to add work on the worker's own thread after the look; `Executor::park` does not. That whoever comes after the look sees the flag
   raised follows from the lock, or from the swaps of `block_on`'s flag, which both sides use.
@@ -305,17 +307,36 @@ theorems:
   `the_assumptions_can_hold_with_a_socket` with a socket, a timeout dropped early, and a wake by another thread that is held
   up before the task joins, and `the_assumptions_can_hold_for_a_server`, where the future of `block_on` accepts connections
   and spawns a task for each), the wait in the queue, from the log of the queue on: a task that is in the queue, or on its way there after a
-  `Waking`, is polled in time (`composed/proof/queue_place.rs`, `queue_wait.rs`), and that a
+  `Waking`, has a poll in the log in time (`composed/proof/queue_place.rs`, `queue_wait.rs`), and that a
   task that waits for a timer or a socket has its waker called in time (`composed/proof/reactor_wakes.rs`). Also proven, of the
   code: each `Executor::tick` appends one whole tick to the log, which has a poll for each task that waits until the turns are used
-  up or the queue is empty. Not proven: that each `PollTask` in the log was a real poll (a `TaskSlab::poll` that never polls the
-  future and reports `Pending` passes), that `block_on`, in plain Rust, calls `tick` again and again, that a park runs the reactor
-  (a park that skips it and still logs `Park` passes), that a spawned task joins the queue if `spawn` in
-  `lion-executor/src/handle.rs` reports success (one that drops the task and reports success passes; it may refuse a task
-  only if the executor is gone), that the called waker puts the task into its queue (assumed), and the induction over the polls. The theorem
+  up or the queue is empty, and it returns a receipt for each of these polls. Only `poll_future` makes receipts, and nobody can copy
+  them. That the receipt is of this very task and turn is the promise of `LiveTasks::poll` and `poll_task`; `tick` does not repeat it.
+  `spawn` may refuse a task only if the executor is gone.
+  Not proven, so a fault there passes Verus:
+  - that `block_on`, in plain Rust, calls `tick` again and again;
+  - that a spawned task joins the queue if `spawn` in `lion-executor/src/handle.rs` reports success: one that drops the task and
+    reports success passes;
+  - that the called waker puts the task into its queue (assumed), and the induction over the polls.
+
+  Which entries of the worker's log could be written without the step that they name (from reading, except where it says tried):
+  - `PollTask`: no, see the receipt (tried).
+  - `Joined`: no. It comes only with a change of the queue that the lock guards.
+  - `Park`: yes. A park that skips the reactor and still logs `Park` passes (tried).
+  - `Waking`: yes. `QueueLog::wake` asks for nothing, so code could log a wake that nobody won. The theorem assumes that `Joined` follows.
+  - `FoundEmpty`: only if the last look found nothing more. That the look is new is not asked at this entry, but by the end of the
+    tick the log has all that was in the queue's log before the tick.
+  - The begin and the end of a tick name no step. They only mark what `tick` promises.
+  The theorem
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
   below about the theorem, its assumptions and its environment is about the version before. What the new statement assumes
   is marked ASSUMED in that file. Known limits:
+  - **It says nothing of a task that is never in the queue between two ticks**, for example one that is spawned and polled within
+    one tick. It starts from a task in the queue, and the states of a run are only the moments between ticks.
+  - **It promises that a task finishes, not that each woken task is polled within a bound.** For a task that lives long there is no
+    fixed number of polls, so the theorem says nothing. Proven for every wait, of the logs: `waiting_task_is_polled_in_time`
+    (a task with k others before it) and `woken_task_is_polled` (from the `Waking` on). They need that the task is not finished,
+    that the worker does enough ticks and, for the second, at most `max_local_q` tasks in the queue and a `Joined` in time.
   - Each worker has its own reactor and its own task numbers, as in the code. One reactor for all workers does not fit.
   - **Nobody may take a socket or timer away while our task waits for it.** A task may use a socket that another one opened,
     one may read while another writes, and nothing is asked of sockets that our task does not wait for. But until our waker
@@ -462,7 +483,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/reactor/ext.rs:44 | `Reactor::park_begin_action` | ghost-log | ghost log gains exactly one `Park{result:None}`; exec fields unchanged (macro-generated) |
 | src/reactor/ext.rs:51 | `Reactor::park_end_action` | ghost-log | ghost log gains `Park{result:Some}`; exec fields unchanged (macro-generated) |
 | src/reactor/ext.rs:58 | `Reactor::register_io_begin_action` | ghost-log | ghost log gains `RegisterIoResource{result:None}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:65 | `Reactor::register_io_end_action` | ghost-log | ghost log gains `RegisterIoResource{result:Some}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:66 | `Reactor::register_io_end_action` | ghost-log | ghost log gains `RegisterIoResource{result:Some}`; exec fields unchanged (macro-generated) |
 | src/reactor/ext.rs:72 | `Reactor::deregister_io_begin_action` | ghost-log | ghost log gains `DeregisterIoResource{result:None}`; exec fields unchanged (macro-generated) |
 | src/reactor/ext.rs:79 | `Reactor::deregister_io_end_action` | ghost-log | ghost log gains `DeregisterIoResource{result:Some}`; exec fields unchanged (macro-generated) |
 | src/reactor/ext.rs:86 | `Reactor::set_waker_begin_action` | ghost-log | ghost log gains `SetWaker{result:None}` recording rid/interest/waker; exec fields unchanged (macro-generated) |
@@ -585,9 +606,9 @@ invariants, which every function of `Reactor` keeps:
 | src/types/waker.rs:155 | `WakeCtx::block_on_woken_before_sleep` | semantic | `take_block_on_woken`; the sleep token gets what it returns |
 | src/types/waker.rs:172 | `WakeCtx::awake` | raw | no ensures: lowers the flag of the interrupt. Requires that the worker will not wait before it raises the flag again |
 | src/types/waker.rs:184 | `WakeCtx::tell` | semantic | ends the sleep of the worker, unless this is its thread. Takes the proof that a task joined, and hands out one (`Told`) that the worker was told of it |
-| src/executor/ext.rs:65 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
-| src/executor/ext.rs:77 | `Executor::flush_dropped_timers` | raw | ensures only that nothing but the reactor changes — takes the last dropped timer out of the wheel and drops its waker, which may run any code |
-| src/executor/ext.rs:88 | `Executor::park_raw` | semantic | the reactor's park, once: up to 100 ms if `wait`, else not at all. Requires the stage for that, and ensures that it needs a new look to wait again. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the queue. Verified code logs the park |
+| src/executor/ext.rs:66 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
+| src/executor/ext.rs:78 | `Executor::flush_dropped_timers` | raw | ensures only that nothing but the reactor changes — takes the last dropped timer out of the wheel and drops its waker, which may run any code |
+| src/executor/ext.rs:90 | `Executor::park_raw` | semantic | the reactor's park, once: up to 100 ms if `wait`, else not at all. Requires the stage for that, in the token of the named queue, and ensures that it needs a new look to wait again. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the queue. Verified code logs the park |
 
 One axiom, `same_address_same_task` (`src/types/task_raw.rs`): two permissions to task headers
 that coexist and have the same address are equal, because the allocator hands out no address
