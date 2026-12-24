@@ -322,6 +322,9 @@ theorems:
   Which entries of the worker's log could be written without the step that they name (from reading, except where it says tried):
   - `PollTask`: not without a real poll, see the receipt (tried). But its result is not proven: the receipt does not say how the poll
     ended. A `LiveTasks::poll` that polls a waiting task, logs it as finished and never polls it again passes (tried in a review).
+    A receipt shows that the stored future was polled, not that the user's code ran: for an aborted task, `Joined` in
+    `types/join_handle.rs` drops the user's future and returns `Ready` without polling it. So a task that finishes in the log may
+    have been aborted.
   - `Joined`: no. It comes only with a change of the queue that the lock guards.
   - `Park`: yes. A park that skips the reactor and still logs `Park` passes (tried).
   - `Waking`: yes. `QueueLog::wake` asks for nothing, so code could log a wake that nobody won. The theorem assumes that `Joined` follows.
