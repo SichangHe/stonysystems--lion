@@ -29,9 +29,9 @@ that task's waker nor that it was called, so the theorem says nothing of such a 
 who waits until a worker has registered the socket. More in §2.
 
 **Count**: 120 trusted `external_body` items: lion-reactor 52, lion-executor 44,
-lion-timer-wheel 6, lion-slab 4, lion-utility 14. By trust kind: 43 `semantic`,
+lion-timer-wheel 6, lion-slab 4, lion-utility 14. By trust kind: 42 `semantic`,
 17 `ghost-log`, 36 `raw`, 25 `view` (definitions in §3). The ghost-log family of
-lion-reactor is macro-generated, so a raw grep undercounts (110 attribute lines for 121
+lion-reactor is macro-generated, so a raw grep undercounts (109 attribute lines for 120
 items); the §3 tables plus the macro-invocation list are the authoritative
 inventory. lion-executor writes its log in verified code. Beyond these: one axiom and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
@@ -133,7 +133,17 @@ theorems:
   that finds the word `DONE` takes no lock and orders nothing: no poll follows.
   A wake that finds the mark `MOVING` changes no flag, as the new owner will queue the task anyway. It must still take the
   new owner's lock before it returns, or that poll may miss what was written before the wake. The code does so. *Not proven*: a return before
-  the lock would verify, too. No code sets the mark yet.
+  the lock would verify, too. `a_wake_between_the_holds_comes_before_the_poll` in `lion-executor/src/executor/steal_tests.rs` tests it under Miri.
+- **What the proof about steals covers.** A worker steals in two holds, first of the victim's lock and then of its own, and never has
+  both. Proven: thief and victim are two different workers of one runtime; the thief found its own queue empty since its last steal, and
+  in the same tick; it takes half of the victim's queue, rounded up, or less, and always the first tasks; it can neither poll, look into
+  its queue nor steal again before it has put all of them down, so none is lost; the first goes to its poll, the others to the front; the log of
+  each queue gets its entry in the hold in which the tasks go or come, and the thief's entry names the worker that was robbed. What the thief's
+  entry says is copied to the worker's log in the same hold. Not covered:
+  - That a steal takes as many as it could. It stops early at a task that was stolen 2^45 - 1 times, or if there is a limit on the tasks per
+    steal (`STEAL_LIMIT`).
+  - That the logs of thief and victim name the same tasks. Each is proven of the tasks in the thief's hands (`Loot`), but no rule links both logs.
+  - No runtime steals yet: `Executor::steal_from` is set only by tests.
 - **Wakes of `block_on`'s own future** go through a flag (`WakeCtx::wake_block_on`), as that future is no
   task. Proven is only that the worker does not wait in a park in which it found that flag set. Verus accepts code that
   never sets it; `lion-utility/tests/block_on_wake.rs` catches that. A wake that is missed costs a sleep of up to
@@ -386,12 +396,12 @@ theorems:
   into the queue in time (`called_wakers_wake`, `somebody_wakes_in_time`). The wait comes before `Joined`.
   When an executor goes away, it holds the lock until all its tasks are marked as done, however many there are.
 - **A second theorem, for workers that steal, is PLANNED code only.** `lion-liveness/src/stealing/spec/theorem.rs` says it and
-  `stealing/proof/every_task_finishes.rs` proves it, for a task that may itself be stolen, any number of times. No code steals yet, and
+  `stealing/proof/every_task_finishes.rs` proves it, for a task that may itself be stolen, any number of times. No runtime steals yet, and
   that the code will do only the steps in `stealing/spec/steps.rs` is still to be proven of it. It counts the ticks of the worker that
   owns the task at that moment. If this worker hangs, the theorem says nothing of the task. It needs one source of task IDs for all
   workers, which `Seat::for_all` in lion-executor makes. What it assumes is in `stealing/spec/assumptions.rs`.
   - **A tick may also end with a logged steal.** Proven of a tick that begins with a task in the queue is only that it polls
-    something, or that its log names a steal from this worker. No code steals today, so no log does: that is known by reading.
+    something, or that its log names a steal from this worker. No runtime steals today, so no log does: that is known by reading.
   - **Assumed, not proven: that a task which waits for a socket of another worker is woken in time.** After a steal this is the usual case.
     It falls under the assumption for waits for another task or thread (`somebody_wakes_in_time`). So it is assumed of Lion's own code,
     too: that worker goes on, hears that the socket is ready, and wakes all in the socket's list (`Waiters`). Only tests check it
@@ -414,7 +424,7 @@ theorems:
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
   below about the theorem, its assumptions and its environment is about the version before. What the new statement assumes
   is marked ASSUMED in that file. Known limits:
-  - In this theorem, each worker has its own reactor and its own task numbers, as in the code. One reactor for all workers does not fit.
+  - In this theorem, each worker has its own reactor and its own task numbers. In the code, all workers of a runtime take their numbers from one source, which gives none twice. One reactor for all workers does not fit.
   - **Nobody may take a socket or timer away while our task waits for it.** A task may use a socket that another one opened,
     one may read while another writes, and nothing is asked of sockets that our task does not wait for. But until our waker
     is called, nobody may drop the socket, nor set a different waker for the same direction. If two tasks wait for one
@@ -600,13 +610,13 @@ We looked for this only where a number grows by one, and in these two crates. *N
 | src/reactor/ext.rs:233 | `Reactor::io_event_ready_action` | ghost-log | requires an event of the last poll, a `Marked`: its readiness bits were set, and a `Called` for the waker found elsewhere, if any. Ghost log gains `IoEventReady{event@}`; exec fields unchanged |
 | src/reactor/ext.rs:257 | `Reactor::publish_cached_now` | raw | no ensures — writes the park-cycle clock observation into the trusted handle layer's thread-local cache (`handle.rs CACHED_NOW`), entirely outside verified state; a stale value can only delay a completion decision |
 | src/reactor/ext.rs:294 | `Reactor::wake_task_action` | ghost-log | log gains `WakeTask{waker@, source_rid@}`; fields unchanged (real effect: `wake`) |
-| src/io_driver.rs:25 | `struct IoDriver` | view | opaque: the mio registry, the resources by their number, and the list of released ones |
-| src/io_driver.rs:32 | `struct IoResourcePtr` | view | opaque: a counted reference to the `IoResource` that an event is for |
-| src/io_driver.rs:41 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), `polled` (the events of the last poll) and `has_freed` are uninterpreted, so only the leaves here say anything of them. |
-| src/io_driver.rs:68 | `Registrations::get` | semantic | the resource of an event. The event holds a reference to it, so it cannot be freed meanwhile |
-| src/io_driver.rs:79 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it. Also gives `has_freed`, which the next poll requires |
-| src/io_driver.rs:91 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
-| src/io_driver.rs:105 | `Registrations::driver` | raw | no ensures |
+| src/io_driver.rs:26 | `struct IoDriver` | view | opaque: the mio registry, the resources by their number, and the list of released ones |
+| src/io_driver.rs:33 | `struct IoResourcePtr` | view | opaque: a counted reference to the `IoResource` that an event is for |
+| src/io_driver.rs:42 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), `polled` (the events of the last poll) and `has_freed` are uninterpreted, so only the leaves here say anything of them. |
+| src/io_driver.rs:69 | `Registrations::get` | semantic | the resource of an event. The event holds a reference to it, so it cannot be freed meanwhile |
+| src/io_driver.rs:80 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it. Also gives `has_freed`, which the next poll requires |
+| src/io_driver.rs:92 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
+| src/io_driver.rs:106 | `Registrations::driver` | raw | no ensures |
 | src/lock.rs:19 | `struct Lock` | view | `std::sync::Mutex` with an invariant. vstd has no mutex; its `RwLock` spins and never drops what is in it, which would leak wakers. A `PCell` does not do: a socket may be used or dropped on another thread |
 | src/lock.rs:23 | `struct Locked` | view | opaque guard |
 | src/lock.rs:27 | `struct Taken` | view | opaque guard, while the contents are out |
@@ -675,17 +685,17 @@ invariants, which every function of `Reactor` keeps:
 | src/types/duration.rs:45 | `Duration::into_reactor` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:53 | `From<ReactorDuration>` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:61 | `From<Duration> for ReactorDuration` | raw | no ensures (opaque effect) |
-| src/types/task_raw.rs:41 | `struct TaskVTable` | view | the three functions that know the type of the future |
-| src/types/task_raw.rs:49 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
-| src/types/task_raw.rs:72 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
-| src/types/task_raw.rs:105 | `deallocate` | raw | no ensures; requires both permissions back |
-| src/types/task_raw.rs:116 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
-| src/types/task_raw.rs:152 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn. The caller lends the owner's reference, which the count includes, so the memory stays during the call even if all wakers go |
-| src/types/task_raw.rs:187 | `struct PanicPayload` | view | opaque panic payload |
-| src/types/task_raw.rs:192 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
-| src/types/task_raw.rs:213 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
-| src/types/task_raw.rs:232 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/task_raw.rs:246 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop` |
+| src/types/task_raw.rs:43 | `struct TaskVTable` | view | the three functions that know the type of the future |
+| src/types/task_raw.rs:51 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
+| src/types/task_raw.rs:74 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
+| src/types/task_raw.rs:107 | `deallocate` | raw | no ensures; requires both permissions back |
+| src/types/task_raw.rs:118 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
+| src/types/task_raw.rs:154 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn. The caller lends the owner's reference, which the count includes, so the memory stays during the call even if all wakers go |
+| src/types/task_raw.rs:189 | `struct PanicPayload` | view | opaque panic payload |
+| src/types/task_raw.rs:194 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
+| src/types/task_raw.rs:215 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
+| src/types/task_raw.rs:234 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:248 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop` |
 | src/types/waker.rs:32 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> table -> context -> queue -> task; uninterpreted `ids`: the worker's number, and which queue, log and sets are its own |
 | src/types/waker.rs:48 | `WakeCtx::from_parts` | semantic | the context carries the IDs given |
 | src/types/waker.rs:80 | `WakeCtx::queue` | semantic | returns the queue that the IDs name; does not unwind |
@@ -715,7 +725,8 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
   queue are private to the crate, and its unverified code must not call the queue's methods.
 - The `RawWaker` vtable and `CURRENT_TASK`: a data pointer stands for one `TaskRef`.
 - The vtable functions behind the leaves above, and `block_on`.
-- `src/workers.rs`: which worker gets a new task or socket. Also that the worker with number i gets the interrupt of its own reactor: `Workers::start` and `StartingWorker`.
+- `src/workers.rs`: which worker gets a new task or socket. Also that the worker with number i gets the interrupt of its own reactor: `Workers::start`, `StartingWorker` and, though Verus reads it, `Seat::for_all` in `src/types/table.rs`. With a wrong one, wakes wait for up to 100 ms. `lion/tests/wakes_end_sleeps.rs` tests it.
+- A waker that outlives its runtime keeps the table of all workers, and with it one open file per worker: the interrupt of its reactor. They close when the last such waker is dropped.
 - `src/local_set.rs`: `LocalSet`.
 - `src/lib.rs`: `block_on_beside`, the `block_on` of a runtime of several threads.
 - `src/current.rs`: which runtime is the current one. It shares each reactor of the thread through an
@@ -733,11 +744,11 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
-| src/timer.rs:121 | `numbers_static` | semantic | a reference to the static counter that gives each wheel its number; its ghost constant is `numbers()`. Only because a spec cannot name a static. What the counter guarantees is proven with vstd's atomics |
-| src/wheel.rs:32 | `struct ExWaker` | view | tells Verus that `std::task::Waker` exists; opaque |
-| src/wheel.rs:3669 | `TimerWheel::slot_push` | semantic | requires `level_counts_wf()` and a count below `u64::MAX`; exactly slot `[level][slot]` gains the entry at the end; all other slots/fields unchanged; structural_wf preserved; `level_counts[level]` exactly +1, other levels unchanged |
-| src/wheel.rs:3703 | `TimerWheel::slot_swap_remove` | semantic | requires `level_counts_wf()`; returns element at `idx`; slot shrinks by 1 with swap-remove semantics; all other state unchanged; `level_counts[level]` exactly −1 |
-| src/wheel.rs:3750 | `TimerWheel::slot_drain` | semantic | requires `level_counts_wf()`; returns exactly the old slot contents; slot becomes empty; all other state unchanged; `level_counts[level]` exactly −len |
+| src/timer.rs:119 | `numbers_static` | semantic | a reference to the static counter that gives each wheel its number; its ghost constant is `numbers()`. Only because a spec cannot name a static. What the counter guarantees is proven with vstd's atomics |
+| src/wheel.rs:31 | `struct ExWaker` | view | tells Verus that `std::task::Waker` exists; opaque |
+| src/wheel.rs:3673 | `TimerWheel::slot_push` | semantic | requires `level_counts_wf()` and a count below `u64::MAX`; exactly slot `[level][slot]` gains the entry at the end; all other slots/fields unchanged; structural_wf preserved; `level_counts[level]` exactly +1, other levels unchanged |
+| src/wheel.rs:3707 | `TimerWheel::slot_swap_remove` | semantic | requires `level_counts_wf()`; returns element at `idx`; slot shrinks by 1 with swap-remove semantics; all other state unchanged; `level_counts[level]` exactly −1 |
+| src/wheel.rs:3754 | `TimerWheel::slot_drain` | semantic | requires `level_counts_wf()`; returns exactly the old slot contents; slot becomes empty; all other state unchanged; `level_counts[level]` exactly −len |
 | src/helpers.rs:5 | `wrapping_sub_u64` | semantic | if `a >= b` then result equals `a - b` (wrapping case unconstrained) |
 
 Everything about a timer's place, deadline and waker is verified (`timers_wf`): each entry has
@@ -750,10 +761,10 @@ permission here.
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
-| src/slab.rs:57 | `Slab::grow_front` | semantic | requires at most `usize::MAX` slots afterwards; offset becomes `key`; None slots prepended; existing slots shifted intact |
-| src/slab.rs:79 | `Slab::ensure_slot` | semantic | requires `rel < usize::MAX`; index `rel` in bounds; existing slots preserved; appended slots None |
-| src/slab.rs:99 | `Slab::set_slot` | semantic | `inner@` becomes `old.update(rel, Some(value))` |
-| src/slab.rs:236 | `Slab::take_at` | semantic | returns old slot value; slot becomes None; all else unchanged |
+| src/slab.rs:56 | `Slab::grow_front` | semantic | requires at most `usize::MAX` slots afterwards; offset becomes `key`; None slots prepended; existing slots shifted intact |
+| src/slab.rs:78 | `Slab::ensure_slot` | semantic | requires `rel < usize::MAX`; index `rel` in bounds; existing slots preserved; appended slots None |
+| src/slab.rs:98 | `Slab::set_slot` | semantic | `inner@` becomes `old.update(rel, Some(value))` |
+| src/slab.rs:235 | `Slab::take_at` | semantic | returns old slot value; slot becomes None; all else unchanged |
 
 Also note `Slab::get_mut` (`src/slab.rs:213`) — `#[verifier::external]`, but now
 SAFE code: a bounds-checked body mirroring the verified `get` (no unsafe anywhere

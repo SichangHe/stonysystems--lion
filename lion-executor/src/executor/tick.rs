@@ -85,28 +85,6 @@ proof fn parts_of_inv(e: Executor)
 {
 }
 
-/// `l2` is `l`, then what joined, and then that the queue was found empty.
-proof fn found_empty_ends(l0: Log, l: Log, l2: Log)
-  requires
-    grows_by(l0, l, in_loop()),
-    l2.len() > l.len(),
-    grows_by(l, l2.drop_last(), is_prep()),
-    is_found_empty(l2.last()),
-  ensures
-    grows_by(l0, l2, in_loop()),
-    n_polls(l2) == n_polls(l),
-    finds_empty_between(l2, l0.len() as int, l2.len() as int),
-{
-  let m = l2.drop_last();
-  after_push(m, l2.last());
-  assert(m.push(l2.last()) =~= l2);
-  queue_grows(l, m, is_prep());
-  assert(grows_by(m, l2, in_loop()));
-  grows_trans(l, m, l2, is_prep(), in_loop());
-  grows_trans(l0, l, l2, in_loop(), in_loop());
-  assert(is_found_empty_at(l2, l2.len() - 1));
-}
-
 impl Executor {
   /// Polls until this tick had all its turns, or nothing is left to poll.
   fn poll_loop(&mut self, count: &mut usize)
@@ -128,17 +106,8 @@ impl Executor {
     if *count == self.event_interval {
       return;
     }
-    let mut next = self.next_task(None, true);
+    let mut next = self.next_turn(None, true);
     let ghost l0 = old(self).log@;
-    proof {
-      let l = self.log@;
-      if next is Some {
-        grows_trans(l0, l, l, is_prep(), in_loop());
-        queue_grows(l0, l, is_prep());
-      } else {
-        found_empty_ends(l0, l0, l);
-      }
-    }
     loop
       invariant
         self.event_interval == old(self).event_interval,
@@ -164,18 +133,17 @@ impl Executor {
       let ended = turn.poll();
       *count += 1;
       let ghost l = with_ended(pre, Some(ended));
-      next = self.next_task(Some(ended), *count < self.event_interval);
+      next = self.next_turn(Some(ended), *count < self.event_interval);
       proof {
         after_push(pre, l.last());
         assert(l.drop_last() =~= pre);
         assert(grows_by(pre, l, in_loop()));
         grows_trans(l0, pre, l, in_loop(), in_loop());
         let l2 = self.log@;
-        if next is Some {
-          queue_grows(l, l2, is_prep());
-          grows_trans(l0, l, l2, in_loop(), in_loop());
-        } else if *count < self.event_interval {
-          found_empty_ends(l0, l, l2);
+        grows_trans(l0, l, l2, in_loop(), in_loop());
+        if next is None && *count < self.event_interval {
+          let q = choose |q: int| l.len() <= q < l2.len() && #[trigger] is_found_empty_at(l2, q);
+          assert(l0.len() <= q < l2.len());
         }
       }
     }

@@ -5,7 +5,7 @@
 //!   `owner`. Holding either keeps the allocation, so its address is not reused.
 //! - The word is atomic, and any thread may read it at any time. It changes only under the lock of the
 //!   worker's queue. It names the owner: the worker whose list has the task. `WordInv` holds the proof. If the owner has the
-//!   mark `moving`, it stole the task and carries it to its list. PLANNED: no code steals yet, so the owner never changes.
+//!   mark `moving`, it stole the task and carries it to its list.
 //! - The flags are plain. The permission to use them lies in the task's `Listed`, under that lock. They change only
 //!   as `TaskSm` allows. So no step turns a task that was woken during its poll into an idle one.
 //! - Whoever has the flags may read the header (`flags_guard_header`), also while the worker polls the task and so has
@@ -115,6 +115,34 @@ pub fn block_on_word(worker: u16) -> (r: u64)
   let w = worker as u64;
   assert((w | 0x4_0000) & 0xffff == w && (w | 0x4_0000) & 0x6_0000 == 0x4_0000) by (bit_vector) requires w <= 0xffff;
   w | BLOCK_ON
+}
+
+/// The word of a task that `thief` has just taken from its owner, whose word it was. `None`: it was stolen too often.
+pub fn stolen_word(word: u64, thief: u16) -> (r: Option<u64>)
+  requires
+    word & 0x6_0000 == 0,
+  ensures
+    r is Some <==> place_in(word).n_steals < MAX_STEALS,
+    r matches Some(w) ==> Word::At(Place { owner: thief as WorkerId, moving: true, n_steals: place_in(word).n_steals + 1 }).is(w),
+{
+  let n = word >> 19;
+  if n >= MAX_STEALS { return None; }
+  let t = thief as u64;
+  let w = ((n + 1) << 19) | MOVING | t;
+  assert(w & 0xffff == t && w & 0x6_0000 == 0 && w & 0x1_0000 != 0 && w >> 19 == n + 1) by (bit_vector)
+    requires n < 0x1fff_ffff_ffff, t <= 0xffff, w == (add(n, 1) << 19) | 0x1_0000 | t;
+  Some(w)
+}
+
+/// The same place, without the mark.
+pub fn arrived_word(word: u64) -> (r: u64)
+  requires word & 0x6_0000 == 0,
+  ensures Word::At(Place { moving: false, ..place_in(word) }).is(r),
+{
+  let r = word & !MOVING;
+  assert(r & 0xffff == word & 0xffff && r & 0x6_0000 == 0 && r & 0x1_0000 == 0 && r >> 19 == word >> 19) by (bit_vector)
+    requires r == word & !0x1_0000u64, word & 0x6_0000 == 0;
+  r
 }
 
 /// Whether the word names a place.
@@ -373,7 +401,6 @@ TaskSm {
   }
 
   /// Another worker steals it: it takes the task out of its owner's list. Only a task that waits in the queue.
-  /// PLANNED, as the next: no code steals yet.
   transition! {
     leave(thief: WorkerId) {
       have flags >= Some(Flags::Queued);

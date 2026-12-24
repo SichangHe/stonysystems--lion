@@ -1,12 +1,13 @@
 //! All workers of a runtime, by number. Every task has a reference to this, so that a wake finds the queue of whoever owns the
-//! task. A runtime of one thread has a table of one worker. Nothing here is trusted: that number i gives worker i is proven.
+//! task. A runtime of one thread has a table of one worker. Nothing here is trusted: that number i gives worker i is proven, but not that the worker
+//! has the right interrupt: see `Seat::for_all`.
 
 use lion_reactor::InterruptHandle;
 use std::future::Future;
 use std::sync::Arc;
 use vstd::prelude::*;
 use vstd::tokens::InstanceId;
-use super::ids::IdSource;
+use super::ids::{IdSource, RuntimeName};
 use super::queues::ExecutorTokens;
 use super::task::{NewTask, TaskRef};
 use super::waker::{CtxIds, WakeCtx};
@@ -34,18 +35,19 @@ impl RuntimeIds {
 
 pub(crate) struct Table {
   workers: Vec<Arc<WakeCtx>>,
-  tasks: Ghost<InstanceId>,
+  name: Tracked<RuntimeName>,
 }
 
 impl Table {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    forall |i: int| 0 <= i < self.workers@.len() ==>
-      (#[trigger] self.workers@[i]).ids().worker == i && self.workers@[i].ids().tasks == self.tasks@
+    &&& forall |i: int| 0 <= i < self.workers@.len() ==>
+          (#[trigger] self.workers@[i]).ids().worker == i && self.workers@[i].ids().tasks == self.name@.id()
+    &&& self.name@@ == self.ids()
   }
 
   pub closed spec fn ids(&self) -> RuntimeIds {
-    RuntimeIds { tasks: self.tasks@, workers: Seq::new(self.workers@.len(), |i: int| self.workers@[i].ids()) }
+    RuntimeIds { tasks: self.name@.id(), workers: Seq::new(self.workers@.len(), |i: int| self.workers@[i].ids()) }
   }
 
   #[inline(always)]
@@ -54,6 +56,26 @@ impl Table {
     ensures self.ids().of(w as WorkerId) == Some(r.ids()),
   {
     &self.workers[w as usize]
+  }
+
+  fn n_workers(&self) -> (r: usize)
+    ensures forall |w: WorkerId| 0 <= w < r ==> #[trigger] self.ids().of(w) is Some,
+  {
+    proof { use_type_invariant(self); }
+    self.workers.len()
+  }
+
+  /// Nothing at run time.
+  #[inline(always)]
+  pub fn is_same(&self, other: &Table)
+    requires self.ids().tasks == other.ids().tasks,
+    ensures self.ids() == other.ids(),
+  {
+    proof {
+      use_type_invariant(self);
+      use_type_invariant(other);
+      self.name.borrow().same(other.name.borrow());
+    }
   }
 }
 
@@ -75,6 +97,27 @@ impl WorkerRef {
 
   pub closed spec fn number(self) -> WorkerId {
     self.worker as WorkerId
+  }
+
+  #[inline(always)]
+  pub(super) fn table(&self) -> (r: &Table)
+    ensures r.ids() == self.table_ids(),
+  {
+    &self.table
+  }
+
+  #[inline(always)]
+  pub(super) fn worker(&self) -> (r: u16)
+    ensures r as WorkerId == self.number(),
+  {
+    self.worker
+  }
+
+  /// Another worker of the same runtime, by its number.
+  pub fn other(&self, w: u16) -> (r: Option<&Arc<WakeCtx>>)
+    ensures r matches Some(ctx) ==> w != self.number() && self.table_ids().of(w as WorkerId) == Some(ctx.ids()),
+  {
+    if w == self.worker || w as usize >= self.table.n_workers() { None } else { Some(self.table.worker(w)) }
   }
 
   #[inline(always)]
@@ -127,22 +170,31 @@ impl Seat {
     &self.me
   }
 
-  pub(crate) fn into_parts(self) -> (r: (Arc<WakeCtx>, Tracked<ExecutorTokens>))
-    ensures r.1@.wf(r.0.ids()),
-  {
-    proof { use_type_invariant(&self); }
-    (self.ctx, self.tokens)
+  /// The number of its worker.
+  pub closed spec fn number(self) -> WorkerId {
+    self.me.number()
   }
 
-  /// The seats of a new runtime, whose worker i has `interrupts[i]`. `None` if a `u16` cannot number them.
+  pub(crate) fn into_parts(self) -> (r: (WorkerRef, Arc<WakeCtx>, Tracked<ExecutorTokens>))
+    ensures
+      r.2@.wf(r.1.ids()),
+      r.0.table_ids().of(r.0.number()) == Some(r.1.ids()),
+  {
+    proof { use_type_invariant(&self); }
+    (self.me, self.ctx, self.tokens)
+  }
+
+  /// The seats of a new runtime, in order. `None` if a `u16` cannot number them. NOT PROVEN: that worker i gets `interrupts[i]`. With a wrong
+  /// one, a wake may wait until the sleep of up to 100 ms ends by itself. `lion/tests/wakes_end_sleeps.rs` tests that.
   pub fn for_all(interrupts: Vec<InterruptHandle>) -> (r: Option<Vec<Seat>>)
     ensures
       r is Some <==> interrupts@.len() <= 0x1_0000,
-      r matches Some(seats) ==> seats@.len() == interrupts@.len(),
+      r matches Some(seats) ==> seats@.len() == interrupts@.len()
+        && forall |i: int| 0 <= i < seats@.len() ==> (#[trigger] seats@[i]).number() == i,
   {
     let n = interrupts.len();
     if n > 0x1_0000 { return None; }
-    let tracked source = IdSource::new();
+    let tracked (source, unnamed) = IdSource::new();
     let mut workers: Vec<Arc<WakeCtx>> = Vec::with_capacity(n);
     let mut tokens: Vec<Tracked<ExecutorTokens>> = Vec::with_capacity(n);
     for i in 0..n
@@ -167,7 +219,8 @@ impl Seat {
     {
       ctxs.push(workers[i].clone());
     }
-    let table = Arc::new(Table { workers, tasks: Ghost(source.id()) });
+    let ghost ids = RuntimeIds { tasks: source.id(), workers: Seq::new(workers@.len(), |i: int| workers@[i].ids()) };
+    let table = Arc::new(Table { workers, name: Tracked(source.name_runtime(unnamed, ids)) });
     let ghost all = table.ids();
     assert forall |j: int| 0 <= j < n implies #[trigger] all.of(j) == Some(ctxs@[j].ids()) by {
       assert(table.workers@[j].ids().worker == j);
@@ -182,6 +235,7 @@ impl Seat {
         ctxs@.len() == i && tokens@.len() == i && seats@.len() == n - i,
         forall |j: int| 0 <= j < i ==> #[trigger] all.of(j) == Some(ctxs@[j].ids()),
         forall |j: int| 0 <= j < i ==> tokens@[j]@.wf((#[trigger] ctxs@[j]).ids()),
+        forall |j: int| 0 <= j < n - i ==> (#[trigger] seats@[j]).number() == n - 1 - j,
       decreases i,
     {
       i = i - 1;

@@ -34,6 +34,11 @@ use super::{TID, WorkerId};
 use super::waker::CtxIds;
 use crate::collections::{Held, Mutex};
 use std::collections::VecDeque;
+#[cfg(verus_keep_ghost)]
+use lion_executor_spec::fifo_queue::queue_after;
+
+mod steal;
+pub use steal::Loot;
 
 verus! {
 
@@ -83,13 +88,18 @@ pub tracked struct Listed {
 
 impl Listed {
   pub open spec fn wf(self, k: CtxIds, id: TID) -> bool {
+    self.is_with(k, id, false)
+  }
+
+  /// The task is with worker `k`: in its list, or, if it is `moving`, on its way there.
+  pub open spec fn is_with(self, k: CtxIds, id: TID, moving: bool) -> bool {
     let (h, sm) = (self.header.value(), self.header.value().ticket_issuer@);
     &&& h.id@ == id && h.ctx.ids().of(k.worker) == Some(k)
     &&& self.shared.wf(self.header)
     &&& self.accepted.instance_id() == sm && !self.accepted.value()
     &&& self.named.instance_id() == sm && self.named.value() == self.header
     &&& self.flags.instance_id() == sm && self.flags.value() == *self.cell.value()
-    &&& self.place.instance_id() == sm && self.place.value().owner == k.worker && !self.place.value().moving
+    &&& self.place.instance_id() == sm && self.place.value().owner == k.worker && self.place.value().moving == moving
     &&& self.cell.id() == h.flags.id()
     &&& self.index.id() == h.live_idx.id()
     &&& self.owned.instance_id() == k.tasks && self.owned.element() == id
@@ -206,6 +216,12 @@ impl Guarded {
       _ => self.entries.dom(),
     }
     &&& forall |id: TID| #[trigger] self.fresh.set().contains(id) <==> spawned_in(self.news.value(), id)
+  }
+
+  /// Apart from its index, which changes when another task leaves the list.
+  pub open spec fn same_entry(self, old: Guarded, id: TID) -> bool {
+    let (e, e0) = (self.entries[id], old.entries[id]);
+    e == (Listed { index: e.index, ..e0 }) && e.index.id() == e0.index.id()
   }
 
   pub open spec fn ok(self, k: CtxIds, out: Option<Joined>) -> bool {
@@ -795,7 +811,7 @@ impl Locked<'_> {
             queue: queue.drop_first(), polling: Some(turn.header()), ..old(seen).value()
           })
         },
-        None => old(seen).value().queue.len() == 0 && *final(seen) == *old(seen),
+        None => old(seen).value().queue.len() == 0 && final(seen).value() == (Seen { found_empty: true, ..old(seen).value() }),
       },
   {
     proof { use_type_invariant(self.queue); }
@@ -807,7 +823,13 @@ impl Locked<'_> {
       g.sm.polling_is_seen(&g.polling, seen);
     }
     let ghost old_g = self.tokens@;
-    let TaskPtr { ptr } = self.queue.ptrs.borrow_mut(Tracked(&mut self.tokens.borrow_mut().ptrs)).pop_front()?;
+    let Some(TaskPtr { ptr }) = self.queue.ptrs.borrow_mut(Tracked(&mut self.tokens.borrow_mut().ptrs)).pop_front() else {
+      proof {
+        let tracked g = self.tokens.borrow_mut();
+        g.sm.find_empty(&g.queue, &g.news, seen);
+      }
+      return None;
+    };
     let ghost queue0 = old_g.contents();
     let ghost id = queue0[0];
     assert(old_g.entries.contains_key(id));
@@ -1133,8 +1155,82 @@ impl Locked<'_> {
     None
   }
 
-  /// The task of the poll that was just ended leaves the list, as the result shows. Its wakes do nothing from now on. `before`: as
-  /// it was before that end.
+  /// Takes the task's entry, and its place in the live task list, which the last task of the list gets.
+  fn unlist(&mut self, ptr: *mut TaskHeader, Ghost(id): Ghost<TID>) -> (r: Tracked<Listed>)
+    requires
+      old(self).held_ok(),
+      old(self).guarded().tokens_ok(old(self).key()) && old(self).guarded().list_ok(),
+      forall |id2: TID| #[trigger] old(self).guarded().entries.contains_key(id2) ==> old(self).guarded().entries[id2].wf(old(self).key(), id2),
+      old(self).guarded().entries.contains_key(id) && old(self).guarded().entries[id].header.ptr() == ptr,
+    ensures
+      final(self).held_ok() && final(self).key() == old(self).key(),
+      final(self).guarded().tokens_ok(old(self).key()) && final(self).guarded().list_ok(),
+      r@ == old(self).guarded().entries[id],
+      final(self).guarded() == (Guarded {
+        tasks: final(self).guarded().tasks, entries: final(self).guarded().entries, list: final(self).guarded().list,
+        ..old(self).guarded()
+      }),
+      final(self).guarded().entries.dom() == old(self).guarded().entries.dom().remove(id),
+      forall |id2: TID| #[trigger] final(self).guarded().entries.contains_key(id2) ==>
+        final(self).guarded().same_entry(old(self).guarded(), id2),
+  {
+    proof { use_type_invariant(self.queue); }
+    let ghost k = self.queue.key();
+    let ghost before = self.tokens@;
+    let tracked e = self.tokens.borrow_mut().entries.tracked_remove(id);
+    let idx = {
+      let header = ptr_ref(ptr, Tracked(e.shared.sm.flags_guard_header(e.header, e.flags.value(), &e.named, &e.flags)));
+      header.live_idx.read(Tracked(&e.index))
+    };
+    let ghost last = before.list.len() - 1;
+    let ghost moved_id = before.list[last];
+    assert(before.entries.contains_key(before.list[last]));
+    let _ = self.queue.tasks.borrow_mut(Tracked(&mut self.tokens.borrow_mut().tasks)).swap_remove(idx);
+    let n = self.queue.tasks.borrow(Tracked(&self.tokens.borrow().tasks)).len();
+    if idx < n {
+      let TaskPtr { ptr: moved } = self.queue.tasks.borrow(Tracked(&self.tokens.borrow().tasks))[idx];
+      assert(moved_id != id);
+      let tracked mut e = self.tokens.borrow_mut().entries.tracked_remove(moved_id);
+      {
+        let header = ptr_ref(moved, Tracked(e.shared.sm.flags_guard_header(e.header, e.flags.value(), &e.named, &e.flags)));
+        header.live_idx.write(Tracked(&mut e.index), idx);
+      }
+      proof { self.tokens.borrow_mut().entries.tracked_insert(moved_id, e); }
+    }
+    proof {
+      let tracked g = self.tokens.borrow_mut();
+      g.list = if idx < n { g.list.drop_last().update(idx as int, moved_id) } else { g.list.drop_last() };
+      let g = *g;
+      assert(g.entries.dom() =~= before.entries.dom().remove(id));
+      assert forall |id2: TID| #[trigger] g.entries.contains_key(id2) implies g.same_entry(before, id2) by {
+        assert(before.entries.contains_key(id2));
+      }
+      assert(g.list_ok()) by {
+        assert forall |j: int| 0 <= j < g.list.len() implies ({
+          let id2 = #[trigger] g.list[j];
+          &&& g.entries.contains_key(id2)
+          &&& *g.entries[id2].index.value() == j
+          &&& g.entries[id2].header.ptr() == g.tasks.value()@[j].ptr
+        }) by {
+          let j0 = if j == idx { last } else { j };
+          assert(g.list[j] == before.list[j0]);
+          assert(before.entries.contains_key(before.list[j0]));
+        }
+        assert forall |id2: TID| #[trigger] g.entries.contains_key(id2) implies
+          *g.entries[id2].index.value() < g.tasks.value()@.len() && g.list[*g.entries[id2].index.value() as int] == id2 by {
+          assert(before.entries.contains_key(id2));
+          let j = *before.entries[id2].index.value() as int;
+          assert(before.list[j] == id2);
+          if j == last { assert(id2 == moved_id); }
+          if j == idx { assert(id2 == id); }
+        }
+      }
+    }
+    Tracked(e)
+  }
+
+  /// The task of the poll that was just ended leaves the list, as the result shows. Its wakes do nothing from now on. `before`: as it
+  /// was before that end.
   fn remove(
     &mut self,
     ptr: *mut TaskHeader,
@@ -1166,10 +1262,12 @@ impl Locked<'_> {
     let ghost h = own.owner.value();
     let ghost id = h.value().id@;
     assert(before.entries.contains_key(id));
+    assert forall |id2: TID| #[trigger] before.entries.contains_key(id2) implies before.entries[id2].wf(k, id2) by {
+      assert(before.entry_ok(k, id2, None));
+    }
     assert(before.entry_ok(k, id, None));
+    let Tracked(e) = self.unlist(ptr, Ghost(id));
     let header = ptr_ref(ptr, Tracked(own.header_perm()));
-    let tracked e = self.tokens.borrow_mut().entries.tracked_remove(id);
-    let idx = header.live_idx.read(Tracked(&e.index));
     let tracked Listed { header: _, shared, accepted: _, named: _, flags, place, cell: _, index: _, owned, own: _ } = e;
     let tracked mut unlisted = None;
     open_atomic_invariant!(shared.word.borrow() => held => {
@@ -1180,52 +1278,13 @@ impl Locked<'_> {
         unlisted = Some(shared.sm.end(&mut held.word, flags, place));
       }
     });
-    proof { ids.finish(owned); }
-    let ghost last = before.list.len() - 1;
-    let ghost moved_id = before.list[last];
-    assert(before.entries.contains_key(before.list[last]));
-    let _ = self.queue.tasks.borrow_mut(Tracked(&mut self.tokens.borrow_mut().tasks)).swap_remove(idx);
-    let n = self.queue.tasks.borrow(Tracked(&self.tokens.borrow().tasks)).len();
-    if idx < n {
-      let TaskPtr { ptr: moved } = self.queue.tasks.borrow(Tracked(&self.tokens.borrow().tasks))[idx];
-      assert(before.entry_ok(k, moved_id, None));
-      assert(moved_id != id);
-      let tracked mut e = self.tokens.borrow_mut().entries.tracked_remove(moved_id);
-      {
-        let header = ptr_ref(moved, Tracked(e.shared.sm.flags_guard_header(e.header, e.flags.value(), &e.named, &e.flags)));
-        header.live_idx.write(Tracked(&mut e.index), idx);
-      }
-      proof { self.tokens.borrow_mut().entries.tracked_insert(moved_id, e); }
-    }
     proof {
-      let tracked g = self.tokens.borrow_mut();
-      g.list = if idx < n { g.list.drop_last().update(idx as int, moved_id) } else { g.list.drop_last() };
-      let g = *g;
+      ids.finish(owned);
+      let g = self.tokens@;
       let q = g.contents();
-      assert(g.entries.dom() =~= before.entries.dom().remove(id));
       assert forall |id2: TID| #[trigger] g.entries.contains_key(id2) implies g.entry_ok(k, id2, None) by {
         assert(before.entries.contains_key(id2));
         assert(before.entry_ok(k, id2, None));
-      }
-      assert(g.list_ok()) by {
-        assert forall |j: int| 0 <= j < g.list.len() implies ({
-          let id2 = #[trigger] g.list[j];
-          &&& g.entries.contains_key(id2)
-          &&& *g.entries[id2].index.value() == j
-          &&& g.entries[id2].header.ptr() == g.tasks.value()@[j].ptr
-        }) by {
-          let j0 = if j == idx { last } else { j };
-          assert(g.list[j] == before.list[j0]);
-          assert(before.entries.contains_key(before.list[j0]));
-        }
-        assert forall |id2: TID| #[trigger] g.entries.contains_key(id2) implies
-          *g.entries[id2].index.value() < g.tasks.value()@.len() && g.list[*g.entries[id2].index.value() as int] == id2 by {
-          assert(before.entries.contains_key(id2));
-          let j = *before.entries[id2].index.value() as int;
-          assert(before.list[j] == id2);
-          if j == last { assert(id2 == moved_id); }
-          if j == idx { assert(id2 == id); }
-        }
       }
       assert(g.queue_ok()) by {
         assert forall |j: int| 0 <= j < q.len() implies ({

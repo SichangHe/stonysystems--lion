@@ -33,15 +33,15 @@ proof fn inv_after_pop(pre: Executor, post: Executor, turn: Turn)
   lemma_first_removed(q);
 }
 
-/// The log entry of a poll.
-pub open spec fn poll_event(id: TID, result: PollResult<()>) -> ExecutorEvent {
-  ExecutorEvent::Outbound(OutboundCall::PollTask { task_id: id, task: Some(TaskView { id }), result, consumed: 1 })
+/// The log entry of a poll. `l`: the log before it.
+pub open spec fn poll_event(l: Log, id: TID, result: PollResult<()>) -> ExecutorEvent {
+  ExecutorEvent::Outbound(OutboundCall::PollTask { task_id: id, task: Some(TaskView { id }), result, consumed: next_uses(l) })
 }
 
 /// The log once `ended` is in it.
 pub open spec fn with_ended(l: Log, ended: Option<Ended>) -> Log {
   match ended {
-    Some(ended) => l.push(poll_event(ended.turn.id(), ended.result)),
+    Some(ended) => l.push(poll_event(l, ended.turn.id(), ended.result)),
     None => l,
   }
 }
@@ -63,13 +63,14 @@ proof fn inv_after_poll(pre: Executor, post: Executor, turn: Turn, result: PollR
       post.ids@.finished() == if result == PollResult::<()>::Ready(()) { done.insert(turn.id()) } else { done }
     }),
     result == PollResult::<()>::Ready(()) || result == PollResult::<()>::Pending,
-    post.log@ == pre.log@.push(poll_event(turn.id(), result)),
+    post.log@ == pre.log@.push(poll_event(pre.log@, turn.id(), result)),
   ensures
     post.inv(),
 {
-  let e = poll_event(turn.id(), result);
+  let e = poll_event(pre.log@, turn.id(), result);
   after_push(pre.log@, e);
   live_was_spawned(pre.log@, turn.id());
+  assert(thief_ok(pre.log@, e)) by { reveal(thief_ok); }
   assert(!pre.ids@.finished().contains(turn.id()));
   steps_ok_after_push(pre.log@, e);
 }
@@ -97,7 +98,7 @@ impl Executor {
           None => final(self).inv() && if wants_next {
             &&& final(self).log@.len() > l.len()
             &&& grows_by(l, final(self).log@.drop_last(), is_prep())
-            &&& is_found_empty(final(self).log@.last())
+            &&& final(self).found_empty()
           } else {
             final(self).log@ == l
           },
@@ -113,7 +114,7 @@ impl Executor {
       // First the executor's log gets the poll. Then a task that was woken during the poll joins the queue: only from then on
       // may another worker steal it. The look below copies that it joined, so the log names it after the poll: Verus refuses
       // another order. What no proof shows is that the poll, and `FoundEmpty`, are logged during this hold, not later.
-      self.log = Ghost(self.log@.push(poll_event(turn0.id(), result)));
+      self.log = Ghost(self.log@.push(poll_event(self.log@, turn0.id(), result)));
       finished_turn = locked.end_poll(
         turn, is_finished, polled, finished, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()));
       panic = payload;
@@ -132,6 +133,7 @@ impl Executor {
       }
       next = locked.pop_front(Tracked(self.seen.borrow_mut()));
       if next.is_none() {
+        proof { mid = *self; }
         // Before the lock is free: what joins later is not what the worker looked for in vain.
         self.log = Ghost(self.log@.push(ExecutorEvent::Queue(QueueEvent::FoundEmpty)));
         proof {

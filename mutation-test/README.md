@@ -53,6 +53,10 @@ M80 came when one hold began to end a poll and to take the next task. Verus reje
 
 M81 and M82 came when a task's word began to name its owner, M83 with the table of all workers. Verus rejects all three.
 
+M84 to M88 came with the steal. Verus rejects them. M89 and M90 are what no proof shows, so Verus accepts them, and only a test catches them: M89 a wake that finds the mark
+and returns without the lock (`a_wake_between_the_holds_comes_before_the_poll` under Miri), M90 workers with one and the same interrupt
+(`lion/tests/wakes_end_sleeps.rs`).
+
 M13 is new too. A review found that Verus accepted it; since `OneWake`, Verus rejects it. The test `queue_from_threads` in lion-utility hangs on it.
 
 M14 came with the flag that says that the worker sleeps. Verus rejects it.

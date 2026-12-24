@@ -5,4 +5,4 @@ crate: lion-executor
 **Mutation**: ignore the mark `MOVING`.
 **Liveness violation**: the task has no entry in this queue yet, so the wake changes flags that it may not touch.
 **Predicted catch**: nothing shows that the queue has an entry for the task.
-**Validity**: compiles. No code sets the mark yet, so no test can fail.
+**Validity**: compiles. `steal_tests.rs` in lion-executor has a wake between the two holds of a steal.

@@ -1,12 +1,16 @@
 mod new;
 mod tick;
 mod next_task;
+mod steal;
+#[cfg(test)]
+mod steal_tests;
 mod park;
 mod ext;
 mod inv;
 
 use crate::spec::log::Log;
-use crate::types::{IdLog, QueueSm, Reactor, SleepToken, WakeCtx};
+use crate::types::queues::TaskPtr;
+use crate::types::{IdLog, QueueSm, Reactor, SleepToken, WakeCtx, WorkerRef};
 use std::sync::Arc;
 use vstd::prelude::*;
 use vstd::thread::IsThread;
@@ -24,6 +28,12 @@ pub struct Executor {
   /// Makes every sleep end with a look at the queue and one `Park` in the log: see `inv`.
   pub sleep: Tracked<SleepToken>,
   pub wake_ctx: Arc<WakeCtx>,
+  /// Which worker of the runtime this is. Its context is `wake_ctx`.
+  pub me: WorkerRef,
+  /// The worker from which this one steals when its queue is empty. `None`: it never steals. So far only tests set it.
+  pub steal_from: Option<u16>,
+  /// The tasks of a steal between its two holds. Empty otherwise, but keeps its memory.
+  pub carried: Vec<TaskPtr>,
   pub reactor: Reactor,
   /// How many turns a tick has at most: see `RuntimeBuilder`.
   pub event_interval: usize,

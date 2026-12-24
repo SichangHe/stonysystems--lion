@@ -19,9 +19,9 @@ impl Executor {
     &&& self.seen@.value().polling == Some(turn.header())
     &&& self.seen@.value().live.contains(turn.id())
     &&& !self.seen@.value().queue.contains(turn.id())
-    // Its poll uses up the first entry of the queue.
-    &&& self.inv_with(drop_n(self.queue(), 1))
-    &&& poll_ok_at(self.log@, self.log@.len() as int, turn.id(), 1)
+    // Its poll uses up the first entry of the queue, or none if the task was just stolen.
+    &&& self.inv_with(drop_n(self.queue(), next_uses(self.log@)))
+    &&& poll_ok_at(self.log@, self.log@.len() as int, turn.id(), next_uses(self.log@))
   }
 
   /// The queue of IDs that the log implies.
@@ -34,6 +34,7 @@ impl Executor {
     &&& self.seen@.instance_id() == self.wake_ctx.ids().queue.sm
     &&& self.ids@.id() == self.wake_ctx.ids().tasks
     &&& self.sleep@.id() == self.wake_ctx.ids().queue.sm
+    &&& self.me.table_ids().of(self.me.number()) == Some(self.wake_ctx.ids())
     &&& self.event_interval >= 1
   }
 
@@ -66,7 +67,7 @@ impl Executor {
 
   /// Holds between any two steps of the executor.
   pub open spec fn inv(self) -> bool {
-    self.inv_with(self.queue()) && self.seen@.value().polling is None
+    self.inv_with(self.queue()) && self.seen@.value().polling is None && !ends_with_theft(self.log@)
   }
 }
 
@@ -141,14 +142,14 @@ pub proof fn queue_grows(l1: Log, l2: Log, ok: spec_fn(ExecutorEvent) -> bool)
 /// The executor copies what is new in the queue's log to its own, and sees the tasks that joined.
 pub proof fn state_after_look(pre: Executor, post: Executor)
   requires
-    pre.state_ok(pre.queue()),
+    pre.state_ok(pre.queue()) && !ends_with_theft(pre.log@),
     looked(pre.seen@.value(), pre.ids@, post.seen@.value(), post.ids@),
     post == (Executor { seen: post.seen, ids: post.ids, sleep: post.sleep, log: post.log, ..pre }),
     post.seen@.instance_id() == pre.seen@.instance_id(),
     post.sleep@.id() == pre.sleep@.id(),
     post.log@ == with_news(pre.log@, post.seen@.value().news(pre.seen@.value())),
   ensures
-    post.state_ok(post.queue()),
+    post.state_ok(post.queue()) && !ends_with_theft(post.log@),
     pre.queue().len() <= post.queue().len() || stolen_between(post.log@, pre.log@.len() as int, post.log@.len() as int),
     n_parks(post.log@) == n_parks(pre.log@),
     grows_by(pre.log@, post.log@, is_prep()),
@@ -189,18 +190,19 @@ pub proof fn inv_after_look(pre: Executor, post: Executor)
 /// sleep, which the executor has not looked after yet.
 pub proof fn state_after_quiet_event(pre: Executor, post: Executor, e: ExecutorEvent)
   requires
-    pre.state_ok(pre.queue()),
+    pre.state_ok(pre.queue()) && !ends_with_theft(pre.log@),
     post == (Executor { log: post.log, sleep: post.sleep, reactor: post.reactor, ..pre }),
     post.sleep@.id() == pre.sleep@.id(),
     post.log@ == pre.log@.push(e),
     !is_poll_task(e) && !is_news(e),
     is_found_empty(e) ==> pre.queue().len() == 0,
   ensures
-    post.state_ok(post.queue()),
+    post.state_ok(post.queue()) && !ends_with_theft(post.log@),
     post.queue() == pre.queue(),
     n_parks(post.log@) == n_parks(pre.log@) + if is_park(e) { 1nat } else { 0 },
 {
   after_push(pre.log@, e);
+  no_thief(pre.log@, e);
   steps_ok_after_push(pre.log@, e);
   assert forall |id: TID| #[trigger] post.ids@.finished().contains(id) <==> finished(post.log@, id) by {
     assert(pre.ids@.finished().contains(id) <==> finished(pre.log@, id));

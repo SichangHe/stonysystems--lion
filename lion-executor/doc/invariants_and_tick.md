@@ -25,8 +25,8 @@ Defined in `src/executor/inv.rs`. Every step of the executor requires and ensure
 
 - **The queue** (`src/types/queues.rs`) is a mutex around a `VecDeque`. The same mutex guards the live task list and the flags of
   each task in it. Any thread adds tasks at the back: new
-  ones, woken ones, and tasks that yield, which is a wake by the task itself. Only the worker takes tasks out,
-  at the front.
+  ones, woken ones, and tasks that yield, which is a wake by the task itself. Only the worker takes tasks out for a poll,
+  at the front. Another worker may steal the first ones.
 - **The queue's log** (`QueueSm` in `src/types/queue_state.rs`) is written at once, by any thread that has the lock.
   `Joined` is written when a task gets its place. It says whether the task is new or was woken.
 - **The worker's log** also has the worker's own events: polls, parks, and looks that found the queue empty. The worker
@@ -46,7 +46,20 @@ stand-in for the future of `block_on`. While the task is live, the word also nam
 task was stolen, and has a mark (`MOVING`) for the time between two locks: out of the old owner's queue, not yet in the new one's.
 It changes only under the lock of the owner's queue. A wake takes that lock and looks again. If the task has a new owner by
 then, the wake goes to that one's queue. The count grows with each theft and has a limit, so this ends.
-Nothing steals yet: today every task stays with the worker that got it first.
+
+### A steal
+
+`Executor::take_loot` and `put_loot` (`src/executor/steal.rs`), each in one hold of one lock:
+
+1. On the victim's queue: take the first tasks, half of all, rounded up. Each leaves the live task list, and its word names the thief and gets the mark.
+   The victim's log gets `StolenBy`.
+2. On the own queue: put all but the first at the front, take the marks away, and poll the first. Both logs get `StolenFrom`.
+
+In between, the tasks are in a `Loot`. It also holds the thief's `seen` token, without which the executor can do nothing. So `inv` does
+not hold before the tasks are down.
+
+A worker may steal only if it found its queue empty since its last steal (`Seen::found_empty`). `next_turn` tries it when
+`next_task` finds nothing. No runtime does it yet: only tests set `Executor::steal_from`.
 
 Every task has a reference to one table of all workers of its runtime (`src/types/table.rs`), so that a wake finds the owner's queue
 by its number. Proven, without anything trusted: number i in the table is worker i, and all workers take their task IDs from one source.
@@ -73,11 +86,11 @@ that sleeps twice for one entry, or that does not look afterwards, does not veri
 ## The log alone: `executor_inv`
 
 Defined in `src/proof/invariants.rs`. The rules themselves are in `lion-executor-spec/src/invariants/`,
-which lion-liveness uses too. [proof_outline.md](./proof_outline.md) lists all nine.
+which lion-liveness uses too. [proof_outline.md](./proof_outline.md) lists all ten.
 
 They are proven in two ways:
 
-1. **Rules about single events** (five of them, two of which are about steals: no code steals yet, but the proofs allow that others steal from this worker) are checked once, when the event is logged:
+1. **Rules about single events** (six of them, three of which are about steals) are checked once, when the event is logged:
    `event_ok` in `src/proof/log_steps.rs` is a claim about the event and the log before it. `steps_ok`
    says that it held for all events, and `steps_follow_rules` derives the rules.
 2. **Rules about whole ticks** (four: `tick_has_park`, `poll_within_tick`, `tick_polls_if_runnable`,
@@ -91,7 +104,7 @@ and ensures both.
 ## A tick
 
 1. Log the begin.
-2. Poll until the tick had its turns (`event_interval`, 128) or the queue is empty. `next_task` ends one poll and takes the
+2. Poll until the tick had its turns (`event_interval`, 128) or the queue is empty. `next_turn` steals if there is nothing. `next_task` ends one poll and takes the
    next task in the same hold of the lock. A poll that panicked is ended alone, so that no poll is open when the panic goes on.
 3. `park`: run the reactor. Sleep only if there is nothing to do.
 4. Poll again, with the turns that are left.

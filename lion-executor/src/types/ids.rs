@@ -7,6 +7,7 @@ use vstd::invariant::{AtomicInvariant, InvariantPredicate};
 use vstd::open_atomic_invariant;
 use vstd::prelude::*;
 use vstd::tokens::{ElementToken, InstanceId, SetToken, ValueToken};
+use super::table::RuntimeIds;
 use super::task_state::Shared;
 
 verus! {
@@ -23,6 +24,10 @@ IdSm {
     #[sharding(persistent_set)] pub logged: Set<TID>,
     /// Some executor's log names the task as finished.
     #[sharding(persistent_set)] pub done: Set<TID>,
+    /// Once. Whoever has it may say which runtime this source is for.
+    #[sharding(option)] pub unnamed: Option<()>,
+    /// That runtime. So two tables with this source are the same.
+    #[sharding(persistent_option)] pub runtime: Option<RuntimeIds>,
   }
 
   #[invariant]
@@ -33,6 +38,11 @@ IdSm {
     &&& forall |id: TID| #[trigger] self.done.contains(id) ==> id < self.next
   }
 
+  #[invariant]
+  pub fn named_once(&self) -> bool {
+    self.unnamed is Some ==> self.runtime is None
+  }
+
   init! {
     initialize() {
       init next = 0;
@@ -40,6 +50,8 @@ IdSm {
       init fresh = Set::empty();
       init logged = Set::empty();
       init done = Set::empty();
+      init unnamed = Some(());
+      init runtime = None;
     }
   }
 
@@ -66,6 +78,21 @@ IdSm {
     }
   }
 
+  transition! {
+    name_runtime(r: RuntimeIds) {
+      remove unnamed -= Some(());
+      add runtime (union)= Some(r);
+    }
+  }
+
+  property! {
+    one_runtime(a: RuntimeIds, b: RuntimeIds) {
+      have runtime >= Some(a);
+      have runtime >= Some(b);
+      assert(a == b);
+    }
+  }
+
   property! {
     owned_is_not_done(id: TID) {
       have owned >= set {id};
@@ -85,6 +112,7 @@ IdSm {
   #[inductive(initialize)] fn initialize_inductive(post: Self) { }
   #[inductive(spawn)] fn spawn_inductive(pre: Self, post: Self) { }
   #[inductive(log_spawns)] fn log_spawns_inductive(pre: Self, post: Self, ids: Set<TID>) { }
+  #[inductive(name_runtime)] fn name_runtime_inductive(pre: Self, post: Self, r: RuntimeIds) { }
   #[inductive(finish)] fn finish_inductive(pre: Self, post: Self, id: TID) { }
 }
 }
@@ -113,11 +141,21 @@ impl IdSource {
     self.sm.id()
   }
 
-  pub proof fn new() -> (tracked r: Self)
+  pub proof fn new() -> (tracked r: (Self, IdSm::unnamed))
+    ensures r.1.instance_id() == r.0.id(),
   {
-    let tracked (Tracked(sm), Tracked(next), _, _, _, _) = IdSm::Instance::initialize();
+    let tracked (Tracked(sm), Tracked(next), _, _, _, _, Tracked(unnamed), _) = IdSm::Instance::initialize();
     let ghost id = sm.id();
-    IdSource { sm, next: Shared::new(AtomicInvariant::new(id, next, 3)) }
+    (IdSource { sm, next: Shared::new(AtomicInvariant::new(id, next, 3)) }, unnamed.tracked_unwrap())
+  }
+
+  /// All workers of this runtime take their IDs here.
+  pub proof fn name_runtime(tracked &self, tracked unnamed: IdSm::unnamed, ids: RuntimeIds) -> (tracked r: RuntimeName)
+    requires unnamed.instance_id() == self.id(),
+    ensures r.id() == self.id() && r@ == ids,
+  {
+    let tracked name = self.sm.name_runtime(ids, unnamed);
+    RuntimeName { sm: self.sm.clone(), name }
   }
 
   pub proof fn dup(tracked &self) -> (tracked r: Self)
@@ -153,6 +191,40 @@ impl IdSource {
     });
     let tracked (Tracked(owned), Tracked(fresh)) = tokens.tracked_unwrap();
     (Ghost(id), Tracked(owned), Tracked(fresh))
+  }
+}
+
+/// Which runtime takes its IDs from a source.
+pub tracked struct RuntimeName {
+  tracked sm: IdSm::Instance,
+  tracked name: IdSm::runtime,
+}
+
+impl View for RuntimeName {
+  type V = RuntimeIds;
+
+  closed spec fn view(&self) -> RuntimeIds {
+    self.name.value()
+  }
+}
+
+impl RuntimeName {
+  #[verifier::type_invariant]
+  spec fn wf(self) -> bool {
+    self.name.instance_id() == self.sm.id()
+  }
+
+  pub closed spec fn id(self) -> InstanceId {
+    self.sm.id()
+  }
+
+  pub proof fn same(tracked &self, tracked other: &Self)
+    requires self.id() == other.id(),
+    ensures self@ == other@,
+  {
+    use_type_invariant(self);
+    use_type_invariant(other);
+    self.sm.one_runtime(self.name.value(), other.name.value(), &self.name, &other.name);
   }
 }
 
