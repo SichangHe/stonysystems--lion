@@ -18,6 +18,9 @@ bytes = "1"
 socket2 = { version = "0.5", features = ["all"] }
 tokio = { version = "1", default-features = false, features = ["io-util", "net"] }
 
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["macros"] }
+
 [lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ["cfg(verus_keep_ghost)"] }
 
