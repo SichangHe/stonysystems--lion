@@ -62,9 +62,14 @@ M24 and M25 are in the semaphore. Verus accepted both before, and rejects them s
 returns a receipt for the wakers that it called. A review found M26, which a first version of that receipt would have accepted.
 
 An attack on the proofs found M27 to M30. Verus accepted all four before. It rejects M27 and M28 since `Executor::tick` promises
-one whole tick, and M29 and M30 since only a closed queue says that its executor is gone. Verus still accepts three others:
-a push that never unlocks the queue, one that locks it twice, and a park that never runs the reactor (see
-TCB_and_limitations.md).
+one whole tick, and M29 and M30 since only a closed queue says that its executor is gone. Verus still accepts four others that we know of:
+a push that never unlocks the queue, one that locks it twice, a park that never runs the reactor, and a spawn that drops the
+task and reports success (see TCB_and_limitations.md).
+
+M61 to M64 are polls that did not happen: none at all, the receipt of another task's poll, the receipt of an earlier poll, and a
+poll that returns before its end. Verus accepted the first and the last before. It rejects all four since `Executor::tick` returns a
+receipt for each poll that it logs. M65 and M66 come from a review: they make the token of a closed queue while the queue is new,
+and then refuse each new task or drop each woken one. Verus accepted both until that token said that the executor is over.
 
 ## Expected output
 

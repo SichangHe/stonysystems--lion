@@ -305,17 +305,36 @@ theorems:
   `the_assumptions_can_hold_with_a_socket` with a socket, a timeout dropped early, and a wake by another thread that is held
   up before the task joins, and `the_assumptions_can_hold_for_a_server`, where the future of `block_on` accepts connections
   and spawns a task for each), the wait in the queue, from the log of the queue on: a task that is in the queue, or on its way there after a
-  `Waking`, is polled in time (`composed/proof/queue_place.rs`, `queue_wait.rs`), and that a
+  `Waking`, has a poll in the log in time (`composed/proof/queue_place.rs`, `queue_wait.rs`), and that a
   task that waits for a timer or a socket has its waker called in time (`composed/proof/reactor_wakes.rs`). Also proven, of the
   code: each `Executor::tick` appends one whole tick to the log, which has a poll for each task that waits until the turns are used
-  up or the queue is empty. Not proven: that each `PollTask` in the log was a real poll (a `TaskSlab::poll` that never polls the
-  future and reports `Pending` passes), that `block_on`, in plain Rust, calls `tick` again and again, that a park runs the reactor
-  (a park that skips it and still logs `Park` passes), that a spawned task joins the queue if `spawn` in
-  `lion-executor/src/handle.rs` reports success (one that drops the task and reports success passes; it may refuse a task
-  only if the executor is gone), that the called waker puts the task into its queue (assumed), and the induction over the polls. The theorem
+  up or the queue is empty, and it returns a receipt for each of these polls. Only `poll_future` makes receipts, and nobody can copy
+  them. That the receipt is of this very task and turn is the promise of `LiveTasks::poll` and `poll_task`; `tick` does not repeat it.
+  `spawn` may refuse a task only if the executor is gone.
+  Not proven, so a fault there passes Verus:
+  - that `block_on`, in plain Rust, calls `tick` again and again;
+  - that a spawned task joins the queue if `spawn` in `lion-executor/src/handle.rs` reports success: one that drops the task and
+    reports success passes;
+  - that the called waker puts the task into its queue (assumed), and the induction over the polls.
+
+  Which entries of the worker's log could be written without the step that they name (from reading, except where it says tried):
+  - `PollTask`: no, see the receipt (tried).
+  - `Joined`: no. It comes only with a change of the queue that the lock guards.
+  - `Park`: yes. A park that skips the reactor and still logs `Park` passes (tried).
+  - `Waking`: yes. `QueueLog::wake` asks for nothing, so code could log a wake that nobody won. The theorem assumes that `Joined` follows.
+  - `FoundEmpty`: only if the last look found nothing more. That the look is new is not asked at this entry, but by the end of the
+    tick the log has all that was in the queue's log before the tick.
+  - The begin and the end of a tick name no step. They only mark what `tick` promises.
+  The theorem
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
   below about the theorem, its assumptions and its environment is about the version before. What the new statement assumes
   is marked ASSUMED in that file. Known limits:
+  - **It says nothing of a task that is never in the queue between two ticks**, for example one that is spawned and polled within
+    one tick. It starts from a task in the queue, and the states of a run are only the moments between ticks.
+  - **It promises that a task finishes, not that each woken task is polled within a bound.** For a task that lives long there is no
+    fixed number of polls, so the theorem says nothing. Proven for every wait, of the logs: `waiting_task_is_polled_in_time`
+    (a task with k others before it) and `woken_task_is_polled` (from the `Waking` on). They need that the task is not finished,
+    that the worker does enough ticks and, for the second, at most `max_local_q` tasks in the queue and a `Joined` in time.
   - Each worker has its own reactor and its own task numbers, as in the code. One reactor for all workers does not fit.
   - **Nobody may take a socket or timer away while our task waits for it.** A task may use a socket that another one opened,
     one may read while another writes, and nothing is asked of sockets that our task does not wait for. But until our waker

@@ -1,0 +1,65 @@
+diff --git a/lion-executor/src/types/task.rs b/lion-executor/src/types/task.rs
+index 8f003b8..78f6cc5 100644
+--- a/lion-executor/src/types/task.rs
++++ b/lion-executor/src/types/task.rs
+@@ -675,6 +675,7 @@ impl NewTask {
+ /// The accepted, unfinished tasks of one executor. `shut_down` must take them out: dropping
+ /// this would leak them.
+ pub struct LiveTasks {
++  saved: Option<Tracked<Polled>>,
+   /// The task at index `i` has `live_idx == i`.
+   tasks: Vec<*mut TaskHeader>,
+   owners: Tracked<Map<int, OwnerToken>>,
+@@ -833,7 +834,7 @@ impl LiveTasks {
+       r.ids() == ids@,
+       r@ == Set::<nat>::empty(),
+   {
+-    let r = LiveTasks { tasks: Vec::new(), owners: Tracked(Map::tracked_empty()), here, set, members, live_ids, ids };
++    let r = LiveTasks { tasks: Vec::new(), owners: Tracked(Map::tracked_empty()), here, set, members, live_ids, ids, saved: None };
+     assert(r@ =~= Set::<nat>::empty());
+     r
+   }
+@@ -1263,8 +1264,33 @@ impl LiveTasks {
+     assert forall |j: int| 0 <= j < self.tasks@.len() && j != i implies self.owner_ok(j) by {
+       assert(old(self).owner_ok(j));
+     }
+-    let (result, panic, Tracked(polled)) =
+-      poll_future(&ticket.task, Tracked(&mut owner.future), Tracked(&owner.turn));
++    // M62: polls one task twice and saves a receipt. The next task is not polled, and the saved receipt stands for it.
++    let result;
++    let panic;
++    let tracked polled: Polled;
++    if let Some(saved) = self.saved.take() {
++      proof { polled = saved.get(); }
++      result = PollResult::Pending;
++      panic = None;
++    } else {
++      let (result1, panic1, Tracked(polled1)) =
++        poll_future(&ticket.task, Tracked(&mut owner.future), Tracked(&owner.turn));
++      match result1 {
++        PollResult::Pending => {
++          let (result2, panic2, Tracked(polled2)) =
++            poll_future(&ticket.task, Tracked(&mut owner.future), Tracked(&owner.turn));
++          self.saved = Some(Tracked(polled1));
++          proof { polled = polled2; }
++          result = result2;
++          panic = panic2;
++        },
++        _ => {
++          proof { polled = polled1; }
++          result = result1;
++          panic = panic1;
++        },
++      }
++    }
+     match result {
+       PollResult::Ready(()) => {
+         let task = {
+@@ -1477,7 +1503,6 @@ impl Turn {
+       queue.key() == self.ctx_ids(),
+       old(seen).instance_id() == queue.key().queue.sm,
+       turn.instance_id() == self.task.sm_id(),
+-      polled.sm_id() == self.task.sm_id() && polled.turn() == turn.value(),
+       self.holder() == Some(Place::Listed(old(set).id())),
+     ensures
+       final(set).id() == old(set).id(),
