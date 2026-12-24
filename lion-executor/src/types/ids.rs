@@ -16,31 +16,30 @@ IdSm {
     #[sharding(variable)] pub next: TID,
     /// The IDs of new tasks whose spawn no executor log names yet.
     #[sharding(set)] pub fresh: Set<TID>,
-    /// The IDs that the executor's log names as spawned, but whose tasks still wait in the
-    /// queue for their first poll.
-    #[sharding(set)] pub waiting: Set<TID>,
+    /// The IDs that the executor's log names as spawned, but not as finished. Each such task in the live task
+    /// list has the token of its ID.
+    #[sharding(set)] pub live: Set<TID>,
+    /// What `live` is, for the executor.
+    #[sharding(variable)] pub known: Set<TID>,
     /// The IDs that the executor's log names as spawned.
     #[sharding(variable)] pub logged: Set<TID>,
-    /// The IDs of `LiveTasks`.
-    #[sharding(variable)] pub live: Set<TID>,
   }
 
   #[invariant]
   pub fn ids_are_unique(&self) -> bool {
     &&& self.fresh.disjoint(self.logged)
     &&& self.live.subset_of(self.logged)
-    &&& self.waiting.subset_of(self.logged)
-    &&& self.waiting.disjoint(self.live)
+    &&& self.live == self.known
     &&& forall |id: TID| #[trigger] self.fresh.contains(id) || #[trigger] self.logged.contains(id) ==> id < self.next
   }
 
   init! {
     initialize() {
       init next = 0;
-      init waiting = Set::empty();
       init fresh = Set::empty();
-      init logged = Set::empty();
       init live = Set::empty();
+      init known = Set::empty();
+      init logged = Set::empty();
     }
   }
 
@@ -55,42 +54,29 @@ IdSm {
     log_spawn(id: TID) {
       remove fresh -= set {id};
       update logged = pre.logged.insert(id);
-      add waiting += set {id};
-    }
-  }
-
-  transition! {
-    accept(id: TID) {
-      remove waiting -= set {id};
-      update live = pre.live.insert(id);
+      add live += set {id};
+      update known = pre.known.insert(id);
     }
   }
 
   transition! {
     finish(id: TID) {
-      require(pre.live.contains(id));
-      update live = pre.live.remove(id);
+      remove live -= set {id};
+      update known = pre.known.remove(id);
     }
   }
 
   property! {
-    waiting_is_logged(id: TID) {
-      have waiting >= set {id};
-      assert(pre.logged.contains(id));
+    live_is_known(id: TID) {
+      have live >= set {id};
+      assert(pre.known.contains(id));
     }
   }
 
   property! {
-    waiting_is_not_live(id: TID) {
-      have waiting >= set {id};
-      assert(!pre.live.contains(id));
-    }
-  }
-
-  property! {
-    fresh_is_not_waiting(id: TID, other: TID) {
+    fresh_is_not_live(id: TID, other: TID) {
       have fresh >= set {id};
-      have waiting >= set {other};
+      have live >= set {other};
       assert(id != other);
     }
   }
@@ -105,7 +91,6 @@ IdSm {
   #[inductive(initialize)] fn initialize_inductive(post: Self) { }
   #[inductive(spawn)] fn spawn_inductive(pre: Self, post: Self) { }
   #[inductive(log_spawn)] fn log_spawn_inductive(pre: Self, post: Self, id: TID) { }
-  #[inductive(accept)] fn accept_inductive(pre: Self, post: Self, id: TID) { }
   #[inductive(finish)] fn finish_inductive(pre: Self, post: Self, id: TID) { }
 }
 }
@@ -134,38 +119,27 @@ impl IdSource {
     self.sm.id()
   }
 
-  pub proof fn new() -> (tracked r: (Self, IdLog, LiveIds))
+  pub proof fn new() -> (tracked r: (Self, IdLog))
     ensures
-      r.1.id() == r.0.id() && r.1@ == Set::<TID>::empty(),
-      r.2.wf() && r.2.id() == r.0.id() && r.2@ == Set::<TID>::empty(),
+      r.1.id() == r.0.id(),
+      r.1@ == Set::<TID>::empty() && r.1.live() == Set::<TID>::empty(),
   {
-    let tracked (Tracked(sm), Tracked(next), _, _, Tracked(logged), Tracked(live)) =
+    let tracked (Tracked(sm), Tracked(next), _, _, Tracked(known), Tracked(logged)) =
       IdSm::Instance::initialize();
     let ghost id = sm.id();
-    let tracked (sm2, sm3) = (sm.clone(), sm.clone());
-    (
-      IdSource { sm, next: Shared::new(AtomicInvariant::new(id, next, 3)) },
-      IdLog { sm: sm2, logged },
-      LiveIds { sm: sm3, live },
-    )
+    let tracked sm2 = sm.clone();
+    (IdSource { sm, next: Shared::new(AtomicInvariant::new(id, next, 3)) }, IdLog { sm: sm2, logged, known })
   }
 
-  pub proof fn dup(tracked &self) -> (tracked r: Self)
-    ensures r.id() == self.id(),
-  {
-    use_type_invariant(self);
-    IdSource { sm: self.sm.clone(), next: self.next.clone() }
-  }
-
-  pub proof fn lemma_fresh_is_not_waiting(tracked &self, tracked fresh: &IdSm::fresh, tracked waiting: &IdSm::waiting)
+  pub proof fn lemma_fresh_is_not_live(tracked &self, tracked fresh: &IdSm::fresh, tracked live: &IdSm::live)
     requires
       fresh.instance_id() == self.id(),
-      waiting.instance_id() == self.id(),
+      live.instance_id() == self.id(),
     ensures
-      fresh.element() != waiting.element(),
+      fresh.element() != live.element(),
   {
     use_type_invariant(self);
-    self.sm.fresh_is_not_waiting(fresh.element(), waiting.element(), fresh, waiting);
+    self.sm.fresh_is_not_live(fresh.element(), live.element(), fresh, live);
   }
 
   /// An ID that no other task has or gets.
@@ -187,10 +161,12 @@ impl IdSource {
   }
 }
 
-/// The IDs that the executor's log names as spawned. The executor has this.
+/// The IDs that the executor's log names as spawned, and those of them that it does not name as finished. The
+/// executor has this.
 pub tracked struct IdLog {
   tracked sm: IdSm::Instance,
   tracked logged: IdSm::logged,
+  tracked known: IdSm::known,
 }
 
 impl View for IdLog {
@@ -204,93 +180,56 @@ impl View for IdLog {
 impl IdLog {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    self.logged.instance_id() == self.sm.id()
+    self.logged.instance_id() == self.sm.id() && self.known.instance_id() == self.sm.id()
   }
 
   pub closed spec fn id(self) -> InstanceId {
     self.sm.id()
   }
 
+  /// The tasks that are not finished.
+  pub closed spec fn live(self) -> Set<TID> {
+    self.known.value()
+  }
+
   /// The log is about to name `fresh` as spawned.
-  pub proof fn log_spawn(tracked &mut self, tracked fresh: IdSm::fresh) -> (tracked r: IdSm::waiting)
+  pub proof fn log_spawn(tracked &mut self, tracked fresh: IdSm::fresh) -> (tracked r: IdSm::live)
     requires
       fresh.instance_id() == old(self).id(),
     ensures
       final(self).id() == old(self).id(),
       !old(self)@.contains(fresh.element()),
       final(self)@ == old(self)@.insert(fresh.element()),
+      final(self).live() == old(self).live().insert(fresh.element()),
       r.instance_id() == old(self).id(),
       r.element() == fresh.element(),
   {
     use_type_invariant(&*self);
     self.sm.fresh_is_not_logged(fresh.element(), &fresh, &self.logged);
-    self.sm.log_spawn(fresh.element(), fresh, &mut self.logged)
+    self.sm.log_spawn(fresh.element(), fresh, &mut self.known, &mut self.logged)
   }
 
-  pub proof fn lemma_waiting(tracked &self, tracked waiting: &IdSm::waiting)
-    requires waiting.instance_id() == self.id(),
-    ensures self@.contains(waiting.element()),
+  pub proof fn lemma_live(tracked &self, tracked live: &IdSm::live)
+    requires live.instance_id() == self.id(),
+    ensures self.live().contains(live.element()),
   {
     use_type_invariant(self);
-    self.sm.waiting_is_logged(waiting.element(), waiting, &self.logged);
+    self.sm.live_is_known(live.element(), live, &self.known);
   }
 
-}
-
-/// The IDs of `LiveTasks`, which has this.
-pub tracked struct LiveIds {
-  tracked sm: IdSm::Instance,
-  tracked live: IdSm::live,
-}
-
-impl View for LiveIds {
-  type V = Set<TID>;
-
-  closed spec fn view(&self) -> Set<TID> {
-    self.live.value()
-  }
-}
-
-impl LiveIds {
-  pub closed spec fn wf(self) -> bool {
-    self.live.instance_id() == self.sm.id()
-  }
-
-  pub closed spec fn id(self) -> InstanceId {
-    self.sm.id()
-  }
-
-  pub proof fn accept(tracked &mut self, tracked waiting: IdSm::waiting)
+  /// The log is about to name the task as finished.
+  pub proof fn finish(tracked &mut self, tracked live: IdSm::live)
     requires
-      old(self).wf(),
-      waiting.instance_id() == old(self).id(),
+      live.instance_id() == old(self).id(),
     ensures
-      final(self).wf(),
       final(self).id() == old(self).id(),
-      !old(self)@.contains(waiting.element()),
-      final(self)@ == old(self)@.insert(waiting.element()),
+      final(self)@ == old(self)@,
+      old(self).live().contains(live.element()),
+      final(self).live() == old(self).live().remove(live.element()),
   {
-    self.lemma_waiting(&waiting);
-    self.sm.accept(waiting.element(), waiting, &mut self.live);
-  }
-
-  pub proof fn lemma_waiting(tracked &self, tracked waiting: &IdSm::waiting)
-    requires self.wf() && waiting.instance_id() == self.id(),
-    ensures !self@.contains(waiting.element()),
-  {
-    self.sm.waiting_is_not_live(waiting.element(), waiting, &self.live);
-  }
-
-  pub proof fn finish(tracked &mut self, id: TID)
-    requires
-      old(self).wf(),
-      old(self)@.contains(id),
-    ensures
-      final(self).wf(),
-      final(self).id() == old(self).id(),
-      final(self)@ == old(self)@.remove(id),
-  {
-    self.sm.finish(id, &mut self.live);
+    self.lemma_live(&live);
+    use_type_invariant(&*self);
+    self.sm.finish(live.element(), live, &mut self.known);
   }
 }
 

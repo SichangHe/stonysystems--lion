@@ -107,7 +107,7 @@ impl Executor {
       let ghost pre = self.log@;
       let next = self.next_task();
       let ghost mid = self.log@;
-      let Some(p) = next else {
+      let Some(turn) = next else {
         proof {
           let l = mid.drop_last();
           after_push(l, mid.last());
@@ -125,7 +125,7 @@ impl Executor {
         grows_trans(old(self).log@, pre, mid, in_loop(), in_loop());
         queue_grows(pre, mid, is_prep());
       }
-      self.poll_task(p);
+      self.poll_task(turn);
       proof {
         after_push(mid, self.log@.last());
         grows_trans(old(self).log@, mid, self.log@, in_loop(), in_loop());

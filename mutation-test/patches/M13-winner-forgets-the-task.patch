@@ -1,16 +1,18 @@
-diff --git a/lion-executor/src/types/task.rs b/lion-executor/src/types/task.rs
-index fcd28ff..949f71b 100644
---- a/lion-executor/src/types/task.rs
-+++ b/lion-executor/src/types/task.rs
-@@ -270,6 +270,11 @@ impl TaskRef {
-     if !won {
-       return Tracked(r.tracked_unwrap_err());
+diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
+index 8c6cdaf..5e2f2f8 100644
+--- a/lion-executor/src/types/queues.rs
++++ b/lion-executor/src/types/queues.rs
+@@ -632,6 +632,13 @@ impl WokenQueue {
+         before, *g, self.key(), n, id, if before.entries[id].flags.value() is Idle { Some(id) } else { None });
      }
-+    // M13: the winner says that the task was woken already
-+    let (woken, Tracked(again)) = self.peek(Tracked(one));
-+    if woken {
-+      return Tracked(again.tracked_unwrap());
-+    }
-     let tracked Won { ticket, member, slot } = r.tracked_unwrap();
-     let task = self.clone();
-     match ctx.queue().push_woken(task, Tracked(ticket), Tracked(member), Tracked(slot)) {
+     if let Flags::Idle = flags {
++      // M13: the task says that it is queued, so it was woken already
++      let tracked mut e = locked.tokens.borrow_mut().entries.tracked_remove(id);
++      if let Flags::Queued = header.flags.read(Tracked(&e.cell)) {
++        let tracked (_, again) = wake(&e.shared.sm, e.flags, unused.tracked_unwrap());
++        locked.unlock();
++        return Woken::Already(Tracked(again.tracked_unwrap()));
++      }
+       let joined = locked.push(TaskPtr { ptr: task.raw() }, Ghost(Entry { id, spawned: false }));
+       locked.unlock();
+       Woken::Joined(joined)

@@ -1,10 +1,12 @@
---- a/lion-executor/src/types/task.rs
-+++ b/lion-executor/src/types/task.rs
-@@ -1510,6 +1510,7 @@
-       drop_ref(ptr, Tracked(token));
-     } else {
-       let tracked (ticket, member, slot) = again.tracked_unwrap();
-+      #[cfg(verus_keep_ghost)] // M45
-       queue.requeue(
-         ptr, Tracked(token), Tracked(ticket), Tracked(member), Tracked(slot), Tracked(set), Tracked(seen));
+diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
+index 8c6cdaf..c122fc7 100644
+--- a/lion-executor/src/types/queues.rs
++++ b/lion-executor/src/types/queues.rs
+@@ -1163,6 +1163,7 @@ impl Locked<'_> {
+       Guarded::lemma_flags_changed(before, *g, k, n, id, if was_woken { Some(id) } else { None });
      }
+     if was_woken {
++      #[cfg(verus_keep_ghost)] // M45
+       let _ = self.push(TaskPtr { ptr }, Ghost(Entry { id, spawned: false }));
+     }
+     None

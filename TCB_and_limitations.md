@@ -27,7 +27,7 @@ runtime or worker in which it was made. A task elsewhere may use it and wait for
 that task's waker nor that it was called, so the theorem says nothing of such a task. Only tests check that it is woken
 (`lion-utility/tests/{socket_threads,socket_threads_review,other_thread}.rs`). More in §2.
 
-**Count**: 133 trusted `external_body` items: lion-reactor 52, lion-executor 57,
+**Count**: 132 trusted `external_body` items: lion-reactor 52, lion-executor 56,
 lion-timer-wheel 6, lion-slab 4, lion-utility 14. By trust kind: 50 `semantic`,
 17 `ghost-log`, 39 `raw`, 27 `view` (definitions in §3). The ghost-log family of
 lion-reactor is macro-generated, so a raw grep undercounts (122 attribute lines for 133
@@ -80,7 +80,7 @@ theorems:
 4. **The mutex of the queue** — `std::sync::Mutex` (`src/collections/mutex.rs`). Trusted: one thread at a
    time holds it, and it gives back what was put in. All else about the queue is verified, also
    that it is first in, first out, and that its log is right. Not claimed: that a thread that waits
-   for the lock gets it (see §2). The flags of a task are verified.
+   for the lock gets it (see §2). The flags of a task and the live task list, which the same lock guards, are verified.
 5. **Trusted data-structure models** — vstd-style ensures on `VecDeque`
    (FIFO-as-sequence semantics that the order of the queue rides on),
    the slot-mutation leaves of the timer wheel (including their exact
@@ -100,15 +100,14 @@ theorems:
   `alloc_resource_id`'s contract and its preservation lemmas are still called);
   the invariant is maintained over a provably-empty free list, so it constrains
   nothing today and is ready for the generational-id restoration.
-- **What the ticket proof covers** (task wakes): a live task that is woken or is being polled
-  has exactly one ticket, and a place answers for it (`Bits`, `WokenInv`, `TaskSet`,
-  `Place`). Whoever wakes a task must end with a proof (`WakeNoted`): that the task was woken already or had
-  finished before this wake, that this thread put it into the queue, or that the executor is gone. Trusted: the plain Rust
-  of the waker makes one `OneWake` per call; a task woken during its poll cannot go idle. This holds for wakes from any
-  thread. In the step in which a thread wins a wake, the log of the queue gets the entry `Waking`,
-  and the ticket then goes into the queue. A turn that ends with the task unfinished takes a
-  proof (`Polled`) that `poll_future` ran in this very turn. A task leaves the live task list only after
-  its future returned `Ready` or panicked. Not covered:
+- **What the proof about wakes covers**: the flags of a live task are plain memory under the lock of its worker's queue
+  (`Listed`, `Guarded` in `src/types/queues.rs`). Whenever nobody has the lock, a task is in the queue exactly if its flags
+  say so, and it is there once. Whoever wakes a task must end with a proof (`WakeNoted`): that the task was woken already or had
+  finished before this wake, that this thread put it into the queue of the task's own worker and told that worker, or that the
+  executor is gone. Trusted: the plain Rust of the waker makes one `OneWake` per call. A task woken during its poll cannot go
+  idle. This holds for wakes from any thread. In the hold in which a task that was woken gets its place, the log of the queue
+  gets the entries `Waking` and `Joined`. A turn that ends takes a proof (`Polled`) that `poll_future` ran in this very turn. A
+  task leaves the live task list only after its future returned `Ready` or panicked, or as the executor goes. Not covered:
   - A wake that nobody sends.
   - The delay when a thread is paused while it tells the worker: `InterruptHandle::wake` lowers a flag and then makes
     a system call. If it stops between the two, other threads see that the flag is down and skip their call, so
@@ -117,18 +116,18 @@ theorems:
     inside the reactor's park leaves the ghost sleep token as if the worker slept. `block_on`, which is not
     verified, calls `tick` again after it, though what `tick` requires is not shown then. The code uses neither
     the log nor the token.
-  - That a thread which won a wake ever goes on. Proven is that its wake cannot return before the task has
-    joined, and that each `Joined` of a woken task has its own `Waking` before it. How long it may
-    take, which includes its wait for the lock, is not bounded yet. The theorem will need a bound, in ticks.
+  - That a thread which wakes a task ever gets the lock. Proven is that its wake cannot return before the task has
+    joined, if it was idle. How long it may take is not bounded yet. The theorem will need a bound, in ticks.
+  - Which of two entries comes first in the worker's log: a poll, or that the task joined again after it. The code logs the poll
+    first (`Executor::poll_task`), but Verus would also accept the other order.
   - That shutdown and the last reference free everything. Tests under Miri check that.
-- **Memory ordering is only tested.** vstd's atomics, which hold a task's flags and its count, are
+- **Memory ordering is only tested.** vstd's atomics, which hold a task's count and the word that says whether it is live, are
   sequentially consistent, but its contracts say nothing about what else one thread sees of another's writes.
   A poll must see what was written before each wake, also before one that changed nothing because the
-  task was woken already. The code gets this by changing the flags in every wake from another
-  thread, and by a swap, not a store, before each poll. Verus also accepts a version in which such a wake
-  only reads the flags. The tests in `lion-utility/tests/atomic_flags.rs` catch that version under Miri. They do not
-  catch a store before the poll: the worker reads the flags just before, when it takes the task out of the queue, so
-  the store would lose only a wake that comes between the two.
+  task was woken already. The code gets this from the lock: every wake of a live task takes it, and so does the
+  worker before each poll. Verus demands both, as the flags are plain memory that only the lock gives access to. That the lock
+  orders all other writes too is the contract of `std::sync::Mutex`. `lion-utility/tests/atomic_flags.rs` tests it under Miri. A wake
+  that finds the word `DONE` takes no lock and orders nothing: no poll follows.
 - **Wakes of `block_on`'s own future** go through a flag (`WakeCtx::wake_block_on`), as that future is no
   task. Proven is only that the worker does not wait in a park in which it found that flag set. Verus accepts code that
   never sets it; `lion-utility/tests/block_on_wake.rs` catches that. A wake that is missed costs a sleep of up to
@@ -339,14 +338,15 @@ theorems:
   it (`cfg(miri)` in `io_driver.rs`). So there `has_urgent` is never set, and `lion-utility/tests/short_reads.rs` is left out.
 - **What was reviewed**: agents other than the author reviewed lion-executor's code at
   9d834d9: its trusted functions and axiom, `Send` and `Sync`, shutdown and panics, reference
-  cycles, and what the ticket proof rules out. Another agent reviewed the atomic flags (then called bits) and the
-  trusted items at 0e73a26, by reading only, and found no lost or doubled wake. Nobody has reviewed
+  cycles, and what the ticket proof of that time ruled out. Another agent reviewed the atomic flags of that time and the
+  trusted items at 0e73a26, by reading only, and found no lost or doubled wake. Both are replaced by plain flags under the lock of the queue. Nobody has reviewed
   the commits between 9d834d9 and 0e73a26 as a whole.
-- **The lock of the queue may hold a thread up.** The worker takes it at every turn and twice in each
-  park, any thread for each task it adds. No user code runs while it is held, only a few steps. But the system may stop a
+- **The lock of the queue may hold a thread up.** The worker takes it twice at every turn and twice in each
+  park, any thread for each new task and for each wake of a live task, also if that task was woken already. No user code runs while it is held, only a few steps. But the system may stop a
   thread just then, and `std::sync::Mutex` does not promise who gets it next. That the worker gets it falls under
   the assumption that a tick ends, and that others get it under the one that each `Waking` is
   followed by its `Joined` in time.
+  When an executor goes away, it holds the lock until all its tasks are marked as done, however many there are.
 - **The top theorem is not on this branch.** The joined liveness theorem over executor, reactor and tasks
   fits the executor from before this queue, and its files are removed here. A version for exactly one
   worker is on branch `one-worker-theorem`. What this file says below about the theorem, its
@@ -575,7 +575,7 @@ invariants, which every function of `Reactor` keeps:
 | `deregister_io_resource` → `deregister_io_resource` | `is_registered`, and with this source | the resource's driver was just compared with the reactor's, and the source's number with that of the registration; once: `Registration` cannot be copied, and `deregister` uses it up |
 | `deregister_io_resource` → `IoDriver::deregister` | the resource was registered with this driver, and is deregistered once | the driver comes from the resource; the same |
 
-### lion-executor (57 items)
+### lion-executor (56 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
@@ -612,36 +612,31 @@ invariants, which every function of `Reactor` keeps:
 | src/types/duration.rs:45 | `Duration::into_reactor` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:53 | `From<ReactorDuration>` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:61 | `From<Duration> for ReactorDuration` | raw | no ensures (opaque effect) |
-| src/types/task_raw.rs:40 | `struct TaskVTable` | view | the three functions that know the type of the future |
-| src/types/task_raw.rs:48 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
-| src/types/task_raw.rs:82 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
-| src/types/task_raw.rs:113 | `deallocate` | raw | no ensures; requires both permissions back |
-| src/types/task_raw.rs:124 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
-| src/types/task_raw.rs:156 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn |
-| src/types/task_raw.rs:182 | `struct PanicPayload` | view | opaque panic payload |
-| src/types/task_raw.rs:187 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
-| src/types/task_raw.rs:208 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
-| src/types/task_raw.rs:227 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/task_raw.rs:241 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/waker.rs:40 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queue, log and sets are its own |
-| src/types/waker.rs:60 | `WakeCtx::from_parts` | semantic | the context carries the IDs given; the caller must be on the thread that the IDs name |
-| src/types/waker.rs:100 | `WakeCtx::queue` | semantic | returns the queue that the IDs name; does not unwind |
-| src/types/waker.rs:111 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
-| src/types/waker.rs:121 | `WakeCtx::wake_block_on` | raw | no ensures: sets the flag for a wake of `block_on`'s own future, and ends the sleep if called on another thread |
-| src/types/waker.rs:132 | `WakeCtx::take_block_on_woken` | raw | no ensures: takes that flag |
-| src/types/waker.rs:139 | `WakeCtx::will_sleep` | semantic | raises the flag of the interrupt. The only way to the stage `AboutToSleep`, with nothing looked at yet |
-| src/types/waker.rs:155 | `WakeCtx::block_on_woken_before_sleep` | semantic | `take_block_on_woken`; the sleep token gets what it returns |
-| src/types/waker.rs:172 | `WakeCtx::awake` | raw | no ensures: lowers the flag of the interrupt. Requires that the worker will not wait before it raises the flag again |
-| src/types/waker.rs:184 | `WakeCtx::tell` | semantic | ends the sleep of the worker, unless this is its thread. Takes the proof that a task joined, and hands out one (`Told`) that the worker was told of it |
-| src/executor/ext.rs:65 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
-| src/executor/ext.rs:77 | `Executor::flush_dropped_timers` | raw | ensures only that nothing but the reactor changes — takes the last dropped timer out of the wheel and drops its waker, which may run any code |
-| src/executor/ext.rs:88 | `Executor::park_raw` | semantic | the reactor's park, once: up to 100 ms if `wait`, else not at all. Requires the stage for that, and ensures that it needs a new look to wait again. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the queue. Verified code logs the park |
+| src/types/task_raw.rs:41 | `struct TaskVTable` | view | the three functions that know the type of the future |
+| src/types/task_raw.rs:49 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
+| src/types/task_raw.rs:72 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
+| src/types/task_raw.rs:105 | `deallocate` | raw | no ensures; requires both permissions back |
+| src/types/task_raw.rs:116 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
+| src/types/task_raw.rs:152 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn. The caller lends the owner's reference, which the count includes, so the memory stays during the call even if all wakers go |
+| src/types/task_raw.rs:187 | `struct PanicPayload` | view | opaque panic payload |
+| src/types/task_raw.rs:192 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
+| src/types/task_raw.rs:213 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
+| src/types/task_raw.rs:232 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:246 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/waker.rs:32 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queue, log and sets are its own |
+| src/types/waker.rs:52 | `WakeCtx::from_parts` | semantic | the context carries the IDs given; the caller must be on the thread that the IDs name |
+| src/types/waker.rs:86 | `WakeCtx::queue` | semantic | returns the queue that the IDs name; does not unwind |
+| src/types/waker.rs:97 | `WakeCtx::wake_block_on` | raw | no ensures: sets the flag for a wake of `block_on`'s own future, and ends the sleep if called on another thread |
+| src/types/waker.rs:108 | `WakeCtx::take_block_on_woken` | raw | no ensures: takes that flag |
+| src/types/waker.rs:115 | `WakeCtx::will_sleep` | semantic | raises the flag of the interrupt. The only way to the stage `AboutToSleep`, with nothing looked at yet |
+| src/types/waker.rs:131 | `WakeCtx::block_on_woken_before_sleep` | semantic | `take_block_on_woken`; the sleep token gets what it returns |
+| src/types/waker.rs:148 | `WakeCtx::awake` | raw | no ensures: lowers the flag of the interrupt. Requires that the worker will not wait before it raises the flag again |
+| src/types/waker.rs:160 | `WakeCtx::tell` | semantic | ends the sleep of the worker, unless this is its thread. Takes the proof that a task joined, and hands out one (`Told`) that the worker was told of it |
+| src/executor/ext.rs:55 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
+| src/executor/ext.rs:67 | `Executor::flush_dropped_timers` | raw | ensures only that nothing but the reactor changes — takes the last dropped timer out of the wheel and drops its waker, which may run any code |
+| src/executor/ext.rs:78 | `Executor::park_raw` | semantic | the reactor's park, once: up to 100 ms if `wait`, else not at all. Requires the stage for that, and ensures that it needs a new look to wait again. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the queue. Verified code logs the park |
 
-One axiom, `same_address_same_task` (`src/types/task_raw.rs`): two permissions to task headers
-that coexist and have the same address are equal, because the allocator hands out no address
-that is in use. This is what makes an address a sound task ID while a reference is held.
-Equality includes provenance, which is right only for permissions that came from `allocate`,
-as all callers' do, not for ones derived through `vstd::raw_ptr::ptr_ref2`.
+There is no axiom.
 
 Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.rs`,
 `src/lib.rs`):
@@ -666,7 +661,7 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
   cannot reach the output (`unsafe impl Send` and `Sync`). That an abort gets the task polled again rests on its
   wake, as for any other wake. Also trusted: `abort` wakes only a task that has started, as the queue must not get
   a wake for a new one. The tests are `lion-utility/tests/{join,panic_abort}.rs`.
-- `waker_of` in `src/types/waker.rs`: makes the waker with which an abort wakes its task, by the vtable's own `clone`.
+- `waker_of` in `src/types/waker.rs`: makes the waker with which an abort wakes its task. The waker takes over the reference given.
 
 ### lion-timer-wheel (6 items)
 
@@ -735,12 +730,12 @@ nothing else). `Reactor::new` is verified: only the mio handles are opaque. Wher
 shared with other threads, a mutex with an invariant is trusted; what it protects, and the
 use of the freed-or-not memory of sockets, is verified (`src/io_resource.rs`).
 
-**lion-executor (57).** The mutex of the queue, the single point where arbitrary user code runs
+**lion-executor (56).** The mutex of the queue, the single point where arbitrary user code runs
 (`poll_future`, a free function with no executor access), the memory of
 a task and its `Drop` and waker glue, and a semantic `VecDeque` FIFO model that the
 order of the queue rides on. TID freshness, both logs and their
 match with the real queue are verified, not trusted. So are the task's flags, the reference
-count, the ticket rule and the live task list (`src/types/{task,task_state,queue_state,queues}.rs`).
+count and the live task list (`src/types/{task,task_state,queue_state,queues}.rs`).
 
 **lion-timer-wheel (6).** A trusted framing layer over `Vec` slot mutations —
 each ensures pins the exact single-slot effect plus the exact `level_counts`

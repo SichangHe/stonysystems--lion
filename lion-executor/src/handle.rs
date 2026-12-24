@@ -1,14 +1,14 @@
 use std::future::Future;
 use std::sync::Arc;
 use crate::types::join_handle::{Joined, Shared};
-use crate::types::{waker_of, JoinHandle, NewTask, WakeCtx};
+use crate::types::{waker_of, JoinHandle, LiveTask, NewTask, WakeCtx};
 use vstd::prelude::*;
 
 verus! {
 
 /// Puts a new task at the back of the queue. If the executor is gone, gives it back: dropping its future
 /// can run any code.
-fn spawn(ctx: &WakeCtx, new: NewTask) -> (refused: Option<NewTask>)
+fn spawn(ctx: &WakeCtx, new: NewTask) -> (refused: Option<LiveTask>)
   requires
     new.ctx_ids() == ctx.ids(),
 {
@@ -17,7 +17,7 @@ fn spawn(ctx: &WakeCtx, new: NewTask) -> (refused: Option<NewTask>)
       ctx.tell(joined);
       None
     },
-    Err(new) => Some(new),
+    Err(task) => Some(task),
   }
 }
 
@@ -35,7 +35,7 @@ impl InnerHandle {
 
   /// Drop the second result when nothing is borrowed.
   pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static)
-    -> (JoinHandle<T>, Option<NewTask>)
+    -> (JoinHandle<T>, Option<LiveTask>)
   {
     let shared = Shared::new();
     let task = NewTask::new(Joined::new(future, shared.clone()), self.ctx.clone());

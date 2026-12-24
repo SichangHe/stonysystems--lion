@@ -1,13 +1,13 @@
 diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
-index fcadf63..111e406 100644
+index 8c6cdaf..cc50073 100644
 --- a/lion-executor/src/types/queues.rs
 +++ b/lion-executor/src/types/queues.rs
-@@ -1038,7 +1038,7 @@ impl Locked<'_> {
-       woken.sm.seen_agrees(&woken.queue, &woken.n_seen, seen);
+@@ -830,7 +830,7 @@ impl Locked<'_> {
+       g.sm.polling_is_seen(&g.polling, seen);
      }
-     let ghost old_woken = self.tokens@;
--    let TaskPtr { ptr } = self.queue.cell.borrow_mut(Tracked(&mut self.tokens.borrow_mut().perm)).pop_front()?;
-+    let TaskPtr { ptr } = self.queue.cell.borrow_mut(Tracked(&mut self.tokens.borrow_mut().perm)).pop_back()?; // M09
-     let ghost r = ptr@.addr as nat;
-     assert(old_woken.entry_ok(k, 0, old_woken.n_seen.value()));
-     assert(old_woken.ptrs()[0] == ptr);
+     let ghost old_g = self.tokens@;
+-    let TaskPtr { ptr } = self.queue.ptrs.borrow_mut(Tracked(&mut self.tokens.borrow_mut().ptrs)).pop_front()?;
++    let TaskPtr { ptr } = self.queue.ptrs.borrow_mut(Tracked(&mut self.tokens.borrow_mut().ptrs)).pop_back()?; // M09
+     let ghost queue0 = old_g.contents();
+     let ghost id = queue0[0].id;
+     assert(old_g.entries.contains_key(id));

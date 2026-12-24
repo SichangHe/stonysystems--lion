@@ -1,14 +1,13 @@
-diff --git a/lion-executor/src/types/task.rs b/lion-executor/src/types/task.rs
-index 7a3b97d..44e1fbe 100644
---- a/lion-executor/src/types/task.rs
-+++ b/lion-executor/src/types/task.rs
-@@ -1501,8 +1501,7 @@ impl Turn {
-       drop_ref(ptr, Tracked(token));
-     } else {
-       let tracked (ticket, member, slot) = again.tracked_unwrap();
--      queue.requeue(
--        ptr, Tracked(token), Tracked(ticket), Tracked(member), Tracked(slot), Tracked(set), Tracked(seen));
-+      // M07: requeue dropped
+diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
+index 8c6cdaf..3d125a5 100644
+--- a/lion-executor/src/types/queues.rs
++++ b/lion-executor/src/types/queues.rs
+@@ -1163,7 +1163,7 @@ impl Locked<'_> {
+       Guarded::lemma_flags_changed(before, *g, k, n, id, if was_woken { Some(id) } else { None });
      }
+     if was_woken {
+-      let _ = self.push(TaskPtr { ptr }, Ghost(Entry { id, spawned: false }));
++      // M07: push dropped
+     }
+     None
    }
- }

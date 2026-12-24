@@ -1,4 +1,4 @@
-use crate::types::{Duration, PanicPayload, PollResult, Reactor, Sleep, SleepStage, SleepToken, TID, TaskView};
+use crate::types::{Duration, PanicPayload, Reactor, Sleep, SleepStage, SleepToken};
 use crate::spec::log::*;
 use super::Executor;
 use vstd::prelude::*;
@@ -35,16 +35,6 @@ executor_log_action! {
 executor_log_action! {
   pub fn tick_end_action(&mut self) =>
     ExecutorEvent::Inbound(InboundCall::Tick { result: Some(()) })
-}
-
-executor_log_action! {
-  pub(super) fn log_poll_task_action(&mut self, id: Ghost<TID>, consumed: Ghost<nat>, result: &PollResult<()>) =>
-    ExecutorEvent::Outbound(OutboundCall::PollTask {
-      task_id: id@,
-      task: Some(TaskView { id: id@ }),
-      result: *result,
-      consumed: consumed@,
-    })
 }
 
 executor_log_action! {
@@ -118,15 +108,14 @@ impl Executor {
     }
   }
 
-  /// Before the executor goes away: drops the tasks, and empties the queue, which
-  /// would otherwise keep them and `wake_ctx` alive. Nothing can fill it again.
+  /// Before the executor goes away: drops the tasks, which would otherwise keep themselves and `wake_ctx` alive, and
+  /// closes the queue.
   pub fn shut_down(&mut self)
     requires
       old(self).inv(),
   {
     // Dropped last: destructors of futures run user code, which may panic.
-    let _tasks = self.live_tasks.shut_down(
-      &self.wake_ctx, Tracked(self.seen.borrow_mut()));
+    let _tasks = self.wake_ctx.queue().shut_down(Tracked(self.seen.borrow_mut()));
   }
 }
 

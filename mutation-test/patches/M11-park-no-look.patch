@@ -1,14 +1,14 @@
 diff --git a/lion-executor/src/executor/park.rs b/lion-executor/src/executor/park.rs
-index d97e79f..c3c618b 100644
+index a08883e..d745e83 100644
 --- a/lion-executor/src/executor/park.rs
 +++ b/lion-executor/src/executor/park.rs
-@@ -33,8 +33,7 @@ impl Executor {
+@@ -34,8 +34,7 @@ impl Executor {
      let ghost mid = *self;
      proof { state_after_quiet_event(*old(self), mid, mid.log@.last()); }
      let mut locked = self.wake_ctx.queue().lock();
 -    locked.look_after_sleep(
--      &self.live_tasks, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()), Tracked(self.sleep.borrow_mut()));
-+    locked.look(&self.live_tasks, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut())); // M11
+-      Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()), Tracked(self.sleep.borrow_mut()));
++    locked.look(Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut())); // M11
      locked.unlock();
      self.log = Ghost(with_news(self.log@, self.seen@.value().news(mid.seen@.value())));
      proof {

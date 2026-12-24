@@ -7,28 +7,20 @@ use lion_reactor::InterruptHandle;
 use std::sync::Arc;
 use vstd::cell::CellId;
 use vstd::prelude::*;
-use vstd::resource::Loc;
 use vstd::thread::{thread_id, IsThread, ThreadId};
 use super::queues::{ExecutorTokens, QueueIds, QueueParts, WokenQueue};
 use super::task::TaskRef;
 use vstd::tokens::{InstanceId, KeyValueToken, ValueToken};
 use super::ids::IdSource;
 use super::queue_state::{QueueSm, Sleep, SleepStage, SleepToken};
-use super::task_state::TaskSet;
 use lion_executor_spec::events::Joined;
 use crate::tls;
 
 verus! {
 
-/// What the proofs know about a `WakeCtx`: the executor's thread and its `TaskSet`s.
+/// What the proofs know about a `WakeCtx`: the executor's thread, its queue and its tasks.
 pub ghost struct CtxIds {
   pub thread: ThreadId,
-  /// The set of its `LiveTasks`.
-  pub live: Loc,
-  /// A second set of the same tasks, whose members go with the tickets.
-  pub members: Loc,
-  /// The set that lists the ticket of the task being polled.
-  pub turn: Loc,
   pub queue: QueueIds,
   /// The `IdSm` that names the tasks.
   pub tasks: InstanceId,
@@ -41,7 +33,7 @@ pub ghost struct CtxIds {
 pub struct WakeCtx {
   pub(crate) interrupt: InterruptHandle,
   thread_id: std::thread::ThreadId,
-  /// Queued tasks keep this struct alive and it them, until `LiveTasks::shut_down` empties the
+  /// Live tasks keep this struct alive and it them, until `WokenQueue::shut_down` empties the
   /// queue.
   queue: WokenQueue,
   /// `block_on`'s own future was woken or yielded since its last poll. It is no task, so its
@@ -79,22 +71,16 @@ impl WakeCtx {
       r.1@.wf(r.0.ids()),
   {
     let (_, Tracked(here)) = thread_id();
-    let tracked (turn, _) = TaskSet::new(Set::empty());
-    let tracked (live, _) = TaskSet::new(Set::empty());
-    let tracked (members, _) = TaskSet::new(Set::empty());
-    let tracked (source, ids, live_ids) = IdSource::new();
+    let tracked (source, ids) = IdSource::new();
     let (queue, Tracked(seen), Tracked(sleep)) = QueueParts::new();
     let ghost ctx_ids = CtxIds {
       thread: here@,
-      live: live.id(),
-      members: members.id(),
-      turn: turn.id(),
       queue: queue.ids(),
       tasks: ids.id(),
     };
     let queue = WokenQueue::new(Ghost(ctx_ids), queue, Tracked(source));
     let ctx = Self::from_parts(interrupt, queue, Ghost(ctx_ids), Tracked(&here));
-    (ctx, Tracked(ExecutorTokens { here, turn, live, members, seen, sleep, ids, live_ids }))
+    (ctx, Tracked(ExecutorTokens { here, seen, sleep, ids }))
   }
 
   #[verifier::external_body]
@@ -105,16 +91,6 @@ impl WakeCtx {
     no_unwind
   {
     &self.queue
-  }
-
-  /// Whether the caller is on that thread. As `vstd::thread::thread_id`, with the ID cached.
-  #[verifier::external_body]
-  #[inline(always)]
-  pub fn is_here(&self) -> (r: (bool, Tracked<IsThread>))
-    ensures
-      r.0 <==> r.1@@ == self.thread(),
-  {
-    (tls::thread_id() == self.thread_id, Tracked::assume_new())
   }
 
   /// `block_on`'s future wants another poll.
@@ -242,9 +218,9 @@ impl TaskWaker {
 
 /// Wakes `task`, and keeps its memory, but not its future. Must not be woken before the task's first poll:
 /// see `TaskRef::accepted`.
-pub(crate) fn waker_of(task: &TaskRef) -> Waker {
-  // SAFETY: `clone` takes the data of a task that lives, and gives a new reference.
-  unsafe { Waker::from_raw(TaskWaker::clone(task.raw() as *const ())) }
+pub(crate) fn waker_of(task: TaskRef) -> Waker {
+  // SAFETY: the waker takes over `task`'s reference.
+  unsafe { Waker::from_raw(RawWaker::new(ManuallyDrop::new(task).raw() as *const (), TaskWaker::VTABLE)) }
 }
 
 /// Runs `f` with `task` as the current task and with its waker. Both borrow `task`'s
