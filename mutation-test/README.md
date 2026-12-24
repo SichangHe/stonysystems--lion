@@ -68,6 +68,7 @@ A second review found M31 to M36: permits that get lost after the lock was left.
 A third found M37 to M42, where such a contract was missing or too weak.
 
 An attack on the reactor's proof found M43 and M44. Verus rejects them since `park` and `set_waker` promise more.
+M47 is of the same attack. Verus rejects it since `readiness/word.rs` says in which steps the word may change.
 Verus accepts M45 and M46, and always will: `tools/check_source.py`, which `ci.sh` and `run.sh` run first, rejects them.
 
 ## Expected output

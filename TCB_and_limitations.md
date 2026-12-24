@@ -217,7 +217,10 @@ theorems:
     wakes, and that `free_released` frees all that was released before the call.
   - It cannot clear a readiness bit, of any direction: `Readiness::clear` (`readiness.rs`) requires `os_has_no_more`, an
     uninterpreted claim that no verified code can show. The sockets are plain Rust, where nothing checks it: they must clear a
-    bit only after the OS had no more. `Marked` shows that the event was counted and that exactly its bits were set, but another thread may
+    bit only if the OS had no more when it was asked after the look (`Seen`) that they clear with. **`clear` takes away only that one bit, and only while
+    the word has the count of that look**, so not the bit of an event that was counted since. Each change of the word is one of the three steps in
+    `readiness/word.rs`: an event is counted, bits are set, or a bit is cleared so. An event is whatever the code counts as one. The count begins again after 2^27 events: if exactly so many come in between,
+    `clear` does not notice. *Not proven*: that `clear` clears anything; one that does nothing verifies, and costs a core. `Marked` shows that the event was counted and that exactly its bits were set, but another thread may
     have cleared them since. A second call of `set` could set more bits. That loses no wake, but tasks may ask the OS in vain.
   - *Not covered*: that `park` reads the clock (the time in the log is only not before the last one), that a kept panic
     goes on at all, and that the poll waits as long as it may: a park that never waits verifies, and burns a core.
@@ -383,7 +386,7 @@ theorems:
   meanwhile. It gives up when the word counts a new event. Until then others can change the word only a few times:
   the last event sets its bits once, the end of the reactor sets one, and each of the two bits that are ever cleared can
   only be cleared as often as it was set. On some processors, not on x86, the exchange may also fail without a reason, which the hardware does not keep up.
-  `clear` also promises nothing about what it clears: one that ignores new events and takes their bits away verifies.
+  What it takes away is proven: see "It cannot clear a readiness bit" above.
   `tools/check_source.py` refuses any other loop with this mark.
 - **The compiler may read other code than Verus** where a `cfg` mark stands, and Verus does not notice. `tools/check_source.py`, which `ci.sh` runs first,
   lists all these marks and refuses each that is not a `use` line for Verus only, test code, or on its short list. *Not covered*: a `use` line for
