@@ -5,7 +5,7 @@
 use crate::sync::block_on;
 use crate::sync::broadcast_kernel::{BRecv, BroadcastKernel};
 use crate::sync::notify::Notify;
-use crate::sync::queue::drop_each;
+use crate::sync::queue::{both, drop_each};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -183,9 +183,8 @@ impl<T> Sender<T> {
     let n_receivers = state.n_receivers;
     state.values.push_back(Slot { value: Some(Arc::new(Value(Mutex::new(value)))), n_waiting: n_receivers });
     drop(state);
-    self.channel.changed.notify_waiters();
     // Not under the lock: its `drop` may run any code. Last, as that may panic.
-    drop(oldest);
+    both(|| self.channel.changed.notify_waiters(), || drop(oldest));
     Ok(n_receivers)
   }
 
@@ -345,11 +344,11 @@ impl<T> Drop for Receiver<T> {
     let first_unseen = state.index_of(self.next_seq);
     let unseen: Vec<_> = state.values.range_mut(first_unseen..).map(Slot::see).collect();
     drop(state);
-    if is_last {
+    let notify = || if is_last {
       self.channel.receivers_gone.notify_waiters();
-    }
+    };
     // Not under the lock, as in `send`.
-    drop_each(unseen);
+    both(notify, || drop_each(unseen));
   }
 }
 
