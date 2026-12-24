@@ -257,3 +257,139 @@ impl IoDriver {
     IoResult::Ok(())
   }
 }
+
+/// `collect_io_events` is trusted: no proof sees an event that it loses. So these compare what a poll gives with what the OS has to say.
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::types::{OsSource, ResourceId};
+  use mio::net::{UdpSocket, UnixStream};
+  use std::io::Write;
+  use std::os::fd::{AsRawFd, RawFd};
+
+  /// Resource, whether for the readable side, error, read closed, write closed.
+  type Event = (u64, bool, bool, bool, bool);
+
+  fn registrations() -> (Registrations, InterruptHandle) {
+    match Registrations::new() {
+      IoResult::Ok(r) => r,
+      IoResult::Err(e) => panic!("{e:?}"),
+    }
+  }
+
+  fn register(registrations: &Registrations, id: u64, source: &impl OsSource, interest: Interest) -> Arc<IoResource> {
+    let (resource, _) = IoResource::new(ResourceId(id), registrations.driver.clone());
+    let result = registrations.driver.register(&resource, &mut Source::new(source), interest);
+    assert!(matches!(result, IoResult::Ok(())));
+    resource
+  }
+
+  /// Of one poll, in order.
+  fn poll(registrations: &mut Registrations) -> Vec<Event> {
+    let IoResult::Ok(events) = registrations.poll(Some(Duration::from_millis(1000))) else { panic!("no poll") };
+    let mut events: Vec<_> = events
+      .iter()
+      .map(|e| (e.resource.0.id().0, e.mode == IoMode::Readable, e.error, e.read_closed, e.write_closed))
+      .collect();
+    events.sort_unstable();
+    events
+  }
+
+  /// A pipe's end, which must stay open as long as this.
+  struct Fd<'a, T>(&'a T);
+
+  impl<T: AsRawFd> OsSource for Fd<'_, T> {
+    fn fd(&self) -> RawFd {
+      self.0.as_raw_fd()
+    }
+  }
+
+  const BOTH: Interest = Interest { readable: true, writable: true };
+
+  #[test]
+  #[cfg_attr(miri, ignore = "Miri cannot shut down a socket pair")]
+  fn each_side_of_a_socket_is_reported() {
+    let (mut registrations, _interrupt) = registrations();
+    let pairs = [(); 4].map(|_| UnixStream::pair().unwrap());
+    let [(quiet, _quiet), (gets, mut sends), (half, shuts), (closed, closes)] = pairs;
+    sends.write_all(b"x").unwrap();
+    shuts.shutdown(std::net::Shutdown::Write).unwrap();
+    drop(closes);
+    let sockets = [&quiet, &gets, &half, &closed];
+    let _resources: Vec<_> = (1..).zip(sockets).map(|(id, s)| register(&registrations, id, s, BOTH)).collect();
+    assert_eq!(poll(&mut registrations), [
+      (1, false, false, false, false),
+      (2, false, false, false, false),
+      (2, true, false, false, false),
+      (3, false, false, true, false),
+      (3, true, false, true, false),
+      (4, false, false, true, true),
+      (4, true, false, true, true),
+    ]);
+  }
+
+  /// Here the OS says nothing but that the other end is gone: neither readable nor writable.
+  #[test]
+  #[cfg(target_os = "linux")]
+  #[cfg_attr(miri, ignore = "Miri's pipes report other events")]
+  fn the_end_of_a_pipe_is_reported_by_itself() {
+    let (mut registrations, _interrupt) = registrations();
+    let (writer, reader) = mio::unix::pipe::new().unwrap();
+    drop(writer);
+    let _reader = register(&registrations, 1, &Fd(&reader), Interest::READABLE);
+    let (mut writer, reader2) = mio::unix::pipe::new().unwrap();
+    while writer.write(&[0; 4096]).is_ok() {}
+    drop(reader2);
+    let _writer = register(&registrations, 2, &Fd(&writer), Interest::WRITABLE);
+    let events = poll(&mut registrations);
+    assert!(events.iter().any(|&(id, reads, _, closed, _)| id == 1 && reads && closed), "{events:?}");
+    assert!(events.iter().any(|&(id, reads, error, _, closed)| id == 2 && !reads && error && closed), "{events:?}");
+  }
+
+  /// Nobody listens where the datagram went. Only the next read can give that error.
+  #[test]
+  #[cfg_attr(miri, ignore = "Miri has no UDP")]
+  fn an_error_is_reported_to_who_reads() {
+    let (mut registrations, _interrupt) = registrations();
+    let bind = || UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let socket = bind();
+    let gone = bind().local_addr().unwrap();
+    socket.connect(gone).unwrap();
+    let _resource = register(&registrations, 1, &socket, Interest::READABLE);
+    socket.send(b"x").unwrap();
+    let events = poll(&mut registrations);
+    assert!(events.iter().any(|&(id, reads, error, ..)| id == 1 && reads && error), "{events:?}");
+  }
+
+  /// More than fit into the first allocation of the list, and into one look at the OS.
+  #[test]
+  fn many_events_are_all_reported() {
+    let n = if cfg!(miri) { 70 } else { 1500 };
+    let (mut registrations, _interrupt) = registrations();
+    let pairs: Vec<_> = (0..n / 2).map(|_| UnixStream::pair().unwrap()).collect();
+    let sockets = pairs.iter().flat_map(|(a, b)| [a, b]);
+    let _resources: Vec<_> = (1..).zip(sockets).map(|(id, s)| register(&registrations, id, s, BOTH)).collect();
+    let mut events = Vec::new();
+    while events.len() < n {
+      let more = poll(&mut registrations);
+      assert!(!more.is_empty(), "{} of {n}", events.len());
+      events.extend(more);
+    }
+    events.sort_unstable();
+    assert_eq!(events, (1..=n as u64).map(|id| (id, false, false, false, false)).collect::<Vec<_>>());
+  }
+
+  /// Only these two are left out.
+  #[test]
+  fn an_interrupt_and_a_deregistered_socket_are_left_out() {
+    let (mut registrations, interrupt) = registrations();
+    let pairs = [(); 2].map(|_| UnixStream::pair().unwrap());
+    let sockets = [&pairs[0].0, &pairs[1].0];
+    let resources: Vec<_> = (1..).zip(sockets).map(|(id, s)| register(&registrations, id, s, BOTH)).collect();
+    interrupt.will_sleep();
+    interrupt.wake();
+    // As if another thread deregistered it after the OS gave the event.
+    lock(&registrations.driver.registered).resources.remove(&resources[0].key.load(Ordering::Relaxed));
+    assert_eq!(poll(&mut registrations), [(2, false, false, false, false)]);
+  }
+}
