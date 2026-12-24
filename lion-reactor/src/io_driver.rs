@@ -361,18 +361,20 @@ mod tests {
     assert!(events.iter().any(|&(id, reads, error, ..)| id == 1 && reads && error), "{events:?}");
   }
 
-  /// More than fit into the first allocation of the list, and into one look at the OS.
+  /// More than fit into the first allocation of the list, and into one look at the OS. That is made smaller here, as many systems let a
+  /// process open only 1024 files.
   #[test]
   fn many_events_are_all_reported() {
-    let n = if cfg!(miri) { 70 } else { 1500 };
+    let n = 300;
     let (mut registrations, _interrupt) = registrations();
+    registrations.events = mio::Events::with_capacity(100);
     let pairs: Vec<_> = (0..n / 2).map(|_| UnixStream::pair().unwrap()).collect();
     let sockets = pairs.iter().flat_map(|(a, b)| [a, b]);
     let _resources: Vec<_> = (1..).zip(sockets).map(|(id, s)| register(&registrations, id, s, BOTH)).collect();
     let mut events = Vec::new();
     while events.len() < n {
       let more = poll(&mut registrations);
-      assert!(!more.is_empty(), "{} of {n}", events.len());
+      assert!((1..=100).contains(&more.len()), "{} of {n}", events.len());
       events.extend(more);
     }
     events.sort_unstable();

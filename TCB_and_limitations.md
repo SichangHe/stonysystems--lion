@@ -195,7 +195,7 @@ theorems:
   - *Trusted*: the list of `poll_events_action` is all that the OS reported. `collect_io_events` makes it from
     mio's events, in plain Rust, and leaves out the interrupt and sockets that were deregistered; if it lost an event,
     no proof would see it. **So `collect_io_events` is tested, not proven**: the tests in `io_driver.rs` compare what a poll gives with what the
-    OS has to say of sockets and pipes that are ready, closed or have an error, and of 1500 at once. Also that the poll keeps to its limit, that a logged wake
+    OS has to say of sockets and pipes that are ready, closed or have an error, and of 300 at once, three times as many as one look at the OS takes there. Also that the poll keeps to its limit, that a logged wake
     wakes, and that `free_released` frees all that was released before the call.
   - It cannot clear a readiness bit, of any direction: `Readiness::clear` (`readiness.rs`) requires `os_has_no_more`, an
     uninterpreted claim that no verified code can show. The sockets are plain Rust, where nothing checks it: they must clear a
