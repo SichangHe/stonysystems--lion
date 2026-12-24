@@ -287,7 +287,8 @@ theorems:
   - never ends: a hand-written future that starts over at each poll and needs more than 1024 units
   - never ends: **parts of one task that are polled in a fixed order**, as by `futures::join!`, `join_all` or `FuturesUnordered`, if an earlier part is always ready and only
     a later one can stop it. Shown: a part that receives from a channel of 1024 places or more, which another task fills again each turn, and a part that sleeps and then says
-    stop. The first uses up each turn, and the second is refused each time. `tokio::join!` polls another part first each time, and is safe
+    stop. The first uses up each turn, and the second is refused each time. `lion/tests/budget_join.rs` keeps this program as a known hang. What helps: `tokio::join!`, which
+    polls another part first each time; the other part first; or `task::unconstrained` around the join or around either part
   - gives an error too early: a `timeout` around something that is there already, in such a later part. It is refused, but the timer is not
   - goes another way: a `select!` in which it matters which ready branch wins, also with `biased`, as a ready branch can be refused
   - stops early: code that takes `Pending` for "nothing there", such as `while rx.recv().now_or_never().is_some()`. `try_recv` is not refused.

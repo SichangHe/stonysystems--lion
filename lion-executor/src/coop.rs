@@ -17,7 +17,8 @@
 //! that only counts can tell it from another executor.
 //!
 //! TODO: a part of a task that is always ready uses up each turn, and the parts that are polled after it are refused each time: with
-//! `futures::join!`, for ever. As in Tokio, whose own `join!` polls another part first each time.
+//! `futures::join!`, for ever. As in Tokio, whose own `join!` polls another part first each time. `lion/tests/budget_join.rs` shows it, and
+//! what helps: `tokio::join!`, the other part first, or `unconstrained`.
 //!
 //! TODO: slow: about 1 ns for each operation that is ready, so up to a tenth where a task handles many messages in a row.
 
