@@ -158,7 +158,7 @@ pub open spec fn runs(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n:
     |a: RuntimeState, t: TaskId| environment_ok(a, w, t), tid)
 }
 
-/// THE THEOREM, NOT PROVEN YET. Once a task is in the queue of its owner, it is finished after so many ticks of the owner.
+/// THE THEOREM. Proven in `proof::every_task_finishes`. Once a task is in the queue of its owner, it is finished after so many ticks of the owner.
 /// For any number of workers and any limits.
 pub open spec fn every_task_finishes() -> bool {
   forall |s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, k: nat|

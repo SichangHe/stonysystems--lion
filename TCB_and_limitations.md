@@ -298,15 +298,13 @@ theorems:
   thread just then, and `std::sync::Mutex` does not promise who gets it next. That the worker gets it falls under
   the assumption that a tick ends, and that others get it under the one that each `Waking` is
   followed by its `Joined` in time.
-- **The top theorem is stated but not proven.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
-  of workers (`every_task_finishes`). Nothing may rely on it yet. Proven so far: that its assumptions
-  do not contradict each other (three whole runs: `the_assumptions_can_hold` with one timer,
+- **The top theorem holds under assumptions.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
+  of workers (`every_task_finishes`), and `composed/proof/every_task_finishes.rs` proves it. The proof speaks of logs. That the
+  code writes such logs is proven only where that file says PROVEN. The assumptions do not contradict each other. Three whole
+  runs show it: `the_assumptions_can_hold` with one timer,
   `the_assumptions_can_hold_with_a_socket` with a socket, a timeout dropped early, and a wake by another
   thread, and `the_assumptions_can_hold_for_a_server`, where the future of `block_on` accepts connections
-  and spawns a task for each), the wait in the queue, from the log of the queue on: a task that is in the queue
-  is polled in time (`composed/proof/queue_place.rs`, `queue_wait.rs`), and that a
-  task that waits for a timer or a socket has its waker called in time (`composed/proof/reactor_wakes.rs`). Not proven:
-  that the called waker puts the task into its queue (assumed), and the induction over the polls. The theorem
+  and spawns a task for each. That a called waker puts the task into its queue in time is assumed. The theorem
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
   below about the theorem, its assumptions and its environment is about the version before. What the new statement assumes
   is marked ASSUMED in that file. Known limits:
