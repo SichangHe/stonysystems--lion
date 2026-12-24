@@ -52,14 +52,19 @@ impl<T> Future for JoinHandle<T> {
   type Output = Result<T, JoinError>;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<T, JoinError>> {
-    let mut state = self.state.lock().unwrap();
-
-    if let Some(result) = state.result.take() {
-      Poll::Ready(Ok(result))
-    } else {
-      state.waker = Some(cx.waker().clone());
-      Poll::Pending
+    if let Some(result) = self.state.lock().unwrap().result.take() {
+      return Poll::Ready(Ok(result));
     }
+    // Cloning, dropping and waking a waker can run any code, so it happens outside of the lock.
+    let waker = cx.waker().clone();
+    let mut state = self.state.lock().unwrap();
+    if let Some(result) = state.result.take() {
+      return Poll::Ready(Ok(result));
+    }
+    let old = state.waker.replace(waker);
+    drop(state);
+    drop(old);
+    Poll::Pending
   }
 }
 
@@ -71,7 +76,9 @@ impl<T> JoinSender<T> {
   pub fn complete(self, result: T) {
     let mut state = self.state.lock().unwrap();
     state.result = Some(result);
-    if let Some(waker) = state.waker.take() {
+    let waker = state.waker.take();
+    drop(state);
+    if let Some(waker) = waker {
       waker.wake();
     }
   }
