@@ -5,7 +5,7 @@ use crate::io_driver::IoDriver;
 use crate::lock::{Invariant, Lock};
 use crate::spec::types::{ResourceIdView, WakerView};
 use crate::types::{Interest, IoMode, ResourceId, Waker};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 use vstd::prelude::*;
 use vstd::resource::ghost_var::{GhostVar, GhostVarAuth};
@@ -57,6 +57,8 @@ pub struct IoResource {
   /// Locked because the socket can be dropped or used on another thread.
   wakers: Lock<Held>,
   driver: Arc<IoDriver>,
+  /// Set when it is registered: what the OS returns with its events. For `IoDriver` only.
+  pub(crate) key: AtomicUsize,
 }
 
 impl View for IoResource {
@@ -87,6 +89,7 @@ impl IoResource {
       readiness: AtomicU8::new(READABLE | WRITABLE),
       wakers: Lock::new(held, Ghost(auth.id())),
       driver,
+      key: AtomicUsize::new(0),
     };
     (Arc::new(resource), Tracked(auth))
   }
@@ -199,7 +202,7 @@ mod tests {
   use mio::net::UnixStream;
   use std::io::Write;
   use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-  use std::sync::Mutex;
+  use std::sync::{Mutex, Weak};
 
   struct CountWakes(AtomicUsize);
 
@@ -224,9 +227,7 @@ mod tests {
   }
 
   fn deregister(resource: &Arc<IoResource>, socket: &mut UnixStream) {
-    let result = unsafe {
-      ReactorHandle::new().deregister_io_resource(resource, &mut Source::new(socket))
-    };
+    let result = ReactorHandle::new().deregister_io_resource(resource, &mut Source::new(socket));
     assert!(matches!(result, IoResult::Ok(())));
   }
 
@@ -257,9 +258,7 @@ mod tests {
     impl std::task::Wake for DeregisterAll {
       fn wake(self: Arc<Self>) {
         for (resource, mut socket) in std::mem::take(&mut *self.0.lock().unwrap()) {
-          let result = unsafe {
-            resource.driver().deregister(&resource, &mut Source::new(&mut socket))
-          };
+          let result = resource.driver().deregister(&resource, &mut Source::new(&mut socket));
           assert!(matches!(result, IoResult::Ok(())));
         }
       }
@@ -317,6 +316,74 @@ mod tests {
     reactor.borrow_mut().park(Some(Duration::from_millis(0)));
     assert_eq!(weak.strong_count(), 0);
     assert_eq!(Arc::strong_count(&wakes), 1);
+  }
+
+  /// As if a program closed the descriptor of `a` too early, `b` got its number, and a copy kept
+  /// `a` open. Returns the other end of `a`, and `b` with its other end.
+  fn free_but_leave_known_to_the_os(reactor: &RefCell<Reactor>)
+    -> (Weak<IoResource>, UnixStream, UnixStream, [UnixStream; 2]) {
+    let ((mut a, a_peer), (mut b, b_peer)) = (UnixStream::pair().unwrap(), UnixStream::pair().unwrap());
+    let (resource, _other) = (register(&mut a), register(&mut b));
+    let weak = Arc::downgrade(&resource);
+    assert!(matches!(resource.driver().deregister(&resource, &mut Source::new(&mut b)), IoResult::Ok(())));
+    drop(resource);
+    reactor.borrow_mut().park(Some(Duration::from_millis(0)));
+    assert_eq!(weak.strong_count(), 0);
+    (weak, a_peer, a, [b, b_peer])
+  }
+
+  #[test]
+  fn an_event_of_a_freed_resource_is_ignored() {
+    let reactor = reactor();
+    let _guard = ReactorGuard::new(&reactor);
+    let (weak, mut a_peer, _a, _b) = free_but_leave_known_to_the_os(&reactor);
+    // It would keep the memory.
+    drop(weak);
+    a_peer.write_all(b"x").unwrap();
+    reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
+  }
+
+  /// The same mistake, and then new sockets get the freed memory.
+  #[test]
+  fn an_event_of_a_freed_resource_reaches_no_new_one() {
+    let reactor = reactor();
+    let _guard = ReactorGuard::new(&reactor);
+    let (weak, a_peer, _a, _b) = free_but_leave_known_to_the_os(&reactor);
+    let freed = weak.as_ptr().addr();
+    drop(weak);
+    let new: Vec<_> = (0..64)
+      .map(|_| {
+        let mut pair = UnixStream::pair().unwrap();
+        (register(&mut pair.0), pair)
+      })
+      .collect();
+    // The allocator decides whether one gets the freed address. Miri's often does not.
+    if !cfg!(miri) {
+      assert!(new.iter().any(|(resource, _)| Arc::as_ptr(resource).addr() == freed), "tests nothing");
+    }
+    // The first events of the new sockets: they can be written to.
+    reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
+    new.iter().for_each(|(resource, _)| resource.clear_readable());
+    drop(a_peer);
+    reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
+    assert!(new.iter().all(|(resource, _)| !resource.is_readable()));
+  }
+
+  /// The OS may still send events for the resource then.
+  #[test]
+  fn after_a_failed_deregistration_the_memory_stays_as_long_as_the_reactor() {
+    let reactor = reactor();
+    let guard = ReactorGuard::new(&reactor);
+    let (mut a, mut never_registered) = UnixStream::pair().unwrap();
+    let resource = register(&mut a);
+    let result = resource.driver().deregister(&resource, &mut Source::new(&mut never_registered));
+    assert!(matches!(result, IoResult::Err(_)));
+    let weak = Arc::downgrade(&resource);
+    drop(resource);
+    reactor.borrow_mut().park(Some(Duration::from_millis(0)));
+    assert_eq!(weak.strong_count(), 1);
+    drop((guard, reactor));
+    assert_eq!(weak.strong_count(), 0);
   }
 
   #[test]

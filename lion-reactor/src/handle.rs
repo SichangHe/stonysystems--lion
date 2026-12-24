@@ -53,11 +53,9 @@ impl ReactorHandle {
 
   /// Also works where the resource's reactor is not the current one, or is gone.
   ///
-  /// # Safety
-  ///
-  /// `source` must be what `resource` was registered with, and a resource can be deregistered
-  /// only once.
-  pub unsafe fn deregister_io_resource(
+  /// `source` must be what `resource` was registered with, and a resource must be deregistered
+  /// only once: the reactor's proofs need that, and else sockets lose events.
+  pub fn deregister_io_resource(
     &self,
     resource: &Arc<IoResource>,
     source: &mut Source,
@@ -69,8 +67,7 @@ impl ReactorHandle {
     match result.flatten() {
       Some((result, _wakers)) => result,
       // Its wakers stay until the resource is freed.
-      // SAFETY: as this function's.
-      None => unsafe { resource.driver().deregister(resource, source) },
+      None => resource.driver().deregister(resource, source),
     }
   }
 

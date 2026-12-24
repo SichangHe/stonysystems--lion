@@ -228,8 +228,7 @@ impl Drop for TcpStream {
   fn drop(&mut self) {
     let handle = ReactorHandle::new();
     let mut source = Source::new(&mut self.inner);
-    // SAFETY: `inner` was registered with it, and is dropped only once.
-    let _ = unsafe { handle.deregister_io_resource(&self.resource, &mut source) };
+    let _ = handle.deregister_io_resource(&self.resource, &mut source);
     self.kernel.drop_step();
   }
 }
