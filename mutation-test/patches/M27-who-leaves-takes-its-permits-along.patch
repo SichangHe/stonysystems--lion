@@ -1,0 +1,13 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -282,9 +282,7 @@ impl State {
+       }
+       lemma_unseen_positive(self.queue.line());
+     }
+-    if let Some(unseen) = unseen {
+-      self.permits.give_back(unseen);
+-    }
++    let _ = unseen;
+     // Also if it got nothing: it may have been in the way of smaller ones.
+     (self.queue.serve_all(&mut self.permits), waker)
+   }

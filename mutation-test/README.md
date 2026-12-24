@@ -61,6 +61,8 @@ A second review found M22 and M23. Verus rejects them since the bits are in a mo
 M24 and M25 are in the semaphore. Verus accepted both before, and rejects them since the semaphore says who leaves its line, and
 returns a receipt for the wakers that it called. A review found M26, which a first version of that receipt would have accepted.
 
+M27 is in the semaphore too. Verus accepted it before, and rejects it since each step says what it does to the stock of permits.
+
 ## Expected output
 
 Traceability matrix:

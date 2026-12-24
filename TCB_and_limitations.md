@@ -716,13 +716,15 @@ that the semaphore is closed. That this never happens is argued (the queue finds
 an `Acquire` keeps the ID that it got), not proven.
 Under the lock it is proven who is in the line after each step (`served`, `left`, `closed` and `polled` in
 `sync/semaphore.rs`): a waiter that leaves takes nobody else along, a poll takes only the grant of the ID that it was
-given, and all others stay until they are served or the semaphore is closed. Also checked: whoever is served there, or sent away, has
+given, and all others stay until they are served or the semaphore is closed. No step loses a permit: the stock, which is the free permits and
+those of waiters that were served but did not look yet, falls only by what a poll hands out, and what a leaver got but did not
+see goes back (`stocked`; not promised beyond 2^64 permits). `try_acquire`, `forget` and `forget_permits` do not say what they do to the stock. Also checked: whoever is served there, or sent away, has
 its waker called after the lock is released, also if another one panics. `Wakers::wake` gives a receipt
 (`Called`), and the functions of `Semaphore` that serve must return one for the wakers of a step that this lock has seen.
 Verus does not check that it is the step which served: code written to deceive could name any other step of this lock, also an
 extra one of its own that does nothing. Not covered is the plain Rust that calls these functions: that a dropped `Acquire` leaves the line, and that `close`
 sends all away.
-Not proven: that a permit is ever given back, that an `Acquire` polls with its own ID and not that of another
+Not proven: that a user ever gives a permit back, that an `Acquire` polls with its own ID and not that of another
 who asked for as many,
 and what plain Rust promises: `add_permits` needs a semaphore that may grow, so a mutex's semaphore
 must not be reachable from outside (`sync/owner.rs`); `Notify` and `mpsc` call the queue unchecked.
@@ -737,8 +739,7 @@ above), that the call of a waker reaches its task, and that `poll` replaces an o
 specification. `tests/waker_code.rs` tests this.
 
 Also not stated or weak: `lemma_waiter_bounded_liveness_env` concludes that a parked waiter is woken from the
-assumption that it is; `PermitKernel::give_back` promises the count only if it does not overflow;
-`State::give_back`, `leave` and `add` do not say how many permits are free after, as some go to waiters.
+assumption that it is; `PermitKernel::give_back` promises the count only if it does not overflow.
 
 **What the glue is trusted for:** the identity binding between the real
 `std::task::Waker` and the kernel's `WakerView = int` id; the call protocol (right
