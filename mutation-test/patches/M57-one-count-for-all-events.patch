@@ -1,0 +1,50 @@
+--- a/lion-reactor/src/readiness.rs
++++ b/lion-reactor/src/readiness.rs
+@@ -44,12 +44,13 @@
+ pub struct Readiness {
+   bits: PAtomicU32,
+   held: Tracked<AtomicInvariant<(AtomicCellId, Loc), (PermissionU32, Word), Follows>>,
++  old: Tracked<Counted>,
+ }
+ 
+ impl Readiness {
+   #[verifier::type_invariant]
+   spec fn wf(self) -> bool {
+-    self.held@.constant().0 == self.bits.id()
++    self.held@.constant().0 == self.bits.id() && self.old@.of() == self.held@.constant().1
+   }
+ 
+   pub closed spec fn id(&self) -> AtomicCellId {
+@@ -62,10 +63,15 @@
+   }
+ 
+   pub fn new(bits: u32) -> Self {
+-    let (bits, Tracked(held)) = PAtomicU32::new(bits);
+-    let tracked word = Word::new(held@.value);
++    let ghost first = bits;
++    let (bits, Tracked(mut held)) = PAtomicU32::new(bits);
++    let tracked mut word = Word::new(held@.value);
++    let ghost id = word.id();
++    let tracked old;
++    bits.fetch_add_wrapping(Tracked(&mut held), ONE_EVENT);
++    proof { old = word.count(held@.value); }
+     let held = Tracked(AtomicInvariant::new((bits.id(), word.id()), (held, word), 0));
+-    Readiness { bits, held }
++    Readiness { bits, held, old: Tracked(old) }
+   }
+ 
+   #[inline]
+@@ -85,12 +91,11 @@
+       set@.of() == self.word_id(),
+       set@.bits() == bits,
+   {
+-    let Tracked(counted) = self.count();
+     proof { use_type_invariant(self); }
+     let tracked set;
+     open_atomic_invariant!(self.held.borrow() => held => {
+       self.bits.fetch_or(Tracked(&mut held.0), bits);
+-      proof { set = held.1.set_of_event(bits, counted); }
++      proof { set = held.1.set_of_event(bits, self.old.borrow()); }
+     });
+     Tracked(set)
+   }

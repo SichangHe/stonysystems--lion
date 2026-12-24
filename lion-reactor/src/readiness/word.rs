@@ -90,8 +90,8 @@ impl Word {
     self.auth.update(&mut self.var, self.auth@ | bits);
   }
 
-  /// The bits of an event that was counted before.
-  pub proof fn set_of_event(tracked &mut self, bits: u32, tracked counted: &Counted) -> (tracked set: BitsSet)
+  /// The bits of an event that was counted before. Uses the count up, so that it serves no other event.
+  pub proof fn set_of_event(tracked &mut self, bits: u32, tracked counted: Counted) -> (tracked set: BitsSet)
     requires
       old(self).wf(),
       bits < ONE_EVENT,
