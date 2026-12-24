@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
-index 7470b52..68bb0de 100644
+index 0479c49..4aaffff 100644
 --- a/lion-executor/src/types/queues.rs
 +++ b/lion-executor/src/types/queues.rs
-@@ -810,7 +810,7 @@ impl Locked<'_> {
+@@ -807,7 +807,7 @@ impl Locked<'_> {
        g.sm.polling_is_seen(&g.polling, seen);
      }
      let ghost old_g = self.tokens@;

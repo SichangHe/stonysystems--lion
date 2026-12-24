@@ -1,0 +1,13 @@
+diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
+index 0479c49..f4fadfd 100644
+--- a/lion-executor/src/types/queues.rs
++++ b/lion-executor/src/types/queues.rs
+@@ -570,7 +570,7 @@ impl WokenQueue {
+       locked.unlock();
+       return Woken::Already(Tracked(noted.tracked_unwrap()));
+     }
+-    if owner_in(now) != self.worker {
++    if false { // M81: the owner does not matter
+       locked.unlock();
+       return Woken::Elsewhere(now, Tracked(now_seen.tracked_unwrap()), Tracked(unused.tracked_unwrap()));
+     }
