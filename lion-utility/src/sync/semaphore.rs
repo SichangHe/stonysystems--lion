@@ -214,6 +214,9 @@ impl<'a> Future for Acquire<'a> {
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = unsafe { self.get_unchecked_mut() };
+    // `granted` stays true: another poll would give the same permit again, and so a second
+    // `&mut` to what a `Mutex` holds.
+    assert!(!this.completed, "Acquire polled after completion");
     match poll_acquire_inner(&this.sem.inner, &this.granted, &mut this.id, &mut this.parked, cx) {
       Poll::Ready(Ok(())) => {
         // The permit now lives in the SemaphorePermit (released by its Drop).
