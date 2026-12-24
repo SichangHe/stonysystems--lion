@@ -138,8 +138,9 @@ theorems:
 - **A sleep of less than 1 ms does not wait**: `lion::time::sleep` returns at once, so a task that loops over it
   never gives up its turn. The fix is on branch `everything`.
 - **The top theorem is stated but not proven.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
-  of workers (`every_task_finishes`). Nothing may rely on it yet. Proven so far: that it has a state to start from
-  (`theorem_has_a_start`), the wait in the queue (`waiting_task_is_polled`), and what the reactor does. The theorem
+  of workers (`every_task_finishes`). Nothing may rely on it yet. Proven so far: that its assumptions
+  do not contradict each other (`the_assumptions_can_hold`: a whole run with one timer, but without sockets and without
+  wakes from other workers), the wait in the queue (`waiting_task_is_polled`), and what the reactor does. The theorem
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
   below about the theorem, its assumptions and its environment is about the version before. What the new statement assumes
   is marked ASSUMED in that file. Known limits:
