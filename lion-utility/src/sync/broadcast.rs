@@ -1,7 +1,7 @@
 //! A channel whose every receiver gets every value, unless it falls behind. The verified
 //! `BroadcastKernel` decides what each one gets next.
 //!
-//! TODO: slow: with 1 receiver, a message costs 139 ns instead of 112 in the version before. That cloned a value under the
+//! TODO: slow: with 1 receiver, a message costs 155 ns instead of 112 in the version before. That cloned a value under the
 //! channel's lock, so a `clone` that uses the channel hung. Here each value has memory and a lock of its own. To try: the
 //! last receiver takes the value instead of cloning it.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
