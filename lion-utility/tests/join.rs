@@ -107,7 +107,8 @@ fn an_error_has_the_id_of_the_handle() {
         let task = handle.spawn(async { std::panic::resume_unwind(Box::new(())) });
         let id = task.id();
         while !task.is_finished() {
-          std::hint::spin_loop();
+          // Both threads may share a CPU: with `spin_loop` this would then use up its time slice each time.
+          std::thread::yield_now();
         }
         let result: Result<(), _> = Runtime::new().unwrap().block_on(task);
         result.unwrap_err().id() != id
