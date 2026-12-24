@@ -315,8 +315,11 @@ theorems:
   Each such thread has an executor of its own, `CALLER` in `lion-executor/src/lib.rs`, until it ends. So several threads may be
   inside `block_on` at once. Inside another `block_on` or a task, both `MultiRuntime::block_on` and dropping the
   runtime panic: a worker could wait for itself. `lion/tests/callers.rs` tests this; nothing of it is proven.
-  `block_in_place` makes an inner `block_on` possible. The worker that waits there runs no task meanwhile: `spawn` leaves it out, unless
-  there is no other. With one worker, whoever waits there for a task waits forever.
+  `block_in_place` makes an inner `block_on` possible. The worker that waits there runs no task and serves no socket meanwhile. On the
+  thread that it waits for, `spawn` and the first wait for a socket leave it out, unless there is no other. All other threads, also those of
+  `spawn_blocking`, do not know that it waits, and may still give it tasks and sockets. If the closure waits for one of these, or, with
+  one worker, for any task, it waits forever. The same holds for a task that blocks its worker in another way, as with `block_on` of a
+  runtime of its own.
 - **A `LocalSet` belongs to the thread and runtime that first run it**; in others it panics, where Tokio's may move. Until its first
   `run_until` or `block_on` it keeps its tasks. Then they go into the queue of that thread's executor, and run whenever that runs, also
   while nobody waits in the set. Dropping the set drops their futures at once. `lion-executor/src/local_set.rs`, plain Rust, does this;

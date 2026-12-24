@@ -162,6 +162,19 @@ fn what_comes_before_the_registration_is_seen() {
   });
 }
 
+#[test]
+fn a_writer_may_wait_first() {
+  let rt = runtime(1);
+  let (ours, _theirs) = rt.block_on(async { pair() });
+  let busy = occupy(rt.handle());
+  thread::scope(|s| {
+    let wait = s.spawn(|| block_on_plainly(ours.writable()));
+    thread::sleep(SHORT);
+    drop(busy);
+    wait.join().unwrap().unwrap();
+  });
+}
+
 /// Otherwise the worker would register whatever has its number now, and the second socket could not be.
 #[test]
 fn a_socket_that_is_gone_is_not_registered() {

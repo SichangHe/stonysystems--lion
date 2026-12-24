@@ -5,8 +5,10 @@ use lion::task::{block_in_place, spawn_blocking, spawn_local, yield_now, LocalSe
 use lion::time::{sleep, timeout};
 use std::future::{pending, Future};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::pin::Pin;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError::Disconnected, Sender};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::thread;
 use std::time::Duration;
 
@@ -156,6 +158,94 @@ fn a_task_that_comes_as_the_set_is_dropped_is_cancelled() {
   let task = told.try_recv().unwrap();
   assert!(task.is_finished());
   assert!(one().block_on(task).unwrap_err().is_cancelled());
+}
+
+/// Spawns as it is dropped. The new task holds the second sender.
+struct SpawnsLate(Sender<lion::JoinHandle<()>>, Option<Sender<()>>);
+
+impl Drop for SpawnsLate {
+  fn drop(&mut self) {
+    self.0.send(spawn_local(holds(self.1.take().unwrap()))).unwrap()
+  }
+}
+
+#[test]
+fn a_task_of_a_destructor_ends_with_the_set() {
+  for (is_aborted, in_block_on) in [(true, true), (false, true), (false, false)] {
+    in_time(move || {
+      let (rt, set, (tell, told), (start, end)) = (several(), LocalSet::new(), channel(), channel());
+      let late = SpawnsLate(tell, Some(start));
+      let task = set.spawn_local(async move { let _late = late; pending::<()>().await });
+      set.block_on(&rt, yield_now());
+      let task = if is_aborted {
+        assert!(set.block_on(&rt, async { task.abort(); task.await }).unwrap_err().is_cancelled());
+        drop(set);
+        None
+      } else {
+        if in_block_on { rt.block_on(async { drop(set) }) } else { drop(set) }
+        Some(task)
+      };
+      is_gone(end);
+      for task in [Some(told.try_recv().unwrap()), task].into_iter().flatten() {
+        assert!(rt.block_on(task).unwrap_err().is_cancelled());
+      }
+    });
+  }
+}
+
+#[test]
+fn a_task_of_a_future_that_panics_is_in_the_set() {
+  struct Panics(#[allow(dead_code)] SpawnsLate);
+  impl Future for Panics {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> { panic!("mine") }
+  }
+  let (rt, set, (tell, told), (start, end)) = (several(), LocalSet::new(), channel(), channel());
+  let task = set.spawn_local(Panics(SpawnsLate(tell, Some(start))));
+  assert!(set.block_on(&rt, task).unwrap_err().is_panic());
+  drop(set);
+  is_gone(end);
+  assert!(rt.block_on(told.try_recv().unwrap()).unwrap_err().is_cancelled());
+}
+
+/// In the rest of the poll in which a task dropped its set, and under a guard that outlives the set.
+#[test]
+fn a_set_that_is_gone_takes_no_task() {
+  in_time(|| {
+    let (rt, set, (tell, told)) = (several(), Arc::new(LocalSet::new()), channel());
+    let last = set.clone();
+    let (go_on, may_go_on) = lion::sync::oneshot::channel::<()>();
+    drop(set.spawn_local(async move { may_go_on.await.unwrap(); drop(last); tell.send(spawn_local(async {})).unwrap() }));
+    rt.block_on(set.run_until(yield_now()));
+    drop(set);
+    rt.block_on(async { go_on.send(()).unwrap(); yield_now().await; yield_now().await });
+    assert!(rt.block_on(told.try_recv().unwrap()).unwrap_err().is_cancelled());
+    let set = LocalSet::new();
+    let _guard = set.enter();
+    drop(set);
+    assert!(rt.block_on(async { spawn_local(async {}).await }).unwrap_err().is_cancelled());
+  });
+}
+
+#[test]
+fn an_aborted_task_drops_its_values() {
+  let (rt, set, (start, end)) = (several(), LocalSet::new(), channel());
+  let task = set.spawn_local(holds(start));
+  set.block_on(&rt, async { yield_now().await; task.abort(); assert!(task.await.unwrap_err().is_cancelled()) });
+  is_gone(end);
+}
+
+/// A second panic would end the process.
+#[test]
+fn a_future_that_a_worker_refuses_may_panic() {
+  struct Bad;
+  impl Drop for Bad {
+    fn drop(&mut self) { panic!("mine") }
+  }
+  let rt = several();
+  let spawns = async { let bad = Bad; drop(LocalSet::new().spawn_local(async move { let _bad = bad; })) };
+  assert_eq!(message(rt.block_on(rt.handle().spawn(spawns)).unwrap_err().into_panic()), "mine");
 }
 
 #[test]

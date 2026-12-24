@@ -17,8 +17,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 
 thread_local! {
-  /// Whose `run_until` or task is polled here, or whose guard lives.
-  static CURRENT: RefCell<Option<Weak<Set>>> = const { RefCell::new(None) };
+  /// Whose `run_until` is polled here, whose task is polled or dropped, or whose guard lives. It stays until then, so that it can
+  /// refuse a task that comes after its `LocalSet` is gone.
+  static CURRENT: RefCell<Option<Arc<Set>>> = const { RefCell::new(None) };
 }
 
 /// Dropping it cancels its tasks.
@@ -56,6 +57,8 @@ impl LocalSet {
   /// As `spawn_local` on a worker of a runtime of several threads.
   pub fn spawn_local<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
     if with_current(|current| current.is_some_and(Entry::is_worker)) {
+      // Before the panic: its destructor may panic too.
+      drop(future);
       std::panic::panic_any(NO_LOCAL_TASK);
     }
     self.0.spawn(future)
@@ -87,7 +90,7 @@ impl LocalSet {
 
   /// Until the guard is dropped, `spawn_local` gives tasks to this set.
   pub fn enter(&self) -> LocalEnterGuard {
-    enter(Arc::downgrade(&self.0))
+    enter(self.0.clone())
   }
 }
 
@@ -98,15 +101,18 @@ pub trait BlockOn {
 
 impl Drop for LocalSet {
   fn drop(&mut self) {
-    let gone = State { is_gone: true, ..State::default() };
-    let state = replace(&mut *lock(&self.0.0), gone);
-    state.held.iter().for_each(|task| task.cancel());
+    let mut state = lock(&self.0.0);
+    state.is_gone = true;
+    let (early, held) = (std::mem::take(&mut state.early), std::mem::take(&mut state.held));
+    drop(state);
+    held.iter().for_each(|task| task.cancel());
+    drop(early);
   }
 }
 
 /// The set that `spawn_local` uses here, unless its tasks run in another queue than that of the current runtime.
 pub(crate) fn current() -> Option<Arc<Set>> {
-  let set = CURRENT.try_with(|current| current.borrow().as_ref()?.upgrade()).ok()??;
+  let set = CURRENT.try_with(|current| current.borrow().clone()).ok()??;
   let queue = lock(&set.0).queue.clone();
   let fits = with_current(|current| match (current, &queue) {
     (Some(Entry { here, .. }), Some(queue)) => Arc::ptr_eq(&here.ctx, &queue.ctx),
@@ -115,13 +121,13 @@ pub(crate) fn current() -> Option<Arc<Set>> {
   fits.then_some(set)
 }
 
-fn enter(set: Weak<Set>) -> LocalEnterGuard {
+fn enter(set: Arc<Set>) -> LocalEnterGuard {
   let before = CURRENT.try_with(|current| current.replace(Some(set))).ok().flatten();
   LocalEnterGuard { before, _here: PhantomData }
 }
 
 pub struct LocalEnterGuard {
-  before: Option<Weak<Set>>,
+  before: Option<Arc<Set>>,
   _here: PhantomData<*const ()>,
 }
 
@@ -213,6 +219,7 @@ impl<F: Future<Output: Send> + Send + 'static> Held for Task<F> {
   fn cancel(&self) {
     let place = replace(&mut *lock(&self.future), Place::Gone);
     if let Place::Rests(future) = place {
+      let _entered = self.enter();
       self.end(future);
     }
     // What is left of it in the queue ends too, when that runs again.
@@ -225,6 +232,11 @@ impl<F: Future<Output: Send> + Send + 'static> Held for Task<F> {
 }
 
 impl<F: Future> Task<F> {
+  /// `None` only once the set is gone. Then the future is too.
+  fn enter(&self) -> Option<LocalEnterGuard> {
+    self.set.upgrade().map(enter)
+  }
+
   fn end(&self, future: Pin<Box<F>>) {
     let result = catch_unwind(AssertUnwindSafe(|| drop(future)));
     self.shared.finish(Err(match result {
@@ -251,6 +263,8 @@ impl<F: Future> Future for Run<F> {
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
     let task = &self.0;
+    // Before `future`, so that it still holds as that is dropped by a panic.
+    let _entered = task.enter();
     let mut place = lock(&task.future);
     if !matches!(*place, Place::Rests(_)) {
       // Cancelled. Its `JoinHandle` knows.
@@ -258,7 +272,6 @@ impl<F: Future> Future for Run<F> {
     }
     let Place::Rests(mut future) = replace(&mut *place, Place::Runs) else { unreachable!() };
     drop(place);
-    let _entered = enter(task.set.clone());
     let result = future.as_mut().poll(cx);
     let mut place = lock(&task.future);
     match *place {
@@ -284,6 +297,8 @@ impl<F: Future> Future for Run<F> {
 /// Aborted, or its executor ends.
 impl<F: Future> Drop for Run<F> {
   fn drop(&mut self) {
-    let _future = replace(&mut *lock(&self.0.future), Place::Gone);
+    let future = replace(&mut *lock(&self.0.future), Place::Gone);
+    let _entered = self.0.enter();
+    drop(future);
   }
 }
