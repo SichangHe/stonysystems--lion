@@ -5,8 +5,8 @@
 use crate::sync::block_on;
 use crate::sync::broadcast_kernel::{BRecv, BroadcastKernel};
 use crate::sync::notify::Notify;
+use crate::sync::queue::drop_each;
 use std::collections::VecDeque;
-use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub mod error {
@@ -348,14 +348,8 @@ impl<T> Drop for Receiver<T> {
     if is_last {
       self.channel.receivers_gone.notify_waiters();
     }
-    // Not under the lock, as in `send`. One by one: two panics at once would abort the process.
-    let mut panics = unseen.into_iter().filter_map(|value| catch_unwind(AssertUnwindSafe(|| drop(value))).err());
-    let first = panics.next();
-    // Dropping a panic could panic too.
-    panics.for_each(std::mem::forget);
-    if let Some(panic) = first.filter(|_| !std::thread::panicking()) {
-      resume_unwind(panic);
-    }
+    // Not under the lock, as in `send`.
+    drop_each(unseen);
   }
 }
 

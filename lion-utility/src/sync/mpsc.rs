@@ -5,7 +5,7 @@
 use crate::sync::block_on;
 use crate::sync::channel_kernel::ChannelKernel;
 use crate::sync::notify::Notify;
-use crate::sync::queue::{any_unit, both, Look, Queue, Single, Wakers, USED_UP};
+use crate::sync::queue::{any_unit, both, drop_each, Look, Queue, Single, Wakers, USED_UP};
 use crate::time::{timeout, Duration};
 use lion_executor::{contain, coop};
 use std::collections::VecDeque;
@@ -254,7 +254,7 @@ impl<T> Channel<T> {
     buffer.extend(std::iter::from_fn(|| state.pop()).take(limit - 1));
     let wakers = state.serve_senders();
     drop(state);
-    wakers.map(Wakers::wake);
+    wake_with_value(wakers);
     Poll::Ready(1 + buffer.len() - n_before)
   }
 
@@ -285,12 +285,12 @@ impl<T> Channel<T> {
       let values: Vec<T> = std::iter::from_fn(|| state.pop()).collect();
       drop(state);
       // Not under the lock: their `drop` may run any code.
-      drop(values);
+      drop_each(values);
     });
   }
 }
 
-/// For who has taken a value out: a waker that panics must not lose it.
+/// For who has taken values out: a waker that panics must lose neither them nor their number.
 #[inline(always)]
 fn wake_with_value(wakers: Option<Wakers>) {
   if let Some(wakers) = wakers {

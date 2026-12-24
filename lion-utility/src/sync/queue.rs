@@ -7,6 +7,7 @@ use crate::sync::channel_kernel::ChannelKernel;
 use crate::sync::channel_kernel::ch_wf;
 use lion_executor::contain;
 use std::collections::VecDeque;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::task::Waker;
 use vstd::prelude::*;
 
@@ -663,6 +664,22 @@ pub(crate) fn both(first: impl FnOnce(), then: impl FnOnce()) {
   first();
   if let Some(then) = then.0.take() {
     then();
+  }
+}
+
+/// One by one, as two panics at once would abort the process. The first goes on, unless there is one already.
+pub(crate) fn drop_each<T>(values: impl IntoIterator<Item = T>) {
+  let drop_one = |value| catch_unwind(AssertUnwindSafe(|| drop(value))).err();
+  let mut panics = values.into_iter().filter_map(drop_one);
+  let first = panics.next();
+  // Dropping a panic could panic too.
+  panics.for_each(std::mem::forget);
+  if let Some(panic) = first {
+    if std::thread::panicking() {
+      std::mem::forget(panic);
+    } else {
+      resume_unwind(panic);
+    }
   }
 }
 

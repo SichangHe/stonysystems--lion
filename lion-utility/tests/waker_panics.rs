@@ -193,7 +193,13 @@ fn a_queued_senders_waker_that_panics() {
     Poll::Ready(value) => value,
     Poll::Pending => None,
   };
-  for receive in [try_recv, recv] {
+  let recv_many: Receive = |rx| {
+    let mut buffer = Vec::new();
+    let n = rx.poll_recv_many(&mut Context::from_waker(Waker::noop()), &mut buffer, 9);
+    assert!(matches!(n, Poll::Ready(1)));
+    buffer.pop()
+  };
+  for receive in [try_recv, recv, recv_many] {
     let (tx, mut rx) = full();
     let waker = Arc::new(Panicking::default());
     let mut reserve = pin!(tx.reserve());
