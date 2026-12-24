@@ -167,13 +167,20 @@ theorems:
   of a socket that it drops, the reactor's proofs do not hear.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
-  - *Shown*: a `JoinHandle` never finishes if its task panicked or its runtime was dropped
-    first. Nothing ever produces `JoinError`.
+  - *Shown* by the ignored tests in `lion/tests/old_bugs.rs`, in the words of each test's name:
+    - A panic in a spawned task leaves `block_on`. A handle of a task whose runtime was dropped, or of a
+      blocking closure that panicked, waits for ever. Nothing ever produces `JoinError`. A blocking
+      closure that waits for a later one may hang although a thread of the pool is free.
+    - Of two tasks that accept on one listener, one is never woken. A dropped write half does not end
+      the stream for the peer. A read after the socket's runtime ended waits for ever, as does a UDP
+      read whose peer refuses. `try_io` for a write makes a later read wait for ever.
+      `poll_read_ready` polls without a pause. `connect` tries only the first address, and names are
+      looked up on the runtime's thread.
+    - `#[lion::main(flavor = "multi_thread")]` starts one thread. Some tasks of a runtime with several
+      threads run only during `block_on`. `spawn` panics in the destructor of a thread-local.
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
     than its reactor's can miss an event between the failed read and `set_waker`, and then
     sleeps forever.
-  - *Only reasoned*: a socket holds one waker per direction, so of two tasks in `recv_from` or
-    `accept` on one socket, the first is never woken.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped. Their memory
     then stays as long as the reactor.
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
