@@ -22,7 +22,8 @@ use crate::reactor::{invariants::reactor_inv, reactor_progress};
 #[cfg(verus_keep_ghost)]
 use crate::utilities::invariants::wakeup_guarantee::utilities_inv;
 
-// The theorem follows one task and counts only the ticks of the worker w that owns it.
+// The theorem follows one task and counts only the ticks of the worker w that owns it. It is only for a task that nobody steals: see
+// `stays_with_its_worker`.
 
 verus! {
 
@@ -110,8 +111,9 @@ pub open spec fn somebody_wakes_in_time(s: RuntimeState, w: WorkerId, tid: TaskI
   ==> waiting(s.workers[w]).contains(tid)
 }
 
-/// ONLY FOR NOW: thieves may take other tasks out of w's queue, but not tid. Today no code steals, so it holds. The next step on
-/// the way to stealing takes this out.
+/// ASSUMED: thieves may take other tasks out of w's queue, but not tid. A runtime with several workers steals of itself, and nothing in it
+/// keeps tid from that. So this is sure to hold only if the runtime has one worker, or if stealing is switched off (`never_steal`). Else it
+/// holds for a task that nobody happens to steal. For a task that may be stolen there is `crate::stealing`.
 pub open spec fn stays_with_its_worker(s: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
   nobody_steals(s.workers[w].queue, tid)
 }

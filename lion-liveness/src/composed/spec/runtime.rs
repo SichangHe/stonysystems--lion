@@ -10,9 +10,9 @@ use crate::reactor::spec::log::Log as ReactorLog;
 use crate::utilities::spec::log::Log as TaskLog;
 
 // A runtime with any number of workers. Each worker has its own queue, reactor, tasks, and logs. There is no log of
-// all workers together, so nothing says in what order events of two workers came. Workers number their
-// tasks on their own, so a `TaskId` means something only together with its worker. The theorem with stealing (`crate::stealing`)
-// needs one source of IDs for all workers.
+// all workers together, so nothing says in what order events of two workers came. Each worker has its own map of tasks here, so
+// a `TaskId` is looked up together with its worker. In the code, all workers take their IDs from one source, which gives none
+// twice. This theorem does not need that, but the one with stealing (`crate::stealing`) does.
 //
 // The thread that calls `block_on` is no worker, and is not in here. Its future is no task.
 
@@ -71,8 +71,8 @@ impl RuntimeState {
 // === The owner of a task ===
 
 /// Task tid of worker w: it joined w's queue when it was new. So w is its owner.
-/// It stays the owner for the whole life of the task.
-/// PROVEN in lion-executor (`WokenQueue::wake`): a woken task joins only the queue that it was spawned into. The theorem does
+/// It stays the owner for the whole life of the task, as this theorem assumes that nobody steals it.
+/// PROVEN in lion-executor (`WokenQueue::wake`): a woken task joins only the queue of its owner. The theorem does
 /// not need it, since `called_wakers_wake` and `somebody_wakes_in_time` already say that the task is in w's queue.
 /// The theorem starts when the task is in some queue, so it holds however that worker was chosen. If a thread that is no worker
 /// spawns the task, the workers take turns.
@@ -121,7 +121,7 @@ pub open spec fn nobody_steals(q: Seq<QueueEvent>, tid: TaskId) -> bool {
 }
 
 /// What the worker has not seen yet keeps to the rules, too: a thief takes the first tasks. A steal by this worker is never new to
-/// it. PLANNED, like the events. Today no code steals, so it holds.
+/// it. PROVEN in lion-executor (`Executor::inv`).
 pub open spec fn news_ok(l: WorkerLogs) -> bool {
   &&& forall |i: int| l.worker.len() <= i && #[trigger] is_stolen_at(looked(l), i) ==> stolen_were_first(looked(l), i)
   &&& forall |i: int| l.worker.len() <= i ==> !#[trigger] is_theft_at(looked(l), i)

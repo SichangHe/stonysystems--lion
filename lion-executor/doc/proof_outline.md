@@ -2,7 +2,7 @@
 
 (authored by agents)
 
-lion-executor proves that its scheduler keeps nine rules about its log, `executor_inv`. They hold for
+lion-executor proves that its scheduler keeps ten rules about its log, `executor_inv`. They hold for
 the empty log of a new executor, and every `tick()` keeps them. lion-liveness builds on seven
 of them, and its example runs show an eighth. [invariants_and_tick.md](./invariants_and_tick.md) says how the proof works.
 
@@ -26,8 +26,9 @@ Both are in `lion-framework-spec`:
 | `finds_what_waits` | The worker finds the queue empty only if nothing waits there. |
 | `valid_task_polling` | Only spawned tasks are polled. The result is `Invalid` exactly if the task had finished before. |
 | `fifo_task_selection` | Each poll takes the front of the queue. It may pass over entries of finished tasks. So every poll moves each waiting task forward. |
-| `thieves_take_the_first` | A thief takes at least one task and at most all, always the first ones. No code steals yet, so today this says nothing. |
-| `steals_when_empty` | A worker steals only after it found its queue empty, in the same tick. This, too, says nothing today. |
+| `thieves_take_the_first` | A thief takes at least one task and at most all, always the first ones. |
+| `steals_when_empty` | A worker steals only after it found its queue empty, in the same tick. |
+| `stolen_task_runs_next` | After a worker logs a steal, it next logs the poll of the first stolen task, which uses up no entry of the queue. |
 
 ## What lion-liveness adds, and what it does not yet
 

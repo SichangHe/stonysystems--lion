@@ -6,12 +6,24 @@ use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::Arc;
-use crate::ExecutorHandle;
+use crate::handle::InnerHandle;
+use crate::workers::{ExecutorHandle, Workers};
 
 #[derive(Clone)]
-struct Entry {
-  handle: ExecutorHandle,
-  reactor: Rc<RefCell<Reactor>>,
+pub(crate) struct Entry {
+  /// Of `spawn`.
+  pub(crate) handle: ExecutorHandle,
+  /// Of `spawn_local`: the runtime's own queue, which this thread empties.
+  pub(crate) here: InnerHandle,
+  /// If this thread is a worker, all of its runtime.
+  pub(crate) worker_of: Option<Arc<Workers>>,
+  pub(crate) reactor: Rc<RefCell<Reactor>>,
+}
+
+impl Entry {
+  pub(crate) fn is_worker(&self) -> bool {
+    self.worker_of.is_some()
+  }
 }
 
 struct Entries {
@@ -34,8 +46,13 @@ thread_local! {
   static ENTRIES: ManuallyDrop<RefCell<Entries>> = const { ManuallyDrop::new(RefCell::new(Entries::EMPTY)) };
 }
 
-pub(crate) fn with_handle<R>(f: impl FnOnce(Option<&ExecutorHandle>) -> R) -> R {
-  ENTRIES.with(|entries| f(entries.borrow().current().map(|entry| &entry.handle)))
+pub(crate) fn with_current<R>(f: impl FnOnce(Option<&Entry>) -> R) -> R {
+  ENTRIES.with(|entries| f(entries.borrow().current()))
+}
+
+/// Whether this thread is inside `block_on`, also in a task, or drops a runtime.
+pub fn is_inside_block_on() -> bool {
+  ENTRIES.with(|entries| !entries.borrow().running.is_empty())
 }
 
 /// Changes the entries, and the current reactor with them.
@@ -55,15 +72,28 @@ fn change(f: impl FnOnce(&mut Entries)) {
 pub(crate) struct Built(Entry);
 
 impl Built {
-  pub(crate) fn new(handle: ExecutorHandle, reactor: Rc<RefCell<Reactor>>) -> Self {
-    let entry = Entry { handle, reactor };
+  pub(crate) fn new(entry: Entry) -> Self {
     change(|entries| entries.built.push(entry.clone()));
     Built(entry)
   }
 
+  /// Never the current one outside of its `block_on`.
+  pub(crate) fn unlisted(entry: Entry) -> Self {
+    Built(entry)
+  }
+
+  pub(crate) fn entry(&self) -> &Entry {
+    &self.0
+  }
+
   /// Until the guard is dropped, this runtime is the current one.
   pub(crate) fn enter(&self) -> Entered<'_> {
-    change(|entries| entries.running.push(self.0.clone()));
+    self.enter_for(self.0.handle.clone())
+  }
+
+  /// As `enter`, but `spawn` uses `handle`.
+  pub(crate) fn enter_for(&self, handle: ExecutorHandle) -> Entered<'_> {
+    change(|entries| entries.running.push(Entry { handle, ..self.0.clone() }));
     Entered(self)
   }
 }
@@ -78,7 +108,7 @@ impl Drop for Entered<'_> {
 
 impl Drop for Built {
   fn drop(&mut self) {
-    let ctx = &self.0.handle.inner.ctx;
-    change(|entries| entries.built.retain(|entry| !Arc::ptr_eq(&entry.handle.inner.ctx, ctx)));
+    let worker = &self.0.here.worker;
+    change(|entries| entries.built.retain(|entry| !entry.here.worker.is_same(worker)));
   }
 }

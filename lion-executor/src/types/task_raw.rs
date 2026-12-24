@@ -9,7 +9,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use vstd::atomic::{PAtomicU8, PAtomicUsize, PermissionUsize};
+use vstd::atomic::{PAtomicU64, PAtomicUsize, PermissionUsize};
 use vstd::cell::pcell::PCell;
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
@@ -18,16 +18,18 @@ use super::task::{drop_owner, drop_ref, LiveTask, OwnerToken, RefToken, TaskRef}
 use super::queues::WokenQueue;
 use super::task_state::{Flags, HeaderPerm, TaskShared, TaskSm};
 use super::waker::with_task_context;
-use super::{PollResult, WakeCtx, TID};
+use super::table::Table;
+use super::{PollResult, TID};
 
 verus! {
 
 pub struct TaskHeader {
   pub n_refs: PAtomicUsize,
   pub vtable: &'static TaskVTable,
-  pub ctx: Arc<WakeCtx>,
-  /// Whether a wake has anything to do: see `task_state::Word`.
-  pub word: PAtomicU8,
+  /// All workers of the runtime. The word says which of them has the task.
+  pub ctx: Arc<Table>,
+  /// Whose queue a wake must go to, if it has anything to do: see `task_state::Word`.
+  pub word: PAtomicU64,
   /// The lock of the queue in `ctx` guards this and the next.
   pub flags: PCell<Flags>,
   /// The task's index in the live task list.
@@ -72,9 +74,9 @@ impl FuturePerm {
 #[verifier::external_body]
 pub fn allocate<F: Future<Output = ()> + Send + 'static>(
   future: F,
-  ctx: Arc<WakeCtx>,
+  ctx: Arc<Table>,
   n_refs: PAtomicUsize,
-  word: PAtomicU8,
+  word: PAtomicU64,
   flags: PCell<Flags>,
   live_idx: PCell<usize>,
   ticket_issuer: Ghost<InstanceId>,
@@ -246,11 +248,8 @@ impl LiveTask {
   #[verifier::external_body]
   pub(super) fn into_parts(self) -> (r: (*mut TaskHeader, Tracked<OwnerToken>))
     ensures
-      r.1@.wf(r.0),
-      r.0@.addr == self@,
-      r.1@.ticket_issuer() == self.ticket_issuer(),
-      r.1@.header() == self.spec_header(),
-      r.1@.future.pollable(),
+      r.0 == self.ptr,
+      r.1@ == self.token@,
   {
     (ManuallyDrop::new(self).ptr, Tracked::assume_new())
   }

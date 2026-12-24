@@ -9,7 +9,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use vstd::atomic::{PAtomicU8, PAtomicUsize};
+use vstd::atomic::{PAtomicU64, PAtomicUsize};
 use vstd::cell::pcell::{self, PCell};
 use vstd::invariant::InvariantPredicate;
 use vstd::open_atomic_invariant;
@@ -18,10 +18,10 @@ use vstd::raw_ptr::ptr_ref;
 use vstd::tokens::{ElementToken, InstanceId, ValueToken};
 use super::task_raw::*;
 use super::task_state::*;
-use super::waker::CtxIds;
+use super::table::{RuntimeIds, Table};
 use super::ids::{IdSm, IdSource};
 use super::queues::Woken;
-use super::{PollResult, WakeCtx, TID};
+use super::{PollResult, TID, WorkerId};
 
 verus! {
 
@@ -101,7 +101,7 @@ impl TaskRef {
     self.spec_header().id@
   }
 
-  pub closed spec fn ctx_ids(self) -> CtxIds {
+  pub closed spec fn ctx_ids(self) -> RuntimeIds {
     self.spec_header().ctx.ids()
   }
 
@@ -189,28 +189,61 @@ impl TaskRef {
     let tracked token = self.token.borrow();
     let tracked mut noted = None;
     let tracked mut unused = None;
-    let word;
+    let tracked mut seen = None;
+    let mut word;
     open_atomic_invariant!(token.shared.word.borrow() => held => {
       word = header.word.load(Tracked(&held.perm));
       proof {
         let tracked accepted = token.accepted.tracked_borrow();
         token.shared.sm.accepted_is_not_new(accepted.value(), &held.word, accepted);
-        if word == LIVE { unused = Some(one); } else { noted = Some(WakeNoted::not_live(&held.word, one)); }
+        if held.word.value() is At {
+          unused = Some(one);
+          seen = Some(token.shared.sm.see_owner(&held.word));
+        } else {
+          noted = Some(WakeNoted::not_live(&held.word, one));
+        }
       }
     });
-    if word != LIVE {
-      if word == BLOCK_ON {
-        header.ctx.wake_block_on();
+    if !has_place(word) {
+      if word != DONE {
+        header.ctx.worker(owner_in(word)).wake_block_on();
       }
       return Tracked(noted.tracked_unwrap());
     }
-    match header.ctx.queue().wake(self, Tracked(unused.tracked_unwrap())) {
-      Woken::Already(noted) => noted,
-      Woken::Joined(joined) => {
-        let Tracked(told) = header.ctx.tell(joined);
-        Tracked(WakeNoted::told(&told, self))
-      },
+    loop
+      invariant
+        self.wf() && self.accepted() && !self.is_block_on(),
+        *header == self.ref_token().header(),
+        word & 0x6_0000 == 0,
+        place_in(word).n_steals <= MAX_STEALS,
+        self.ctx_ids().of(place_in(word).owner) is Some,
+        seen matches Some(s) && self.has_seen(word, s),
+        unused is Some,
+      decreases MAX_STEALS - place_in(word).n_steals,
+    {
+      let ctx = header.ctx.worker(owner_in(word));
+      match ctx.queue().wake(self, word, Tracked(seen.tracked_unwrap()), Tracked(unused.tracked_unwrap())) {
+        Woken::Already(noted) => return noted,
+        Woken::Joined(joined) => {
+          let Tracked(told) = ctx.tell(joined);
+          return Tracked(WakeNoted::told(&told, self));
+        },
+        // It was stolen meanwhile, so it was stolen more often. Again, with its new owner.
+        Woken::Elsewhere(now, now_seen, one) => {
+          word = now;
+          proof {
+            seen = Some(now_seen.get());
+            unused = Some(one.get());
+          }
+        },
+      }
     }
+  }
+
+  /// The word was read, and names the owner.
+  pub open spec fn has_seen(self, word: u64, seen: TaskSm::owners) -> bool {
+    &&& seen.instance_id() == self.ticket_issuer()
+    &&& seen.key() == place_in(word).n_steals && seen.value() == place_in(word).owner
   }
 }
 
@@ -279,9 +312,15 @@ pub tracked struct OwnerToken {
   pub tracked owner: TaskSm::owner,
   pub tracked future: FuturePerm,
   pub tracked turn: TaskSm::turn,
+  /// Here while no live task list has the task.
+  pub tracked unlisted: Option<TaskSm::unlisted>,
 }
 
 impl OwnerToken {
+  pub open spec fn is_unlisted(self) -> bool {
+    self.unlisted matches Some(t) && t.instance_id() == self.owner.instance_id()
+  }
+
   pub open spec fn header(self) -> TaskHeader {
     self.owner.value().value()
   }
@@ -309,10 +348,10 @@ impl OwnerToken {
 /// Gives the live task list's reference back. The future stays until the last reference goes.
 pub(super) fn retire(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToken>)
   requires
-    token.wf(ptr),
+    token.wf(ptr) && token.is_unlisted(),
 {
-  let tracked OwnerToken { shared, owner, future, turn: _ } = token;
-  let tracked token = shared.sm.retire(owner.value(), future, future, owner);
+  let tracked OwnerToken { shared, owner, future, turn: _, unlisted } = token;
+  let tracked token = shared.sm.retire(owner.value(), future, future, owner, unlisted.tracked_borrow());
   drop_ref(ptr, Tracked(RefToken { shared, token, accepted: None }));
 }
 
@@ -321,11 +360,11 @@ pub(super) fn retire(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToken>)
 /// If the future's destructor panicked, the caller must continue the panic.
 pub(super) fn drop_owner(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToken>) -> Option<PanicPayload>
   requires
-    token.wf(ptr),
+    token.wf(ptr) && token.is_unlisted(),
 {
-  let tracked OwnerToken { shared, owner, mut future, turn } = token;
+  let tracked OwnerToken { shared, owner, mut future, turn, unlisted } = token;
   let panic = drop_future(ptr, Tracked(shared.sm.owner_guards_header(owner.value(), &owner)), Tracked(&mut future));
-  retire(ptr, Tracked(OwnerToken { shared, owner, future, turn }));
+  retire(ptr, Tracked(OwnerToken { shared, owner, future, turn, unlisted }));
   panic
 }
 
@@ -346,11 +385,11 @@ impl View for LiveTask {
 impl LiveTask {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    self.token@.wf(self.ptr) && self.token@.future.pollable()
+    self.token@.wf(self.ptr) && self.token@.is_unlisted() && self.token@.future.pollable()
   }
 
   pub(super) fn new(ptr: *mut TaskHeader, token: Tracked<OwnerToken>) -> (r: Self)
-    requires token@.wf(ptr) && token@.future.pollable(),
+    requires token@.wf(ptr) && token@.is_unlisted() && token@.future.pollable(),
     ensures r.ticket_issuer() == token@.ticket_issuer(),
   {
     LiveTask { ptr, token }
@@ -368,7 +407,9 @@ impl LiveTask {
 /// What makes a new task live.
 pub tracked struct Newcomer {
   pub tracked newcomer: TaskSm::newcomer,
-  /// That no log of the executor names the task yet.
+  /// No other task has its ID.
+  pub tracked owned: IdSm::owned,
+  /// No log names the task yet.
   pub tracked fresh: IdSm::fresh,
   pub tracked flags: pcell::PointsTo<Flags>,
   pub tracked live_idx: pcell::PointsTo<usize>,
@@ -377,6 +418,7 @@ pub tracked struct Newcomer {
 impl Newcomer {
   pub open spec fn fits(self, h: HeaderPerm) -> bool {
     &&& self.newcomer.instance_id() == h.value().ticket_issuer@
+    &&& self.owned.element() == h.value().id@ && self.owned.instance_id() == h.value().ctx.ids().tasks
     &&& self.fresh.element() == h.value().id@ && self.fresh.instance_id() == h.value().ctx.ids().tasks
     &&& self.flags.id() == h.value().flags.id() && *self.flags.value() is Queued
     &&& self.live_idx.id() == h.value().live_idx.id()
@@ -398,7 +440,7 @@ impl NewTask {
     self.live.ticket_issuer()
   }
 
-  pub closed spec fn ctx_ids(self) -> CtxIds {
+  pub closed spec fn ctx_ids(self) -> RuntimeIds {
     self.live.spec_header().ctx.ids()
   }
 
@@ -407,10 +449,15 @@ impl NewTask {
     self.parts@.fits(self.live.token@.owner.value())
   }
 
+  /// The worker that is to get it.
+  pub closed spec fn owner(self) -> WorkerId {
+    self.parts@.newcomer.value()
+  }
+
   pub(super) fn into_parts(self) -> (r: (*mut TaskHeader, Tracked<OwnerToken>, Tracked<Newcomer>))
     ensures
-      r.1@.wf(r.0) && r.1@.future.pollable(),
-      r.2@.fits(r.1@.owner.value()),
+      r.1@.wf(r.0) && r.1@.is_unlisted() && r.1@.future.pollable(),
+      r.2@.fits(r.1@.owner.value()) && r.2@.newcomer.value() == self.owner(),
       r.1@.ticket_issuer() == self.ticket_issuer(),
       r.1@.header().id@ == self.id(),
       r.1@.header().ctx.ids() == self.ctx_ids(),
@@ -423,25 +470,26 @@ impl NewTask {
     (ptr, token, parts)
   }
 
-  pub fn new<F: Future<Output = ()> + Send + 'static>(future: F, ctx: Arc<WakeCtx>) -> (r: Self)
-    ensures r.ctx_ids() == ctx.ids(),
+  pub fn new<F: Future<Output = ()> + Send + 'static>(future: F, ctx: Arc<Table>, worker: u16) -> (r: Self)
+    requires ctx.ids().of(worker as WorkerId) is Some,
+    ensures r.ctx_ids() == ctx.ids() && r.owner() == worker,
   {
-    let (id, Tracked(fresh)) = IdSource::fresh(ctx.queue().ids());
-    let tracked (Tracked(sm), Tracked(mut n_refs), _, _, Tracked(word), Tracked(newcomer), _, _, Tracked(turn)) =
-      TaskSm::Instance::initialize(None, None);
+    let (id, Tracked(owned), Tracked(fresh)) = IdSource::fresh(ctx.worker(worker).queue().ids());
+    let tracked (Tracked(sm), Tracked(mut n_refs), _, _, Tracked(word), Tracked(newcomer), _, _, Tracked(unlisted), _, _, _, Tracked(turn)) =
+      TaskSm::Instance::initialize(worker as WorkerId, None, None);
     let (c_n_refs, Tracked(n_refs_perm)) = PAtomicUsize::new(1);
-    let (c_word, Tracked(word_perm)) = PAtomicU8::new(LIVE);
+    let (c_word, Tracked(word_perm)) = PAtomicU64::new(new_word(worker));
     let (c_flags, Tracked(flags)) = PCell::new(Flags::Queued);
     let (c_live_idx, Tracked(live_idx)) = PCell::new(0usize);
     let (ptr, Tracked(header), Tracked(future)) =
       allocate(future, ctx, c_n_refs, c_word, c_flags, c_live_idx, Ghost(sm.id()), id);
     let ghost h = header;
-    let tracked owner = sm.allocate(h, &mut n_refs, header);
+    let tracked owner = sm.allocate(h, &mut n_refs, header, newcomer.tracked_borrow());
     let tracked shared = TaskShared::new(
       h, sm, Count { perm: n_refs_perm, n_refs }, WordHeld { perm: word_perm, word, member: None });
     NewTask {
-      live: LiveTask { ptr, token: Tracked(OwnerToken { shared, owner, future, turn }) },
-      parts: Tracked(Newcomer { newcomer: newcomer.tracked_unwrap(), fresh, flags, live_idx }),
+      live: LiveTask { ptr, token: Tracked(OwnerToken { shared, owner, future, turn, unlisted }) },
+      parts: Tracked(Newcomer { newcomer: newcomer.tracked_unwrap(), owned, fresh, flags, live_idx }),
     }
   }
 
@@ -463,11 +511,12 @@ impl NewTask {
 
   /// Turns the task into a stand-in for `block_on`'s future: it can be woken and can yield,
   /// but never polled or queued.
-  pub fn into_block_on(self) -> (r: TaskRef)
+  pub fn into_block_on(self, worker: u16) -> (r: TaskRef)
+    requires self.owner() == worker && self.ctx_ids().of(worker as WorkerId) is Some,
     ensures r.accepted(),
   {
     let task = self.task();
-    let (_future, Tracked(accepted)) = self.turn_away(true);
+    let (_future, Tracked(accepted)) = self.turn_away(Some(worker));
     let (ptr, Tracked(token)) = task.into_parts();
     let tracked mut token = token;
     proof { token.accepted = Some(accepted); }
@@ -475,20 +524,23 @@ impl NewTask {
   }
 
   /// The task never becomes live. Its wakes do nothing from now on, or are those of `block_on`'s future.
-  pub(super) fn turn_away(self, is_block_on: bool) -> (r: (LiveTask, Tracked<TaskSm::accepted>))
+  pub(super) fn turn_away(self, block_on: Option<u16>) -> (r: (LiveTask, Tracked<TaskSm::accepted>))
+    requires
+      block_on matches Some(w) ==> self.owner() == w && self.ctx_ids().of(w as WorkerId) is Some,
     ensures
       r.0.ticket_issuer() == self.ticket_issuer(),
-      r.1@.instance_id() == self.ticket_issuer() && r.1@.value() == is_block_on,
+      r.1@.instance_id() == self.ticket_issuer() && r.1@.value() == (block_on is Some),
   {
     let (ptr, Tracked(token), Tracked(parts)) = self.into_parts();
     let tracked mut accepted = None;
+    let word = match block_on { Some(w) => block_on_word(w), None => DONE };
     {
       let header = ptr_ref(ptr, Tracked(token.header_perm()));
       let tracked shared = &token.shared;
       open_atomic_invariant!(shared.word.borrow() => held => {
-        header.word.store(Tracked(&mut held.perm), if is_block_on { BLOCK_ON } else { DONE });
+        header.word.store(Tracked(&mut held.perm), word);
         proof {
-          let w = if is_block_on { Word::BlockOn } else { Word::Done };
+          let w = match block_on { Some(w) => Word::BlockOn(w as WorkerId), None => Word::Done };
           accepted = Some(shared.sm.turn_away(w, &mut held.word, parts.newcomer));
         }
       });
@@ -530,6 +582,11 @@ impl Turn {
     self.token@.future.pollable()
   }
 
+  /// No live task list has the task any more.
+  pub open(super) spec fn is_unlisted(self) -> bool {
+    self.token@.is_unlisted()
+  }
+
   /// The receipt is for this very poll.
   pub open spec fn has_receipt(self, polled: Polled) -> bool {
     polled.ticket_issuer() == self.header().value().ticket_issuer@ && polled.turn() == self.turn()
@@ -542,7 +599,7 @@ impl Turn {
 
   /// Gives the reference of a finished task back, which may free the task. The caller must not have the lock.
   pub fn retire(self)
-    requires self.wf(),
+    requires self.wf() && self.is_unlisted(),
   {
     let Turn { ptr, token, accepted: _ } = self;
     retire(ptr, token)
@@ -558,7 +615,7 @@ impl Turn {
       r.turn.header() == self.header(),
   {
     let Turn { ptr, token: Tracked(token), accepted: Tracked(accepted) } = self;
-    let tracked OwnerToken { shared, owner, mut future, turn } = token;
+    let tracked OwnerToken { shared, owner, mut future, turn, unlisted } = token;
     let (result, panic, polled) = poll_future(
       ptr, Tracked(&shared), Tracked(&owner), Tracked(&accepted), Tracked(&mut future), Tracked(&turn));
     let mut panic = panic;
@@ -568,7 +625,7 @@ impl Turn {
       let drop_panic = drop_future(ptr, Tracked(shared.sm.owner_guards_header(owner.value(), &owner)), Tracked(&mut future));
       panic = PanicPayload::first(panic, drop_panic);
     }
-    let turn = Turn { ptr, token: Tracked(OwnerToken { shared, owner, future, turn }), accepted: Tracked(accepted) };
+    let turn = Turn { ptr, token: Tracked(OwnerToken { shared, owner, future, turn, unlisted }), accepted: Tracked(accepted) };
     Ended { turn, result, panic, polled, finished: Tracked(finished) }
   }
 }

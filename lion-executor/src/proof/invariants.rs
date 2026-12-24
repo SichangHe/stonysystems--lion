@@ -15,7 +15,8 @@ use crate::framework::local_liveness::*;
 // action-safety instances (shared; ghost-gated — these are spec fns, absent
 // from plain cargo builds)
 #[cfg(verus_keep_ghost)]
-pub use lion_executor_spec::invariants::fifo_task_selection::{fifo_task_selection, steals_when_empty, thieves_take_the_first};
+pub use lion_executor_spec::invariants::fifo_task_selection::{
+  fifo_task_selection, found_empty_in_tick, first_stolen_is_polled, steals_when_empty, stolen_task_runs_next, thieves_take_the_first};
 #[cfg(verus_keep_ghost)]
 pub use lion_executor_spec::invariants::valid_task_polling::valid_task_polling;
 #[cfg(verus_keep_ghost)]
@@ -140,9 +141,9 @@ pub open spec fn executor_inv(l: Log, per_tick: nat) -> bool {
   &&& action_safety_satisfied(valid_task_polling(), l)
   &&& action_safety_satisfied(fifo_task_selection(), l)
   &&& action_safety_satisfied(finds_what_waits(), l)
-  // No code steals yet, so today these two say nothing.
   &&& action_safety_satisfied(thieves_take_the_first(), l)
   &&& action_safety_satisfied(steals_when_empty(), l)
+  &&& action_safety_satisfied(stolen_task_runs_next(), l)
 }
 
 }

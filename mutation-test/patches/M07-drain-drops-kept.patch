@@ -1,12 +1,12 @@
 diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
-index efb4388..2f6afa6 100644
+index 6b02dba..ac41375 100644
 --- a/lion-executor/src/types/queues.rs
 +++ b/lion-executor/src/types/queues.rs
-@@ -1177,7 +1177,7 @@ impl Locked<'_> {
-       Guarded::lemma_flags_changed(before, *g, k, n, id, if was_woken { Some(id) } else { None });
+@@ -1151,7 +1151,7 @@ impl Locked<'_> {
+       Guarded::lemma_flags_changed(before, *g, k, id, if was_woken { Some(Joined { id, how: How::Woken }) } else { None });
      }
      if was_woken {
--      let _ = self.push(TaskPtr { ptr }, Ghost(Entry { id, spawned: false }));
+-      let _ = self.push(TaskPtr { ptr }, Ghost(Joined { id, how: How::Woken }), Tracked(None));
 +      // M07: push dropped
      }
      None

@@ -296,8 +296,7 @@ fn flavor_is_ignored() -> Check {
   }
   let before = std::fs::read_dir("/proc/self/task").unwrap().count();
   let n = n_threads() - before;
-  // The caller's is the third one.
-  check(n == 2, format!("{n} new threads instead of 2"))
+  check(n == 3, format!("{n} new threads instead of 3"))
 }
 
 type Code = Arc<dyn Fn() + Send + Sync>;
@@ -443,7 +442,6 @@ tests! {
   waker_clone_uses_the_semaphore
   broadcast_value_with_its_own_sender
   broadcast_keeps_a_value_all_have_seen
-  #[ignore = "known problem: some run only in `block_on`"]
   task_of_several_threads_without_block_on
   read_after_the_runtime_ended
   udp_refused

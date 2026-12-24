@@ -1,0 +1,34 @@
+diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
+index 6b02dba..d50904c 100644
+--- a/lion-executor/src/types/queues.rs
++++ b/lion-executor/src/types/queues.rs
+@@ -553,13 +553,28 @@ impl WokenQueue {
+       },
+   {
+     proof { use_type_invariant(self); }
+-    let mut locked = self.lock();
+     let header = task.header();
+     let tracked token = task.token();
+     let ghost h = token.token.element();
+     let ghost id = h.value().id@;
+     let tracked mut unused = None;
+     let tracked mut noted = None;
++    // M89: looks without the lock.
++    let early;
++    let tracked mut one = Some(one);
++    open_atomic_invariant!(token.shared.word.borrow() => held => {
++      early = header.word.load(Tracked(&held.perm));
++      proof {
++        let tracked accepted = token.accepted.tracked_borrow();
++        token.shared.sm.accepted_is_not_new(accepted.value(), &held.word, accepted);
++        if let Word::At(p) = held.word.value() {
++          if p.moving { noted = Some(WakeNoted::moving(&held.word, one.tracked_take())); }
++        }
++      }
++    });
++    if has_place(early) && is_moving(early) { return Woken::Already(Tracked(noted.tracked_unwrap())); }
++    let tracked one = one.tracked_unwrap();
++    let mut locked = self.lock();
+     let tracked mut now_seen = None;
+     let now;
+     // Again, as the task may have ended since the caller looked, or have a new owner. While this thread has the lock, neither happens

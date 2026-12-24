@@ -1,11 +1,11 @@
 diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
-index efb4388..355ab26 100644
+index 6b02dba..0df7577 100644
 --- a/lion-executor/src/types/queues.rs
 +++ b/lion-executor/src/types/queues.rs
-@@ -980,7 +980,7 @@ impl Locked<'_> {
+@@ -955,7 +955,7 @@ impl Locked<'_> {
      let ghost k = self.queue.key();
      let ghost before = self.tokens@;
-     let ghost q0 = before.contents();
+     assert(before.entry_ok(k, j.id, Some(j)));
 -    self.queue.ptrs.borrow_mut(Tracked(&mut self.tokens.borrow_mut().ptrs)).push_back(ptr);
 +    // M08: enqueue dropped
      let tracked log = self.queue.log.borrow();

@@ -1,0 +1,13 @@
+diff --git a/lion-executor/src/types/table.rs b/lion-executor/src/types/table.rs
+index 34b7aaa..e920a95 100644
+--- a/lion-executor/src/types/table.rs
++++ b/lion-executor/src/types/table.rs
+@@ -210,7 +210,7 @@ impl Seat {
+           ids.worker == j && ids.tasks == source.id() && tokens@[j]@.wf(ids)
+         },
+     {
+-      let (ctx, own) = WakeCtx::new(interrupts[i].clone(), i as u16, room, Tracked(&source));
++      let (ctx, own) = WakeCtx::new(interrupts[0].clone(), i as u16, /* M90 */ room, Tracked(&source));
+       workers.push(Arc::new(ctx));
+       tokens.push(own);
+     }

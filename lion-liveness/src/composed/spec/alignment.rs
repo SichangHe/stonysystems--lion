@@ -44,8 +44,8 @@ pub open spec fn waits_since(l: task_log::Log, t: int) -> bool {
 /// While tid waits for a timer or a socket, the wait has its event in the log of this worker's reactor. So the socket belongs to
 /// this worker. Only waits count: if tid only reads, writes or drops something, nothing is asked.
 ///
-/// A socket belongs to the worker whose task first waits for it, and never moves. PLANNED: today it belongs to the worker
-/// that opened it. NOT COVERED: a task that waits for a socket of another worker. For example, a task waited for it and then
+/// A socket belongs to the worker whose task first waits for it, and never moves. If somebody outside
+/// of the workers waits first, a worker in turn gets it. NOT COVERED: a task that waits for a socket of another worker. For example, a task waited for it and then
 /// passed it through a channel.
 pub open spec fn waits_have_events(s: WorkerView, tid: TaskId) -> bool {
   let l = s.task_logs[tid];

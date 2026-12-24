@@ -1,42 +1,43 @@
-use lion_reactor::{InterruptHandle, Reactor as LionReactor};
+use lion_reactor::Reactor as LionReactor;
 use crate::config::RuntimeConfig;
 use crate::proof::invariants::*;
 use crate::spec::log::*;
-use crate::types::{ExecutorTokens, Reactor, WakeCtx};
-use std::sync::Arc;
+use crate::types::{ExecutorTokens, Reactor, Seat};
 use super::Executor;
-#[cfg(verus_keep_ghost)]
-use crate::types::queue_state::joined_of;
 use crate::types::TID;
 use vstd::prelude::*;
+use vstd::thread::thread_id;
 
 verus! {
 
 impl Executor {
-  pub fn new(reactor: LionReactor, interrupt: InterruptHandle, config: RuntimeConfig) -> (result: Self)
+  /// To be called on the thread that is to run it.
+  pub fn new(reactor: LionReactor, seat: Seat, config: RuntimeConfig) -> (result: Self)
     requires
       config.event_interval >= 1,
     ensures
       result.inv(),
       executor_inv(result.log@, result.event_interval as nat),
   {
-    let (wake_ctx, Tracked(tokens)) = WakeCtx::new(interrupt);
-    let tracked ExecutorTokens { here, seen, sleep, ids } = tokens;
+    let (me, wake_ctx, Tracked(tokens)) = seat.into_parts();
+    let (_, Tracked(here)) = thread_id();
+    let tracked ExecutorTokens { seen, sleep, ids } = tokens;
+    let random = (me.worker() as u32 + 1).wrapping_mul(0x9e37_79b9);
+    let carried = Vec::with_capacity(config.room_for_loot(me.n_workers()));
     let r = Executor {
       here: Tracked(here),
       seen: Tracked(seen),
       ids: Tracked(ids),
       sleep: Tracked(sleep),
-      wake_ctx: Arc::new(wake_ctx),
+      wake_ctx,
+      me,
+      steal_limit: config.steal_limit,
+      random,
+      carried,
       reactor: Reactor::new(reactor),
       event_interval: config.event_interval,
       log: Ghost(Seq::empty()),
     };
-    proof {
-      let q = r.seen@.value().queue;
-      assert(joined_of(q).map_values(|j: Joined| j.id) =~= r.queue());
-      assert forall |id: TID| !#[trigger] r.live(id) by { }
-    }
     r
   }
 }

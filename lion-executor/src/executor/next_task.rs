@@ -1,6 +1,6 @@
 use crate::types::{Ended, PollResult, Seen, TaskView, Turn, TID};
 #[cfg(verus_keep_ghost)]
-use crate::types::queue_state::joined_of;
+use crate::types::queues::lemma_first_removed;
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
 use crate::proof::log_steps::*;
@@ -17,9 +17,9 @@ proof fn inv_after_pop(pre: Executor, post: Executor, turn: Turn)
     pre.inv(),
     ({
       let queue = pre.seen@.value().queue;
-      &&& queue.len() > 0 && queue[0].id == turn.id()
+      &&& queue.len() > 0 && queue[0] == turn.id()
       &&& post.seen@.value() == (Seen {
-        log: pre.seen@.value().log, queue: queue.drop_first(), polling: Some(turn.header()),
+        queue: queue.drop_first(), polling: Some(turn.header()), ..pre.seen@.value()
       })
     }),
     post == (Executor { seen: post.seen, ..pre }),
@@ -28,35 +28,20 @@ proof fn inv_after_pop(pre: Executor, post: Executor, turn: Turn)
   ensures
     post.is_open(turn),
 {
-  let (q0, q) = (pre.seen@.value().queue, post.seen@.value().queue);
-  let queue = pre.queue();
-  assert(ids(joined_of(q0)).len() == q0.len());
-  assert(queue[0] == turn.id());
-  assert forall |i: int| 0 <= i < q.len() implies #[trigger] q[i] == q0[i + 1] by { }
-  assert(ids(joined_of(q)) =~= drop_n(queue, 1));
-  assert forall |id| #[trigger] post.live(id) <==> spawned(post.log@, id) && !finished(post.log@, id) by {
-    assert(pre.live(id) <==> spawned(pre.log@, id) && !finished(pre.log@, id));
-  }
-  assert forall |id| #[trigger] spawned(post.log@, id) <==> post.ids@@.contains(id) by {
-    assert(spawned(pre.log@, id) <==> pre.ids@@.contains(id));
-  }
-  assert forall |i: int| 0 <= i < q.len() implies (#[trigger] q[i]).id != turn.id() by {
-    assert(q0[0].id != q0[i + 1].id);
-  }
-  assert forall |i: int, j: int| 0 <= i < j < q.len() implies (#[trigger] q[i]).id != (#[trigger] q[j]).id by {
-    assert(q0[i + 1].id != q0[j + 1].id);
-  }
+  let q = pre.queue();
+  assert(q.drop_first() =~= drop_n(q, 1));
+  lemma_first_removed(q);
 }
 
-/// The log entry of a poll.
-pub open spec fn poll_event(id: TID, result: PollResult<()>) -> ExecutorEvent {
-  ExecutorEvent::Outbound(OutboundCall::PollTask { task_id: id, task: Some(TaskView { id }), result, consumed: 1 })
+/// The log entry of a poll. `l`: the log before it.
+pub open spec fn poll_event(l: Log, id: TID, result: PollResult<()>) -> ExecutorEvent {
+  ExecutorEvent::Outbound(OutboundCall::PollTask { task_id: id, task: Some(TaskView { id }), result, consumed: next_uses(l) })
 }
 
 /// The log once `ended` is in it.
 pub open spec fn with_ended(l: Log, ended: Option<Ended>) -> Log {
   match ended {
-    Some(ended) => l.push(poll_event(ended.turn.id(), ended.result)),
+    Some(ended) => l.push(poll_event(l, ended.turn.id(), ended.result)),
     None => l,
   }
 }
@@ -67,17 +52,26 @@ proof fn inv_after_poll(pre: Executor, post: Executor, turn: Turn, result: PollR
     pre.is_open(turn),
     post == (Executor { seen: post.seen, ids: post.ids, log: post.log, ..pre }),
     post.seen@.instance_id() == pre.seen@.instance_id(),
-    post.seen@.value() == (Seen { polling: None, ..pre.seen@.value() }),
+    ({
+      let live = pre.seen@.value().live;
+      let live2 = if result == PollResult::<()>::Ready(()) { live.remove(turn.id()) } else { live };
+      post.seen@.value() == (Seen { polling: None, live: live2, ..pre.seen@.value() })
+    }),
     post.ids@.id() == pre.ids@.id() && post.ids@@ == pre.ids@@,
-    result == PollResult::<()>::Ready(()) && post.ids@.live() == pre.ids@.live().remove(turn.id())
-      || result == PollResult::<()>::Pending && post.ids@.live() == pre.ids@.live(),
-    post.log@ == pre.log@.push(poll_event(turn.id(), result)),
+    ({
+      let done = pre.ids@.finished();
+      post.ids@.finished() == if result == PollResult::<()>::Ready(()) { done.insert(turn.id()) } else { done }
+    }),
+    result == PollResult::<()>::Ready(()) || result == PollResult::<()>::Pending,
+    post.log@ == pre.log@.push(poll_event(pre.log@, turn.id(), result)),
   ensures
     post.inv(),
 {
-  let e = poll_event(turn.id(), result);
-  assert forall |x: TID| #[trigger] post.live(x) <==> pre.live(x) && !finishes(e, x) by { }
+  let e = poll_event(pre.log@, turn.id(), result);
   after_push(pre.log@, e);
+  live_was_spawned(pre.log@, turn.id());
+  assert(thief_ok(pre.log@, e)) by { reveal(thief_ok); }
+  assert(!pre.ids@.finished().contains(turn.id()));
   steps_ok_after_push(pre.log@, e);
 }
 
@@ -94,7 +88,8 @@ impl Executor {
     ensures
       final(self).event_interval == old(self).event_interval,
       final(self).wake_ctx.ids() == old(self).wake_ctx.ids(),
-      ended is None && wants_next && old(self).queue().len() > 0 ==> ret is Some,
+      ended is None && wants_next && old(self).queue().len() > 0 ==> ret is Some
+        || stolen_between(final(self).log@, old(self).log@.len() as int, final(self).log@.len() as int),
       ({
         let l = with_ended(old(self).log@, ended);
         match ret {
@@ -103,7 +98,7 @@ impl Executor {
           None => final(self).inv() && if wants_next {
             &&& final(self).log@.len() > l.len()
             &&& grows_by(l, final(self).log@.drop_last(), is_prep())
-            &&& is_found_empty(final(self).log@.last())
+            &&& final(self).found_empty()
           } else {
             final(self).log@ == l
           },
@@ -116,12 +111,12 @@ impl Executor {
     if let Some(Ended { turn, result, panic: payload, polled, finished }) = ended {
       let is_finished = match result { PollResult::Ready(()) => true, _ => false };
       let ghost turn0 = turn;
-      // First a task that was woken during the poll joins the queue, whose own log says so. Then the executor's log gets
-      // the poll. Only the look below copies that the task joined, so the log names it after the poll: Verus refuses
-      // another order. What no proof shows is that the poll is logged during this hold, not later.
+      // First the executor's log gets the poll. Then a task that was woken during the poll joins the queue: only from then on
+      // may another worker steal it. The look below copies that it joined, so the log names it after the poll: Verus refuses
+      // another order. What no proof shows is that the poll, and `FoundEmpty`, are logged during this hold, not later.
+      self.log = Ghost(self.log@.push(poll_event(self.log@, turn0.id(), result)));
       finished_turn = locked.end_poll(
         turn, is_finished, polled, finished, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()));
-      self.log = Ghost(self.log@.push(poll_event(turn0.id(), result)));
       panic = payload;
       proof { inv_after_poll(*old(self), *self, turn0, result); }
     }
@@ -137,6 +132,19 @@ impl Executor {
         mid = *self;
       }
       next = locked.pop_front(Tracked(self.seen.borrow_mut()));
+      if next.is_none() {
+        proof { mid = *self; }
+        // Before the lock is free: what joins later is not what the worker looked for in vain.
+        self.log = Ghost(self.log@.push(ExecutorEvent::Queue(QueueEvent::FoundEmpty)));
+        proof {
+          inv_after_quiet_event(mid, *self, self.log@.last());
+          assert(self.log@.drop_last() =~= mid.log@);
+          if stolen_between(mid.log@, old(self).log@.len() as int, mid.log@.len() as int) {
+            let k = choose |k: int| old(self).log@.len() <= k < mid.log@.len() && #[trigger] is_stolen_at(mid.log@, k);
+            assert(is_stolen_at(self.log@, k));
+          }
+        }
+      }
     }
     locked.unlock();
     if let Some(turn) = finished_turn {
@@ -148,16 +156,7 @@ impl Executor {
     if !wants_next {
       return None;
     }
-    proof { assert(ids(joined_of(mid.seen@.value().queue)).len() == mid.seen@.value().queue.len()); }
-    let Some(turn) = next else {
-      let ghost pre = *self;
-      self.found_empty_action();
-      proof {
-        inv_after_quiet_event(pre, *self, self.log@.last());
-        assert(self.log@.drop_last() =~= mid.log@);
-      }
-      return None;
-    };
+    let Some(turn) = next else { return None };
     proof { inv_after_pop(mid, *self, turn); }
     Some(turn)
   }

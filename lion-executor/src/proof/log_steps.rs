@@ -5,7 +5,7 @@ use crate::spec::fifo_queue::*;
 use crate::spec::log::*;
 use crate::types::{PollResult, TID};
 #[cfg(verus_keep_ghost)]
-use crate::types::queue_state::joined_in;
+use crate::types::queue_state::{is_from_others, live_after, live_after_news, news_ok, queue_after_news};
 
 // The rules about single events. Each is checked once, when the event is logged, as a claim about
 // the event and the log before it (`event_ok`).
@@ -30,6 +30,24 @@ pub open spec fn log_queue(l: Log) -> Seq<TID> {
 /// The poll `e` finishes tid.
 pub open spec fn finishes(e: ExecutorEvent, tid: TID) -> bool {
   is_poll_task(e) && get_poll_task_id(e) == tid && get_poll_result(e) == PollResult::<()>::Ready(())
+}
+
+/// The worker's unfinished tasks: they came to it, and were neither stolen since nor finished.
+pub open spec fn live_in(l: Log) -> Set<TID>
+  decreases l.len(),
+{
+  if l.len() == 0 {
+    Set::empty()
+  } else {
+    let (live, e) = (live_in(l.drop_last()), l.last());
+    if let ExecutorEvent::Queue(q) = e {
+      live_after(live, q)
+    } else if finishes(e, get_poll_task_id(e)) {
+      live.remove(get_poll_task_id(e))
+    } else {
+      live
+    }
+  }
 }
 
 pub open spec fn n_polls(l: Log) -> nat
@@ -62,6 +80,31 @@ pub open spec fn with_news(l: Log, news: Seq<QueueEvent>) -> Log {
   l + news.map_values(|q: QueueEvent| ExecutorEvent::Queue(q))
 }
 
+/// The worker has just stolen, and must poll the first of the stolen tasks next.
+pub open spec fn ends_with_theft(l: Log) -> bool {
+  l.len() > 0 && is_theft(l.last())
+}
+
+/// How many entries of the queue the next poll uses up. A task that was just stolen was never in the queue.
+pub open spec fn next_uses(l: Log) -> nat {
+  if ends_with_theft(l) { 0 } else { 1 }
+}
+
+/// `e` is no steal that may not come next, nor any other event that may not follow a steal.
+#[verifier::opaque]
+pub open spec fn thief_ok(l: Log, e: ExecutorEvent) -> bool {
+  &&& is_theft(e) ==> found_empty_in_tick(l, l.len() as int)
+  &&& ends_with_theft(l) ==> is_poll_task(e) && get_poll_consumed(e) == 0
+}
+
+/// Most events.
+pub proof fn no_thief(l: Log, e: ExecutorEvent)
+  requires !is_theft(e) && !ends_with_theft(l),
+  ensures thief_ok(l, e),
+{
+  reveal(thief_ok);
+}
+
 /// `e` may come next in the log.
 pub open spec fn event_ok(l: Log, e: ExecutorEvent) -> bool {
   &&& is_poll_task(e) ==> {
@@ -71,8 +114,8 @@ pub open spec fn event_ok(l: Log, e: ExecutorEvent) -> bool {
     &&& poll_ok_at(l, l.len() as int, tid, get_poll_consumed(e))
   }
   &&& is_found_empty(e) ==> log_queue(l).len() == 0
-  // No code steals yet.
-  &&& !is_stolen(e) && !is_theft(e)
+  &&& is_stolen(e) ==> is_from_others(log_queue(l), e->Queue_0)
+  &&& thief_ok(l, e)
 }
 
 pub open spec fn steps_ok(l: Log) -> bool {
@@ -100,9 +143,11 @@ pub proof fn steps_ok_after_push(l: Log, e: ExecutorEvent)
 pub proof fn steps_ok_after_news(l: Log, news: Seq<QueueEvent>)
   requires
     steps_ok(l),
-    forall |i: int| 0 <= i < news.len() ==> !(#[trigger] news[i] is FoundEmpty) && !is_steal(news[i]),
+    news_ok(log_queue(l), news),
+    !ends_with_theft(l),
   ensures
     steps_ok(with_news(l, news)),
+    !ends_with_theft(with_news(l, news)),
   decreases news.len(),
 {
   if news.len() == 0 {
@@ -111,26 +156,26 @@ pub proof fn steps_ok_after_news(l: Log, news: Seq<QueueEvent>)
     let e = ExecutorEvent::Queue(news.last());
     assert(with_news(l, news) =~= with_news(l, news.drop_last()).push(e));
     steps_ok_after_news(l, news.drop_last());
+    after_news(l, news.drop_last());
+    no_thief(with_news(l, news.drop_last()), e);
     steps_ok_after_push(with_news(l, news.drop_last()), e);
   }
 }
 
-/// What the news do to all that the proofs compute from the log: the tasks that joined are at the back
-/// of the queue, and nothing else changes.
+/// What the news do to all that the proofs compute from the log.
 pub proof fn after_news(l: Log, news: Seq<QueueEvent>)
   requires
-    forall |i: int| 0 <= i < news.len() ==> !(#[trigger] news[i] is FoundEmpty) && !is_steal(news[i]),
+    news_ok(log_queue(l), news),
   ensures
     ({
       let l2 = with_news(l, news);
-      &&& forall |tid: TID| #[trigger] spawned(l2, tid)
-            <==> spawned(l, tid) || joined_in(news).contains(Joined { id: tid, how: How::Spawned })
+      &&& live_in(l2) == live_after_news(live_in(l), news)
       &&& forall |tid: TID| #[trigger] finished(l2, tid) <==> finished(l, tid)
       &&& n_polls(l2) == n_polls(l) && n_parks(l2) == n_parks(l)
       &&& queue_log(l2) == queue_log(l) + news
-      &&& log_queue(l2) == log_queue(l) + ids(joined_in(news))
+      &&& log_queue(l2) == queue_after_news(log_queue(l), news)
       &&& l =~= l2.subrange(0, l.len() as int)
-      &&& forall |i: int| l.len() <= i < l2.len() ==> is_news(#[trigger] l2[i])
+      &&& forall |i: int| l.len() <= i < l2.len() ==> is_news(#[trigger] l2[i]) && !is_theft(l2[i])
     }),
   decreases news.len(),
 {
@@ -138,7 +183,6 @@ pub proof fn after_news(l: Log, news: Seq<QueueEvent>)
   if news.len() == 0 {
     assert(l2 =~= l);
     assert(queue_log(l) + news =~= queue_log(l));
-    assert(log_queue(l) + ids(joined_in(news)) =~= log_queue(l));
   } else {
     let rest = news.drop_last();
     let l1 = with_news(l, rest);
@@ -148,20 +192,6 @@ pub proof fn after_news(l: Log, news: Seq<QueueEvent>)
     after_push(l1, e);
     assert(news =~= rest.push(news.last()));
     assert(queue_log(l2) =~= queue_log(l) + news);
-    let (j0, j) = (joined_in(rest), joined_in(news));
-    if let QueueEvent::Joined(x) = news.last() {
-      assert(j == j0.push(x));
-      assert(ids(j) =~= ids(j0).push(x.id));
-      assert(log_queue(l2) =~= log_queue(l) + ids(j));
-      assert forall |y: Joined| #[trigger] j.contains(y) <==> j0.contains(y) || x == y by {
-        if j0.contains(y) { let i = choose |i: int| 0 <= i < j0.len() && j0[i] == y; assert(j[i] == y); }
-        if x == y { assert(j[j0.len() as int] == y); }
-      }
-    }
-    assert forall |tid: TID| #[trigger] spawned(l2, tid)
-      <==> spawned(l, tid) || j.contains(Joined { id: tid, how: How::Spawned }) by {
-      assert(spawned(l2, tid) <==> spawned(l1, tid) || spawns(e, tid) || brings(e, tid));
-    }
   }
 }
 
@@ -186,6 +216,13 @@ pub proof fn after_push(l: Log, e: ExecutorEvent)
       let l2 = l.push(e);
       &&& forall |tid: TID| #[trigger] spawned(l2, tid) <==> spawned(l, tid) || spawns(e, tid) || brings(e, tid)
       &&& forall |tid: TID| #[trigger] finished(l2, tid) <==> finished(l, tid) || finishes(e, tid)
+      &&& live_in(l2) == if let ExecutorEvent::Queue(q) = e {
+        live_after(live_in(l), q)
+      } else if finishes(e, get_poll_task_id(e)) {
+        live_in(l).remove(get_poll_task_id(e))
+      } else {
+        live_in(l)
+      }
       &&& n_polls(l2) == n_polls(l) + if is_poll_task(e) { 1nat } else { 0 }
       &&& n_parks(l2) == n_parks(l) + if is_park(e) { 1nat } else { 0 }
       &&& queue_log(l2) == if is_news(e) { queue_log(l).push(e->Queue_0) } else { queue_log(l) }
@@ -232,19 +269,16 @@ pub proof fn after_push(l: Log, e: ExecutorEvent)
   }
 }
 
-/// A task that finished was spawned.
-pub proof fn finished_was_spawned(l: Log, tid: TID)
-  requires
-    steps_ok(l),
-    finished(l, tid),
-  ensures
-    spawned(l, tid),
+/// A live task came to this worker.
+pub proof fn live_was_spawned(l: Log, tid: TID)
+  requires live_in(l).contains(tid),
+  ensures spawned(l, tid),
+  decreases l.len(),
 {
-  let j = choose |j: int| #![trigger l[j]] 0 <= j < l.len() && is_poll_task_at(l, j) && get_poll_task_id(l[j]) == tid
-    && get_poll_result(l[j]) == PollResult::<()>::Ready(());
-  assert(event_ok(l.take(j), l[j]));
-  let k = choose |k: int| 0 <= k < j && k < l.take(j).len() && (spawns(#[trigger] l.take(j)[k], tid) || brings(l.take(j)[k], tid));
-  assert(l[k] == l[k]);
+  let (l1, e) = (l.drop_last(), l.last());
+  assert(l1.push(e) =~= l);
+  after_push(l1, e);
+  if live_in(l1).contains(tid) { live_was_spawned(l1, tid); } else { assert(spawns(e, tid) || brings(e, tid)); }
 }
 
 /// `count_poll_tasks_in_range` by `n_polls`.
@@ -293,6 +327,47 @@ pub proof fn n_polls_witness(l: Log, i: int) -> (q: int)
   }
 }
 
+proof fn thief_ok_at(l: Log, i: int)
+  requires steps_ok(l) && 0 <= i < l.len(),
+  ensures
+    thief_ok(l.take(i), l[i]),
+    is_poll_task(l[i]) && get_poll_consumed(l[i]) == 0 ==> just_stolen(l.take(i), i, get_poll_task_id(l[i])),
+{
+  assert(event_ok(l.take(i), l[i]));
+}
+
+/// `steps_follow_rules`, for what the log says of this worker's steals.
+proof fn thieves_follow_rules(l: Log)
+  requires
+    steps_ok(l),
+  ensures
+    action_safety_satisfied(steals_when_empty(), l),
+    action_safety_satisfied(stolen_task_runs_next(), l),
+{
+  hide(steps_ok);
+  let p = steals_when_empty();
+  assert forall |i: int| #[trigger] (p.acceptance)(l, i) implies (p.validity)(l, i) by {
+    assert(is_theft_at(l, i));
+    let pre = l.take(i);
+    thief_ok_at(l, i);
+    reveal(thief_ok);
+    let q = choose |q: int| 0 <= q < i && #[trigger] is_found_empty_at(pre, q) && no_tick_begin_between(pre, q, i);
+    assert(is_found_empty_at(l, q));
+    assert forall |k: int| q < k < i implies !is_tick_begin_at(l, k) by { assert(!is_tick_begin_at(pre, k)); }
+    assert(no_tick_begin_between(l, q, i));
+  }
+  let p = stolen_task_runs_next();
+  assert forall |i: int| #[trigger] (p.acceptance)(l, i) implies (p.validity)(l, i) by {
+    assert(is_theft_at(l, i));
+    if i + 1 < l.len() {
+      let pre = l.take(i + 1);
+      assert(pre.last() == l[i]);
+      thief_ok_at(l, i + 1);
+      reveal(thief_ok);
+    }
+  }
+}
+
 /// `event_ok` for all events gives the rules of the shared crate.
 pub proof fn steps_follow_rules(l: Log)
   requires
@@ -303,7 +378,9 @@ pub proof fn steps_follow_rules(l: Log)
     action_safety_satisfied(finds_what_waits(), l),
     action_safety_satisfied(thieves_take_the_first(), l),
     action_safety_satisfied(steals_when_empty(), l),
+    action_safety_satisfied(stolen_task_runs_next(), l),
 {
+  thieves_follow_rules(l);
   assert forall |i: int| 0 <= i < l.len() implies {
     &&& event_ok(l.take(i), #[trigger] l[i])
     &&& l.take(i) =~= l.subrange(0, i) && l.take(i).len() == i
@@ -341,11 +418,6 @@ pub proof fn steps_follow_rules(l: Log)
   let p = thieves_take_the_first();
   assert forall |i: int| #[trigger] (p.acceptance)(l, i) implies (p.validity)(l, i) by {
     assert(is_stolen_at(l, i));
-    assert(event_ok(l.take(i), l[i]));
-  }
-  let p = steals_when_empty();
-  assert forall |i: int| #[trigger] (p.acceptance)(l, i) implies (p.validity)(l, i) by {
-    assert(is_theft_at(l, i));
     assert(event_ok(l.take(i), l[i]));
   }
   let p = finds_what_waits();

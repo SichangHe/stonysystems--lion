@@ -1,13 +1,13 @@
-diff --git a/lion-executor/src/collections/vec_deque.rs b/lion-executor/src/collections/vec_deque.rs
-index 6eabf3c..5035a6d 100644
---- a/lion-executor/src/collections/vec_deque.rs
-+++ b/lion-executor/src/collections/vec_deque.rs
-@@ -38,7 +38,7 @@ impl<T: View> VecDeque<T> {
-     no_unwind
-   {
-   const { assert!(std::mem::size_of::<T>() > 0) };
--  self.inner.push_back(value)
-+  std::mem::forget(value); // C1: nothing gets into the queue
-   }
- 
-   #[verifier::external_body]
+diff --git a/lion-executor/src/types/task_raw.rs b/lion-executor/src/types/task_raw.rs
+index b2e1b94..8c972af 100644
+--- a/lion-executor/src/types/task_raw.rs
++++ b/lion-executor/src/types/task_raw.rs
+@@ -177,7 +177,7 @@ pub fn poll_future(
+ {
+   // Not counted, and never dropped: `owner` keeps the task.
+   let task = ManuallyDrop::new(TaskRef::from_raw(ptr, Tracked::assume_new()));
+-  let poll = || with_task_context(&task, |cx| unsafe { ((*ptr).vtable.poll)(ptr, cx) });
++  let poll = || with_task_context(&task, |_| std::task::Poll::<()>::Pending); // C1: the task does not run
+   match catch_unwind(AssertUnwindSafe(poll)) {
+     Ok(result) => (result.into(), None, Tracked::assume_new()),
+     Err(payload) => (PollResult::Ready(()), Some(PanicPayload(payload)), Tracked::assume_new()),

@@ -28,7 +28,7 @@ proof fn after_tick(l0: Log, l1: Log, l3: Log, l4: Log, l5: Log, l6: Log, per_ti
     n_polls(l5) - n_polls(l4) + n_polls(l3) - n_polls(l1) >= per_tick
       || finds_empty_between(l5, l4.len() as int, l5.len() as int),
     polled ==> n_polls(l3) > n_polls(l1),
-    has_live_entry(l0, l0.len() as int) ==> polled,
+    has_live_entry(l0, l0.len() as int) ==> polled || stolen_between(l3, l1.len() as int, l3.len() as int),
   ensures
     executor_inv(l6, per_tick),
 {
@@ -62,13 +62,17 @@ proof fn after_tick(l0: Log, l1: Log, l3: Log, l4: Log, l5: Log, l6: Log, per_ti
   if has_live_entry(l6, start) {
     fifo_queue_prefix_preserved(l0, l6, start);
     has_live_entry_prefix(l0, l6, start);
-    assert(polled);
-    n_polls_grows(l5, l4.len() as int);
-    assert(l5.take(l4.len() as int) =~= l4);
-    assert(l5.take(start) =~= l0);
-    let q = n_polls_witness(l5, start);
-    assert(is_poll_task_at(l6, q));
-    assert(q != start);
+    if !polled {
+      let q = choose |q: int| l1.len() <= q < l3.len() && #[trigger] is_stolen_at(l3, q);
+      assert(is_stolen_at(l6, q));
+    } else {
+      n_polls_grows(l5, l4.len() as int);
+      assert(l5.take(l4.len() as int) =~= l4);
+      assert(l5.take(start) =~= l0);
+      let q = n_polls_witness(l5, start);
+      assert(is_poll_task_at(l6, q));
+      assert(q != start);
+    }
   }
   executor_inv_after_tick(l0, l6, per_tick, start, park, end);
 }
@@ -79,28 +83,6 @@ proof fn parts_of_inv(e: Executor)
     steps_ok(e.log@),
     e.event_interval >= 1,
 {
-}
-
-/// `l2` is `l`, then what joined, and then that the queue was found empty.
-proof fn found_empty_ends(l0: Log, l: Log, l2: Log)
-  requires
-    grows_by(l0, l, in_loop()),
-    l2.len() > l.len(),
-    grows_by(l, l2.drop_last(), is_prep()),
-    is_found_empty(l2.last()),
-  ensures
-    grows_by(l0, l2, in_loop()),
-    n_polls(l2) == n_polls(l),
-    finds_empty_between(l2, l0.len() as int, l2.len() as int),
-{
-  let m = l2.drop_last();
-  after_push(m, l2.last());
-  assert(m.push(l2.last()) =~= l2);
-  queue_grows(l, m, is_prep());
-  assert(grows_by(m, l2, in_loop()));
-  grows_trans(l, m, l2, is_prep(), in_loop());
-  grows_trans(l0, l, l2, in_loop(), in_loop());
-  assert(is_found_empty_at(l2, l2.len() - 1));
 }
 
 impl Executor {
@@ -118,22 +100,14 @@ impl Executor {
       n_polls(final(self).log@) - n_polls(old(self).log@) == *final(count) - *old(count),
       *final(count) == final(self).event_interval
         || finds_empty_between(final(self).log@, old(self).log@.len() as int, final(self).log@.len() as int),
-      old(self).queue().len() > 0 && *old(count) < old(self).event_interval ==> *final(count) > *old(count),
+      old(self).queue().len() > 0 && *old(count) < old(self).event_interval ==> *final(count) > *old(count)
+        || stolen_between(final(self).log@, old(self).log@.len() as int, final(self).log@.len() as int),
   {
     if *count == self.event_interval {
       return;
     }
-    let mut next = self.next_task(None, true);
+    let mut next = self.next_turn(None, true);
     let ghost l0 = old(self).log@;
-    proof {
-      let l = self.log@;
-      if next is Some {
-        grows_trans(l0, l, l, is_prep(), in_loop());
-        queue_grows(l0, l, is_prep());
-      } else {
-        found_empty_ends(l0, l0, l);
-      }
-    }
     loop
       invariant
         self.event_interval == old(self).event_interval,
@@ -149,6 +123,7 @@ impl Executor {
             &&& *count == self.event_interval
               || finds_empty_between(self.log@, l0.len() as int, self.log@.len() as int)
             &&& *count > *old(count) || old(self).queue().len() == 0
+              || stolen_between(self.log@, l0.len() as int, self.log@.len() as int)
           },
         },
       decreases self.event_interval - *count,
@@ -158,18 +133,17 @@ impl Executor {
       let ended = turn.poll();
       *count += 1;
       let ghost l = with_ended(pre, Some(ended));
-      next = self.next_task(Some(ended), *count < self.event_interval);
+      next = self.next_turn(Some(ended), *count < self.event_interval);
       proof {
         after_push(pre, l.last());
         assert(l.drop_last() =~= pre);
         assert(grows_by(pre, l, in_loop()));
         grows_trans(l0, pre, l, in_loop(), in_loop());
         let l2 = self.log@;
-        if next is Some {
-          queue_grows(l, l2, is_prep());
-          grows_trans(l0, l, l2, in_loop(), in_loop());
-        } else if *count < self.event_interval {
-          found_empty_ends(l0, l, l2);
+        grows_trans(l0, l, l2, in_loop(), in_loop());
+        if next is None && *count < self.event_interval {
+          let q = choose |q: int| l.len() <= q < l2.len() && #[trigger] is_found_empty_at(l2, q);
+          assert(l0.len() <= q < l2.len());
         }
       }
     }

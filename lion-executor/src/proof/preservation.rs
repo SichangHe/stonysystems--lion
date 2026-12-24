@@ -108,16 +108,13 @@ proof fn tick_polls_if_runnable_preserved(
   old_log: Log, new_log: Log,
   tick_start: int,
   park_pos: int, tick_end_pos: int,
-  new_tick_has_poll: bool,
 )
   requires
     inv_tick_polls_if_runnable(old_log),
     old_log_compatible(old_log, new_log, tick_start),
     well_formed_tick_segment(new_log, tick_start, park_pos, tick_end_pos),
-    // For the new tick: if fifo_queue_at(new_log, tick_start) is non-empty, there's a PollTask
-    new_tick_has_poll || !has_live_entry(new_log, tick_start),
-    new_tick_has_poll ==> exists |q: int| #![auto] tick_start < q < tick_end_pos &&
-      is_poll_task_at(new_log, q),
+    has_live_entry(new_log, tick_start) ==> exists |q: int| #![auto] tick_start < q < tick_end_pos
+      && (is_poll_task_at(new_log, q) || is_stolen_at(new_log, q)),
   ensures inv_tick_polls_if_runnable(new_log),
 {
   assert forall |i: int|
@@ -159,7 +156,7 @@ pub proof fn executor_inv_after_tick(
     finds_empty_between(new_log, tick_start, tick_end_pos)
       || count_poll_tasks_in_range(new_log, tick_start, tick_end_pos) >= per_tick,
     has_live_entry(new_log, tick_start) ==>
-      exists |q: int| tick_start < q < tick_end_pos && is_poll_task_at(new_log, q),
+      exists |q: int| #![auto] tick_start < q < tick_end_pos && (is_poll_task_at(new_log, q) || is_stolen_at(new_log, q)),
   ensures
     executor_inv(new_log, per_tick),
 {
@@ -168,9 +165,7 @@ pub proof fn executor_inv_after_tick(
   eq_poll_within_tick(old_log);
   tick_has_park_preserved(old_log, new_log, tick_start, park_pos, tick_end_pos);
   poll_within_tick_preserved(old_log, new_log, tick_start, park_pos, tick_end_pos);
-  let has_poll = exists |q: int| tick_start < q < tick_end_pos && is_poll_task_at(new_log, q);
-  tick_polls_if_runnable_preserved(
-    old_log, new_log, tick_start, park_pos, tick_end_pos, has_poll);
+  tick_polls_if_runnable_preserved(old_log, new_log, tick_start, park_pos, tick_end_pos);
   eq_tick_has_park(new_log);
   eq_tick_polls_if_runnable(new_log);
   eq_poll_within_tick(new_log);

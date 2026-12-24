@@ -1,0 +1,13 @@
+diff --git a/lion-executor/src/types/queues/steal.rs b/lion-executor/src/types/queues/steal.rs
+index f647c0b..3cbba75 100644
+--- a/lion-executor/src/types/queues/steal.rs
++++ b/lion-executor/src/types/queues/steal.rs
+@@ -394,7 +394,7 @@ impl Locked<'_> {
+         word = header.word.load(Tracked(&held.perm));
+         proof { shared.sm.word_says_place(place.value(), &held.word, &place); }
+       });
+-      let word = arrived_word(word);
++      // M84: the mark stays
+       open_atomic_invariant!(shared.word.borrow() => held => {
+         header.word.store(Tracked(&mut held.perm), word);
+         proof {
