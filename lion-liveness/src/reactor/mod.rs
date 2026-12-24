@@ -27,6 +27,12 @@ pub open spec fn is_complete_park_cycle(l: Log, start: int, end: int) -> bool {
 // Progress Definition
 // ============================================================================
 
+/// What the reactor logs when a task calls it between two parks. That is a call from outside, or the system call for a
+/// socket that the task registers or drops.
+pub open spec fn may_be_outside_a_park(e: ReactorEvent) -> bool {
+  is_inbound_non_park(e) || is_io_syscall_register(e) || is_io_syscall_deregister(e)
+}
+
 pub open spec fn reactor_progress(l: Log, l_prime: Log) -> bool {
   l_prime.len() > l.len() &&
   l =~= l_prime.subrange(0, l.len() as int) &&
@@ -36,9 +42,9 @@ pub open spec fn reactor_progress(l: Log, l_prime: Log) -> bool {
     park_end <= l_prime.len() as int &&
     is_complete_park_cycle(l_prime, park_start, park_end) &&
     (forall |i: int| l.len() as int <= i < park_start ==>
-      is_inbound_non_park(#[trigger] l_prime[i])) &&
+      may_be_outside_a_park(#[trigger] l_prime[i])) &&
     (forall |i: int| park_end <= i < l_prime.len() as int ==>
-      is_inbound_non_park(#[trigger] l_prime[i]))
+      may_be_outside_a_park(#[trigger] l_prime[i]))
   ) &&
   invariants::reactor_inv(l_prime)
 }
