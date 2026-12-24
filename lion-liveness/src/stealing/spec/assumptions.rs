@@ -44,10 +44,13 @@ pub open spec fn queues_are_limited(s: RuntimeState, tid: TaskId) -> bool {
 // === 3 and 4. Timers and sockets ===
 
 /// While tid waits for a timer or a socket, the log of its owner's reactor shows this wait. An idle task is not stolen, so its owner stays.
-/// Each poll of a timer sets it anew, so timers are always at the owner.
+/// Only what tid asked for in its last poll counts as a wait. Its owner did this poll, and each poll of a timer sets it anew. So these
+/// timers are always at the owner.
 ///
-/// NOT COVERED: a task that waits for a socket of another worker than its owner. Its waker is in a list that no log
-/// shows (`Waiters` in lion-utility).
+/// NOT COVERED:
+/// - a task that waits for a socket of another worker than its owner. Its waker is in a list that no log shows (`Waiters` in lion-utility).
+/// - a task that holds several futures and polls only the woken one, as `FuturesUnordered` does. After a steal, a timer that it did not
+///   poll again is still at the old worker. Its log shows no wait for it. If it shows no other either, number 8 does not hold.
 pub open spec fn waits_have_events(s: RuntimeState, tid: TaskId) -> bool {
   let l = s.tasks[tid];
   forall |t: int| #[trigger] waits_since(l, t) ==> {

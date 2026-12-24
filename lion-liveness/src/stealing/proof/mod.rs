@@ -4,3 +4,4 @@ pub mod one_tick;
 pub mod queue_wait;
 pub mod wakes;
 pub mod every_task_finishes;
+pub mod example_run;

@@ -80,8 +80,8 @@ pub open spec fn may_log(w: Worker, e: ExecutorEvent) -> bool {
   }
 }
 
-/// The worker owns tid, and neither polls nor carries it. A task that is woken during its poll joins the queue only after that poll
-/// (`Flags::RunningWoken` in lion-executor), so no thief finds it before.
+/// The worker owns tid, and neither polls nor carries it. A task that is woken during its poll joins the queue when the poll ends, in the
+/// hold in which the poll is logged. So no thief finds it before.
 pub open spec fn may_be_stolen(w: Worker, tid: TaskId) -> bool {
   came_to_stay(w.queue, tid) && !w.carries.contains(tid) && !has_in_hand(w, tid)
 }
