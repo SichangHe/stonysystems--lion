@@ -97,7 +97,7 @@ pub proof fn ticks_grow_logs(l: WorkerLogs, l2: WorkerLogs, limits: Limits, tid:
   }
 }
 
-proof fn ticks_are_progress(l: WorkerLogs, l2: WorkerLogs, limits: Limits, tid: TaskId, n: nat)
+pub proof fn ticks_are_progress(l: WorkerLogs, l2: WorkerLogs, limits: Limits, tid: TaskId, n: nat)
   requires
     queue_ticks(l, l2, limits, tid, n),
   ensures
