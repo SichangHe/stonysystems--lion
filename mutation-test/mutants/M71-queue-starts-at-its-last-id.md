@@ -1,5 +1,5 @@
 crate: lion-utility
-# M61 — a new queue has one ID left
+# M71 — a new queue has one ID left
 
 **Target**: `Queue::new` in `sync/queue.rs`.
 **Mutation**: `next_id` starts at `u64::MAX - 1`.

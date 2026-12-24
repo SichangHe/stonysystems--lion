@@ -766,9 +766,10 @@ not checked (§3).
 
 **Not promised, and Verus accepts code that breaks it:**
 - How a new semaphore starts. `Semaphore::new`, `const_new` and a mutex's semaphore say only what the most permits are (`limit`), not that the
-  semaphore is open, that it has the `n` free permits asked for, or that its line is empty. A mutex that is born closed would verify. The start is not a step, so
+  semaphore is open, that it has the `n` free permits asked for, that its line is empty, or that no ID is used yet. A mutex that is born closed would verify, and so would a semaphore with one ID left, where the
+  second wait panics. The start is not a step, so
   nothing said here of steps covers it. To promise it, the trusted `Lock::new` would have to say what the lock first holds: one more trusted line.
-  How a new `Queue` starts is proven: empty, without a stored permit, and with the ID 0 next.
+  How a `Queue` from `Queue::new` starts is proven: empty, without a stored permit, and with the ID 0 next.
 - That a closure in `Lock::with` does not take the same lock again. If it does, the call never returns, or panics, also if all it runs is Lion's own verified code. Today no closure
   does. To check it, `with` would have to ask for a key that the closure does not have, and who may make a key would be new trust.
 - What a drop at the end of a scope runs. Verus does not see that call, so it accepts a `Permit::give_back` that makes a permit and drops it, which calls
@@ -782,8 +783,8 @@ Which move a function makes is what its contract says. `may_become` alone allows
 - `Semaphore::poll`, `poll_waiting`: the answer is one that a poll for this number and ID came to, or `try_take`. The one other case: a poll got a
   wrong number, gave it back, and the answer is `Closed` (`may_say`).
 - `Semaphore::give_back`, `leave`, `try_add`, `send_away`: such a step took place, and the wakers of one such step were called. If `try_add` fails, a step changed
-  neither the line nor the free permits, and found that there would be more than `MAX_PERMITS` free ones (`has_refused_to_add`). So `add_permits`, plain Rust that panics
-  if `try_add` fails, may panic only then.
+  neither the line nor the free permits, and found that there would be more than `MAX_PERMITS` free ones (`has_refused_to_add`). So `try_add` fails only then.
+  `add_permits`, plain Rust, panics if it fails, and also if a waker that it calls panics.
 - `Semaphore::forget`, `available_permits`, `is_closed`: a step changed neither the line nor the free permits (`has_looked`).
 - `Acquire::new`: it holds the number and the owner that it was given, and no ID.
 - `Acquire::step`: it polls with its own number and ID. What it returns is an answer that `poll` may give: a permit is `Has`, with the
@@ -803,9 +804,11 @@ also does not notice a grant that is dropped, except where a contract above rule
 **The queue** (`sync/queue.rs`) is verified, with its search: all waiters are in one line in order of their
 IDs, which are distinct; the first that waits is served (by `notify_last` the last), with what was given for its number, and its
 waker is handed out; who waits stays in the line until it is served, leaves or all are sent away. The invariant
-under the semaphore's lock says that nobody waits for permits that are there. The first ID is 0, each that joins the line gets the next one,
-and nothing else changes which is next, so none comes twice. After 2^64 - 1 waits in one
-queue there are no more IDs, and only then a wait panics (580 years at one per ns).
+under the semaphore's lock says that nobody waits for permits that are there. In a queue from `Queue::new` the first ID is 0, each that joins the line gets the next one,
+and nothing else changes which is next, so none comes twice in one queue. After 2^64 - 1 waits in one
+queue there are no more IDs, and only then `park` gives no ID, and the wait panics (580 years at one per ns).
+All this holds for `Notify` and `mpsc` only if they keep what the queue asks for (`requires`), for example that nobody parks while a permit is stored, and
+if they never put a new queue in the place of the old one. Verus does not check this, as they are plain Rust. By reading, none of the two replaces its queue.
 Not proven: that `Notify` and `mpsc`, in plain Rust, wake each waker that is handed out (the semaphore must, see
 above), that the call of a waker reaches its task, and that `poll` replaces an old waker, as `Waker::will_wake` has no
 specification. `tests/waker_code.rs` tests this.

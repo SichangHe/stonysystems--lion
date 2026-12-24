@@ -1,5 +1,5 @@
 crate: lion-utility
-# M62 — a poll says that there are no more IDs
+# M72 — a poll says that there are no more IDs
 
 **Target**: `State::poll` in `sync/semaphore.rs`.
 **Mutation**: instead of joining the line it returns `UsedUp`.

@@ -1,5 +1,5 @@
 crate: lion-utility
-# M63 — permits can never be added
+# M73 — permits can never be added
 
 **Target**: `State::add` in `sync/semaphore.rs`.
 **Mutation**: it always returns `Err`.

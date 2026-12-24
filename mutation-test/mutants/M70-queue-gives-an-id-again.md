@@ -1,5 +1,5 @@
 crate: lion-utility
-# M60 — the queue gives an ID again
+# M70 — the queue gives an ID again
 
 **Target**: `Queue::park` in `sync/queue.rs`.
 **Mutation**: the ID is one more than that of the last in the line, or 0 if the line is empty.
