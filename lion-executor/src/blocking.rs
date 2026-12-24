@@ -18,7 +18,13 @@
 //! - It takes some 20 ms until enough threads run for closures that sleep.
 //!   TODO: remember how many were useful before.
 //! - If other programs compete for the cores, few threads get a smaller part of them than many would. So then
-//!   there are up to `MAX_CROWD` threads for each core, but only after some `CROWD_TIME`s.
+//!   there are up to `MAX_CROWD` threads for each core, but only after some `CROWD_TIME`s. Not where `/proc` or
+//!   the CPU time of the process cannot be read.
+//! - This can happen without other programs, too. If closures take turns between short computing and short sleep,
+//!   it helps, as the measurement sees too little of their sleep. TODO: measure that sleep better instead.
+//!   If `n_eager` is more than the cores that the process may use, it only costs threads.
+//!   So it does if Linux first divides the CPU time between groups of programs, and the others are in another
+//!   group: this is reasoned, not tested.
 //! - Closures that sleep on the same lock get many threads, too, which does no good. Tokio's pool does the same.
 //! - If more closures than cores compute for `MAX_TURN` or longer, the next one waits so long.
 //!
@@ -51,7 +57,7 @@ const EPOCH: Duration = Duration::from_millis(5);
 const MAX_TURN: u64 = 20;
 /// About how many threads the spare asks the OS at once. That takes some microseconds for each.
 const MAX_ASKED: usize = 32;
-/// If closures wait for so long, but the process does not get most of the cores, other programs compete for them.
+/// If closures wait for so long, but the process does not get most of the cores, other programs seem to compete.
 /// Far longer than the steps in which the OS counts the time of threads that run, up to 4 ms.
 const CROWD_TIME: Duration = Duration::from_millis(20);
 /// The process gets less than this part of the cores if some three other threads compete for four cores. A server
@@ -1078,7 +1084,19 @@ mod tests {
       pool.push(Box::new(move || work(next, stop)));
     }
     pool.lock().n_crowd = MAX_CROWD * 2;
-    until(|| pool.lock().n_crowd == 0);
+    // If other programs do keep the machine busy, it may rightly stay. So this fails only if the process had the
+    // two cores for itself for some time.
+    let mut n_alone = 0;
+    let start = Instant::now();
+    while pool.lock().n_crowd != 0 && start.elapsed() < LONG {
+      let (window, cpu_start) = (Instant::now(), cpu_time(OfWhom::Process));
+      while pool.lock().n_crowd != 0 && window.elapsed() < Duration::from_millis(200) {
+        std::thread::sleep(Duration::from_millis(1));
+      }
+      let share = (cpu_time(OfWhom::Process) - cpu_start) / window.elapsed().as_secs_f64() / 2.0;
+      n_alone += usize::from(share > 0.98);
+      assert!(n_alone < 5 || pool.lock().n_crowd == 0, "too many threads for a second");
+    }
     assert!(!pool.lock().tasks.is_empty());
     stop.store(true, SeqCst);
   }
