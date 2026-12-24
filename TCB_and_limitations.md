@@ -10,16 +10,17 @@ grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src
 
 **Only tested: that a task in the list of a socket is woken.** For each direction of a socket, the reactor's log shows the own
 waker of one task on the socket's worker: of the first that waits there or, among those that wait with `poll_*` methods
-(all of `AsyncRead` and `AsyncWrite`), of the last. All other tasks that wait for that direction are in a
+(all of `AsyncRead` and `AsyncWrite`), of the last, which replaces the others. All other tasks that wait for that direction are in a
 list (`Waiters` in `lion-utility/src/net/waiters.rs`, plain Rust), which the log does not show. So the theorem says nothing of them;
 only tests show that they are woken after an event. In the list are:
 - further tasks that wait for the same direction of the socket
 - the second wait of a task that waits twice for one direction, as with two reads in one `join!`
-- each task that waits for a socket of another worker, or while the socket's reactor is in use
+- each task that waits for a socket of another worker or of another runtime, or while the socket's reactor is in use
 - each task that waits with another waker than its own, as inside `FuturesUnordered`: the reactor clones what is in its
   place under a lock, where a user's waker could wait for itself
-- a task that waits with another method, such as `readable`, after a `poll_*` method waited on the same socket and was cancelled.
-  Nothing tells that the cancelled wait is over, so its place stays taken until the next `poll_*` there is done
+- a task that waits with another method, such as `readable`, after a `poll_*` method waited for the same direction and its task
+  ended or did not come back. Nothing tells that this wait is over, so its place stays taken until another task has to wait
+  there with a `poll_*` method, takes the place over and is done
 
 **Not covered: a task that waits for a socket of another worker.** A socket stays with the reactor of the
 runtime or worker in which it was made. A task elsewhere may use it and wait for it. But the reactor's log shows neither
@@ -225,19 +226,21 @@ theorems:
   - Any number of tasks may wait for one direction of a socket, and an event calls the wakers in two places. `Waiters` decides
     who gets the reactor's place, which the log shows, and puts everybody else into its list, whose waker is in the other place.
     That this loses no wake rests on four rules at the top of `waiters.rs`, and on the tests in `io.rs`.
-  - `Io::poll` gives the reactor the waker of the task that polls. No proof connects the two. That it is the task's own is
+  - `Io::poll` gives the reactor the waker of the task that polls, if that gets the place. No proof connects the two. That it is the task's own is
     seen by its data, the address of the task (`is_own_waker` in lion-executor's `tls.rs`).
   - The `poll_*` methods share one key per direction, so only the last task that waits with them is woken, as in Tokio.
   - `ReactorHandle::set_waker` and `Registration::deregister` compare the socket's reactor with the current one, and leave the log
     alone if they differ. `Reactor::set_waker` is public, so a program that uses lion-reactor alone can break its requirement.
-  - The place for wakers from elsewhere is also used on the socket's own thread while its reactor is in use, as when a waker
-    polls the socket inside `park`. `wake_if_event_since` and `abandon` call wakers from both places without a log entry.
+  - The place for wakers from elsewhere is also used on the socket's own thread: for all in the list, and while its reactor
+    is in use, as when a waker polls the socket inside `park`. `wake_if_event_since` and `abandon` call wakers from both places without a log entry.
     That breaks no rule: each event must be followed by a logged wake, but not each wake must be logged.
+  - If a user's waker panics when it is dropped, and its socket was dropped before, that panic ends the `block_on` whose
+    reactor frees the socket. This is older than the list.
   - `Io::poll` looks at the readiness before it asks the OS, and gives this same look to `set_waker` and `clear`. An older
     or newer one could lose an event.
   - `Io::try_io` clears the readiness without `IoKernel`, and so does a read or write that moved less than it could: we
     trust that the OS then has no more, and sends an event when it has. The kernel's log shows neither. After the error that the
-    runtime of the socket has ended, that log says wrongly that the socket waits.
+    runtime of the socket has ended, or stands still in `block_in_place`, that log says wrongly that the socket waits.
   - Sockets are registered by the number of their descriptor (`OsSource`), which must stay open until they are
     deregistered. `Registration` cannot be copied and `deregister` uses it up, so this happens at most once.
   - `read_into` gives memory that is not initialized to a read of the OS (2 `unsafe` lines).

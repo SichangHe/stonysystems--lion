@@ -8,7 +8,8 @@
 //! 1. the holder is noted and removed under the lock of the list, and nothing foreign (a user's waker that is cloned, woken
 //!    or dropped) runs between noting it and storing its waker
 //! 2. a holder that waits elsewhere, or whose waker the reactor does not take, joins the list, and stops being the holder
-//!    under the same lock. All `poll_*` methods share a key, so there only the holder's task ends the hold, with its own waker. If its task
+//!    under the same lock. All `poll_*` methods share a key, so there only the holder's task ends the hold, with its own waker, or
+//!    another task that has to wait takes it over. If its task
 //!    joins with another one, both places call it
 //! 3. a new holder leaves the list, and its older waker is dropped after that of now is stored
 //! 4. each poll that ends `Pending` stores its waker again, even the same one: the theorem needs a new entry each time
@@ -19,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Wake, Waker};
 
-/// The key of whoever calls a `poll_*` method of a socket. Only the last one is woken.
+/// The key of whoever calls a `poll_*` method of a socket. The last one is woken; an earlier one need not be.
 pub(crate) const POLLER: usize = 0;
 
 /// No key: neither `POLLER` nor the address of a `Waiter`, which is aligned.
@@ -61,7 +62,7 @@ impl Waiters {
   ///
   /// Also not in the log: a wait that is no `poll_*` method, on a socket where a `poll_*` method waited in a task that
   /// was cancelled or never came back. Nothing tells that this wait is over, so it holds the place until a task here
-  /// waits with such a method again and is done, or the socket is gone.
+  /// has to wait with such a method again and is done, or the socket is gone.
   pub(crate) fn hold(&self, key: usize, waker: &Waker) -> Result<Option<Waker>, ()> {
     let mut list = self.lock();
     if ![NOBODY, key].contains(&self.holder.load(Relaxed)) {
@@ -126,7 +127,7 @@ impl Waiters {
   }
 }
 
-/// One future that waits. Forgets its waker when dropped.
+/// One future that waits. Leaves the list or the place when dropped; the reactor keeps its waker until the next.
 pub(crate) struct Waiter<'a>(pub(crate) &'a Waiters);
 
 impl Waiter<'_> {
