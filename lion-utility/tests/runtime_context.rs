@@ -164,3 +164,24 @@ fn a_dropped_runtime_leaves_the_timers_of_others_alone() {
     second.block_on(task).unwrap();
   });
 }
+
+/// A spawn that is refused, as its runtime is being dropped, drops the future when nothing is borrowed.
+#[test]
+fn a_refused_future_may_build_a_runtime_when_dropped() {
+  struct Builds;
+  impl Drop for Builds {
+    fn drop(&mut self) { drop(Runtime::new().unwrap()); }
+  }
+  struct Spawns;
+  impl Drop for Spawns {
+    fn drop(&mut self) {
+      let builds = Builds;
+      drop(spawn(async move { let _builds = builds; }));
+    }
+  }
+  let rt = Runtime::new().unwrap();
+  let spawns = Spawns;
+  drop(rt.handle().spawn(async move { let _spawns = spawns; std::future::pending::<()>().await }));
+  rt.block_on(async { yield_now().await; yield_now().await });
+  drop(rt);
+}
