@@ -23,7 +23,7 @@ pub mod blocking;
 use std::future::Future;
 use std::pin::pin;
 use std::task::Poll;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use lion_reactor::Reactor;
@@ -81,7 +81,7 @@ impl Runtime {
   RuntimeBuilder::new().build()
   }
 
-  fn with_config(config: RuntimeConfig, is_worker: bool, spawn_to: Option<ExecutorHandle>) -> std::io::Result<Self> {
+  fn with_config(config: RuntimeConfig, is_worker: bool, build: fn(Entry) -> Built) -> std::io::Result<Self> {
   let (reactor, interrupt_handle) = match Reactor::new() {
     lion_reactor::IoResult::Ok(r) => r,
     lion_reactor::IoResult::Err(_) => {
@@ -94,9 +94,9 @@ impl Runtime {
 
   let mut executor = Box::new(Executor::new(reactor, interrupt_handle, config));
   let here = InnerHandle::new(executor.wake_ctx.clone());
-  let handle = spawn_to.unwrap_or_else(|| ExecutorHandle(To::One(here.clone())));
+  let handle = ExecutorHandle(To::One(here.clone()));
 
-  let built = Built::new(Entry { handle, here, is_worker, reactor: executor.reactor.share() });
+  let built = build(Entry { handle, here, is_worker, reactor: executor.reactor.share() });
   Ok(Runtime {
     executor: RefCell::new(executor),
     built,
@@ -113,10 +113,15 @@ impl Runtime {
   /// still meanwhile. If the task is panicking already, the process aborts. Works inside the future of another
   /// `block_on` of this runtime.
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+    self.block_on_for(self.handle().clone(), future)
+  }
+
+  /// `spawn` in `future` uses `handle`.
+  fn block_on_for<F: Future>(&self, handle: ExecutorHandle, future: F) -> F::Output {
     // At once, not only when `future` has to wait.
     assert!(self.executor.try_borrow_mut().is_ok(), "`block_on` inside a task of the same runtime");
     // Before `future` is pinned, so that its destructor runs in this runtime too.
-    let _entered = self.built.enter();
+    let _entered = self.built.enter_for(handle);
     let mut future = pin!(future);
     let ctx = &self.built.entry().here.ctx;
     // Stands in for `future`, which stays on this stack.
@@ -132,6 +137,32 @@ impl Runtime {
       let mut exec = self.executor.borrow_mut();
       exec.tick();
     }
+  }
+}
+
+thread_local! {
+  /// Of a thread that calls `block_on` of a runtime of several threads.
+  static CALLER: OnceCell<Runtime> = const { OnceCell::new() };
+}
+
+fn new_caller() -> Runtime {
+  Runtime::with_config(RuntimeConfig::default(), false, Built::unlisted).expect("no reactor for `block_on`")
+}
+
+/// `block_on` of a runtime of several threads: tasks that `future` spawns go to `workers`. This thread runs only `future` and
+/// the tasks of `spawn_local`. What is left of these stays until its next call, or until it ends.
+///
+/// # Panics
+///
+/// Inside another `block_on`, also in a task: what runs there would stand still meanwhile. `block_in_place` makes it possible.
+pub fn block_on_beside<F: Future>(workers: &ExecutorHandle, future: F) -> F::Output {
+  assert!(!is_inside_block_on(), "`block_on` inside another one or in a task: await the future there, or use `block_in_place`");
+  let mut future = Some(future);
+  let mut run = |caller: &Runtime| caller.block_on_for(workers.clone(), future.take().unwrap());
+  match CALLER.try_with(|caller| run(caller.get_or_init(new_caller))) {
+    Ok(result) => result,
+    // This thread ends, and its own is gone.
+    Err(_) => run(&new_caller()),
   }
 }
 
@@ -172,6 +203,16 @@ pub fn spawn_local<T: Send + 'static>(future: impl Future<Output = T> + Send + '
   }, future)
 }
 
+/// As `spawn_local`, but without a current runtime the task waits for the next `block_on_beside` of this thread.
+pub fn spawn_local_early<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
+  if current::with_current(|current| current.is_some()) {
+    return spawn_local(future);
+  }
+  let here = CALLER.with(|caller| caller.get_or_init(new_caller).built.entry().here.clone());
+  let (handle, _refused) = here.spawn(future);
+  handle
+}
+
 fn spawn_with<T: Send + 'static>(
   choose: impl FnOnce(&Entry) -> Result<&InnerHandle, &'static str>,
   future: impl Future<Output = T> + Send + 'static,
@@ -192,6 +233,7 @@ fn spawn_with<T: Send + 'static>(
   }
 }
 
+pub use current::is_inside_block_on;
 pub use types::JoinHandle;
 pub use types::join_handle::{contain, AbortHandle, Id, JoinError};
 pub use blocking::spawn_blocking;
@@ -199,7 +241,6 @@ pub use blocking::spawn_blocking;
 pub struct RuntimeBuilder {
   config: RuntimeConfig,
   is_worker: bool,
-  spawn_to: Option<ExecutorHandle>,
 }
 
 impl RuntimeBuilder {
@@ -207,7 +248,6 @@ impl RuntimeBuilder {
   Self {
     config: RuntimeConfig::default(),
     is_worker: false,
-    spawn_to: None,
   }
   }
 
@@ -223,15 +263,8 @@ impl RuntimeBuilder {
   self
   }
 
-  /// Tasks that are spawned here go there, except those of `spawn_local`. So its thread runs only these, and what is
-  /// given to `block_on`.
-  pub fn spawn_to(mut self, handle: ExecutorHandle) -> Self {
-  self.spawn_to = Some(handle);
-  self
-  }
-
   pub fn build(self) -> std::io::Result<Runtime> {
-  Runtime::with_config(self.config, self.is_worker, self.spawn_to)
+  Runtime::with_config(self.config, self.is_worker, Built::new)
   }
 }
 

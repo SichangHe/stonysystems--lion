@@ -44,6 +44,11 @@ pub(crate) fn with_current<R>(f: impl FnOnce(Option<&Entry>) -> R) -> R {
   ENTRIES.with(|entries| f(entries.borrow().current()))
 }
 
+/// Whether this thread is inside `block_on`, also in a task, or drops a runtime.
+pub fn is_inside_block_on() -> bool {
+  ENTRIES.with(|entries| !entries.borrow().running.is_empty())
+}
+
 /// Changes the entries, and the current reactor with them.
 fn change(f: impl FnOnce(&mut Entries)) {
   let reactor = ENTRIES.with(|entries| {
@@ -66,13 +71,23 @@ impl Built {
     Built(entry)
   }
 
+  /// Never the current one outside of its `block_on`.
+  pub(crate) fn unlisted(entry: Entry) -> Self {
+    Built(entry)
+  }
+
   pub(crate) fn entry(&self) -> &Entry {
     &self.0
   }
 
   /// Until the guard is dropped, this runtime is the current one.
   pub(crate) fn enter(&self) -> Entered<'_> {
-    change(|entries| entries.running.push(self.0.clone()));
+    self.enter_for(self.0.handle.clone())
+  }
+
+  /// As `enter`, but `spawn` uses `handle`.
+  pub(crate) fn enter_for(&self, handle: ExecutorHandle) -> Entered<'_> {
+    change(|entries| entries.running.push(Entry { handle, ..self.0.clone() }));
     Entered(self)
   }
 }

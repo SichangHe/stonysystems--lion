@@ -35,7 +35,7 @@ pub mod task {
       F: core::future::Future + Send + 'static,
       F::Output: Send + 'static,
     {
-      lion_executor::spawn_local(future)
+      lion_executor::spawn_local_early(future)
     }
 
     pub async fn run_until<F: core::future::Future>(&self, future: F) -> F::Output {
@@ -157,10 +157,11 @@ pub mod runtime {
       Self { num_threads: None }
     }
 
+    /// With one worker for each CPU that this process may use, unless `worker_threads` says otherwise.
     pub fn new_multi_thread() -> Self {
       let num_cpus = std::thread::available_parallelism()
         .map(|n| n.get())
-        .unwrap_or(4);
+        .unwrap_or(1);
       Self { num_threads: Some(num_cpus) }
     }
 

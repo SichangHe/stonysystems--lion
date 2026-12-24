@@ -298,6 +298,9 @@ theorems:
   `MultiRuntime::block_on` it gives tasks to the workers in turn, as the runtime's handles do everywhere.
 - **The thread that calls `block_on` is no worker**: `worker_threads = 3` starts three. It runs what `block_on` is given and
   the tasks of `spawn_local`, and both only while it is inside `block_on`. `spawn_local` on a worker panics.
+  Each such thread has an executor of its own, `CALLER` in `lion-executor/src/lib.rs`, until it ends. So several threads may be
+  inside `block_on` at once. Inside another `block_on` or a task, both `MultiRuntime::block_on` and dropping the
+  runtime panic: a worker could wait for itself. `lion/tests/callers.rs` tests this; nothing of it is proven.
 - **Each worker watches only its own sockets and timers.** While one task runs for long without a pause, no socket of its worker is
   looked at: tasks on other workers that wait for such a socket wait as well. So give long work to `spawn_blocking`, which has
   threads of its own. `block_in_place` does not help: its worker waits until the closure is done.
@@ -656,6 +659,7 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
   queue are private to the crate, and its unverified code must not call the queue's methods.
 - The `RawWaker` vtable and `CURRENT_TASK`: a data pointer stands for one `TaskRef`.
 - The vtable functions behind the leaves above, and `block_on`.
+- `src/lib.rs`: which worker gets a new task, and `block_on_beside`, the `block_on` of a runtime of several threads.
 - `src/current.rs`: which runtime is the current one. It shares each reactor of the thread through an
   `Rc<RefCell<..>>`. A waker that is not Lion's own and uses a timer or socket inside a park panics.
 - `src/handle.rs` and `src/blocking.rs`: spawning and blocking tasks.

@@ -1,5 +1,5 @@
 use std::thread;
-use lion_executor::{ExecutorHandle, JoinHandle, Runtime, RuntimeBuilder};
+use lion_executor::{block_on_beside, is_inside_block_on, ExecutorHandle, JoinHandle, RuntimeBuilder};
 use std::future::Future;
 use lion_utility_verified::sync::oneshot;
 
@@ -23,6 +23,7 @@ impl MultiHandle {
 ///
 /// `lion::spawn` gives a task to the workers in turn if it is called in `block_on`, and to its own worker if it is called
 /// in a task. When the runtime is dropped, each worker ends the poll that it is in, and all tasks are cancelled.
+/// The drop waits for that. Inside `block_on`, also in a task, it panics instead, and the workers end by themselves.
 ///
 /// **Each worker watches only its own sockets.** While a task runs for long without a pause, all sockets of its worker wait,
 /// also those of tasks that run on other workers. So give long work to `spawn_blocking`.
@@ -30,7 +31,6 @@ impl MultiHandle {
 /// TODO: a socket that is made in `block_on` stands still once that has returned, also for tasks on the workers. And
 /// a server that accepts there gets the events of all connections on a thread that serves none.
 pub struct MultiRuntime {
-  main_runtime: Runtime,
   handle: MultiHandle,
   _workers: Workers,
 }
@@ -60,17 +60,20 @@ impl MultiRuntime {
       workers.shutdown_txs.push(shutdown_tx);
       handles.push(rx.recv().expect("worker failed to start"));
     }
-    let handle = ExecutorHandle::in_turn(handles);
-    let main_runtime = RuntimeBuilder::new().spawn_to(handle.clone()).build()?;
-    Ok(MultiRuntime { main_runtime, handle: MultiHandle(handle), _workers: workers })
+    Ok(MultiRuntime { handle: MultiHandle(ExecutorHandle::in_turn(handles)), _workers: workers })
   }
 
   pub fn handle(&self) -> &MultiHandle {
     &self.handle
   }
 
+  /// Any number of threads may be inside at once.
+  ///
+  /// # Panics
+  ///
+  /// Inside another `block_on`, also in a task. `block_in_place` makes it possible.
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
-    self.main_runtime.block_on(future)
+    block_on_beside(&self.handle.0, future)
   }
 }
 
@@ -78,6 +81,11 @@ impl Drop for Workers {
   fn drop(&mut self) {
     for tx in self.shutdown_txs.drain(..) {
       let _ = tx.send(());
+    }
+    if is_inside_block_on() {
+      // A worker that waits for itself would wait for ever. A second panic would end the process.
+      assert!(thread::panicking(), "a runtime of several threads is dropped inside `block_on`: use `block_in_place` or `spawn_blocking`");
+      return;
     }
     for thread in self.threads.drain(..) {
       let _ = thread.join();
