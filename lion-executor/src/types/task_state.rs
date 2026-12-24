@@ -7,7 +7,7 @@
 //!   Nothing here depends on which thread that is, so that a ticket may later be stolen.
 //! - No ticket of a live task gets lost. Verus lets code drop any proof value, so each queue
 //!   also owns a `TaskSet`: the tasks whose tickets it must be able to show. While a live task
-//!   has a ticket, one of its executor's queues lists the task there (`BitsInv`), and the
+//!   has a ticket, one of its executor's queues lists the task there (`FlagsInv`), and the
 //!   membership is locked inside the task's own invariant. It comes out only when the ticket
 //!   is used up or moves on. A dropped ticket leaves a set that names a task its queue does
 //!   not have, which `Executor::inv` and `WokenInv` rule out. While the
@@ -42,7 +42,7 @@ pub struct Shared<T>(std::marker::PhantomData<T>);
 
 verus! {
 
-/// The task's state, in one atomic byte. Whoever sets this bit while no other is set has won the
+/// The task's state, in one atomic byte. Whoever sets this flag while no other is set has won the
 /// wake, and must put the task into the queue. The worker clears it when it starts a poll.
 pub const QUEUED: u8 = 1;
 pub const RUNNING: u8 = 2;
@@ -53,7 +53,7 @@ pub const NEW: u8 = 16;
 /// Stands in for `block_on`'s future.
 pub const BLOCK_ON: u8 = 32;
 
-/// What the bits say.
+/// What the flags say.
 pub ghost enum TaskState {
   /// Spawned, and not yet among the live tasks. It waits in the queue.
   New,
@@ -77,16 +77,16 @@ impl TaskState {
     self is Queued || self is Running || self is RunningWoken
   }
 
-  /// `bits` stand for this state. Late wakes may set `QUEUED` in the last two.
-  pub open spec fn is(self, bits: u8) -> bool {
+  /// `flags` stand for this state. Late wakes may set `QUEUED` in the last two.
+  pub open spec fn is(self, flags: u8) -> bool {
     match self {
-      TaskState::New => bits == 16,
-      TaskState::Idle => bits == 0,
-      TaskState::Queued => bits == 1,
-      TaskState::Running => bits == 2,
-      TaskState::RunningWoken => bits == 3,
-      TaskState::Done => bits == 8 || bits == 9,
-      TaskState::BlockOn => bits == 32 || bits == 33,
+      TaskState::New => flags == 16,
+      TaskState::Idle => flags == 0,
+      TaskState::Queued => flags == 1,
+      TaskState::Running => flags == 2,
+      TaskState::RunningWoken => flags == 3,
+      TaskState::Done => flags == 8 || flags == 9,
+      TaskState::BlockOn => flags == 32 || flags == 33,
     }
   }
 
@@ -99,16 +99,16 @@ impl TaskState {
     }
   }
 
-  proof fn lemma_woken(self, bits: u8)
-    requires self.is(bits) && !(self is New),
-    ensures self.woken().is(bits | QUEUED),
+  proof fn lemma_woken(self, flags: u8)
+    requires self.is(flags) && !(self is New),
+    ensures self.woken().is(flags | QUEUED),
   {
     assert(0u8 | 1 == 1 && 1u8 | 1 == 1 && 2u8 | 1 == 3 && 3u8 | 1 == 3
       && 8u8 | 1 == 9 && 9u8 | 1 == 9 && 32u8 | 1 == 33 && 33u8 | 1 == 33) by (bit_vector);
   }
 }
 
-/// What is left of the bits after a poll.
+/// What is left of the flags after a poll.
 pub proof fn lemma_after_poll()
   ensures
     1u8 & AFTER_POLL == 1 && 2u8 & AFTER_POLL == 0 && 3u8 & AFTER_POLL == 1,
@@ -454,8 +454,8 @@ impl InvariantPredicate<(int, InstanceId), Count> for CountInv {
   }
 }
 
-/// The task's bits and what goes with them. Opened for one atomic step, by any thread.
-pub tracked struct Bits {
+/// The task's flags and what goes with them. Opened for one atomic step, by any thread.
+pub tracked struct Flags {
   pub tracked perm: PermissionU8,
   pub tracked state: TaskSm::state,
   pub tracked holder: TaskSm::holder,
@@ -471,13 +471,13 @@ pub tracked struct Bits {
 /// Shows that a wake of a task took effect: the task was seen queued, or due to be queued
 /// after the poll that is running, or finished, or whoever won the wake put it into the queue and
 /// told the worker. If the executor is gone, nothing is left to do. `block_on`'s stand-in is
-/// polled when its flag is set, which no proof covers. Only the functions below, `Bits::noted`
-/// and `Bits::wake` make one.
+/// polled when its flag is set, which no proof covers. Only the functions below, `Flags::noted`
+/// and `Flags::wake` make one.
 pub tracked struct WakeNoted {
   ghost sm_id: InstanceId,
 }
 
-/// One call of a waker. It is used up by the look at the bits that finds the task woken already, or by the step that
+/// One call of a waker. It is used up by the look at the flags that finds the task woken already, or by the step that
 /// wins the wake. So whoever won cannot say afterwards that the task was woken already: only adding the
 /// task to the queue gives them a `WakeNoted`. Trusted: the waker's plain Rust makes one per call,
 /// and nobody else does.
@@ -521,18 +521,18 @@ impl WakeNoted {
   }
 }
 
-pub struct BitsInv;
+pub struct FlagsInv;
 
-pub ghost struct BitsKey {
-  pub bits: int,
+pub ghost struct FlagsKey {
+  pub flags: int,
   pub sm_id: InstanceId,
   pub addr: nat,
   pub id: TID,
   pub ids: CtxIds,
 }
 
-impl InvariantPredicate<BitsKey, Bits> for BitsInv {
-  open spec fn inv(k: BitsKey, v: Bits) -> bool {
+impl InvariantPredicate<FlagsKey, Flags> for FlagsInv {
+  open spec fn inv(k: FlagsKey, v: Flags) -> bool {
     &&& v.agrees(k)
     &&& v.state.value() is Idle ==> v.live is Some && v.member is Some
     &&& v.state.value().has_ticket() ==>
@@ -544,17 +544,17 @@ impl InvariantPredicate<BitsKey, Bits> for BitsInv {
   }
 }
 
-impl Bits {
-  /// The parts of `BitsInv` that hold at every step.
-  pub open spec fn agrees(self, k: BitsKey) -> bool {
+impl Flags {
+  /// The parts of `FlagsInv` that hold at every step.
+  pub open spec fn agrees(self, k: FlagsKey) -> bool {
     &&& self.state.value().is(self.perm.value())
     &&& self.agrees_but_state(k)
   }
 
-  /// `agrees`, in the middle of a change to the bits.
-  pub open spec fn agrees_but_state(self, k: BitsKey) -> bool {
+  /// `agrees`, in the middle of a change to the flags.
+  pub open spec fn agrees_but_state(self, k: FlagsKey) -> bool {
     let v = self;
-    &&& v.perm.id() == k.bits
+    &&& v.perm.id() == k.flags
     &&& v.state.instance_id() == k.sm_id
     &&& v.holder.instance_id() == k.sm_id
     &&& match v.listed {
@@ -574,7 +574,7 @@ impl Bits {
   }
 
   /// The task was woken already, or is done.
-  pub proof fn noted(tracked &self, k: BitsKey, tracked one: OneWake) -> (tracked r: WakeNoted)
+  pub proof fn noted(tracked &self, k: FlagsKey, tracked one: OneWake) -> (tracked r: WakeNoted)
     requires
       self.agrees(k),
       !(self.state.value() is Idle) && !(self.state.value() is Running),
@@ -584,21 +584,21 @@ impl Bits {
     WakeNoted { sm_id: k.sm_id }
   }
 
-  /// The bit `QUEUED` was just set. If the task was idle, whoever did that has the ticket now,
+  /// The flag `QUEUED` was just set. If the task was idle, whoever did that has the ticket now,
   /// and must `send` it in this same step.
   pub proof fn wake(
     tracked &mut self,
-    k: BitsKey,
+    k: FlagsKey,
     tracked sm: &TaskSm::Instance,
     tracked accepted: &TaskSm::accepted,
-    before: Bits,
+    before: Flags,
     tracked one: OneWake,
   )
     -> (tracked r: Result<(TaskSm::ticket, GhostSingleton<nat>), WakeNoted>)
     requires
-      BitsInv::inv(k, before),
+      FlagsInv::inv(k, before),
       sm.id() == k.sm_id && accepted.instance_id() == k.sm_id,
-      *old(self) == (Bits { perm: old(self).perm, ..before }),
+      *old(self) == (Flags { perm: old(self).perm, ..before }),
       old(self).perm.id() == before.perm.id(),
       old(self).perm.value() == before.perm.value() | QUEUED,
     ensures
@@ -612,7 +612,7 @@ impl Bits {
           &&& final(self).holder.value() == Some(ticket.value())
           &&& member.id() == k.ids.members && member@ == k.addr
         },
-        Err(noted) => BitsInv::inv(k, *final(self)) && noted.sm_id() == k.sm_id,
+        Err(noted) => FlagsInv::inv(k, *final(self)) && noted.sm_id() == k.sm_id,
       },
   {
     sm.accepted_is_not_new(&self.state, accepted);
@@ -633,7 +633,7 @@ impl Bits {
   /// already that the task is on its way.
   pub proof fn send(
     tracked &mut self,
-    k: BitsKey,
+    k: FlagsKey,
     tracked sm: &TaskSm::Instance,
     tracked ticket: TaskSm::ticket,
     tracked waking: &QueueSm::on_the_way,
@@ -657,7 +657,7 @@ impl Bits {
   }
 
   /// It has the lock.
-  pub proof fn arrive(tracked &mut self, k: BitsKey, tracked sm: &TaskSm::Instance, tracked ticket: TaskSm::ticket)
+  pub proof fn arrive(tracked &mut self, k: FlagsKey, tracked sm: &TaskSm::Instance, tracked ticket: TaskSm::ticket)
     -> (tracked r: TaskSm::ticket)
     requires
       old(self).agrees(k),
@@ -678,7 +678,7 @@ impl Bits {
   /// Lists an unlisted ticket in `set`.
   pub proof fn enter(
     tracked &mut self,
-    k: BitsKey,
+    k: FlagsKey,
     tracked sm: &TaskSm::Instance,
     tracked ticket: TaskSm::ticket,
     tracked set: &mut TaskSet,
@@ -706,7 +706,7 @@ impl Bits {
   /// Takes a ticket off `set`, which listed it.
   pub proof fn leave(
     tracked &mut self,
-    k: BitsKey,
+    k: FlagsKey,
     tracked sm: &TaskSm::Instance,
     tracked ticket: TaskSm::ticket,
     tracked set: &mut TaskSet,
@@ -807,7 +807,7 @@ impl InvariantPredicate<(CellId, InstanceId), LiveIdx> for LiveIdxInv {
 pub tracked struct TaskShared {
   pub tracked sm: TaskSm::Instance,
   pub tracked count: Shared<AtomicInvariant<(int, InstanceId), Count, CountInv>>,
-  pub tracked bits: Shared<AtomicInvariant<BitsKey, Bits, BitsInv>>,
+  pub tracked flags: Shared<AtomicInvariant<FlagsKey, Flags, FlagsInv>>,
   pub tracked live_idx: OwnerThreadOnly<(CellId, InstanceId), LiveIdx, LiveIdxInv>,
 }
 
@@ -816,16 +816,16 @@ impl TaskShared {
     &&& self.sm.id() == h.value().sm_id@
     &&& self.count@.constant() == (h.value().n_refs.id(), self.sm.id())
     &&& self.count@.namespace() == 0
-    &&& self.bits@.constant() == Self::bits_key(h, self.sm.id())
-    &&& self.bits@.namespace() == 1
+    &&& self.flags@.constant() == Self::flags_key(h, self.sm.id())
+    &&& self.flags@.namespace() == 1
     &&& self.live_idx.constant() == (h.value().live_idx.id(), self.sm.id())
     &&& self.live_idx.thread() == h.value().ctx.thread()
     &&& self.live_idx.namespace() == 4
   }
 
-  pub open spec fn bits_key(h: HeaderPerm, sm_id: InstanceId) -> BitsKey {
-    BitsKey {
-      bits: h.value().bits.id(),
+  pub open spec fn flags_key(h: HeaderPerm, sm_id: InstanceId) -> FlagsKey {
+    FlagsKey {
+      flags: h.value().flags.id(),
       sm_id,
       addr: h.ptr()@.addr as nat,
       id: h.value().id@,
@@ -837,13 +837,13 @@ impl TaskShared {
     h: HeaderPerm,
     tracked sm: TaskSm::Instance,
     tracked count: Count,
-    tracked bits: Bits,
+    tracked flags: Flags,
     tracked live_idx: LiveIdx,
   ) -> (tracked r: Self)
     requires
       sm.id() == h.value().sm_id@,
       CountInv::inv((h.value().n_refs.id(), sm.id()), count),
-      BitsInv::inv(Self::bits_key(h, sm.id()), bits),
+      FlagsInv::inv(Self::flags_key(h, sm.id()), flags),
       LiveIdxInv::inv((h.value().live_idx.id(), sm.id()), live_idx),
     ensures
       r.wf(h),
@@ -853,7 +853,7 @@ impl TaskShared {
     TaskShared {
       sm,
       count: Shared::new(AtomicInvariant::new((h.value().n_refs.id(), id), count, 0)),
-      bits: Shared::new(AtomicInvariant::new(Self::bits_key(h, id), bits, 1)),
+      flags: Shared::new(AtomicInvariant::new(Self::flags_key(h, id), flags, 1)),
       live_idx: OwnerThreadOnly::new(h.value().ctx.thread(), (h.value().live_idx.id(), id), live_idx, 4),
     }
   }
@@ -866,7 +866,7 @@ impl TaskShared {
     TaskShared {
       sm: self.sm.clone(),
       count: self.count.clone(),
-      bits: self.bits.clone(),
+      flags: self.flags.clone(),
       live_idx: self.live_idx.dup(),
     }
   }

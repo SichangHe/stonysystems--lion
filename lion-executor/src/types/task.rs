@@ -57,8 +57,8 @@ impl RefToken {
 }
 
 impl RefToken {
-  pub open spec fn bits_key(self) -> BitsKey {
-    TaskShared::bits_key(self.token.element(), self.token.instance_id())
+  pub open spec fn flags_key(self) -> FlagsKey {
+    TaskShared::flags_key(self.token.element(), self.token.instance_id())
   }
 
   proof fn dup_accepted(tracked &self) -> (tracked r: Option<TaskSm::accepted>)
@@ -186,10 +186,10 @@ impl TaskRef {
     let tracked shared = &token.shared;
     let tracked mut r = None;
     let v;
-    open_atomic_invariant!(shared.bits.borrow() => bits => {
-      v = header.bits.load(Tracked(&bits.perm));
+    open_atomic_invariant!(shared.flags.borrow() => flags => {
+      v = header.flags.load(Tracked(&flags.perm));
       proof {
-        r = Some(if v != 0 && v != RUNNING && v & BLOCK_ON == 0 { Ok(bits.noted(token.bits_key(), one)) } else { Err(one) });
+        r = Some(if v != 0 && v != RUNNING && v & BLOCK_ON == 0 { Ok(flags.noted(token.flags_key(), one)) } else { Err(one) });
       }
     });
     (v != 0 && v != RUNNING && v & BLOCK_ON == 0, Tracked(r.tracked_unwrap()))
@@ -197,7 +197,7 @@ impl TaskRef {
 
   /// Sets `QUEUED`. If the task was idle, the wake is won, and this thread must put the task into the
   /// queue. What this thread wrote before is visible to the task's next poll, also if another
-  /// thread won: this changes the bits in any case, and the worker swaps them just before the poll.
+  /// thread won: this changes the flags in any case, and the worker swaps them just before the poll.
   #[inline(always)]
   fn set_queued(&self, Tracked(one): Tracked<OneWake>) -> (r: (bool, Tracked<Result<Won, WakeNoted>>))
     requires
@@ -217,16 +217,16 @@ impl TaskRef {
     let Tracked(log) = header.ctx.queue().log();
     let v;
     // One step wins the wake and logs that the task is on its way.
-    open_atomic_invariant!(shared.bits.borrow() => bits => {
+    open_atomic_invariant!(shared.flags.borrow() => flags => {
       open_atomic_invariant!(log.inv() => events => {
-        let ghost before = bits;
-        v = header.bits.fetch_or(Tracked(&mut bits.perm), QUEUED);
+        let ghost before = flags;
+        v = header.flags.fetch_or(Tracked(&mut flags.perm), QUEUED);
         proof {
-          let k = token.bits_key();
-          match bits.wake(k, &shared.sm, token.accepted.tracked_borrow(), before, one) {
+          let k = token.flags_key();
+          match flags.wake(k, &shared.sm, token.accepted.tracked_borrow(), before, one) {
             Ok((ticket, member)) => {
               let tracked slot = log.wake(k.id, &mut events);
-              r = Some(Ok(Won { ticket: bits.send(k, &shared.sm, ticket, &slot), member, slot }));
+              r = Some(Ok(Won { ticket: flags.send(k, &shared.sm, ticket, &slot), member, slot }));
             },
             Err(noted) => { r = Some(Err(noted)); },
           }
@@ -617,17 +617,17 @@ impl NewTask {
     let tracked (Tracked(sm), Tracked(mut n_refs), _, _, Tracked(live_idx), Tracked(state), _, Tracked(newcomer), _, Tracked(holder), Tracked(turn)) =
       TaskSm::Instance::initialize(None, None);
     let (c_n_refs, Tracked(n_refs_perm)) = PAtomicUsize::new(2);
-    let (c_bits, Tracked(bits_perm)) = PAtomicU8::new(NEW);
+    let (c_flags, Tracked(flags_perm)) = PAtomicU8::new(NEW);
     let (c_live_idx, Tracked(live_idx_perm)) = PCell::new(0usize);
     let (ptr, Tracked(header), Tracked(future)) =
-      allocate(future, ctx, c_n_refs, c_bits, c_live_idx, Ghost(sm.id()), id);
+      allocate(future, ctx, c_n_refs, c_flags, c_live_idx, Ghost(sm.id()), id);
     let ghost h = header;
     let tracked (Tracked(r), Tracked(owner)) = sm.allocate(h, &mut n_refs, header, &live_idx);
     let tracked shared = TaskShared::new(
       h,
       sm,
       Count { perm: n_refs_perm, n_refs },
-      Bits { perm: bits_perm, state, holder, listed: None, live: None, member: None },
+      Flags { perm: flags_perm, state, holder, listed: None, live: None, member: None },
       LiveIdx { cell: live_idx_perm, idx: live_idx },
     );
     let tracked shared2 = shared.dup();
@@ -657,12 +657,12 @@ impl NewTask {
     let tracked mut accepted = None;
     {
       let header = ptr_ref(ptr, Tracked(token.header_perm()));
-      open_atomic_invariant!(shared.bits.borrow() => bits => {
-        header.bits.store(Tracked(&mut bits.perm), BLOCK_ON);
+      open_atomic_invariant!(shared.flags.borrow() => flags => {
+        header.flags.store(Tracked(&mut flags.perm), BLOCK_ON);
         proof {
-          shared.sm.newcomer_is_new(&bits.state, &newcomer);
-          shared.sm.no_holder_without_ticket(&bits.state, &bits.holder);
-          accepted = Some(shared.sm.turn_away(TaskState::BlockOn, &mut bits.state, newcomer));
+          shared.sm.newcomer_is_new(&flags.state, &newcomer);
+          shared.sm.no_holder_without_ticket(&flags.state, &flags.holder);
+          accepted = Some(shared.sm.turn_away(TaskState::BlockOn, &mut flags.state, newcomer));
         }
       });
     }
@@ -1079,20 +1079,20 @@ impl LiveTasks {
     {
       let tracked shared = token.shared.dup();
       assert(shared.wf(token.token.element()));
-      let ghost k = token.bits_key();
+      let ghost k = token.flags_key();
       let tracked mut accepted = None;
       {
         let header = ptr_ref(ptr, Tracked(token.header_perm()));
-        open_atomic_invariant!(shared.bits.borrow() => bits => {
-          header.bits.store(Tracked(&mut bits.perm), QUEUED);
+        open_atomic_invariant!(shared.flags.borrow() => flags => {
+          header.flags.store(Tracked(&mut flags.perm), QUEUED);
           proof {
-            shared.sm.newcomer_is_new(&bits.state, &newcomer);
-            shared.sm.no_holder_without_ticket(&bits.state, &bits.holder);
+            shared.sm.newcomer_is_new(&flags.state, &newcomer);
+            shared.sm.no_holder_without_ticket(&flags.state, &flags.holder);
             let tracked (Tracked(ticket), Tracked(a)) =
-              shared.sm.accept(&mut bits.state, newcomer, &mut bits.holder);
+              shared.sm.accept(&mut flags.state, newcomer, &mut flags.holder);
             accepted = Some(a);
-            bits.live = Some(self.set.borrow_mut().insert(addr));
-            listed = Some(bits.enter(k, &shared.sm, ticket, turn));
+            flags.live = Some(self.set.borrow_mut().insert(addr));
+            listed = Some(flags.enter(k, &shared.sm, ticket, turn));
           }
         });
       }
@@ -1192,14 +1192,14 @@ impl LiveTasks {
   {
     let header = ptr_ref(ptr, Tracked(token.header_perm()));
     let tracked shared = &token.shared;
-    open_atomic_invariant!(shared.bits.borrow() => bits => {
-      let r = header.bits.compare_exchange(Tracked(&mut bits.perm), 0, DONE);
+    open_atomic_invariant!(shared.flags.borrow() => flags => {
+      let r = header.flags.compare_exchange(Tracked(&mut flags.perm), 0, DONE);
       proof {
         if r is Ok {
-          shared.sm.no_holder_without_ticket(&bits.state, &bits.holder);
-          shared.sm.cancel(&mut bits.state);
-          set.delete_singleton(bits.live.tracked_take());
-          members.delete_singleton(bits.member.tracked_take());
+          shared.sm.no_holder_without_ticket(&flags.state, &flags.holder);
+          shared.sm.cancel(&mut flags.state);
+          set.delete_singleton(flags.live.tracked_take());
+          members.delete_singleton(flags.member.tracked_take());
         }
       }
     });
@@ -1242,12 +1242,12 @@ impl LiveTasks {
 
     let header = ticket.task.header();
     let tracked shared = &ticket.task.token.borrow().shared;
-    open_atomic_invariant!(shared.bits.borrow() => bits => {
+    open_atomic_invariant!(shared.flags.borrow() => flags => {
       // A swap, not a store: the poll must see what those wrote before who woke the task.
-      let _ = header.bits.swap(Tracked(&mut bits.perm), RUNNING);
+      let _ = header.flags.swap(Tracked(&mut flags.perm), RUNNING);
       proof {
-        shared.sm.ticket_means_woken(ticket.holder(), &bits.state, ticket.token.borrow(), &bits.holder);
-        shared.sm.start_poll(&mut bits.state, &mut owner.turn);
+        shared.sm.ticket_means_woken(ticket.holder(), &flags.state, ticket.token.borrow(), &flags.holder);
+        shared.sm.start_poll(&mut flags.state, &mut owner.turn);
       }
     });
 
@@ -1438,15 +1438,15 @@ impl Turn {
     {
       let header = task.header();
       let tracked shared = &task.token.borrow().shared;
-      let ghost k = task.token@.bits_key();
-      open_atomic_invariant!(shared.bits.borrow() => bits => {
-        header.bits.store(Tracked(&mut bits.perm), DONE);
+      let ghost k = task.token@.flags_key();
+      open_atomic_invariant!(shared.flags.borrow() => flags => {
+        header.flags.store(Tracked(&mut flags.perm), DONE);
         proof {
-          shared.sm.ticket_means_woken(token.value(), &bits.state, &token, &bits.holder);
-          live.delete_singleton(bits.live.tracked_take());
+          shared.sm.ticket_means_woken(token.value(), &flags.state, &token, &flags.holder);
+          live.delete_singleton(flags.live.tracked_take());
           members.delete_singleton(member);
-          let tracked token = bits.leave(k, &shared.sm, token, set);
-          shared.sm.use_up_ticket(TaskState::Done, &mut bits.state, token, &mut bits.holder);
+          let tracked token = flags.leave(k, &shared.sm, token, set);
+          shared.sm.use_up_ticket(TaskState::Done, &mut flags.state, token, &mut flags.holder);
         }
       });
     }
@@ -1487,19 +1487,19 @@ impl Turn {
     let v;
     {
       let header = ptr_ref(ptr, Tracked(token.header_perm()));
-      open_atomic_invariant!(shared.bits.borrow() => bits => {
+      open_atomic_invariant!(shared.flags.borrow() => flags => {
         open_atomic_invariant!(log.inv() => events => {
-          v = header.bits.fetch_and(Tracked(&mut bits.perm), AFTER_POLL);
+          v = header.flags.fetch_and(Tracked(&mut flags.perm), AFTER_POLL);
           proof {
             lemma_after_poll();
-            let k = token.bits_key();
-            shared.sm.ticket_means_woken(self.holder(), &bits.state, &ticket, &bits.holder);
+            let k = token.flags_key();
+            shared.sm.ticket_means_woken(self.holder(), &flags.state, &ticket, &flags.holder);
             if v == 2 {
-              let tracked ticket = bits.leave(k, &shared.sm, ticket, set);
-              shared.sm.use_up_ticket(TaskState::Idle, &mut bits.state, ticket, &mut bits.holder);
-              bits.member = Some(member);
+              let tracked ticket = flags.leave(k, &shared.sm, ticket, set);
+              shared.sm.use_up_ticket(TaskState::Idle, &mut flags.state, ticket, &mut flags.holder);
+              flags.member = Some(member);
             } else {
-              shared.sm.keep_ticket(TaskState::Queued, &mut bits.state);
+              shared.sm.keep_ticket(TaskState::Queued, &mut flags.state);
               again = Some((ticket, member, log.wake(k.id, &mut events)));
             }
           }

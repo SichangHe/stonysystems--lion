@@ -27,7 +27,7 @@ pub struct TaskHeader {
   pub vtable: &'static TaskVTable,
   pub ctx: Arc<WakeCtx>,
   /// The task's state: see `task_state`.
-  pub bits: PAtomicU8,
+  pub flags: PAtomicU8,
   /// The task's index in `LiveTasks`; meaningless outside it. It belongs to the owner thread,
   /// `ctx.thread()`.
   pub live_idx: PCell<usize>,
@@ -83,7 +83,7 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
   future: F,
   ctx: Arc<WakeCtx>,
   n_refs: PAtomicUsize,
-  bits: PAtomicU8,
+  flags: PAtomicU8,
   live_idx: PCell<usize>,
   sm_id: Ghost<InstanceId>,
   id: Ghost<TID>,
@@ -93,7 +93,7 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
     r.1@.is_init(),
     r.1@.value().n_refs == n_refs,
     r.1@.value().ctx == ctx,
-    r.1@.value().bits == bits,
+    r.1@.value().flags == flags,
     r.1@.value().live_idx == live_idx,
     r.1@.value().sm_id == sm_id,
     r.1@.value().id == id,
@@ -102,7 +102,7 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
 {
   let vtable = &TaskCell::<F>::VTABLE;
   let cell = Box::new(TaskCell {
-    header: TaskHeader { n_refs, vtable, ctx, bits, live_idx, sm_id, id },
+    header: TaskHeader { n_refs, vtable, ctx, flags, live_idx, sm_id, id },
     future: UnsafeCell::new(Some(future)),
   });
   (Box::into_raw(cell).cast(), Tracked::assume_new(), Tracked::assume_new())
