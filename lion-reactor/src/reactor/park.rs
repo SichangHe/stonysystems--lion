@@ -998,6 +998,7 @@ impl Reactor {
       ),
       final(self).timers_held(),
       final(self).io_wakers_held(),
+      final(self).registrations.sources() == old(self).registrations.sources(),
       is_one_park(
         old(self).log@, final(self).log@, timeout.deep_view(), old(self).resources.timer_map_view(),
         final(self).registrations.polled(), result@,
@@ -1174,7 +1175,7 @@ impl Reactor {
             reactor_inv_split(log_final);
           }
         }
-        resume_waker_panic();
+        resume_waker_panic(self, Ghost(*old(self)), timeout, &result);
         return result;
       }
     };
@@ -1314,7 +1315,7 @@ impl Reactor {
         reactor_inv_split(log_final);
       }
     }
-    resume_waker_panic();
+    resume_waker_panic(self, Ghost(*old(self)), timeout, &result);
     result
   }
 }

@@ -75,7 +75,8 @@ spec fn bits_of(event: IoEvent) -> u8 {
   }
 }
 
-/// Shows that the event's resource had the bits of the event set, at some moment after the event came.
+/// Shows that the event's resource had the bits of the event set at some moment. Any thread may
+/// have cleared them since.
 pub tracked struct Marked {
   ghost event: IoEvent,
 }
