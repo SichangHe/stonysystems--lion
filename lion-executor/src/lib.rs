@@ -16,6 +16,8 @@ mod proof;
 pub mod types;
 mod current;
 mod handle;
+mod local_set;
+mod workers;
 pub mod tls;
 pub mod coop;
 pub mod blocking;
@@ -23,29 +25,19 @@ pub mod blocking;
 use std::future::Future;
 use std::pin::pin;
 use std::task::Poll;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::sync::Arc;
-use lion_reactor::Reactor;
+use lion_reactor::{Reactor, ReactorId};
 use config::RuntimeConfig;
-use current::Built;
+use current::{Built, Entry};
 use handle::InnerHandle;
+pub use local_set::{BlockOn, LocalEnterGuard, LocalSet};
+pub use workers::{give_back_timer, ExecutorHandle, Home, Worker, Workers};
 use types::{NewTask, WakeCtx};
 use executor::Executor;
 
-#[derive(Clone)]
-pub struct ExecutorHandle {
-  inner: InnerHandle,
-}
-
-impl ExecutorHandle {
-  pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> types::JoinHandle<T> {
-  self.inner.spawn(future).0
-  }
-}
-
 pub struct Runtime {
   executor: RefCell<Box<Executor>>,
-  handle: ExecutorHandle,
   /// Dropped last.
   built: Built,
 }
@@ -55,7 +47,7 @@ impl Runtime {
   RuntimeBuilder::new().build()
   }
 
-  fn with_config(config: RuntimeConfig) -> std::io::Result<Self> {
+  fn with_config(config: RuntimeConfig, worker_of: Option<Arc<Workers>>, build: fn(Entry) -> Built) -> std::io::Result<Self> {
   let (reactor, interrupt_handle) = match Reactor::new() {
     lion_reactor::IoResult::Ok(r) => r,
     lion_reactor::IoResult::Err(_) => {
@@ -67,19 +59,23 @@ impl Runtime {
   };
 
   let mut executor = Box::new(Executor::new(reactor, interrupt_handle, config));
-  let inner_handle = InnerHandle::new(executor.wake_ctx.clone());
-  let handle = ExecutorHandle { inner: inner_handle };
+  let here = InnerHandle::new(executor.wake_ctx.clone());
+  let handle = ExecutorHandle::one(here.clone());
 
-  let built = Built::new(handle.clone(), executor.reactor.share());
+  let built = build(Entry { handle, here, worker_of, reactor: executor.reactor.share() });
   Ok(Runtime {
     executor: RefCell::new(executor),
-    handle,
     built,
   })
   }
 
   pub fn handle(&self) -> &ExecutorHandle {
-  &self.handle
+  &self.built.entry().handle
+  }
+
+  /// For `Workers::start`. To be called on this runtime's thread, outside of any `block_on`.
+  pub fn as_worker(&self) -> Worker {
+  Worker { executor: self.built.entry().here.clone(), reactor: ReactorId::here() }
   }
 
   /// # Panics
@@ -88,17 +84,23 @@ impl Runtime {
   /// still meanwhile. If the task is panicking already, the process aborts. Works inside the future of another
   /// `block_on` of this runtime.
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+    self.block_on_for(self.handle().clone(), future)
+  }
+
+  /// `spawn` in `future` uses `handle`.
+  fn block_on_for<F: Future>(&self, handle: ExecutorHandle, future: F) -> F::Output {
     // At once, not only when `future` has to wait.
     assert!(self.executor.try_borrow_mut().is_ok(), "`block_on` inside a task of the same runtime");
     // Before `future` is pinned, so that its destructor runs in this runtime too.
-    let _entered = self.built.enter();
+    let _entered = self.built.enter_for(handle);
     let mut future = pin!(future);
+    let ctx = &self.built.entry().here.ctx;
     // Stands in for `future`, which stays on this stack.
-    let task = NewTask::new(std::future::ready(()), self.handle.inner.ctx.clone()).into_block_on();
+    let task = NewTask::new(std::future::ready(()), ctx.clone()).into_block_on();
 
-    let _wake_outer = WakesOuterBlockOn(&self.handle.inner.ctx);
+    let _wake_outer = WakesOuterBlockOn(ctx);
     loop {
-      self.handle.inner.ctx.take_block_on_woken();
+      ctx.take_block_on_woken();
       let poll_result = types::with_task_context(&task, |cx| future.as_mut().poll(cx));
       if let Poll::Ready(result) = poll_result {
         return result;
@@ -107,6 +109,32 @@ impl Runtime {
       let earlier = self.handle.inner.ctx.queue().note_log();
       exec.tick(earlier);
     }
+  }
+}
+
+thread_local! {
+  /// Of a thread that calls `block_on` of a runtime of several threads.
+  static CALLER: OnceCell<Runtime> = const { OnceCell::new() };
+}
+
+fn new_caller() -> Runtime {
+  Runtime::with_config(RuntimeConfig::default(), None, Built::unlisted).expect("no reactor for `block_on`")
+}
+
+/// `block_on` of a runtime of several threads: tasks that `future` spawns go to `workers`. This thread runs only `future` and
+/// the tasks of `spawn_local`. What is left of these stays until its next call, until it ends, or until their `LocalSet` is dropped.
+///
+/// # Panics
+///
+/// Inside another `block_on`, also in a task: what runs there would stand still meanwhile. `block_in_place` makes it possible.
+pub fn block_on_beside<F: Future>(workers: &ExecutorHandle, future: F) -> F::Output {
+  assert!(!is_inside_block_on(), "`block_on` inside another one or in a task: await the future there, or use `block_in_place`");
+  let mut future = Some(future);
+  let mut run = |caller: &Runtime| caller.block_on_for(workers.clone(), future.take().unwrap());
+  match CALLER.try_with(|caller| run(caller.get_or_init(new_caller))) {
+    Ok(result) => result,
+    // This thread ends, and its own is gone.
+    Err(_) => run(&new_caller()),
   }
 }
 
@@ -128,33 +156,64 @@ impl Drop for Runtime {
   }
 }
 
+/// # Panics
+///
+/// Without a current runtime.
 pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
-  let spawned = current::with_handle(|handle| match handle {
-    Some(handle) => Ok(handle.inner.spawn(future)),
-    None => Err(future),
+  spawn_with(|current| Ok(current.handle.next()), future)
+}
+
+const NO_LOCAL_TASK: &str = "`spawn_local` or a `LocalSet` on a worker of a runtime of several threads: use it in `block_on`";
+
+/// As `spawn`, but the task runs on this thread, while the current runtime runs here. In a `LocalSet`, the task belongs to that.
+///
+/// # Panics
+///
+/// As `spawn`, and on a worker of a runtime of several threads: its tasks may go to another worker one day.
+pub fn spawn_local<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
+  if !current::with_current(|current| current.is_some_and(Entry::is_worker)) {
+    if let Some(set) = local_set::current() {
+      return set.spawn(future);
+    }
+  }
+  spawn_with(|current| if current.is_worker() { Err(NO_LOCAL_TASK) } else { Ok(&current.here) }, future)
+}
+
+fn spawn_with<T: Send + 'static>(
+  choose: impl FnOnce(&Entry) -> Result<&InnerHandle, &'static str>,
+  future: impl Future<Output = T> + Send + 'static,
+) -> JoinHandle<T> {
+  let spawned = current::with_current(|current| {
+    match current.ok_or("lion::spawn() called outside Lion runtime context").and_then(choose) {
+      Ok(handle) => Ok(handle.spawn(future)),
+      Err(message) => Err((message, future)),
+    }
   });
   match spawned {
     Ok((handle, _refused)) => handle,
-    Err(future) => {
-      // Not inside `with_handle`, and before the panic: its destructor may make a runtime, spawn, or panic.
+    Err((message, future)) => {
+      // Not inside `with_current`, and before the panic: its destructor may make a runtime, spawn, or panic.
       drop(future);
-      panic!("lion::spawn() called outside Lion runtime context")
+      std::panic::panic_any(message)
     }
   }
 }
 
+pub use current::is_inside_block_on;
 pub use types::JoinHandle;
 pub use types::join_handle::{contain, AbortHandle, Id, JoinError};
 pub use blocking::spawn_blocking;
 
 pub struct RuntimeBuilder {
   config: RuntimeConfig,
+  worker_of: Option<Arc<Workers>>,
 }
 
 impl RuntimeBuilder {
   pub fn new() -> Self {
   Self {
     config: RuntimeConfig::default(),
+    worker_of: None,
   }
   }
 
@@ -164,8 +223,14 @@ impl RuntimeBuilder {
   self
   }
 
+  /// Its thread is one of `workers`, and waits for no result in `block_on`.
+  pub fn worker_of(mut self, workers: Arc<Workers>) -> Self {
+  self.worker_of = Some(workers);
+  self
+  }
+
   pub fn build(self) -> std::io::Result<Runtime> {
-  Runtime::with_config(self.config)
+  Runtime::with_config(self.config, self.worker_of, Built::new)
   }
 }
 

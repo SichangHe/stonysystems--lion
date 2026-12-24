@@ -104,7 +104,7 @@ impl Waiters {
 
   /// Who finds nothing waits again. A waker that panics does not keep the others from theirs, nor
   /// end the thread that calls this.
-  fn wake_all(&self) {
+  pub(crate) fn wake_all(&self) {
     let waiters = std::mem::take(&mut *self.lock());
     for (_, waker) in waiters {
       contain(|| waker.wake());

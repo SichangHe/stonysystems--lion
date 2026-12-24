@@ -956,6 +956,11 @@ impl TimerWheel {
     r
   }
 
+  /// No other wheel of the process has it.
+  pub fn number(&self) -> u64 {
+    self.places.number()
+  }
+
   /// Whether this wheel made the timer.
   #[inline(always)]
   pub fn owns(&self, timer: &Timer) -> (r: bool)
