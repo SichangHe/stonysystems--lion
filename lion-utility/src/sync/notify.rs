@@ -140,7 +140,7 @@ impl Notify {
       }
       let mut notified = notified;
       poll_fn(|cx| coop::limited(cx, coop::CHEAP, |cx| {
-        // Before the lock, which is then taken only once. Nobody leaves a permit here that a panic could lose.
+        // Before the lock, which the first poll then takes only once. Nobody leaves a permit here that a panic could lose.
         let own = matches!(notified.step, Step::Made(_)).then(|| cx.waker().clone());
         notified.poll_with(cx.waker(), own)
       })).await;
@@ -229,5 +229,25 @@ impl<N: Deref<Target = Notify>> Drop for NotifiedBy<N> {
         None => {}
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::pin::pin;
+
+  /// As if another thread changed something just after the look.
+  #[test]
+  fn a_change_right_after_the_look_is_not_missed() {
+    let notify = Notify::new();
+    let mut has_changed = false;
+    let mut waits = pin!(notify.wait_until(|| {
+      let seen = has_changed.then_some(());
+      has_changed = true;
+      notify.notify_waiters();
+      seen
+    }));
+    assert!(waits.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
   }
 }

@@ -7,7 +7,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{mpsc, Arc};
-use std::task::{Context, RawWaker, RawWakerVTable, Waker};
+use std::task::{Context, RawWakerVTable, Waker};
 use std::thread;
 use std::time::Duration;
 
@@ -66,9 +66,8 @@ fn broadcast_loses_no_wake() {
   });
 }
 
-/// A `Notified` that was made before the change hears of it, however late it is polled.
 #[test]
-fn notified_sees_a_change_after_it_was_made() {
+fn notify_loses_no_wake() {
   let x = Arc::new((AtomicUsize::new(0), Notify::new(), AtomicUsize::new(0), Notify::new()));
   let y = x.clone();
   async fn wait(n: &AtomicUsize, notify: &Notify, i: usize) {
@@ -96,6 +95,7 @@ fn notified_sees_a_change_after_it_was_made() {
   });
 }
 
+/// A `Notified` that was made before hears of it, however late it is polled.
 #[test]
 fn notify_waiters_reaches_only_earlier_ones() {
   let notify = Notify::new();
