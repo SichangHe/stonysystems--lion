@@ -1,6 +1,8 @@
 crate: lion-executor
 # M07 — the drain swallows wakeups
 
+**Outdated**: the code that this mutant changes is gone since the global queue.
+
 **Target**: `drain_deferred_into_local` in `ext.rs`, which moves the tasks that yielded into the
 local queue. (The drains of the wake queues, which the experiment mutated, are gone.)
 **Mutation**: delete `turn.requeue(..);` (the log still records honestly).

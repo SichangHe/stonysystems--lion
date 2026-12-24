@@ -50,6 +50,11 @@ C1 loses only wakes from other threads. Both pass stress; under C1,
 `lion-utility/tests/task_alloc.rs::wakes_from_other_threads_arrive` hangs. M05–M08, with the new M07
 and M08, hang stress 3 times out of 3.
 
+**Since the global queue and the atomic bits**: the patches C1, M05–M09, M11 and M12 no longer apply,
+and nobody has fitted them yet. M07 (the drain of yields) and M12 (the loop over wakes of other
+threads) aim at code that is gone; C1 aims at the plain channel, which now carries a claim about
+its log. C2, C3 and M01–M04 still apply.
+
 ## Expected output
 
 Traceability matrix:

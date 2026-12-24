@@ -1,122 +1,66 @@
-# lion-executor Proof Outline
+# What lion-executor proves
 
-> A concise statement of **what lion-executor proves**, and **how those properties correspond,
-> one by one, to the executor invariants consumed by lion-liveness**. It does not cover the
-> concrete proof steps.
+(authored by agents)
 
-## In one sentence
+lion-executor proves that its scheduler keeps nine rules about its log, `executor_inv`. They hold for
+the empty log of a new executor, and every `tick()` keeps them. lion-liveness builds on eight
+of them. [invariants_and_tick.md](./invariants_and_tick.md) says how the proof works.
 
-lion-executor uses the **logical event log** approach to prove: the executor's **implementation**
-(scheduling loop / park / draining of the queue of yields / poll) **preserves `executor_inv`**——a
-set of invariants over the event log——after each append of a complete tick cycle. It is an
-**inductive invariant**: the events appended by each tick preserve it, and it closes the loop on
-the contract of the executable API (`tick`).
+## The two forms of a rule
 
-## The two templates used in the proofs
+Both are in `lion-framework-spec`:
 
-`framework/{action_safety,local_liveness}.rs` (isomorphic to the paper's Listing 4, and to
-lion-liveness / lion-reactor):
+- `ActionSafety`: wherever this event is in the log, that holds there.
+- `LocalLiveness`: wherever this event is in the log, that one follows, and in time.
 
-- **`ActionSafety { acceptance, validity }`** —— action-safety: `∀i: acceptance(l,i) ⟹ validity(l,i)` ("wherever X occurs, Y must hold").
-- **`LocalLiveness { acceptance, fulfillment, timely }`** —— local-liveness: `∀i: acceptance(l,i) ⟹ ∃j>i: fulfillment(l,i,j) ∧ timely(l,i,j)` ("wherever X occurs, Y must eventually hold at some j, and in a timely manner").
+## The rules
 
-Each property is instantiated as one of the templates above (the `*() -> ActionSafety<Log>` /
-`LocalLiveness<Log>` in `proof/invariants.rs`), whose closures reuse the inline predicates `inv_*`
-in the same file; the equivalence of the two formulations is given explicitly by the per-property
-bridges `eq_*` and `executor_inv_unfold`.
+`every` is the look interval (61), `per_tick` the turns of a tick (128). The proofs hold for any
+values of at least 1.
 
-## The properties proved (7 of them)
-
-Aggregated in `proof/invariants.rs`, in two groups (`executor_inv = structural_inv ∧ semantic_inv`):
-
-- **`structural_inv`** = 3 action-safety
-- **`semantic_inv`** = 1 local-liveness + 3 action-safety
-
-| No. | Property | Type | Meaning (informal) |
-|---|---|---|---|
-| E2 | tick_polls_if_runnable | **liveness** | If the queue holds an entry of an unfinished task at the start of a tick ⟹ a task must be polled within the same tick (if there is work, do it) |
-| E3 | poll_within_tick | safety | Before every PollTask there is a tick_begin within the same tick (poll only within a tick) |
-| E4 | valid_task_polling | safety | Only poll tasks that were actually injected; `result==Invalid ⟺ the task is already Ready / was never injected` |
-| E5 | tick_has_park | safety | Within every tick there is exactly one park |
-| E6 | tick_has_pop_injection | safety | Within every tick there is a pop from the injection queue |
-| E7 | tick_has_drain_deferred | safety | Within every tick the deferred queue is drained |
-| E9 | fifo_task_selection | safety | Each PollTask uses up >= 1 entries from the front of the queue: all but the last belong to finished tasks (skipped); the last is the polled task's own entry or a finished task's (run through a stale entry after exec ID reuse). Every poll moves each waiting entry forward |
-
-E1 and E8 were about the queues for wakes from the reactor and from tasks. Those queues are
-gone: a wake puts its task into the local queue at once, and the log names the tasks that joined.
-
-> The paper does not distinguish safety/liveness, and **collectively calls these properties local liveness properties**.
-
-## Proof structure
-
-- **Inductive invariant preservation**: `preservation.rs::executor_inv_preserved(old, new, …): executor_inv(old) ⟹ executor_inv(new)`,
-  where `new` is `old` with a complete tick cycle (`well_formed_tick_segment`) appended at the tail.
-  Paired with per-property lemmas (`*_preserved`) + the template/inline bridges (`eq_*`): at its entry
-  the aggregator unfolds the template form into the inline `inv_*`, and at its exit folds it back into
-  the template form, while all the internal per-property reasoning uses the inline form throughout.
-- **Closing the loop on exec**: the public API `tick` (`executor/tick.rs`) **requires & ensures `executor_inv`**,
-  and its body witnesses that the appended segment preserves the invariant.
-- **0 `assume` / 0 `admit`** (verified by `grep`).
-- `verify.sh`: 187 verified, 0 errors; `cargo build` passes.
-
-## Trust base (justified and minimal)
-
-- **The log actions** (`executor/ext.rs`) are verified: each appends exactly its event. That the
-  tasks in an event are the ones that joined the real queue is proven too (`queue_ok`). Whether
-  an event is logged where its effect happens is a matter of review.
-- **`vec_deque`** (`collections/vec_deque.rs`): an `external_body` thin wrapper, but carrying faithful `Seq`
-  contracts (push_back→`@.push`, pop_front→`@[0]`, len, is_empty).
-- **Opaque views**: `Instant` / `Duration` / `BoxedFuture` etc. with `view=unimplemented!()`.
-- 55 occurrences of `external_body` in total, 0 `assume`, 0 `admit`.
-
-## Consistency with what lion-liveness consumes (key point)
-
-lion-liveness is the **composition layer**; it consumes `executor_inv` as an **assumption**, and on top
-of it self-proves the `bounded_*_poll` contracts (the latter are exported internally within the liveness
-crate, and are not on the executor↔liveness interface). To be sound, "what the composition layer assumes ⊆
-what the executor proves" must hold. The per-property review concludes:
-
-- **lion-liveness consumes 6, lion-executor proves 7, the latter being a strict superset of the former**:
-  the 6 shared properties are consistent one by one, the executor additionally proves `poll_within_tick` (E3),
-  which the liveness crate never references anywhere.
-  **The direction is sound** (the assumptions are all proved, and more strongly).
-- **The event model is already consistent**: across both crates, `ExecutorEvent` (`Inbound(Tick{Option<()>})` / `Outbound`),
-  `DrainSource`, `TID=nat`, and all the `is_*` predicates have the same structure.
-- **Cross-check of the 6 shared properties**:
-
-| Verdict | Property |
+| Rule | Meaning |
 |---|---|
-| Fully consistent | tick_polls_if_runnable, fifo_task_selection (`fifo_queue_at` / `poll_ok_at` / `has_live_entry`, shared from lion-executor-spec) |
-| Equivalent (identical under the premise) | tick_has_park / pop_injection / drain_deferred |
-| Consistent (only a representation residual) | valid_task_polling |
+| `tick_polls_if_runnable` | If an unfinished task is in the local queue when a tick begins, the tick polls something. The only `LocalLiveness`. |
+| `poll_within_tick` | A poll happens only within a tick. |
+| `tick_has_park` | Every tick runs the reactor. |
+| `tick_looks_at_global(per_tick)` | A tick has all its turns, unless the local queue is empty even after a look at the global queue. |
+| `valid_task_polling` | Only spawned tasks are polled. The result is `Invalid` exactly if the task had finished before. |
+| `fifo_task_selection` | Each poll takes the front of the queue. It may pass over entries of finished tasks. So every poll moves each waiting task forward. |
+| `looks_first_often(every)` | Fewer than `every` polls pass between two looks at the global queue before the local one. So local tasks do not hold up those of other threads. |
+| `looks_first_rarely(every)` | At least `every` polls lie between two such looks. So tasks of other threads do not hold up the local ones, if `every` is at least 2. |
+| `takes_only_waiting_yields` | The worker takes no more yields out of the global queue than there were. |
 
-The remaining differences **none of which break soundness**:
+Also proven, for the global queue (`lion-executor-spec/src/global_log.rs`): the entry with k others before
+it is what the worker finds at its look number k + 1, whatever joins meanwhile. This needs
+`first_in_first_out`, which is trusted of the channel.
 
-1. **Provably identical endpoint formulations** (affecting E5–E7): the executor's
-   `no_tick_begin_between(p,i) = ∀k: p<k≤i ⇒ ¬tick_begin(k)` (**closed end**),
-   while liveness inlines it as `∀k: p<k<i` (**open end**). The executor's range is larger ⇒ the form is stronger ⇒
-   `executor ⟹ liveness`; and because under the acceptance `is_tick_end_at(i)` the element `l[i]` is `Tick{Some}`,
-   which must not be a `tick_begin`, the extra constraint at k=i is vacuously true, so the two sides are **logically equivalent**
-   (holding solely by the mutual exclusion of tick_begin/tick_end).
-2. **Representation residuals**: `PollResult<()>` (`Ready(())`) vs liveness's non-generic `PollResult` (`Ready`)——
-   the three-way classification is the same, and the consumed decision only uses `==Invalid` / `==Ready`; `TaskView` vs `Task`——both only read `.id`.
-3. **Two independent copies**: each crate maintains its own event model and spec (not a single source of truth), the same situation as on the reactor side.
+## What lion-liveness adds, and what it does not yet
 
-**Conclusion**: every executor invariant that lion-liveness assumes/consumes is **actually proved** in lion-executor
-(and more strongly); there is no soundness-breaking drift.
+- Proven from these rules: how many ticks a task waits in the global queue (`entry_is_taken`), and how
+  many in the local one (`executor_drain_env_response_within`).
+- lion-liveness uses all rules but `poll_within_tick`.
+- **The joined theorem over executor, reactor and tasks is not on this branch.** It fits the
+  executor from before the global queue. A version for exactly one worker is on branch
+  `one-worker-theorem`.
 
-**Optional hardening**: have lion-liveness directly `use` this crate's spec (a single source of truth), upgrading
-"semantic one-by-one correspondence" to "a mechanical guarantee by the compiler"; the main effort is unifying the
-type representation of `PollResult` / `Task` and merging the two copies of the event model, left as future work.
+Both crates take rules and events from `lion-executor-spec`, so the two sides cannot drift apart.
 
-## Location in the code
+## Trust
 
-| Content | Location |
+There is no `assume` and no `admit`. What is trusted is listed one by one in
+[TCB_and_limitations.md](../../TCB_and_limitations.md).
+
+`verify.sh` runs the proof.
+
+## Where things are
+
+| What | Where |
 |---|---|
-| Invariant templates | `src/framework/{action_safety,local_liveness}.rs` |
-| Invariant aggregation (E2–E7, E9) | `src/proof/invariants.rs` (`executor_inv` / `structural_inv` / `semantic_inv`) |
-| Per-invariant predicates + template instances + equivalence bridges | `src/proof/invariants.rs` (`inv_*`, `*()`, `eq_*`, `executor_inv_unfold`) |
-| FIFO queue predicates | `src/spec/fifo_queue.rs` |
-| Event log / events / types | `src/spec/log.rs`, `src/types/` |
-| Preservation proof | `src/proof/preservation.rs` |
-| Executable API | `src/executor/tick.rs` (and `park` / `poll_task` / `next_task` etc.) |
+| Rules, events, the queue that the log implies | `lion-executor-spec/src/` |
+| All rules together | `src/proof/invariants.rs` (`executor_inv`) |
+| Rules about single events | `src/proof/log_steps.rs` |
+| Rules about ticks | `src/proof/preservation.rs` |
+| The two logs | `src/proof/global_log.rs`, `src/types/global_queue.rs` |
+| Tasks, tickets, bits | `src/types/task.rs`, `src/types/task_state.rs` |
+| Queues | `src/types/queues.rs` |
+| The code that runs | `src/executor/` |
