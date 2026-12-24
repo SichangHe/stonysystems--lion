@@ -705,6 +705,56 @@ mod tests {
     }
   }
 
+  /// The OS still knows the old sockets, and tells of them, while new ones are registered.
+  #[test]
+  fn late_events_reach_nobody_else() {
+    let reactor = reactor();
+    let _guard = ReactorGuard::new(&reactor);
+    let park = || reactor.borrow_mut().park(Some(Duration::from_millis(100)));
+    // Its waker must see the next event, as the bit that a new resource starts with is cleared.
+    let register_and_wait = |socket: &UnixStream| {
+      let resource = register(socket);
+      let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
+      let waker = Waker::from_std(wakes.clone().into());
+      assert!(ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, waker).is_ok());
+      (resource, wakes)
+    };
+    let (other, _other) = UnixStream::pair().unwrap();
+    let mut old: Vec<_> = (0..6).map(|_| UnixStream::pair().unwrap()).collect();
+    let old_resources: Vec<_> = old
+      .iter()
+      .enumerate()
+      .map(|(i, (a, _))| {
+        let (resource, wakes) = register_and_wait(a);
+        let weak = Arc::downgrade(&resource);
+        // Another number than that of the source, or one that the OS refuses.
+        let result = if i % 2 == 0 {
+          resource.deregister(&other)
+        } else {
+          resource.driver().deregister(&resource, &mut Source::new(&other))
+        };
+        assert!(matches!(result, IoResult::Err(_)));
+        (weak, wakes)
+      })
+      .collect();
+    // The events of the last poll may name them.
+    assert!(old_resources.iter().all(|(weak, _)| weak.strong_count() == 1));
+    let new: Vec<_> = (0..6).map(|_| UnixStream::pair().unwrap()).collect();
+    let new_resources: Vec<_> = new.iter().map(|(a, _)| register_and_wait(a)).collect();
+    let n_wakes = |wakes: &Arc<CountWakes>| wakes.0.load(SeqCst);
+    old.iter_mut().for_each(|(_, b)| b.write_all(b"x").unwrap());
+    park();
+    assert!(old_resources.iter().all(|(weak, wakes)| weak.strong_count() == 0 && n_wakes(wakes) == 0));
+    assert!(new_resources.iter().all(|(_, wakes)| n_wakes(wakes) == 0));
+    old.iter_mut().for_each(|(_, b)| b.write_all(b"y").unwrap());
+    for (i, (_, b)) in new.iter().enumerate() {
+      (&*b).write_all(b"z").unwrap();
+      park();
+      let woken: Vec<_> = new_resources.iter().map(|(_, wakes)| n_wakes(wakes)).collect();
+      assert_eq!(woken, (0..6).map(|j| usize::from(j <= i)).collect::<Vec<_>>());
+    }
+  }
+
   /// The last event of a stream may come with its last data.
   #[test]
   fn a_closed_side_stays_ready() {

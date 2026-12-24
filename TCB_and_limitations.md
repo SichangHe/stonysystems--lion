@@ -171,8 +171,9 @@ theorems:
   stay until just before the next `park` (`pending_deregister`), and the proofs allow for that. The
   log has no deregistration if the sleep is dropped in another runtime or outside of all, or by a
   waker while `park` calls it. Also not covered: `reactor/enter.rs`, which holds the current reactor.
-  If the OS refuses to forget a socket, its memory is freed before the next poll all the same. Events that still come
-  for it are ignored, as no number is used twice (plain Rust; `io_resource.rs` tests both).
+  If the OS refuses to forget a socket, its memory is freed all the same at the next `park`, once nobody uses it. Events that
+  still come for it are ignored, as the number that comes with an event (`IoResource::key`) is never used twice (plain Rust;
+  `io_resource.rs` tests both).
 - **No theorem on the log forbids waking a timer that was deregistered or has fired.**
   `timer_waker_validity` speaks only of wakes of timers that are still registered. The code does
   not do it: `park` runs only when nothing is in `pending_deregister`, and then the wheel holds

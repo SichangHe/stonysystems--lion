@@ -84,8 +84,9 @@ impl Runtime {
 
   /// # Panics
   ///
-  /// Inside a task of this runtime, whose other tasks would stand still meanwhile. Works inside the future of
-  /// another `block_on` of it.
+  /// Inside a task of this runtime, also in a destructor or a waker that runs there, as the other tasks would stand
+  /// still meanwhile. If the task is panicking already, the process aborts. Works inside the future of another
+  /// `block_on` of this runtime.
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
     // At once, not only when `future` has to wait.
     assert!(self.executor.try_borrow_mut().is_ok(), "`block_on` inside a task of the same runtime");
