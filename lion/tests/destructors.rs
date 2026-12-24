@@ -20,6 +20,19 @@ fn a_refused_future_may_make_a_runtime() {
   assert_eq!(is_dropped.try_recv(), Ok(7));
 }
 
+/// So does the refused one, and the panic of that comes first.
+#[test]
+fn a_refused_future_may_spawn() {
+  struct Spawns;
+  impl Drop for Spawns {
+    fn drop(&mut self) {
+      spawn(async {});
+    }
+  }
+  let guard = Spawns;
+  assert!(catch_unwind(AssertUnwindSafe(|| spawn(async move { drop(guard) }))).is_err());
+}
+
 #[test]
 fn block_in_place_while_the_thread_ends() {
   struct Blocks;

@@ -158,7 +158,14 @@ impl Drop for Runtime {
 #[track_caller]
 pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
   // A clone, as a runtime that is gone drops the future at once, and its destructor may `enter`.
-  ExecutorHandle::current().spawn(future)
+  match ExecutorHandle::try_current() {
+    Ok(handle) => handle.spawn(future),
+    Err(e) => {
+      // Before the panic: its destructor may spawn or panic, too.
+      drop(future);
+      panic!("{e}")
+    }
+  }
 }
 
 /// Runs `f` on a thread of the current runtime's pool, or of the one that runtimes share. If there is a current runtime, it is
