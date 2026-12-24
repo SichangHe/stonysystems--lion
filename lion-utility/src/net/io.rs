@@ -69,7 +69,9 @@ pub(crate) fn read_into<B: BufMut + ?Sized>(buf: &mut B, read: impl FnOnce(&mut 
 
 impl State {
   fn new(registration: Registration) -> Self {
-    State { kernel: IoKernel::new(registration.id().0), registration: Some(registration) }
+    let mut kernel = IoKernel::new();
+    kernel.register_step(registration.id().0);
+    State { kernel, registration: Some(registration) }
   }
 }
 
