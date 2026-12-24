@@ -18,19 +18,11 @@ use crate::utilities::spec::log as task_log;
 
 verus! {
 
-/// Whoever won the wake of tid puts it into the queue in time. Counted in ticks of the owner, from the place where its own
-/// log names the `Waking`.
-pub open spec fn woken_task_joins_in_time(s: RuntimeState, tid: TaskId) -> bool {
-  forall |w: Wid, turn: nat, i: int| #[trigger] on_its_way_to(s, w, tid, turn) && 0 <= i < s.workers[w].worker.len()
-    && #[trigger] s.workers[w].worker[i] == WorkerEvent::Saw(QueueEvent::Waking { task: tid, turn })
-    ==> ticks_since(s.workers[w].worker, i) < s.limits.max_wake_ticks
-}
-
 /// If tid waits only for another task or thread, then somebody wakes it, and it is in the queue in time. Counted in
-/// ticks of the owner, from its last poll.
+/// ticks of the owner, from its last poll. A thread that waits for the lock of the queue counts as one that has not woken it yet.
 pub open spec fn somebody_wakes_in_time(s: RuntimeState, tid: TaskId) -> bool {
   forall |w: Wid, turn: nat, i: int| #[trigger] poll_ended(s.workers[w].worker, i, tid, turn, false)
-    && (is_with(s, w, tid, turn) || on_its_way_to(s, w, tid, turn)) && waits_only_for_task_wake(s.tasks[tid])
+    && is_with(s, w, tid, turn) && waits_only_for_task_wake(s.tasks[tid])
     ==> ticks_since(s.workers[w].worker, i) < s.limits.max_wake_ticks
 }
 
@@ -86,7 +78,6 @@ pub open spec fn timers_and_sockets_behave(s: RuntimeState, tid: TaskId) -> bool
 }
 
 pub open spec fn environment_ok(s: RuntimeState, tid: TaskId) -> bool {
-  &&& woken_task_joins_in_time(s, tid)
   &&& somebody_wakes_in_time(s, tid)
   &&& queue_is_limited(s, tid)
   &&& steals_are_limited(s, tid)

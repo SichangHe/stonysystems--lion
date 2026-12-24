@@ -23,10 +23,10 @@ pub open spec fn queue_event_ok(s: RuntimeState, w: Wid, i: int) -> bool {
   let q = s.workers[w].queue;
   let now = waiting(q.take(i));
   match q[i] {
-    // THE OWNER RULE: a wake sends the task to the worker that took it for its last poll.
-    QueueEvent::Waking { task, turn } => exists |j: int| j < i && #[trigger] is_taken_at(q, j, task, turn),
     QueueEvent::Joined { entry, how: How::Spawned, ahead } => entry.turn == 0 && entry.hop == 0 && ahead == now.len(),
-    QueueEvent::Joined { entry, how: How::Woken, ahead } => entry.hop == 0 && ahead == now.len() && was_woken(q.take(i), entry.task, entry.turn),
+    // THE OWNER RULE: a wake sends the task to the worker that took it for its last poll.
+    QueueEvent::Joined { entry, how: How::Woken, ahead } =>
+      entry.hop == 0 && ahead == now.len() && exists |j: int| j < i && #[trigger] is_taken_at(q, j, entry.task, entry.turn),
     QueueEvent::Joined { entry, how: How::StolenFrom(a), ahead } =>
       ahead <= now.len() && s.has_worker(a) && a != w && entry.hop >= 1 && s.workers[a].queue.contains(
         QueueEvent::StolenBy { entry: Entry { hop: (entry.hop - 1) as nat, ..entry }, thief: w }),

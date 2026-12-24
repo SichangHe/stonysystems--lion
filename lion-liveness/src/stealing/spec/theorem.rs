@@ -20,13 +20,12 @@ use crate::utilities::spec::log as task_log;
 
 verus! {
 
-/// Our task depends on w now, so w must go on with its ticks. In a queue, in the hands of a thief, on its way, and during a poll,
-/// that is one worker. An idle task depends on the workers whose reactors have what it waits for, or, if it waits only for
+/// Our task depends on w now, so w must go on with its ticks. In a queue, in the hands of a thief, and during a poll, that is
+/// one worker. An idle task depends on the workers whose reactors have what it waits for, or, if it waits only for
 /// another task or thread, on its owner, whose ticks are then only the clock.
 pub open spec fn depends_on(s: RuntimeState, tid: TaskId, w: Wid) -> bool {
   ||| in_queue_of(s, w, tid)
   ||| in_hands_of(s, w, tid)
-  ||| exists |turn: nat| on_its_way_to(s, w, tid, turn)
   ||| exists |turn: nat| #[trigger] is_with(s, w, tid, turn)
         && !(poll_has_ended(s.workers[w].worker, tid, turn) && waits_for_a_reactor(s, tid))
   ||| s.has_worker(w) && waits_for_reactor_of(s, w, tid)
@@ -43,7 +42,8 @@ pub open spec fn was_taken_or_stolen(s: RuntimeState, s2: RuntimeState, tid: Tas
     }
 }
 
-/// ASSUMED: if the waker of our idle task was called, then the log of its owner's queue shows the wake one step later at most.
+/// ASSUMED: if the waker of our idle task was called, then the task is in its owner's queue one step later at most, or was there. The
+/// reactor calls it within a tick, and the call ends when the task is in the queue.
 pub open spec fn called_waker_wakes(s: RuntimeState, s2: RuntimeState, tid: TaskId) -> bool {
   forall |w: Wid, turn: nat, i: int| #[trigger] is_idle(s, w, tid, turn, i) && waker_was_called(s, tid)
     ==> was_woken(s2.workers[w].queue, tid, turn)
@@ -99,10 +99,10 @@ pub open spec fn steps_for_steals(limits: Limits) -> nat {
   limits.max_steals * (1 + steps_in_queue(limits, limits.max_queue))
 }
 
-/// From one poll to the next: the poll ends, the waker is called (a timer, a socket, or somebody else), the thread
-/// that won puts the task into the queue, and then the wait there.
+/// From one poll to the next: the poll ends, the waker is called (a timer, a socket, or somebody else), which puts the task into the
+/// queue, and then the wait there.
 pub open spec fn steps_between_polls(limits: Limits) -> nat {
-  limits.max_timer_rounds + limits.max_io_rounds + 2 * limits.max_wake_ticks + 3
+  limits.max_timer_rounds + limits.max_io_rounds + limits.max_wake_ticks + 3
     + steps_in_queue(limits, limits.max_queue) + steps_for_steals(limits)
 }
 

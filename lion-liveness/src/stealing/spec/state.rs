@@ -27,8 +27,7 @@ pub ghost struct Limits {
   pub max_steals: nat,
   /// At most so many tasks are put before ours while it waits in one queue. By the design for now, as many as one steal takes.
   pub max_put_before: nat,
-  /// So many ticks of its owner until a task that waits for another task or thread is back in the queue. Also
-  /// the limit between a `Waking` and its `Joined`.
+  /// So many ticks of its owner until a task that waits for another task or thread is back in the queue.
   pub max_wake_ticks: nat,
   /// So many rounds of the reactor until the clock shows the deadline of a timer of the task.
   pub max_timer_rounds: nat,
@@ -53,8 +52,8 @@ impl RuntimeState {
 }
 
 // === Where the task is ===
-// By the rules it is in exactly one of these places: in a queue, in the hands of a thief, on its way into a queue, or
-// with its owner, which polls it or did so last.
+// By the rules it is in exactly one of these places: in a queue, in the hands of a thief, or with its owner, which polls it
+// or did so last.
 
 /// It waits in w's queue with k others before it.
 pub open spec fn waits_at(s: RuntimeState, w: Wid, tid: TaskId, k: int) -> bool {
@@ -86,19 +85,10 @@ pub open spec fn in_hands_of(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
   s.has_worker(w) && exists |a: Wid, i: int| is_stolen_at(s, w, tid, a, i)
 }
 
+/// It was woken after it began `turn` polls, and put into this queue.
 pub open spec fn was_woken(q: QueueLog, tid: TaskId, turn: nat) -> bool {
-  q.contains(QueueEvent::Waking { task: tid, turn })
-}
-
-pub open spec fn joined_woken(q: QueueLog, tid: TaskId, turn: nat) -> bool {
   exists |i: int| 0 <= i < q.len() && (#[trigger] q[i] matches QueueEvent::Joined { entry, how: How::Woken, .. }
     && entry == (Entry { task: tid, turn, hop: 0 }))
-}
-
-/// A thread won its wake and will put it into w's queue.
-pub open spec fn on_its_way_to(s: RuntimeState, w: Wid, tid: TaskId, turn: nat) -> bool {
-  let q = s.workers[w].queue;
-  s.has_worker(w) && was_woken(q, tid, turn) && !joined_woken(q, tid, turn)
 }
 
 /// By event i, w took it out for poll number `turn`.

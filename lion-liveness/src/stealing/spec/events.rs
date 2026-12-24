@@ -23,15 +23,13 @@ pub ghost struct Entry {
 
 pub ghost enum How {
   Spawned,
-  /// Also if the task yielded.
+  /// By any thread. Also if the task yielded, or was woken during its poll: then its worker puts it here when it ends the poll.
   Woken,
   StolenFrom(Wid),
 }
 
-/// The log of a queue. Any thread writes there at once. All but `Waking` come under the lock of the queue.
+/// The log of a queue. All of it is written under the lock of the queue. A thread that waits for the lock is in no log.
 pub ghost enum QueueEvent {
-  /// A thread won the wake of the task, which had begun `turn` polls. It will put the task into this queue.
-  Waking { task: TaskId, turn: nat },
   /// The task got a place with `ahead` others before it.
   Joined { entry: Entry, how: How, ahead: nat },
   /// Another worker took the entry out, from wherever it was.
@@ -48,7 +46,8 @@ pub ghost enum WorkerEvent {
   Saw(QueueEvent),
   /// It looked for a task, and its queue was empty.
   FoundEmpty,
-  /// Poll number `turn` of the task ended, counted from 1.
+  /// Poll number `turn` of the task ended, counted from 1. Logged when the worker ends it under the lock of its queue, not before:
+  /// if the task was woken during the poll, it is in the queue again by then.
   Polled { task: TaskId, turn: nat, ready: bool },
 }
 
@@ -64,7 +63,6 @@ pub open spec fn waiting(q: QueueLog) -> Seq<Entry>
   } else {
     let before = waiting(q.drop_last());
     match q.last() {
-      QueueEvent::Waking { .. } => before,
       QueueEvent::Joined { entry, ahead, .. } => before.insert(ahead as int, entry),
       QueueEvent::StolenBy { entry, .. } => before.remove_value(entry),
       QueueEvent::Taken(entry) => before.remove_value(entry),

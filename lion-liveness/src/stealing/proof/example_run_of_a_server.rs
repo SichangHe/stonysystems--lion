@@ -59,16 +59,14 @@ pub open spec fn stealing_queue(tid: TaskId) -> QueueLog {
   seq![
     joins(place(tid, 0, 1), How::StolenFrom(0)),
     QueueEvent::Taken(place(tid, 0, 1)),
-    QueueEvent::Waking { task: tid, turn: 1 },
     joins(place(tid, 1, 0), How::Woken),
     QueueEvent::Taken(place(tid, 1, 0)),
-    QueueEvent::Waking { task: tid, turn: 2 },
     joins(place(tid, 2, 0), How::Woken),
     QueueEvent::Taken(place(tid, 2, 0)),
   ]
 }
 
-pub open spec fn stealing_len(n: nat) -> int { if n < 2 { 0 } else if n < 4 { 2 } else if n < 5 { 5 } else { 8 } }
+pub open spec fn stealing_len(n: nat) -> int { if n < 2 { 0 } else if n < 4 { 2 } else if n < 5 { 4 } else { 6 } }
 
 pub open spec fn accepting_worker(tid: TaskId) -> WorkerLog {
   let q = accepting_queue(tid);
@@ -95,15 +93,15 @@ pub open spec fn stealing_worker(tid: TaskId) -> WorkerLog {
     WorkerEvent::Saw(q[0]), WorkerEvent::Saw(q[1]), WorkerEvent::Polled { task: tid, turn: 1, ready: false },
     WorkerEvent::FoundEmpty, WorkerEvent::TickEnd,
     // State 4.
-    WorkerEvent::TickBegin, WorkerEvent::Saw(q[2]), WorkerEvent::Saw(q[3]), WorkerEvent::Saw(q[4]),
+    WorkerEvent::TickBegin, WorkerEvent::Saw(q[2]), WorkerEvent::Saw(q[3]),
     WorkerEvent::Polled { task: tid, turn: 2, ready: false }, WorkerEvent::FoundEmpty, WorkerEvent::TickEnd,
     // State 5.
-    WorkerEvent::TickBegin, WorkerEvent::Saw(q[5]), WorkerEvent::Saw(q[6]), WorkerEvent::Saw(q[7]),
+    WorkerEvent::TickBegin, WorkerEvent::Saw(q[4]), WorkerEvent::Saw(q[5]),
     WorkerEvent::Polled { task: tid, turn: 3, ready: true }, WorkerEvent::FoundEmpty, WorkerEvent::TickEnd,
   ]
 }
 
-pub open spec fn stealing_did(n: nat) -> int { if n < 2 { 2 } else if n < 4 { 7 } else if n < 5 { 14 } else { 21 } }
+pub open spec fn stealing_did(n: nat) -> int { if n < 2 { 2 } else if n < 4 { 7 } else if n < 5 { 13 } else { 19 } }
 
 /// The reactor of worker 0. In state 3 it has called the waker, and tid is not polled yet.
 pub open spec fn accepting_reactor(n: nat) -> rl::Log {
@@ -201,13 +199,13 @@ proof fn one_in_one_out(e: Entry)
 
 proof fn stealing_waits(tid: TaskId, i: int)
   requires
-    0 <= i <= 8,
+    0 <= i <= 6,
   ensures
     waiting(stealing_queue(tid).take(i)) == if i == 1 {
       seq![place(tid, 0, 1)]
-    } else if i == 4 {
+    } else if i == 3 {
       seq![place(tid, 1, 0)]
-    } else if i == 7 {
+    } else if i == 5 {
       seq![place(tid, 2, 0)]
     } else {
       seq![]
@@ -246,13 +244,12 @@ proof fn accepting_sees(tid: TaskId, i: int)
 }
 
 spec fn stealing_saw(i: int) -> int {
-  if i < 3 { 0 } else if i < 4 { 1 } else if i < 9 { 2 } else if i < 10 { 3 } else if i < 11 { 4 }
-  else if i < 16 { 5 } else if i < 17 { 6 } else if i < 18 { 7 } else { 8 }
+  if i < 3 { 0 } else if i < 4 { 1 } else if i < 9 { 2 } else if i < 10 { 3 } else if i < 15 { 4 } else if i < 16 { 5 } else { 6 }
 }
 
 proof fn stealing_sees(tid: TaskId, i: int)
   requires
-    0 <= i <= 21,
+    0 <= i <= 19,
   ensures
     seen(stealing_worker(tid).take(i)) == stealing_queue(tid).take(stealing_saw(i)),
   decreases i,
@@ -271,17 +268,16 @@ proof fn stealing_sees(tid: TaskId, i: int)
 /// The worker that took the task at j may get its wake at i.
 proof fn a_wake_is_ok(s: RuntimeState, w: Wid, j: int, i: int, tid: TaskId, turn: nat)
   requires
-    s.workers[w].queue[i] == (QueueEvent::Waking { task: tid, turn }),
+    s.workers[w].queue[i] == joins(place(tid, turn, 0), How::Woken),
+    waiting(s.workers[w].queue.take(i)).len() == 0,
     j < i && is_taken_at(s.workers[w].queue, j, tid, turn),
   ensures
     queue_event_ok(s, w, i),
 {
   let q = s.workers[w].queue;
-  let e = q[i];
-  assert(e->Waking_task == tid && e->Waking_turn == turn);
-  assert(exists |k: int| k < i && #[trigger] is_taken_at(q, k, tid, turn));
-  // Without this the solver does not see the rule.
-  assert(match e { QueueEvent::Waking { task, turn } => exists |k: int| k < i && #[trigger] is_taken_at(q, k, task, turn), _ => true });
+  let entry = q[i]->Joined_entry;
+  assert(entry == place(tid, turn, 0));
+  assert(is_taken_at(q, j, entry.task, entry.turn));
 }
 
 proof fn a_poll_is_ok(l: WorkerLog, per_tick: nat, j: int, i: int, tid: TaskId, turn: nat)
@@ -358,11 +354,9 @@ proof fn stealing_queue_ok(tid: TaskId, limits: Limits, n: nat, i: int)
     assert(from.contains(QueueEvent::StolenBy { entry: place(tid, 0, 0), thief: 1 }));
   }
   if i == 2 { a_wake_is_ok(s, 1, 1, i, tid, 1); }
-  if i == 5 { a_wake_is_ok(s, 1, 4, i, tid, 2); }
-  if i == 3 { assert(q.take(i)[2] == whole[2]); assert(was_woken(q.take(i), tid, 1)); assert(queue_event_ok(s, 1, i)); }
-  if i == 6 { assert(q.take(i)[5] == whole[5]); assert(was_woken(q.take(i), tid, 2)); assert(queue_event_ok(s, 1, i)); }
+  if i == 4 { a_wake_is_ok(s, 1, 3, i, tid, 2); }
   if i == 0 { assert(queue_event_ok(s, 1, i)); }
-  if i == 1 || i == 4 || i == 7 { assert(queue_event_ok(s, 1, i)); }
+  if i == 1 || i == 3 || i == 5 { assert(queue_event_ok(s, 1, i)); }
 }
 
 #[verifier::rlimit(100)]
@@ -380,18 +374,18 @@ proof fn stealing_worker_ok(tid: TaskId, limits: Limits, n: nat, i: int)
   stealing_sees(tid, i);
   stealing_waits(tid, stealing_saw(i));
   if i == 4 { a_poll_is_ok(l, limits.per_tick, 1, i, tid, 1); }
-  if i == 11 { a_poll_is_ok(l, limits.per_tick, 4, i, tid, 2); }
-  if i == 18 { a_poll_is_ok(l, limits.per_tick, 7, i, tid, 3); }
-  if i == 1 || i == 5 || i == 12 || i == 19 { assert(worker_event_ok(l, limits.per_tick, i)); }
-  if i == 6 || i == 13 || i == 20 {
-    let (b, empty) = if i == 6 { (0int, 5int) } else if i == 13 { (7, 12) } else { (14, 19) };
+  if i == 10 { a_poll_is_ok(l, limits.per_tick, 3, i, tid, 2); }
+  if i == 16 { a_poll_is_ok(l, limits.per_tick, 5, i, tid, 3); }
+  if i == 1 || i == 5 || i == 11 || i == 17 { assert(worker_event_ok(l, limits.per_tick, i)); }
+  if i == 6 || i == 12 || i == 18 {
+    let (b, empty) = if i == 6 { (0int, 5int) } else if i == 12 { (7, 11) } else { (13, 17) };
     assert(is_tick(l, b, i));
     assert(b < empty < i && l[empty] is FoundEmpty);
     assert(exists |j: int| b < j < i && #[trigger] l[j] is FoundEmpty);
     assert forall |j: int, t: TaskId, turn: nat| #[trigger] is_taken_at(seen(l.take(i)), j, t, turn) implies
       poll_has_ended(l, t, turn) by {
-      assert(j == 1 || j == 4 || j == 7);
-      assert(poll_ended(l, if j == 1 { 4 } else if j == 4 { 11 } else { 18 }, t, turn, j == 7));
+      assert(j == 1 || j == 3 || j == 5);
+      assert(poll_ended(l, if j == 1 { 4 } else if j == 3 { 10 } else { 16 }, t, turn, j == 5));
     }
   }
 }
@@ -532,8 +526,8 @@ proof fn joins_here(tid: TaskId, limits: Limits, n: nat, w: Wid, i: int, e: Entr
     joins_at(stolen_run(tid, limits, n), w, i, e),
   ensures
     w == 0 && i == 0 && e == place(tid, 0, 0) || w == 0 && i == 2 && e == place(second(tid), 0, 0)
-      || w == 1 && i == 0 && e == place(tid, 0, 1) || w == 1 && i == 3 && e == place(tid, 1, 0)
-      || w == 1 && i == 6 && e == place(tid, 2, 0),
+      || w == 1 && i == 0 && e == place(tid, 0, 1) || w == 1 && i == 2 && e == place(tid, 1, 0)
+      || w == 1 && i == 4 && e == place(tid, 2, 0),
 {
   let q = stolen_run(tid, limits, n).workers[w].queue;
   if w == 0 { assert(q[i] == accepting_queue(tid)[i]); } else { assert(q[i] == stealing_queue(tid)[i]); }
@@ -547,7 +541,7 @@ proof fn polls_are(tid: TaskId, limits: Limits, n: nat, w: Wid, i: int, t: TaskI
   ensures
     w == 0 ==> n >= 3 && t == second(tid) && turn == 1 && !ready,
     w == 1 ==> t == tid && ready == (turn == 3)
-      && (n >= 2 && i == 4 && turn == 1 || n >= 4 && i == 11 && turn == 2 || n >= 5 && i == 18 && turn == 3),
+      && (n >= 2 && i == 4 && turn == 1 || n >= 4 && i == 10 && turn == 2 || n >= 5 && i == 16 && turn == 3),
 {
   let l = stolen_run(tid, limits, n).workers[w].worker;
   if w == 0 { assert(l[i] == accepting_worker(tid)[i]); } else { assert(l[i] == stealing_worker(tid)[i]); }
@@ -558,26 +552,17 @@ proof fn wakes_are(tid: TaskId, limits: Limits, n: nat, w: Wid, t: TaskId, turn:
   requires
     0 <= w < 2,
   ensures
-    ({
-      let q = stolen_run(tid, limits, n).workers[w].queue;
-      &&& was_woken(q, t, turn) <==> w == 1 && t == tid && (n >= 4 && turn == 1 || n >= 5 && turn == 2)
-      &&& was_woken(q, t, turn) ==> joined_woken(q, t, turn)
-    }),
+    was_woken(stolen_run(tid, limits, n).workers[w].queue, t, turn)
+      <==> w == 1 && t == tid && (n >= 4 && turn == 1 || n >= 5 && turn == 2),
 {
   let q = stolen_run(tid, limits, n).workers[w].queue;
-  let e = QueueEvent::Waking { task: t, turn };
-  if q.contains(e) {
-    let i = q.index_of(e);
+  if was_woken(q, t, turn) {
+    let i = choose |i: int| 0 <= i < q.len() && (#[trigger] q[i] matches QueueEvent::Joined { entry, how: How::Woken, .. }
+      && entry == (Entry { task: t, turn, hop: 0 }));
     if w == 0 { assert(q[i] == accepting_queue(tid)[i]); } else { assert(q[i] == stealing_queue(tid)[i]); }
   }
-  if w == 1 && n >= 4 {
-    assert(q[2] == stealing_queue(tid)[2] && q[3] == stealing_queue(tid)[3]);
-    assert(q.contains(QueueEvent::Waking { task: tid, turn: 1 }));
-  }
-  if w == 1 && n >= 5 {
-    assert(q[5] == stealing_queue(tid)[5] && q[6] == stealing_queue(tid)[6]);
-    assert(q.contains(QueueEvent::Waking { task: tid, turn: 2 }));
-  }
+  if w == 1 && n >= 4 { assert(q[2] == stealing_queue(tid)[2]); }
+  if w == 1 && n >= 5 { assert(q[4] == stealing_queue(tid)[4]); }
 }
 
 /// tid waits in a queue only at the start.
@@ -612,12 +597,12 @@ proof fn is_idle_then(tid: TaskId, limits: Limits, n: nat)
   requires
     2 <= n <= 4,
   ensures
-    is_idle(stolen_run(tid, limits, n), 1, tid, polls_until(n), if n < 4 { 4 } else { 11 }),
+    is_idle(stolen_run(tid, limits, n), 1, tid, polls_until(n), if n < 4 { 4 } else { 10 }),
 {
   let s = stolen_run(tid, limits, n);
   let turn = polls_until(n);
   wakes_are(tid, limits, n, 1, tid, turn);
-  let j = if n < 4 { 1int } else { 4 };
+  let j = if n < 4 { 1int } else { 3 };
   assert(s.workers[1].queue[j] == stealing_queue(tid)[j]);
   assert(is_taken_at(s.workers[1].queue, j, tid, turn));
 }
@@ -715,12 +700,9 @@ proof fn state_is_ok(tid: TaskId, limits: Limits, n: nat)
       idle_when(tid, limits, n, w, turn, i);
     }
   }
-  assert forall |w: Wid, turn: nat| !#[trigger] on_its_way_to(s, w, tid, turn) by {
-    if s.has_worker(w) { wakes_are(tid, limits, n, w, tid, turn); }
-  }
   assert(somebody_wakes_in_time(s, tid)) by {
     assert forall |w: Wid, turn: nat, i: int| #[trigger] poll_ended(s.workers[w].worker, i, tid, turn, false)
-      && (is_with(s, w, tid, turn) || on_its_way_to(s, w, tid, turn)) implies !waits_only_for_task_wake(s.tasks[tid]) by {
+      && is_with(s, w, tid, turn) implies !waits_only_for_task_wake(s.tasks[tid]) by {
       idle_when(tid, limits, n, w, turn, i);
     }
   }
@@ -851,7 +833,6 @@ proof fn depends_on_worker_0(tid: TaskId, limits: Limits, w: Wid)
   it_waits_with_worker_0(tid, limits, 2);
   if s.has_worker(w) { queues_are(tid, limits, 2, w); }
   assert forall |a: Wid, i: int| !is_stolen_at(s, w, tid, a, i) by { no_task_in_hands(tid, limits, 2, w, tid, a, i); }
-  assert forall |turn: nat| !on_its_way_to(s, w, tid, turn) by { if s.has_worker(w) { wakes_are(tid, limits, 2, w, tid, turn); } }
   assert forall |turn: nat| #[trigger] is_with(s, w, tid, turn) implies poll_has_ended(s.workers[w].worker, tid, turn) by {
     let q = s.workers[w].queue;
     let i = choose |i: int| is_taken_at(q, i, tid, turn);
@@ -868,7 +849,7 @@ proof fn is_finished_then(tid: TaskId, limits: Limits, n: nat)
     is_finished(stolen_run(tid, limits, n), tid),
 {
   let s = stolen_run(tid, limits, n);
-  assert(s.has_worker(1) && poll_ended(s.workers[1].worker, 18, tid, 3, true));
+  assert(s.has_worker(1) && poll_ended(s.workers[1].worker, 16, tid, 3, true));
 }
 
 #[verifier::rlimit(100)]
@@ -891,7 +872,7 @@ proof fn step_is_ok(tid: TaskId, limits: Limits, n: nat)
     assert(s2.workers[0].queue[1] == accepting_queue(tid)[1]);
     assert(was_taken_or_stolen(s, s2, tid));
   } else if n == 2 || n == 4 || n == 5 {
-    let i = if n == 2 { 1int } else if n == 4 { 4 } else { 7 };
+    let i = if n == 2 { 1int } else if n == 4 { 3 } else { 5 };
     assert(s2.workers[1].queue[i] == stealing_queue(tid)[i]);
     assert(was_taken_or_stolen(s, s2, tid));
   } else if n == 3 {
@@ -970,7 +951,7 @@ pub proof fn the_assumptions_can_hold_with_a_steal(tid: TaskId, limits: Limits)
       &&& runs(start, end, tid, n)
       &&& is_finished(end, tid)
       &&& end.workers[0].queue[1] == (QueueEvent::StolenBy { entry: place(tid, 0, 0), thief: 1 })
-      &&& poll_ended(end.workers[1].worker, 18, tid, 3, true)
+      &&& poll_ended(end.workers[1].worker, 16, tid, 3, true)
       &&& polls.len() == 9 && polls[1] == reads(6) && polls[4] == reads(6)
       &&& end.events[(tid, 1int)].0 == 0 && end.events[(tid, 4int)].0 == 0
     }),
