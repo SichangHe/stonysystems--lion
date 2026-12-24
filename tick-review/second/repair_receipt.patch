@@ -1,0 +1,107 @@
+diff --git a/lion-executor/src/executor/inv.rs b/lion-executor/src/executor/inv.rs
+index 6e72f1f..522580d 100644
+--- a/lion-executor/src/executor/inv.rs
++++ b/lion-executor/src/executor/inv.rs
+@@ -82,10 +82,15 @@ pub open spec fn grows_by(l1: Log, l2: Log, ok: spec_fn(ExecutorEvent) -> bool)
+   &&& forall |k: int| l1.len() <= k < l2.len() ==> ok(#[trigger] l2[k])
+ }
+ 
++/// The receipt is of the logged task, and the poll ended as the log says.
++pub open spec fn is_receipt_of(polled: Polled, e: ExecutorEvent) -> bool {
++  polled.id() == get_poll_task_id(e) && polled.done() == (get_poll_result(e) is Ready)
++}
++
+ /// Each poll that the log has from `from` on was a real one: its receipt is in `polls`, at the poll's place in the log.
+ /// Nobody can copy a receipt, and only `poll_future` makes one.
+ pub open spec fn has_receipts(l: Log, from: int, polls: Map<int, Polled>) -> bool {
+-  forall |i: int| from <= i && #[trigger] is_poll_task_at(l, i) ==> polls.contains_key(i)
++  forall |i: int| from <= i && #[trigger] is_poll_task_at(l, i) ==> polls.contains_key(i) && is_receipt_of(polls[i], l[i])
+ }
+ 
+ pub proof fn receipts_kept(l1: Log, l2: Log, from: int, polls: Map<int, Polled>)
+@@ -97,7 +102,7 @@ pub proof fn receipts_kept(l1: Log, l2: Log, from: int, polls: Map<int, Polled>)
+   ensures
+     has_receipts(l2, from, polls),
+ {
+-  assert forall |i: int| from <= i && #[trigger] is_poll_task_at(l2, i) implies polls.contains_key(i) by {
++  assert forall |i: int| from <= i && #[trigger] is_poll_task_at(l2, i) implies polls.contains_key(i) && is_receipt_of(polls[i], l2[i]) by {
+     assert(l1[i] == l2.subrange(0, l1.len() as int)[i]);
+     assert(is_poll_task_at(l1, i));
+   }
+diff --git a/lion-executor/src/executor/poll_task.rs b/lion-executor/src/executor/poll_task.rs
+index 92745c8..a0a58dd 100644
+--- a/lion-executor/src/executor/poll_task.rs
++++ b/lion-executor/src/executor/poll_task.rs
+@@ -26,6 +26,7 @@ impl Executor {
+       is_poll_task(final(self).log@.last()),
+       polled@.sm_id() == old(self).task_slab.sm_id(pair.exec_id@),
+       polled@.turn() == old(self).task_slab.n_turns(pair.exec_id@) + 1,
++      is_receipt_of(polled@, final(self).log@.last()),
+   {
+     let IdPair { exec_id: ticket, ghost_id } = pair;
+     let ghost r = ticket@;
+diff --git a/lion-executor/src/executor/tick.rs b/lion-executor/src/executor/tick.rs
+index 6a47d2c..6a453cb 100644
+--- a/lion-executor/src/executor/tick.rs
++++ b/lion-executor/src/executor/tick.rs
+@@ -149,7 +149,7 @@ impl Executor {
+       proof {
+         let ghost before = *polls;
+         polls.tracked_insert(mid.len() as int, polled);
+-        assert forall |i: int| from <= i && #[trigger] is_poll_task_at(self.log@, i) implies polls.contains_key(i) by {
++        assert forall |i: int| from <= i && #[trigger] is_poll_task_at(self.log@, i) implies polls.contains_key(i) && is_receipt_of(polls[i], self.log@[i]) by {
+           if i < mid.len() { assert(is_poll_task_at(mid, i)); assert(before.contains_key(i)); }
+         }
+         after_push(mid, self.log@.last());
+diff --git a/lion-executor/src/types/task.rs b/lion-executor/src/types/task.rs
+index 8f003b8..e2997e7 100644
+--- a/lion-executor/src/types/task.rs
++++ b/lion-executor/src/types/task.rs
+@@ -1238,6 +1238,8 @@ impl LiveTasks {
+       // The receipt of a real poll, of this task and in this turn.
+       r.2@.sm_id() == old(self).sm_id(ticket@),
+       r.2@.turn() == old(self).n_turns(ticket@) + 1,
++      r.2@.id() == old(self).id(ticket@),
++      r.2@.done() == (r.0 is Ready),
+       r.0 is Pending ==> final(self).n_turns(ticket@) == r.2@.turn(),
+       final(self).keeps(*old(self)),
+   {
+diff --git a/lion-executor/src/types/task_raw.rs b/lion-executor/src/types/task_raw.rs
+index 9f01d9d..1f09ba7 100644
+--- a/lion-executor/src/types/task_raw.rs
++++ b/lion-executor/src/types/task_raw.rs
+@@ -138,6 +138,9 @@ pub fn drop_future(ptr: *mut TaskHeader, header: Tracked<&HeaderPerm>, future: T
+ pub tracked struct Polled {
+   ghost sm_id: InstanceId,
+   ghost turn: nat,
++  ghost id: TID,
++  /// The future returned `Ready` or panicked.
++  ghost done: bool,
+ }
+ 
+ impl Polled {
+@@ -148,6 +151,15 @@ impl Polled {
+   pub closed spec fn turn(self) -> nat {
+     self.turn
+   }
++
++  /// How the logs name the task.
++  pub closed spec fn id(self) -> TID {
++    self.id
++  }
++
++  pub closed spec fn done(self) -> bool {
++    self.done
++  }
+ }
+ 
+ /// Polls the future in place. Wakes and yields during the poll arrive through `task`'s own
+@@ -169,6 +181,8 @@ pub fn poll_future(task: &TaskRef, future: Tracked<&mut FuturePerm>, turn: Track
+       || r.0 == PollResult::<()>::Pending && final(future@).pollable(),
+     r.2@.sm_id() == task.sm_id(),
+     r.2@.turn() == turn@.value(),
++    r.2@.id() == task.id(),
++    r.2@.done() == (r.0 is Ready),
+ {
+   let ptr = task.raw();
+   let poll = || with_task_context(task, |cx| unsafe { ((*ptr).vtable.poll)(ptr, cx) });

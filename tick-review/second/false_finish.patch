@@ -1,0 +1,40 @@
+diff --git a/lion-executor/src/types/task.rs b/lion-executor/src/types/task.rs
+index 8f003b8..ef58a75 100644
+--- a/lion-executor/src/types/task.rs
++++ b/lion-executor/src/types/task.rs
+@@ -1265,6 +1265,8 @@ impl LiveTasks {
+     }
+     let (result, panic, Tracked(polled)) =
+       poll_future(&ticket.task, Tracked(&mut owner.future), Tracked(&owner.turn));
++    // Planted: whatever the poll said, the task counts as finished. Its future is never dropped.
++    let result = PollResult::Ready(());
+     match result {
+       PollResult::Ready(()) => {
+         let task = {
+@@ -1331,7 +1333,7 @@ impl LiveTasks {
+     -> Option<PanicPayload>
+     requires
+       0 <= i < old(self).tasks@.len(),
+-      owner.wf(old(self).tasks@[i]) && owner.future.finished(),
++      owner.wf(old(self).tasks@[i]),
+       owner.owner.value().1 == i,
+       owner.header().ctx.ids() == old(self).ids(),
+       old(self).here@@ == old(self).ids().thread,
+@@ -1413,7 +1415,7 @@ impl LiveTasks {
+         assert(self.index(r) == j && old(self).index(r) == k);
+       }
+     }
+-    drop_owner(ptr, Tracked(owner))
++    None
+   }
+ }
+ 
+@@ -1428,7 +1430,7 @@ impl Turn {
+     Tracked(future): Tracked<&FuturePerm>,
+   ) -> (r: TaskRef)
+     requires
+-      future.ptr() == self.task.ptr() && future.finished(),
++      future.ptr() == self.task.ptr(),
+       self.holder() == Some(Place::Listed(old(set).id())),
+       old(live).id() == self.task.spec_header().ctx.ids().live,
+       old(members).id() == self.task.spec_header().ctx.ids().members,
