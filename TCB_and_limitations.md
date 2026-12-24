@@ -313,12 +313,16 @@ theorems:
   `tests/sleep_and_wake.rs` as a whole. So Miri never sees the code of `UdpSocket`. It does run the tests with TCP and Unix sockets. `tests/block_on_wake.rs` and
   `tests/spawn_wakes_park.rs` measure time and fail under Miri, as it is too slow. `tests/waker_panics.rs`
   leaks all panics of a park but the first on purpose, so it needs `-Zmiri-ignore-leaks`. So do
-  - as the threads of the pool never end: `lion-utility/tests/{blocking_threads,join,sync_breadth,panic_abort,sockets,other_thread,socket_threads}.rs`
+  - as the threads of the pool never end: `lion-utility/tests/{blocking_threads,join,sync_breadth,panic_abort,sockets,socket_threads}.rs`
     and the unit tests of lion-utility;
   - as Lion leaks a panic whose drop could panic too: `lion/tests/destructors.rs` and the unit tests of lion-executor;
-  - as the test itself leaks a runtime: `lion-utility/tests/runtime_context.rs`.
+  - as the test itself leaks a runtime, or leaves threads that never end: `lion-utility/tests/{runtime_context,other_thread}.rs`.
 
-  `tests/socket_threads.rs` needs at least 4 of them, so no lower `LION_BLOCKING_THREADS`.
+  `lion-utility/tests/socket_threads.rs` needs at least 4 threads of the pool, so no lower `LION_BLOCKING_THREADS`.
+
+  Miri cannot run `lion/tests/old_bugs.rs`, as each case starts the program again. With `LION_OLD_BUG=1`, a case runs in the
+  program itself: `cargo +nightly miri test --test old_bugs -- --exact test::NAME`. So 30 of the 33 pass; not
+  `udp_refused` (no UDP), `flavor_is_ignored` (Miri's threads are not in `/proc`), nor the known problem.
 - **Miri checks slightly other code than runs.** Under Miri the reactor does not ask the OS for urgent data, as Miri does not know
   it (`cfg(miri)` in `io_driver.rs`). So there `has_urgent` is never set, and `lion-utility/tests/short_reads.rs` is left out.
 - **What was reviewed**: agents other than the author reviewed lion-executor's code at
