@@ -2,7 +2,7 @@ use vstd::prelude::*;
 use crate::composed::spec::types::TaskId;
 use crate::executor::spec::events::*;
 use crate::executor::spec::log::*;
-use crate::stealing::proof::one_step::still_one_owner;
+use crate::stealing::proof::one_step::{still_one_owner, who_owns_it};
 use crate::stealing::spec::{state::*, steps::*};
 
 // PART 2 OF THE PROOF: logs only grow along a run, tid has one owner, and how its ticks are counted.
@@ -185,8 +185,38 @@ pub proof fn next_turn(run: Run, tid: TaskId, w: WorkerId, i: int, end: int) -> 
     begins_at(run, w, j) || !has_task(run[j].workers[w], tid),
     ticks_of_task(run, tid, j) <= ticks_of_task(run, tid, i) + 1,
     forall |k: int| i < k < j ==> !#[trigger] begins_at(run, w, k),
+    has_task(run[j - 1].workers[w], tid),
+    ticks_of_task(run, tid, j - 1) == ticks_of_task(run, tid, i),
+    !begins_at(run, w, j) ==> ticks_of_task(run, tid, j) == ticks_of_task(run, tid, i),
 {
   next_turn_from(run, tid, w, i, i, end)
+}
+
+/// What it says: w owns tid at m, and does not begin a tick. Then this step counts no tick. Why: if the owner changes, the step is a steal.
+proof fn a_change_of_owner_is_no_begin(run: Run, tid: TaskId, w: WorkerId, m: int)
+  requires
+    keeps_the_rules(run),
+    has_one_owner(run[0], tid),
+    run[0].has_worker(w),
+    0 <= m < run.len() - 1,
+    owns(run[m].workers[w], tid),
+    !begins_at(run, w, m + 1),
+  ensures
+    ticks_of_task(run, tid, m + 1) == ticks_of_task(run, tid, m),
+{
+  what_stays(run, 0, m);
+  let step = step_at(run, m);
+  assert(run[m].has_worker(w));
+  who_owns_it(run[m], run[m + 1], step, tid, w);
+  if owns(run[m + 1].workers[w], tid) {
+    only_its_ticks_count(run, tid, w, m + 1);
+  } else {
+    assert(step is Steals);
+    assert forall |v: WorkerId| #[trigger] run[m + 1].has_worker(v) implies !begins_at(run, v, m + 1) by {
+      assert(run[m].has_worker(v));
+      assert(run[m + 1].workers[v].log == run[m].workers[v].log);
+    }
+  }
 }
 
 /// The same, once nothing happened until state m.
@@ -205,11 +235,15 @@ proof fn next_turn_from(run: Run, tid: TaskId, w: WorkerId, i: int, m: int, end:
     begins_at(run, w, j) || !has_task(run[j].workers[w], tid),
     ticks_of_task(run, tid, j) <= ticks_of_task(run, tid, i) + 1,
     forall |k: int| i < k < j ==> !#[trigger] begins_at(run, w, k),
+    has_task(run[j - 1].workers[w], tid),
+    ticks_of_task(run, tid, j - 1) == ticks_of_task(run, tid, i),
+    !begins_at(run, w, j) ==> ticks_of_task(run, tid, j) == ticks_of_task(run, tid, i),
   decreases end - m,
 {
   hide(keeps_the_rules);
   hide(has_one_owner);
   if begins_at(run, w, m + 1) || !has_task(run[m + 1].workers[w], tid) {
+    if !begins_at(run, w, m + 1) { a_change_of_owner_is_no_begin(run, tid, w, m); }
     m + 1
   } else {
     only_its_ticks_count(run, tid, w, m + 1);

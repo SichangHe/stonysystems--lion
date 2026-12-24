@@ -95,7 +95,8 @@ pub open spec fn does(s: RuntimeState, s2: RuntimeState, step: Step) -> bool {
     Step::Other => forall |v: WorkerId| #[trigger] s.has_worker(v) ==> same_queue(s.workers[v], s2.workers[v]),
     Step::Joins { w, task } => {
       let a = s.workers[w];
-      // A new task has no owner yet. A woken one joins only the queue of its owner.
+      // A new task has no owner yet. A woken one joins only the queue of its owner. The proof does not use this:
+      // a wake that went elsewhere would break assumption 5 or 6.
       &&& match task.how {
         How::Spawned => forall |v: WorkerId| #[trigger] s.has_worker(v) ==> !owns(s.workers[v], task.id),
         How::Woken => owns(a, task.id),
@@ -169,7 +170,8 @@ pub open spec fn worker_ok(w: Worker, per_tick: nat) -> bool {
   &&& w.carries.len() > 0 ==> may_steal(w.log)
 }
 
-/// The run does only what the code does. It ends before any worker shuts down: that takes all tasks out of the queue at once.
+/// The run does only what the code does. It is over before any worker ends, also if only one does: that takes all tasks out of
+/// its queue at once.
 pub open spec fn keeps_the_rules(run: Run) -> bool {
   &&& run.len() > 0 && run[0].limits.per_tick >= 1
   &&& forall |i: int, w: WorkerId| 0 <= i < run.len() && #[trigger] run[i].has_worker(w)

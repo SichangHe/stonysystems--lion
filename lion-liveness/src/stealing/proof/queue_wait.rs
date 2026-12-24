@@ -30,16 +30,11 @@ pub proof fn polled_since_earlier(run: Run, tid: TaskId, i: int, i2: int, k: int
   assert(log_at(run, w, i).len() <= x && l[x] == l[x]);
 }
 
-/// The longest wait, in ticks of the owner. It is one more if tid is not in a thief's hands but in a queue, whose worker just began a tick.
-pub open spec fn n_waits(n: int, carried: bool) -> int {
-  2 * n + if carried { 1int } else { 2 }
-}
-
 /// What it says: tid waits with n others ahead of it, or a thief carries it with n ahead of it. Then it is polled within
-/// 2 * n + 2 ticks of its owner.
+/// n + 1 ticks of its owner.
 ///
-/// Why: when that worker begins its next tick, tid was polled, or fewer are ahead of it, or it was stolen before. A steal alone need not
-/// lower the number, but when the thief begins its next tick, the first stolen task is gone. So two ticks lower it by one.
+/// Why: when that worker begins its next tick, tid was polled, or fewer are ahead of it. If tid was stolen before, no tick was counted
+/// since, and when the thief begins its next tick, the first stolen task is gone.
 pub proof fn polled_in_time(run: Run, tid: TaskId, w: WorkerId, i: int, end: int, n: int, carried: bool) -> (k: int)
   requires
     keeps_the_rules(run),
@@ -49,13 +44,13 @@ pub proof fn polled_in_time(run: Run, tid: TaskId, w: WorkerId, i: int, end: int
     n >= 0,
     carried ==> is_carried(run[i], tid, w, n),
     !carried ==> waits_at(run[i], tid, w, n) && begins_at(run, w, i),
-    ticks_of_task(run, tid, end) >= ticks_of_task(run, tid, i) + n_waits(n, carried),
+    ticks_of_task(run, tid, end) >= ticks_of_task(run, tid, i) + n + 1,
     !is_finished(run[end], tid),
   ensures
     i <= k <= end,
     was_polled_between(run, tid, i, k),
-    ticks_of_task(run, tid, k) <= ticks_of_task(run, tid, i) + n_waits(n, carried),
-  decreases n_waits(n, carried),
+    ticks_of_task(run, tid, k) <= ticks_of_task(run, tid, i) + n + 1,
+  decreases n, if carried { 0int } else { 1 },
 {
   if carried {
     assert(run[i].workers[w].carries.contains(tid));
@@ -100,6 +95,23 @@ pub proof fn polled_in_time(run: Run, tid: TaskId, w: WorkerId, i: int, end: int
       }
       j
     } else {
+      if k < j {
+        ticks_only_grow(run, tid, k, j - 1);
+      } else if still {
+        // w began a tick at j, so it had tid until then. Nobody else can carry it.
+        what_stays(run, 0, j - 1);
+        assert(run[j - 1].has_worker(w));
+        let step = step_at(run, j - 1);
+        who_owns_it(run[j - 1], run[j], step, tid, w);
+        one_owner(run, tid, j);
+        what_stays(run, 0, j);
+        assert(run[j].has_worker(w) && run[j].has_worker(v));
+        assert(run[j].workers[v].carries.contains(tid));
+        assert(owns(run[j].workers[v], tid));
+        assert(false);
+      }
+      assert(ticks_of_task(run, tid, k) == ticks_of_task(run, tid, i));
+      assert(run[k].workers[v].carries.contains(tid));
       let at = polled_in_time(run, tid, v, k, end, m, true);
       polled_since_earlier(run, tid, i, k, at);
       at

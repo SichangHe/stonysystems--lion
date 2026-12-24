@@ -37,7 +37,7 @@ pub ghost struct Limits {
   pub max_local_q: nat,
   /// The task is finished after so many polls.
   pub max_polls: nat,
-  /// In so many ticks of its owner, a task that waits for another task or thread is woken.
+  /// In so many ticks of its owner, a task is woken that waits for another task or thread, or for a socket of another worker.
   pub max_wake_ticks: nat,
   /// After so many, the reactor sees that the time of a timer has come.
   pub max_timer_ticks: nat,

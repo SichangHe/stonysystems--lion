@@ -389,10 +389,17 @@ theorems:
   `stealing/proof/every_task_finishes.rs` proves it, for a task that may itself be stolen, any number of times. No code steals yet, and
   that the code will do only the steps in `stealing/spec/steps.rs` is still to be proven of it. It counts the ticks of the worker that
   owns the task at that moment. If this worker hangs, the theorem says nothing of the task. It needs one source of task IDs for all
-  workers; today each numbers its own. What it assumes is in `stealing/spec/assumptions.rs`, with what is not covered: a socket of
-  another worker, and a timer that the task did not poll again after it was stolen, as with `FuturesUnordered`. One whole run
-  (`stealing/proof/example_run.rs`) shows that the assumptions do not contradict each other. In it a task is stolen, but never waits for a
-  timer, a socket or another task.
+  workers; today each numbers its own. What it assumes is in `stealing/spec/assumptions.rs`.
+  - **Assumed, not proven: that a task which waits for a socket of another worker is woken in time.** After a steal this is the usual case.
+    It falls under the assumption for waits for another task or thread (`somebody_wakes_in_time`). So it is assumed of Lion's own code,
+    too: that worker goes on, hears that the socket is ready, and wakes all in the socket's list (`Waiters`). Only tests check it
+    (`lion-utility/tests/{socket_threads,socket_threads_review,other_thread}.rs`).
+  - **Not covered:** the second of two tasks that wait for one direction of a socket of their own worker, and a task that polls only some
+    of its futures and asks for nothing new, as with `FuturesUnordered`. The original Lion does not cover the latter either, also with one
+    worker.
+  - Three whole runs show that the assumptions do not contradict each other. In each, a task is stolen. In `stealing/proof/example_run.rs`
+    it yields once, in `example_run_with_a_timer.rs` it then waits for a timer, and in `example_run_with_a_wait_elsewhere.rs` for a socket
+    of its old worker. No run has a socket of the task's own worker.
 - **The top theorem holds under assumptions.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
   of workers (`every_task_finishes`), and `composed/proof/every_task_finishes.rs` proves it. The proof speaks of logs. That the
   code writes such logs is proven only where that file says PROVEN. The assumptions do not contradict each other. Three whole

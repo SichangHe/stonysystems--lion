@@ -21,6 +21,7 @@ use lion_executor_spec::fifo_queue::{just_stolen, queue_after};
 //   Meanwhile worker 1 finds its queue empty, steals ours, and polls it. Ours is finished.
 //   From then on, both workers find nothing in each tick. Worker 1 stays the owner of ours, so its ticks count.
 // NOT TRIED HERE: what we assume of timers, sockets and other tasks, as ours never waits for them. The logs of the reactors are empty.
+// `example_run_with_a_timer.rs` has a run with a timer.
 
 verus! {
 
@@ -153,7 +154,7 @@ pub open spec fn event_ok(l: Log, i: int, per_tick: nat) -> bool {
 }
 
 /// What it says: if all but the last event keep the rules, and the last does, too, then all do. Why: a rule looks only back.
-proof fn one_more_keeps(l: Log, e: ExecutorEvent, per_tick: nat)
+pub proof fn one_more_keeps(l: Log, e: ExecutorEvent, per_tick: nat)
   requires
     log_rules(l, per_tick),
     event_ok(l.push(e), l.len() as int, per_tick),
@@ -241,7 +242,7 @@ proof fn no_begin_no_polls(l: Log, l2: Log, start: int, end: int)
   if start < end { no_begin_no_polls(l, l2, start + 1, end); no_begin_no_polls(l, l2, start, end - 1); }
 }
 
-proof fn the_empty_log(per_tick: nat)
+pub proof fn the_empty_log(per_tick: nat)
   ensures
     log_rules(Seq::empty(), per_tick),
 {
@@ -307,7 +308,7 @@ proof fn log_0_facts(tid: TaskId, k: nat, per_tick: nat)
 }
 
 /// A tick that ends right after it found nothing and slept.
-proof fn an_empty_tick_ends(l: Log, begin: int, i: int)
+pub proof fn an_empty_tick_ends(l: Log, begin: int, i: int)
   requires
     0 <= begin < i - 2 && i < l.len(),
     is_tick_begin(l[begin]),
@@ -364,7 +365,7 @@ proof fn log_1_facts(tid: TaskId, k: nat, per_tick: nat)
 
 // === The states ===
 
-proof fn an_empty_reactor_log()
+pub proof fn an_empty_reactor_log()
   ensures
     reactor_inv(Seq::empty()),
 {

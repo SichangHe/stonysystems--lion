@@ -13,7 +13,7 @@ use crate::utilities::spec::log as task_log;
 
 // PART 5 OF THE PROOF: a task whose last poll ended pending is woken after a limited number of ticks, by a timer, a socket, its own yield, or somebody else.
 //
-// An idle task is not stolen, so its owner stays, and the timers and sockets for which it waits are at this worker.
+// An idle task is not stolen, so its owner stays, and with it the reactor at which it waits.
 
 verus! {
 
@@ -152,6 +152,7 @@ proof fn a_reactor_wakes_it(run: Run, tid: TaskId, i: int, j: int, t: int, readi
     has_one_owner(run[0], tid),
     is_idle_from(run, tid, i, j),
     waits_for(run[i].tasks[tid], t, reading),
+    is_at_owner(run[i], tid, t),
     d == if reading is None { run[0].limits.max_timer_ticks } else { run[0].limits.max_io_ticks },
   ensures
     !after_ticks(run, tid, i, j, d + 1),
@@ -173,6 +174,7 @@ proof fn a_reactor_wakes_it(run: Run, tid: TaskId, i: int, j: int, t: int, readi
     assert(waits_since(log, t));
     let (w, r) = run[i].events[(tid, t)];
     what_stays(run, 0, i);
+    what_stays(run, 0, j);
     assert(run[0].has_worker(w));
     let begin = when_it_began(run, tid, i, j, d + 1);
     let k = begin - 1;
@@ -186,6 +188,9 @@ proof fn a_reactor_wakes_it(run: Run, tid: TaskId, i: int, j: int, t: int, readi
     assert(l[r] == run[i].workers[w].reactor[r]);
     assert(is_idle_from(run, tid, i, k));
     assert(run[k].tasks[tid] == log);
+    its_owner_stays(run, tid, w, i, k);
+    what_stays(run, 0, k);
+    assert(run[k].has_worker(w) && is_at_owner(run[k], tid, t));
     match reading {
       None => { assert(task_log::waits_for_timer(run[i].tasks[tid], t, last)); },
       Some(rd) => { assert(task_log::waits_for_socket(run[i].tasks[tid], t, rd, last)); },
@@ -220,14 +225,16 @@ proof fn not_idle_for_long(run: Run, tid: TaskId, i: int, j: int)
   assert((g.validity)(log, last));
   if task_log::has_defer_in_current_poll(log, last) {
     assert(waker_was_called(run[i], tid));
-  } else if task_log::has_active_timer_with_waker(log, last) {
-    let t = choose |t: int| #[trigger] task_log::waits_for_timer(log, t, last);
-    a_reactor_wakes_it(run, tid, i, j, t, None, run[0].limits.max_timer_ticks);
-  } else if task_log::has_active_io_with_waker(log, last) {
-    let (t, reading) = choose |t: int, reading: bool| #[trigger] task_log::waits_for_socket(log, t, reading, last);
-    a_reactor_wakes_it(run, tid, i, j, t, Some(reading), run[0].limits.max_io_ticks);
+  } else if exists |t: int| #[trigger] waits_since(log, t) && is_at_owner(run[i], tid, t) {
+    let t = choose |t: int| #[trigger] waits_since(log, t) && is_at_owner(run[i], tid, t);
+    if waits_for(log, t, None) {
+      a_reactor_wakes_it(run, tid, i, j, t, None, run[0].limits.max_timer_ticks);
+    } else {
+      let reading = waits_for(log, t, Some(true));
+      a_reactor_wakes_it(run, tid, i, j, t, Some(reading), run[0].limits.max_io_ticks);
+    }
   } else {
-    assert(waits_only_for_task_wake(log));
+    assert(waits_only_elsewhere(run[i], tid));
   }
 }
 
