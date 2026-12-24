@@ -437,16 +437,13 @@ tests! {
   notify_one_twice
   watch_without_receivers
   broadcast_without_receivers
-  #[ignore = "known problem: one thread only"]
   flavor_is_ignored
   waker_clone_uses_the_semaphore
   broadcast_value_with_its_own_sender
   broadcast_keeps_a_value_all_have_seen
-  #[ignore = "known problem: some run only in `block_on`"]
   task_of_several_threads_without_block_on
   read_after_the_runtime_ended
   udp_refused
   try_io_of_a_write_stops_a_read
-  #[ignore = "known problem: `spawn` panics"]
   spawn_in_a_thread_local_destructor
 }

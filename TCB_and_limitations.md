@@ -223,9 +223,6 @@ theorems:
   - Missing, though `everything` has them: Unix sockets, pipes, `AsyncFd`, and moving a socket to the worker that uses it.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
-  - *Shown* by the ignored tests in `lion/tests/old_bugs.rs`, in the words of each test's name:
-    - `#[lion::main(flavor = "multi_thread")]` starts one thread. Some tasks of a runtime with several
-      threads run only during `block_on`. `spawn` panics in the destructor of a thread-local.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped. It means that
     somebody else closed the descriptor. Their memory
     then stays as long as the reactor.
