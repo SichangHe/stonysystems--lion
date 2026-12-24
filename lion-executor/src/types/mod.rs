@@ -6,6 +6,7 @@ pub(crate) mod queue_state;
 mod task;
 mod task_raw;
 mod task_state;
+mod task_word;
 pub(crate) mod waker;
 pub(crate) mod queues;
 mod reactor;

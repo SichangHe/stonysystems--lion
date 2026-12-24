@@ -479,7 +479,7 @@ impl Woken {
   proof fn list(
     tracked &mut self,
     k: CtxIds,
-    tracked flags: &mut Flags,
+    tracked word: &mut Word,
     tracked task: &RefToken,
     ptr: *mut TaskHeader,
     tracked ticket: TaskSm::ticket,
@@ -491,15 +491,15 @@ impl Woken {
       k == task.header().ctx.ids(),
       ticket.instance_id() == task.token.instance_id(),
       ticket.value() is None,
-      old(flags).agrees_but_state(task.flags_key()),
+      old(word).agrees_but_state(task.word_key()),
     ensures
       *final(self) == (Woken { set: final(self).set, ..*old(self) }),
       final(self).set is Some && final(self).set->0.id() == k.queue.set,
       final(self).set->0@ == old(self).set->0@.insert(ptr@.addr as nat),
       forall |i: int| 0 <= i < old(self).contents().len() ==> (#[trigger] old(self).contents()[i]).addr != ptr@.addr,
-      final(flags).agrees_but_state(task.flags_key()),
-      final(flags).keeps(*old(flags)),
-      final(flags).holder.value() == Some(r.value()),
+      final(word).agrees_but_state(task.word_key()),
+      final(word).keeps(*old(word)),
+      final(word).holder.value() == Some(r.value()),
       r.instance_id() == task.token.instance_id(),
       r.value() == Some(Place::Listed(k.queue.set)),
   {
@@ -517,7 +517,7 @@ impl Woken {
     }
     let tracked mut set = self.set.tracked_take();
     assert(!set@.contains(r));
-    let tracked ticket = flags.enter(task.flags_key(), &task.shared.sm, ticket, &mut set);
+    let tracked ticket = word.enter(task.word_key(), &task.shared.sm, ticket, &mut set);
     self.set = Some(set);
     ticket
   }
@@ -715,11 +715,11 @@ impl WokenQueue {
     let tracked shared = token.shared.dup();
     assert(shared.wf(token.token.element()));
     let tracked mut listed = None;
-    open_atomic_invariant!(shared.flags.borrow() => flags => {
+    open_atomic_invariant!(shared.word.borrow() => word => {
       proof {
-        shared.sm.ticket_means_woken(ticket.value(), &flags.state, &ticket, &flags.holder);
-        let tracked ticket = flags.arrive(token.flags_key(), &shared.sm, ticket);
-        listed = Some(locked.tokens.borrow_mut().list(self.key(), &mut flags, &token, ptr, ticket));
+        shared.sm.ticket_means_woken(ticket.value(), &word.state, &ticket, &word.holder);
+        let tracked ticket = word.arrive(token.word_key(), &shared.sm, ticket);
+        listed = Some(locked.tokens.borrow_mut().list(self.key(), &mut word, &token, ptr, ticket));
       }
     });
     let joined = locked.push(ptr, Tracked(token), Tracked(listed.tracked_unwrap()), Tracked(member), Tracked(slot), Ghost(before));
@@ -758,11 +758,11 @@ impl WokenQueue {
     let tracked shared = task.shared.dup();
     assert(shared.wf(task.token.element()));
     let tracked mut listed = None;
-    open_atomic_invariant!(shared.flags.borrow() => flags => {
+    open_atomic_invariant!(shared.word.borrow() => word => {
       proof {
-        shared.sm.ticket_means_woken(ticket.value(), &flags.state, &ticket, &flags.holder);
-        let tracked ticket = flags.leave(task.flags_key(), &shared.sm, ticket, turn);
-        listed = Some(locked.tokens.borrow_mut().list(self.key(), &mut flags, &task, ptr, ticket));
+        shared.sm.ticket_means_woken(ticket.value(), &word.state, &ticket, &word.holder);
+        let tracked ticket = word.leave(task.word_key(), &shared.sm, ticket, turn);
+        listed = Some(locked.tokens.borrow_mut().list(self.key(), &mut word, &task, ptr, ticket));
       }
     });
     let _ = locked.push(ptr, Tracked(task), Tracked(listed.tracked_unwrap()), Tracked(member), Tracked(slot), Ghost(before));
@@ -812,23 +812,26 @@ impl WokenQueue {
       assert(has_entry(entries, k, before[0]));
       let tracked QueueEntry { task, claim } = entries.tracked_remove(r);
       let tracked shared = task.shared.dup();
-      let ghost bk = TaskShared::flags_key(task.token.element(), shared.sm.id());
+      let ghost bk = TaskShared::word_key(task.token.element(), shared.sm.id());
       assert(shared.wf(task.token.element()));
       let tracked mut owner = None;
-      let flags;
+      let before_word;
       {
         let header = ptr_ref(ptr, Tracked(task.header_perm()));
-        open_atomic_invariant!(shared.flags.borrow() => local => {
+        open_atomic_invariant!(shared.word.borrow() => local => {
           // Nobody else changes the state: the task is queued or new, and a wake adds nothing.
-          flags = header.flags.swap(Tracked(&mut local.perm), DONE);
+          before_word = header.word.fetch_or(Tracked(&mut local.perm), DONE);
           proof {
+            lemma_flags();
+            lemma_set_flags(before_word, DONE);
+            TaskState::lemma_done();
             match claim {
               Claim::Woken { ticket, member } => {
                 shared.sm.ticket_means_woken(ticket.value(), &local.state, &ticket, &local.holder);
                 live.delete_singleton(local.live.tracked_take());
                 members.delete_singleton(member);
                 let tracked ticket = local.leave(bk, &shared.sm, ticket, &mut set);
-                shared.sm.use_up_ticket(TaskState::Done, &mut local.state, ticket, &mut local.holder);
+                shared.sm.cancel(&mut local.state, ticket, &mut local.holder);
               },
               Claim::New { owner: o, newcomer, id: _ } => {
                 shared.sm.newcomer_is_new(&local.state, &newcomer);
@@ -839,7 +842,7 @@ impl WokenQueue {
           }
         });
       }
-      if flags == NEW {
+      if before_word & FLAGS == NEW {
         new.push(LiveTask::new(ptr, Tracked(owner.tracked_unwrap())));
       }
       drop_ref(ptr, Tracked(task));
@@ -1070,15 +1073,15 @@ impl Locked<'_> {
     assert(live.names_one(old_woken.contents()[0]));
     let tracked QueueEntry { task, claim } = self.tokens.borrow_mut().entries.tracked_remove(r);
     let tracked shared = task.shared.dup();
-    let ghost bk = TaskShared::flags_key(task.token.element(), shared.sm.id());
+    let ghost bk = TaskShared::word_key(task.token.element(), shared.sm.id());
     assert(shared.wf(task.token.element()));
     let tracked mut woken_parts = None;
     let tracked mut new_parts = None;
-    let flags;
+    let word;
     {
       let header = ptr_ref(ptr, Tracked(task.header_perm()));
-      open_atomic_invariant!(shared.flags.borrow() => local => {
-        flags = header.flags.load(Tracked(&local.perm));
+      open_atomic_invariant!(shared.word.borrow() => local => {
+        word = header.word.load(Tracked(&local.perm));
         proof {
           match claim {
             Claim::Woken { ticket, member } => {
@@ -1106,7 +1109,7 @@ impl Locked<'_> {
       woken.sm.take_first(&mut woken.queue, &mut woken.n_seen, seen);
       Woken::lemma_popped(k, old_woken, *woken);
     }
-    if flags == NEW {
+    if word & FLAGS == NEW {
       let tracked (owner, newcomer, waiting) = new_parts.tracked_unwrap();
       Some(Popped::New(NewParts::from_entry(ptr, Tracked(task), Tracked(owner), Tracked(newcomer), Tracked(waiting))))
     } else {

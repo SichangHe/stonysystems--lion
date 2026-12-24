@@ -1,4 +1,4 @@
-//! The flags of a task under wakes from several threads at once. Run these under Miri too: it
+//! The word of a task, its flags and its count, under wakes from several threads at once. Run these under Miri too: it
 //! shows a poll old values unless something orders the write before it.
 
 use lion_executor::{spawn, Runtime};
@@ -230,4 +230,86 @@ fn block_on_sees_what_was_written_before_each_wake() {
     threads.into_iter().for_each(|t| t.join().unwrap());
     assert!(all_seen, "round {round}: a write was not seen");
   }
+}
+
+/// The references are counted in the same word as the flags. Under Miri this also shows that the task is freed,
+/// once.
+#[test]
+fn references_come_and_go_while_others_wake() {
+  let n = if cfg!(miri) { 10 } else { 10_000 };
+  runtime().block_on(async move {
+    let is_done = Arc::new(AtomicBool::new(false));
+    let is_done2 = is_done.clone();
+    let mut n_polls = 0;
+    let waker = wait_for_first_poll(move |cx| {
+      if is_done2.load(SeqCst) {
+        return Poll::Ready(());
+      }
+      n_polls += 1;
+      if n_polls % 3 == 0 {
+        cx.waker().wake_by_ref();
+      }
+      Poll::Pending
+    })
+    .await;
+    let n_done = Arc::new(AtomicUsize::new(0));
+    let threads = [(); N_THREADS].map(|_| {
+      let (waker, n_done) = (waker.clone(), n_done.clone());
+      std::thread::spawn(move || {
+        for _ in 0..n {
+          let another = waker.clone();
+          waker.wake_by_ref();
+          another.wake();
+        }
+        n_done.fetch_add(1, SeqCst);
+      })
+    });
+    while n_done.load(SeqCst) < N_THREADS {
+      turns(1).await;
+    }
+    for thread in threads {
+      thread.join().unwrap();
+    }
+    // Only this one's future is left, and it still wakes the task.
+    turns(N_TURNS).await;
+    is_done.store(true, SeqCst);
+    assert_eq!(Arc::strong_count(&is_done), 2);
+    waker.wake_by_ref();
+    turns(N_TURNS).await;
+    assert_eq!(Arc::strong_count(&is_done), 1);
+    waker.wake();
+  });
+}
+
+/// The task was idle, so the first of these wakes wins, and finds the queue closed.
+#[test]
+fn a_wake_after_the_runtime_is_gone_does_nothing() {
+  let runtime = runtime();
+  let n_polls = Arc::new(AtomicUsize::new(0));
+  let n_polls2 = n_polls.clone();
+  let waker = runtime.block_on(async {
+    let waker = wait_for_first_poll(move |_| {
+      n_polls2.fetch_add(1, SeqCst);
+      Poll::Pending
+    })
+    .await;
+    turns(N_TURNS).await;
+    waker
+  });
+  drop(runtime);
+  // Its future is gone, too.
+  assert_eq!(Arc::strong_count(&n_polls), 1);
+  let threads = [(); N_THREADS].map(|_| {
+    let waker = waker.clone();
+    std::thread::spawn(move || {
+      waker.wake_by_ref();
+      waker.wake();
+    })
+  });
+  waker.wake_by_ref();
+  for thread in threads {
+    thread.join().unwrap();
+  }
+  waker.wake();
+  assert_eq!(n_polls.load(SeqCst), 1);
 }

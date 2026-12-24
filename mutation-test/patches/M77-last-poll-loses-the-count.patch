@@ -1,0 +1,11 @@
+--- a/lion-executor/src/types/task.rs
++++ b/lion-executor/src/types/task.rs
+@@ -1430,7 +1430,7 @@
+       let ghost k = task.token@.word_key();
+       open_atomic_invariant!(shared.word.borrow() => word => {
+         let ghost before = word;
+-        let _ = header.word.fetch_or(Tracked(&mut word.perm), DONE);
++        header.word.store(Tracked(&mut word.perm), DONE);
+         proof {
+           lemma_flags();
+           lemma_set_flags(before.perm.value(), DONE);

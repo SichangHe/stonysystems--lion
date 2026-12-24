@@ -1,0 +1,11 @@
+--- a/lion-executor/src/types/task_word.rs
++++ b/lion-executor/src/types/task_word.rs
+@@ -14,7 +14,7 @@
+ /// The bits that count references: all others, 56.
+ pub const REFS: u64 = !FLAGS;
+ /// One reference.
+-pub const ONE_REF: u64 = FLAGS + 1;
++pub const ONE_REF: u64 = (FLAGS + 1) / 2;
+ /// Half of the references that the word can count.
+ pub const HALF_OF_REFS: u64 = REFS / 2;
+ 

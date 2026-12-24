@@ -1,0 +1,11 @@
+--- a/lion-executor/src/types/task_raw.rs
++++ b/lion-executor/src/types/task_raw.rs
+@@ -215,7 +215,7 @@
+   opens_invariants none
+   no_unwind
+ {
+-  if word.fetch_add_wrapping(perm, ONE_REF) & REFS > HALF_OF_REFS {
++  if word.fetch_add_wrapping(perm, 1) & REFS > HALF_OF_REFS {
+     std::process::abort();
+   }
+ }

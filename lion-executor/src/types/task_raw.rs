@@ -9,7 +9,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use vstd::atomic::{PAtomicU8, PAtomicUsize, PermissionUsize};
+use vstd::atomic::{PAtomicU64, PermissionU64};
 use vstd::cell::pcell::PCell;
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
@@ -17,17 +17,17 @@ use vstd::tokens::InstanceId;
 use super::task::{drop_owner, drop_ref, LiveTask, OwnerToken, RefToken, TaskRef};
 use super::queues::WokenQueue;
 use super::task_state::{HeaderPerm, TaskSm};
+use super::task_word::*;
 use super::waker::with_task_context;
 use super::{PollResult, WakeCtx, TID};
 
 verus! {
 
 pub struct TaskHeader {
-  pub n_refs: PAtomicUsize,
+  /// The number of references and the task's flags: see `task_word`.
+  pub word: PAtomicU64,
   pub vtable: &'static TaskVTable,
   pub ctx: Arc<WakeCtx>,
-  /// The task's state: see `task_state`.
-  pub flags: PAtomicU8,
   /// The task's index in `LiveTasks`; meaningless outside it. It belongs to the owner thread,
   /// `ctx.thread()`.
   pub live_idx: PCell<usize>,
@@ -82,8 +82,7 @@ pub axiom fn same_address_same_task(tracked a: &HeaderPerm, tracked b: &HeaderPe
 pub fn allocate<F: Future<Output = ()> + Send + 'static>(
   future: F,
   ctx: Arc<WakeCtx>,
-  n_refs: PAtomicUsize,
-  flags: PAtomicU8,
+  word: PAtomicU64,
   live_idx: PCell<usize>,
   sm_id: Ghost<InstanceId>,
   id: Ghost<TID>,
@@ -91,9 +90,8 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
   ensures
     r.1@.ptr() == r.0,
     r.1@.is_init(),
-    r.1@.value().n_refs == n_refs,
+    r.1@.value().word == word,
     r.1@.value().ctx == ctx,
-    r.1@.value().flags == flags,
     r.1@.value().live_idx == live_idx,
     r.1@.value().sm_id == sm_id,
     r.1@.value().id == id,
@@ -102,7 +100,7 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
 {
   let vtable = &TaskCell::<F>::VTABLE;
   let cell = Box::new(TaskCell {
-    header: TaskHeader { n_refs, vtable, ctx, flags, live_idx, sm_id, id },
+    header: TaskHeader { word, vtable, ctx, live_idx, sm_id, id },
     future: UnsafeCell::new(Some(future)),
   });
   (Box::into_raw(cell).cast(), Tracked::assume_new(), Tracked::assume_new())
@@ -202,21 +200,22 @@ impl PanicPayload {
 }
 
 /// Adds one reference. As in `Arc`: leaked references must not overflow the count into a use
-/// after free, so abort long before that. The gap up to `usize::MAX` cannot fill up, since
-/// that would take more than `isize::MAX` threads inside this function.
+/// after free, so abort long before that, at half of what the word can count. The other half cannot fill
+/// up, since that would take as many threads inside this function.
 #[verifier::external_body]
 #[verifier::atomic]
 #[inline(always)]
-pub fn count_new_ref(n_refs: &PAtomicUsize, perm: Tracked<&mut PermissionUsize>)
+pub fn count_new_ref(word: &PAtomicU64, perm: Tracked<&mut PermissionU64>)
   requires
-    old(perm@).id() == n_refs.id(),
+    old(perm@).id() == word.id(),
   ensures
-    final(perm@).id() == n_refs.id(),
-    final(perm@).value() == old(perm@).value() + 1,
+    final(perm@).id() == word.id(),
+    n_refs_in(final(perm@).value()) == n_refs_in(old(perm@).value()) + 1,
+    flags_in(final(perm@).value()) == flags_in(old(perm@).value()),
   opens_invariants none
   no_unwind
 {
-  if n_refs.fetch_add_wrapping(perm, 1) > isize::MAX as usize {
+  if word.fetch_add_wrapping(perm, ONE_REF) & REFS > HALF_OF_REFS {
     std::process::abort();
   }
 }

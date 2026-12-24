@@ -1,0 +1,11 @@
+--- a/lion-executor/src/types/task.rs
++++ b/lion-executor/src/types/task.rs
+@@ -1226,7 +1226,7 @@
+     open_atomic_invariant!(shared.word.borrow() => word => {
+       let ghost before = word;
+       // This also reads the word, as a store would not: the poll must see what those wrote before who woke the task.
+-      let _ = header.word.fetch_xor(Tracked(&mut word.perm), QUEUED_TO_RUNNING);
++      let _ = header.word.swap(Tracked(&mut word.perm), RUNNING);
+       proof {
+         lemma_flags();
+         lemma_flip_flags(before.perm.value(), QUEUED_TO_RUNNING);

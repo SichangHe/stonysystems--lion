@@ -51,6 +51,9 @@ the proof, pass.
 
 M13 is new too. A review found that Verus accepted it; since `OneWake`, Verus rejects it. The test `queue_from_threads` in lion-utility hangs on it.
 
+M76 to M79 came with the word that holds a task's flags and its count. M76 and M77 change the flags and lose the count, and M78 lets the
+count spill into the flags: Verus rejects them. M79 is a control in the one trusted function that counts: Verus accepts it, and tests catch it.
+
 M14 came with the flag that says that the worker sleeps. Verus rejects it.
 
 M15 to M18 came with the proof of what a `park` must have done. Verus accepted all four before, and rejects them now.
