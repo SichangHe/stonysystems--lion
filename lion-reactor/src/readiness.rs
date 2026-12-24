@@ -105,7 +105,7 @@ impl Readiness {
   }
 
   /// Does nothing if there was an event since the word was `seen`.
-  // It ends unless others change the word again and again.
+  // Not proven to end. Argued in `TCB_and_limitations.md` ("One loop is not proven to end").
   #[verifier::exec_allows_no_decreases_clause]
   #[inline]
   pub fn clear(&self, seen: u32, bit: u32)

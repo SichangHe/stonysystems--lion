@@ -158,10 +158,19 @@ theorems:
     for the closure. It gets an error of the kind `Unsupported` (`lion/tests/block_in_place.rs`).
 
   Sockets do not move to the worker that uses them, so each of their events costs a wake between threads.
-- **What the reactor proves about its storage**: a timer that fires is one that was
-  registered, not before its deadline, and the waker woken is the one it was registered with.
-  An event wakes the waker that was set last for its socket, and a socket's memory is not used
-  after the reactor may have freed it. Not covered: a socket used or dropped outside its own
+- **What the reactor proves about its storage**, function by function. Treat all else as at most tested.
+  - `Reactor::park`: of the timers that were registered before it, exactly those are gone after it that were due at the time
+    that it logged when it looked at the clock (`due_are_gone`). None is gone without a logged wake
+    (`active_timers_in_heap`), which has the waker that the timer was registered with (`timer_waker_validity`).
+    *Not proven*: that the logged time is the time. `get_current_time_action` could log a later one, and all timers would fire
+    early. Tests catch that.
+  - `Reactor::set_waker`: the log got the call and its return, with this socket, interest and waker, and nothing else.
+    The socket's place for the reactor's waker then holds this waker (`io_wakers_held`, `data_inv`).
+  - `Reactor::park`: for an event, it logs a wake of the waker that `Reactor::set_waker` set last for the event's socket and direction,
+    if there is one. `IoResource::set_waker_elsewhere` has no contract: one that does nothing verifies.
+  - Its trusted calls take a socket only while it is registered, so its memory is not used after the reactor may have freed it.
+
+  Not covered: a socket used or dropped outside its own
   runtime. One that is dropped there is deregistered from the OS, but its reactor's proofs do
   not hear of it, and its wakers live until that reactor polls again. One that is polled there stores its
   waker in a place of its own, without a log entry (see "What is proven about a `park`").
@@ -187,11 +196,17 @@ theorems:
   - It calls `free_released` before each poll (`has_freed`), and keeps the registrations of all sockets.
   - A panic of a waker goes on only after all of this (`resume_waker_panic` requires it).
   - A waker that was set elsewhere, as on another thread (`IoResource::set_waker_elsewhere`), has its own place beside the
-    reactor's. For each event, `park` calls exactly the one that it finds there after it set the bits. *Trusted*:
+    reactor's. For each event, `park` calls one that the place held at some time (`Marked`), or none if it was empty then. The code looks
+    after it set the bits, but **that order is not proven**: a `park` that looks first verifies too, and may miss a waker that
+    comes in between, so that its task sleeps for ever. No test looks for this. To prove it, the trusted lock would have to
+    promise more: that what it hands out was read after the bits were set. *Trusted*:
     `call_waker_set_elsewhere` really calls it. **The log does not show these wakers, so the theorem says
     nothing of a task that waits for a socket of another thread's reactor.** A second log per reactor could change that.
     Also unproven: that `Seen::wake_if_event_since` finds an event that came before the waker was stored. Tests in
     `io_resource.rs` check it.
+  - *Not covered*: that no thread takes the lock of a socket's wakers (`lock.rs`) twice, which would hang it. `Lock::lock` requires nothing. The code
+    takes it for a few lines at a time and calls no other function that takes it. A key per thread, as the semaphore has, would
+    prove it, but is a new trusted promise.
   - *Trusted*: the list of `poll_events_action` is all that the OS reported. `collect_io_events` makes it from
     mio's events, in plain Rust, and leaves out the interrupt and sockets that were deregistered; if it lost an event,
     no proof would see it. **So `collect_io_events` is tested, not proven**: the tests in `io_driver.rs` compare what a poll gives with what the
@@ -361,7 +376,19 @@ theorems:
   deadline); weakening it to non-decreasing would require a replacement
   progress source (e.g. a time-advances-across-park clause) and is left as
   future work.
-- **All loops are proven to end.** No `exec_allows_no_decreases_clause` is left. A tick has a
+- **All loops that Verus reads are proven to end, except one.** Trusted and plain Rust is not read.
+- **One loop is not proven to end**: that of `Readiness::clear` (`lion-reactor/src/readiness.rs`), which each read or write of a socket
+  calls that finds nothing. It is argued only, and Verus accepts a `clear` that never returns. The loop
+  tries to take one bit out of the socket's word, and tries again if another thread changed the word
+  meanwhile. It gives up when the word counts a new event. Until then others can change the word only a few times:
+  the last event sets its bits once, the end of the reactor sets one, and each of the two bits that are ever cleared can
+  only be cleared as often as it was set. On some processors, not on x86, the exchange may also fail without a reason, which the hardware does not keep up.
+  `clear` also promises nothing about what it clears: one that ignores new events and takes their bits away verifies.
+  `tools/check_source.py` refuses any other loop with this mark.
+- **The compiler may read other code than Verus** where a `cfg` mark stands, and Verus does not notice. `tools/check_source.py`, which `ci.sh` runs first,
+  lists all these marks and refuses each that is not a `use` line for Verus only, test code, or on its short list. *Not covered*: a `use` line for
+  Verus only that gives a name another meaning than the compiler sees, and marks that a macro of another crate brings.
+- **Two loops whose end needs a word.** A tick has a
   fixed number of turns, however many tasks other threads add. The loop that picks a wheel's
   number (`lion-timer-wheel/src/timer.rs::TimerPlaces::new`) tries again only if another wheel
   took the number, so the next one is higher. When all 2^64 are used, `Reactor::new` gives an error.
