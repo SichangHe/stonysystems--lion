@@ -188,3 +188,15 @@ fn watch_cancelled_changed_is_clean() {
   let mut c2 = Box::pin(rx.changed());
   assert!(matches!(poll_once(&mut c2), Poll::Ready(Ok(()))));
 }
+
+/// So a flag may be checked between `notified()` and `.await`.
+#[test]
+fn notify_waiters_reaches_one_made_before_it() {
+  let n = Notify::new();
+  let before = n.notified();
+  n.notify_waiters();
+  let after = n.notified();
+  let mut cx = Context::from_waker(Waker::noop());
+  assert!(std::pin::pin!(before).poll(&mut cx).is_ready());
+  assert!(std::pin::pin!(after).poll(&mut cx).is_pending());
+}
