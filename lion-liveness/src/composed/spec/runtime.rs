@@ -11,7 +11,8 @@ use crate::utilities::spec::log::Log as TaskLog;
 
 // A runtime with any number of workers. Each worker has its own queue, reactor, tasks, and logs. There is no log of
 // all workers together, so nothing says in what order events of two workers came. Workers number their
-// tasks on their own, so a `TaskId` means something only together with its worker.
+// tasks on their own, so a `TaskId` means something only together with its worker. The theorem with stealing (`crate::stealing`)
+// needs one source of IDs for all workers.
 //
 // The thread that calls `block_on` is no worker, and is not in here. Its future is no task.
 

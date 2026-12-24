@@ -45,7 +45,7 @@ proof fn polled_task_is_finished_or_pending(l: ExecutorLog, tid: TaskId, per_tic
 }
 
 /// What it says: the number of polls never gets smaller, and a new poll makes it larger. Why: the log only grows.
-proof fn a_new_poll_counts(l: ExecutorLog, l2: ExecutorLog, tid: TaskId)
+pub proof fn a_new_poll_counts(l: ExecutorLog, l2: ExecutorLog, tid: TaskId)
   requires
     l.is_prefix_of(l2),
   ensures

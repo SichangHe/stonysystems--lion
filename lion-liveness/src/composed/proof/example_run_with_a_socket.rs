@@ -150,14 +150,14 @@ pub open spec fn rounds_after(n: nat) -> rl::Log
 pub open spec fn three_polls() -> ul::Log {
   seq![
     ue::UtilityEvent::Inbound(ue::InboundCall::Poll { result: None }),
-    ue::UtilityEvent::Outbound(ue::OutboundCall::RegisterIo { resource_id: 5, interest: ue::Interest::Readable }),
+    ue::UtilityEvent::Outbound(ue::OutboundCall::RegisterIo { resource_id: this_workers(5), interest: ue::Interest::Readable }),
     ue::UtilityEvent::Outbound(ue::OutboundCall::SetWaker {
-      resource_id: 5, interest: ue::Interest::Readable, result: Some(()) }),
-    ue::UtilityEvent::Outbound(ue::OutboundCall::RegisterTimer { resource_id: 7, deadline: 9 }),
+      resource_id: this_workers(5), interest: ue::Interest::Readable, result: Some(()) }),
+    ue::UtilityEvent::Outbound(ue::OutboundCall::RegisterTimer { resource_id: this_workers(7), deadline: 9 }),
     ue::UtilityEvent::Inbound(ue::InboundCall::Poll { result: Some(ue::PollResult::Pending) }),
     ue::UtilityEvent::Inbound(ue::InboundCall::Poll { result: None }),
-    ue::UtilityEvent::Outbound(ue::OutboundCall::DeregisterTimer { resource_id: 7, result: true }),
-    ue::UtilityEvent::Outbound(ue::OutboundCall::DeregisterIo { resource_id: 5 }),
+    ue::UtilityEvent::Outbound(ue::OutboundCall::DeregisterTimer { resource_id: this_workers(7), result: true }),
+    ue::UtilityEvent::Outbound(ue::OutboundCall::DeregisterIo { resource_id: this_workers(5) }),
     ue::UtilityEvent::Outbound(ue::OutboundCall::PassWaker { uid: 3 }),
     ue::UtilityEvent::Inbound(ue::InboundCall::Poll { result: Some(ue::PollResult::Pending) }),
     ue::UtilityEvent::Inbound(ue::InboundCall::Poll { result: None }),

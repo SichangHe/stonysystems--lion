@@ -121,7 +121,7 @@ pub proof fn rounds_count(s: WorkerView, s2: WorkerView, tid: TaskId, n: nat)
 
 /// What it says: the reactor registered a timer at r. Nobody took it away, and the reactor looked at the clock often enough. So
 /// it called the waker. Why: one of these looks showed the deadline, and then the reactor calls the waker in the same round.
-proof fn timer_fires(l: rl::Log, r: int, n: nat)
+pub proof fn timer_fires(l: rl::Log, r: int, n: nat)
   requires
     reactor_inv(l),
     0 <= r < l.len() && rl::is_succ_register_timer_at(l, r),
@@ -163,7 +163,7 @@ proof fn latest_waker_is(l: rl::Log, r: int, reading: bool, before: int) -> (at:
 /// and not that of a task that waits for the other direction. Why: the reactor calls the latest waker of the direction that got
 /// ready, and that is ours.
 #[verifier::rlimit(50)]
-proof fn socket_wakes(l: rl::Log, r: int, reading: bool)
+pub proof fn socket_wakes(l: rl::Log, r: int, reading: bool)
   requires
     reactor_inv(l),
     rl::is_succ_set_waker_at(l, r) && is_for(l[r], reading),

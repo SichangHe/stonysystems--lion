@@ -44,6 +44,9 @@ verus! {
 
 // === The logs after n ticks ===
 
+/// A timer or socket of the worker of this example. All others are left out.
+pub open spec fn this_workers(number: nat) -> ue::RID { ue::ResourceId { worker: 1, number } }
+
 pub open spec fn tick_begins() -> ExecutorEvent { ExecutorEvent::Inbound(InboundCall::Tick { result: None }) }
 
 pub open spec fn tick_ends() -> ExecutorEvent { ExecutorEvent::Inbound(InboundCall::Tick { result: Some(()) }) }
@@ -150,7 +153,7 @@ pub open spec fn reactor_after(n: nat) -> rl::Log
 pub open spec fn first_poll() -> ul::Log {
   seq![
     ue::UtilityEvent::Inbound(ue::InboundCall::Poll { result: None }),
-    ue::UtilityEvent::Outbound(ue::OutboundCall::RegisterTimer { resource_id: 7, deadline: 2 }),
+    ue::UtilityEvent::Outbound(ue::OutboundCall::RegisterTimer { resource_id: this_workers(7), deadline: 2 }),
     ue::UtilityEvent::Inbound(ue::InboundCall::Poll { result: Some(ue::PollResult::Pending) }),
   ]
 }

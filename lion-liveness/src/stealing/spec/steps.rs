@@ -28,9 +28,11 @@ pub ghost enum Step {
   Joins { w: WorkerId, task: Joined },
   /// The thief takes the first n tasks out of the victim's queue.
   Steals { thief: WorkerId, victim: WorkerId, n: nat },
-  /// It keeps the first of them for its poll, and puts the others before all in its own queue.
+  /// It keeps the first of them for its poll, and puts the others before all in its own queue. Nothing here says that `victim` is the
+  /// worker that was robbed. The theorem does not need it, but the code must log the right one (`same_steal` in `one_steal.rs`).
   PutsDown { thief: WorkerId, victim: WorkerId },
-  /// w takes the first n entries out of its queue for a poll. All but the last are of finished tasks.
+  /// w takes the first n entries out of its queue for a poll. When the poll is logged, the rules of the log ask that all but the last were of
+  /// finished tasks.
   Takes { w: WorkerId, n: nat },
   /// w copies the next new event of its queue.
   Copies { w: WorkerId },
@@ -78,6 +80,12 @@ pub open spec fn may_log(w: Worker, e: ExecutorEvent) -> bool {
   }
 }
 
+/// The worker owns tid, and neither polls nor carries it. A task that is woken during its poll joins the queue when the poll ends, in the
+/// hold in which the poll is logged. So no thief finds it before.
+pub open spec fn may_be_stolen(w: Worker, tid: TaskId) -> bool {
+  came_to_stay(w.queue, tid) && !w.carries.contains(tid) && !has_in_hand(w, tid)
+}
+
 pub open spec fn is_between_ticks(w: Worker) -> bool {
   w.log.len() == 0 || is_tick_end(w.log.last())
 }
@@ -87,7 +95,12 @@ pub open spec fn does(s: RuntimeState, s2: RuntimeState, step: Step) -> bool {
     Step::Other => forall |v: WorkerId| #[trigger] s.has_worker(v) ==> same_queue(s.workers[v], s2.workers[v]),
     Step::Joins { w, task } => {
       let a = s.workers[w];
-      only(s, s2, w, Worker { queue: a.queue.push(QueueEvent::Joined(task)), ..a })
+      // A new task has no owner yet. A woken one joins only the queue of its owner.
+      &&& match task.how {
+        How::Spawned => forall |v: WorkerId| #[trigger] s.has_worker(v) ==> !owns(s.workers[v], task.id),
+        How::Woken => owns(a, task.id),
+      }
+      &&& only(s, s2, w, Worker { queue: a.queue.push(QueueEvent::Joined(task)), ..a })
     },
     Step::Steals { thief, victim, n } => {
       let (a, b) = (s.workers[victim], s.workers[thief]);
@@ -95,6 +108,7 @@ pub open spec fn does(s: RuntimeState, s2: RuntimeState, step: Step) -> bool {
       &&& s.has_worker(thief) && s.has_worker(victim) && thief != victim
       &&& is_free(b) && may_steal(b.log)
       &&& 1 <= n <= waiting(a).len()
+      &&& forall |tid: TaskId| #[trigger] ids.contains(tid) ==> may_be_stolen(a, tid)
       &&& same_queue(Worker { queue: a.queue.push(QueueEvent::StolenBy { ids, thief }), ..a }, s2.workers[victim])
       &&& same_queue(Worker { carries: ids, ..b }, s2.workers[thief])
       &&& forall |v: WorkerId| #[trigger] s.has_worker(v) && v != thief && v != victim ==> same_queue(s.workers[v], s2.workers[v])
@@ -125,9 +139,8 @@ pub open spec fn does(s: RuntimeState, s2: RuntimeState, step: Step) -> bool {
   }
 }
 
-/// Nothing is ever removed from a log, and time never goes back. It does not jump either: a run has a state for each unit of time.
+/// Nothing is ever removed from a log.
 pub open spec fn only_grows(s: RuntimeState, s2: RuntimeState) -> bool {
-  &&& s.time <= s2.time <= s.time + 1
   &&& s2.workers.len() == s.workers.len() && s2.limits == s.limits
   &&& forall |w: WorkerId| #[trigger] s.has_worker(w) ==> s.workers[w].reactor.is_prefix_of(s2.workers[w].reactor)
   &&& task_logs_grow(s.tasks, s2.tasks)
@@ -144,16 +157,19 @@ pub open spec fn worker_ok(w: Worker, per_tick: nat) -> bool {
   // The worker's copy is the start of the queue's log.
   &&& copied(w.log).is_prefix_of(w.queue)
   &&& forall |i: int| 0 <= i < w.queue.len() ==> !(#[trigger] w.queue[i] is FoundEmpty)
+  // Its own steals are never new to it: it copies each in the hold in which it puts the tasks down.
+  &&& forall |i: int| copied(w.log).len() <= i < w.queue.len() ==> !(#[trigger] w.queue[i] is StolenFrom)
   // PROVEN in lion-executor for the end of each tick. Each rule looks only back from one event, so it holds at any moment before, too.
   &&& executor_action_safety_inv(w.log)
   &&& action_safety_satisfied(tick_has_all_turns(per_tick), w.log)
-  // PROVEN in lion-reactor for the end of each park. ASSUMED: the reactor parks once in each tick, so not between two ticks.
+  // PROVEN in lion-reactor for the end of each park. ASSUMED, number 7 in `assumptions.rs`: the reactor parks once in each tick, so
+  // not between two ticks.
   &&& is_between_ticks(w) ==> reactor_inv(w.reactor)
   &&& w.taken > 0 ==> w.carries.len() == 0 && !has_just_stolen(w) && w.taken <= fifo_queue_at(w.log, w.log.len() as int).len()
   &&& w.carries.len() > 0 ==> may_steal(w.log)
 }
 
-/// The run does only what the code does.
+/// The run does only what the code does. It ends before any worker shuts down: that takes all tasks out of the queue at once.
 pub open spec fn keeps_the_rules(run: Run) -> bool {
   &&& run.len() > 0 && run[0].limits.per_tick >= 1
   &&& forall |i: int, w: WorkerId| 0 <= i < run.len() && #[trigger] run[i].has_worker(w)

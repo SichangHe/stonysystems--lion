@@ -169,8 +169,8 @@ pub open spec fn server_reactor(n: nat) -> rl::Log
   if n <= 3 { Seq::new(busy_until(n) as nat, |i: int| server_event(i)) } else { server_reactor((n - 1) as nat) + quiet_round() }
 }
 
-pub open spec fn reads(rid: ue::RID) -> ue::UtilityEvent {
-  ue::UtilityEvent::Outbound(ue::OutboundCall::SetWaker { resource_id: rid, interest: ue::Interest::Readable, result: Some(()) })
+pub open spec fn reads(number: nat) -> ue::UtilityEvent {
+  ue::UtilityEvent::Outbound(ue::OutboundCall::SetWaker { resource_id: this_workers(number), interest: ue::Interest::Readable, result: Some(()) })
 }
 
 /// What tid does in its three polls. It never opens the connection.
@@ -183,7 +183,7 @@ pub open spec fn handler_polls() -> ul::Log {
     reads(6),
     ue::UtilityEvent::Inbound(ue::InboundCall::Poll { result: Some(ue::PollResult::Pending) }),
     ue::UtilityEvent::Inbound(ue::InboundCall::Poll { result: None }),
-    ue::UtilityEvent::Outbound(ue::OutboundCall::DeregisterIo { resource_id: 6 }),
+    ue::UtilityEvent::Outbound(ue::OutboundCall::DeregisterIo { resource_id: this_workers(6) }),
     ue::UtilityEvent::Inbound(ue::InboundCall::Poll { result: Some(ue::PollResult::Ready) }),
   ]
 }

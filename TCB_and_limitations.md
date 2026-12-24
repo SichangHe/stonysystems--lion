@@ -352,6 +352,14 @@ theorems:
   the assumption that a tick ends. That others get it falls under those that a called waker, or somebody else's wake, puts the task
   into the queue in time (`called_wakers_wake`, `somebody_wakes_in_time`). The wait comes before `Joined`.
   When an executor goes away, it holds the lock until all its tasks are marked as done, however many there are.
+- **A second theorem, for workers that steal, is PLANNED code only.** `lion-liveness/src/stealing/spec/theorem.rs` says it and
+  `stealing/proof/every_task_finishes.rs` proves it, for a task that may itself be stolen, any number of times. No code steals yet, and
+  that the code will do only the steps in `stealing/spec/steps.rs` is still to be proven of it. It counts the ticks of the worker that
+  owns the task at that moment. If this worker hangs, the theorem says nothing of the task. It needs one source of task IDs for all
+  workers; today each numbers its own. What it assumes is in `stealing/spec/assumptions.rs`, with what is not covered: a socket of
+  another worker, and a timer that the task did not poll again after it was stolen, as with `FuturesUnordered`. One whole run
+  (`stealing/proof/example_run.rs`) shows that the assumptions do not contradict each other. In it a task is stolen, but never waits for a
+  timer, a socket or another task.
 - **The top theorem holds under assumptions.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
   of workers (`every_task_finishes`), and `composed/proof/every_task_finishes.rs` proves it. The proof speaks of logs. That the
   code writes such logs is proven only where that file says PROVEN. The assumptions do not contradict each other. Three whole
@@ -364,7 +372,7 @@ theorems:
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
   below about the theorem, its assumptions and its environment is about the version before. What the new statement assumes
   is marked ASSUMED in that file. Known limits:
-  - Each worker has its own reactor and its own task numbers, as in the code. One reactor for all workers does not fit.
+  - In this theorem, each worker has its own reactor and its own task numbers, as in the code. One reactor for all workers does not fit.
   - **Nobody may take a socket or timer away while our task waits for it.** A task may use a socket that another one opened,
     one may read while another writes, and nothing is asked of sockets that our task does not wait for. But until our waker
     is called, nobody may drop the socket, nor set a different waker for the same direction. If two tasks wait for one

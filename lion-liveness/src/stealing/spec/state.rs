@@ -33,26 +33,22 @@ pub ghost struct Worker {
 pub ghost struct Limits {
   /// How many turns a tick has.
   pub per_tick: nat,
-  /// The longest time from the begin of a tick to the begin of the worker's next one. It includes all polls of the tick, steals, the reactor,
-  /// and the sleep.
-  pub max_tick_time: nat,
   /// At most so many tasks wait in a queue while ours is in it.
   pub max_local_q: nat,
   /// The task is finished after so many polls.
   pub max_polls: nat,
-  /// So long until a task that waits for another task or thread is woken.
-  pub max_wake_time: nat,
-  /// So long until the reactor sees that the time of a timer has come.
-  pub max_timer_time: nat,
-  /// So long until the reactor hears that a socket is ready.
-  pub max_io_time: nat,
+  /// In so many ticks of its owner, a task that waits for another task or thread is woken.
+  pub max_wake_ticks: nat,
+  /// After so many, the reactor sees that the time of a timer has come.
+  pub max_timer_ticks: nat,
+  /// After so many, the reactor hears that a socket is ready.
+  pub max_io_ticks: nat,
 }
 
 pub ghost struct RuntimeState {
-  /// Only in the specification. It has nothing to do with the clock that the reactor reads.
-  pub time: nat,
   pub workers: Seq<Worker>,
-  /// What each task did in its polls, on whatever worker. A `TaskId` is unique in the whole runtime.
+  /// What each task did in its polls, on whatever worker.
+  /// PLANNED: one source of task IDs for the whole runtime. Today each worker numbers its tasks on its own.
   pub tasks: Map<TaskId, TaskLog>,
   /// Operation i of a task on a timer or socket is event `events[(tid, i)].1` in the reactor's log of worker `events[(tid, i)].0`.
   pub events: Map<(TaskId, int), (WorkerId, int)>,
@@ -97,12 +93,67 @@ pub open spec fn has_in_hand(w: Worker, tid: TaskId) -> bool {
   ||| w.log.len() > 0 && (w.log.last() matches ExecutorEvent::Queue(QueueEvent::StolenFrom { first, .. }) && first == tid)
 }
 
+// === The owner of a task ===
+
+/// tid came to this queue, as a new task or by a steal, and nobody has stolen it since.
+pub open spec fn came_to_stay(q: Seq<QueueEvent>, tid: TaskId) -> bool
+  decreases q.len(),
+{
+  if q.len() == 0 {
+    false
+  } else {
+    let before = came_to_stay(q.drop_last(), tid);
+    match q.last() {
+      QueueEvent::Joined(j) => before || j.id == tid && j.how is Spawned,
+      QueueEvent::StolenFrom { first, rest, .. } => before || first == tid || rest.contains(tid),
+      QueueEvent::StolenBy { ids, .. } => before && !ids.contains(tid),
+      QueueEvent::FoundEmpty => before,
+    }
+  }
+}
+
+/// The worker owns tid from when tid came to it until somebody steals it. The thief owns it from then on, also while it still carries it.
+pub open spec fn owns(w: Worker, tid: TaskId) -> bool {
+  came_to_stay(w.queue, tid) || w.carries.contains(tid)
+}
+
+pub open spec fn has_one_owner(s: RuntimeState, tid: TaskId) -> bool {
+  &&& exists |w: WorkerId| #[trigger] s.has_worker(w) && owns(s.workers[w], tid)
+  &&& forall |v: WorkerId, w: WorkerId| #[trigger] s.has_worker(v) && #[trigger] s.has_worker(w)
+        && owns(s.workers[v], tid) && owns(s.workers[w], tid) ==> v == w
+}
+
+/// The step to state j is that w begins a tick.
+pub open spec fn begins_at(run: Run, w: WorkerId, j: int) -> bool {
+  let (l, l2) = (run[j - 1].workers[w].log, run[j].workers[w].log);
+  0 < j < run.len() && l2.len() == l.len() + 1 && is_tick_begin(l2.last())
+}
+
+/// How many ticks the owner of tid has begun up to state j, whoever it was at each moment. If the owner hangs, this number stands still.
+pub open spec fn ticks_of_task(run: Run, tid: TaskId, j: int) -> nat
+  decreases j,
+{
+  if j <= 0 {
+    0
+  } else {
+    ticks_of_task(run, tid, j - 1) + if owner_begins(run, tid, j) { 1nat } else { 0 }
+  }
+}
+
+pub open spec fn owner_begins(run: Run, tid: TaskId, j: int) -> bool {
+  exists |w: WorkerId| #[trigger] run[j].has_worker(w) && owns(run[j].workers[w], tid) && begins_at(run, w, j)
+}
+
 // === Where a task is ===
 
-/// tid waits in a queue, a thief carries it, or a worker polls it now.
+/// The worker owns tid and has it: in its queue, stolen and not put down yet, or in a poll.
+pub open spec fn has_task(w: Worker, tid: TaskId) -> bool {
+  owns(w, tid) && (waiting(w).contains(tid) || w.carries.contains(tid) || has_in_hand(w, tid))
+}
+
+/// Its owner has tid.
 pub open spec fn is_somewhere(s: RuntimeState, tid: TaskId) -> bool {
-  exists |w: WorkerId| #[trigger] s.has_worker(w)
-    && (waiting(s.workers[w]).contains(tid) || s.workers[w].carries.contains(tid) || has_in_hand(s.workers[w], tid))
+  exists |w: WorkerId| #[trigger] s.has_worker(w) && has_task(s.workers[w], tid)
 }
 
 pub open spec fn was_polled(s: RuntimeState, tid: TaskId) -> bool {
