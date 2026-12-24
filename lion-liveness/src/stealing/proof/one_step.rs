@@ -35,7 +35,7 @@ proof fn after_all_from_the_front(q: Seq<TaskId>, events: Seq<QueueEvent>)
 }
 
 /// What it says: the queue that the worker's log shows, after one more event. Why: by definition, and what came before does not change.
-proof fn one_more_event(l: Log, e: ExecutorEvent)
+pub proof fn one_more_event(l: Log, e: ExecutorEvent)
   ensures
     ({
       let (q, q2) = (fifo_queue_at(l, l.len() as int), fifo_queue_at(l.push(e), l.push(e).len() as int));
@@ -133,7 +133,7 @@ pub proof fn what_a_step_does(s: RuntimeState, s2: RuntimeState, step: Step, v: 
 }
 
 /// What it says: if the worker has seen all, the queue is what its log shows, without what it has taken.
-proof fn nothing_is_new(w: Worker)
+pub proof fn nothing_is_new(w: Worker)
   requires
     has_seen_all(w),
   ensures
@@ -224,6 +224,63 @@ pub proof fn a_step_while_it_waits(s: RuntimeState, s2: RuntimeState, step: Step
       }
     },
     _ => (w, n),
+  }
+}
+
+/// What it says: the same without a word on how many are ahead of tid: it stays in the queue, or a thief took it, or w polls it.
+pub proof fn a_step_in_the_queue(s: RuntimeState, s2: RuntimeState, step: Step, tid: TaskId, w: WorkerId, n: int, per_tick: nat)
+  -> (r: (WorkerId, int))
+  requires
+    does(s, s2, step),
+    s2.workers.len() == s.workers.len(),
+    s.has_worker(w),
+    worker_ok(s.workers[w], per_tick),
+    0 <= n < waiting(s.workers[w]).len(),
+    waiting(s.workers[w])[n] == tid,
+  ensures
+    waiting(s2.workers[w]).contains(tid) || is_carried(s2, tid, r.0, r.1) || is_polled_by(s2, tid, w),
+{
+  what_a_step_does(s, s2, step, w, per_tick);
+  let (a, b) = (s.workers[w], s2.workers[w]);
+  let q2 = waiting(b);
+  match step {
+    Step::Steals { thief, victim, n: k } => {
+      if victim == w {
+        if n < k {
+          assert(s.has_worker(thief) && s2.workers[thief].carries[n] == tid);
+        } else {
+          assert(q2[n - k] == tid);
+        }
+      } else {
+        assert(q2[n] == tid);
+      }
+      (thief, n)
+    },
+    Step::Takes { w: v, n: k } => {
+      if v == w {
+        if n < k {
+          nothing_is_new(a);
+          assert(fifo_queue_at(b.log, b.log.len() as int)[n] == tid);
+        } else {
+          assert(q2[n - k] == tid);
+        }
+      } else {
+        assert(q2[n] == tid);
+      }
+      (w, n)
+    },
+    Step::PutsDown { thief, .. } => {
+      if thief == w {
+        assert(q2[a.carries.len() - 1 + n] == tid);
+      } else {
+        assert(q2[n] == tid);
+      }
+      (w, n)
+    },
+    _ => {
+      assert(q2[n] == tid);
+      (w, n)
+    },
   }
 }
 

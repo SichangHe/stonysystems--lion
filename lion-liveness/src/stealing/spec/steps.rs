@@ -145,6 +145,8 @@ pub open spec fn worker_ok(w: Worker, per_tick: nat) -> bool {
   // The worker's copy is the start of the queue's log.
   &&& copied(w.log).is_prefix_of(w.queue)
   &&& forall |i: int| 0 <= i < w.queue.len() ==> !(#[trigger] w.queue[i] is FoundEmpty)
+  // Its own steals are never new to it: it copies each in the hold in which it puts the tasks down.
+  &&& forall |i: int| copied(w.log).len() <= i < w.queue.len() ==> !(#[trigger] w.queue[i] is StolenFrom)
   // PROVEN in lion-executor for the end of each tick. Each rule looks only back from one event, so it holds at any moment before, too.
   &&& executor_action_safety_inv(w.log)
   &&& action_safety_satisfied(tick_has_all_turns(per_tick), w.log)
