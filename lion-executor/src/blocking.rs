@@ -56,9 +56,10 @@ const MAX_ASKED: usize = 32;
 const CROWD_TIME: Duration = Duration::from_millis(20);
 /// The process gets less than this part of the cores if some three other threads compete for four cores. A server
 /// that alone fills its cores can fall below for a moment, if its workers sleep. So it only counts if as many
-/// closures as cores do not sleep.
+/// closures as cores run, and three quarters of those, or of the first `MAX_ASKED`, do not sleep.
 const MIN_SHARE: f64 = 0.65;
-/// More than it gets with `MAX_CROWD` threads for each core beside two others.
+/// More than it gets on four cores with `MAX_CROWD` threads for each beside two others. On many cores, so few others
+/// are no reason for more threads.
 const ALONE_SHARE: f64 = 0.95;
 /// Threads for each core.
 const MAX_CROWD: usize = 4;
@@ -572,7 +573,7 @@ impl Pool {
           drop(state);
           let n_awake = stats.iter().filter(|stat| !is_sleeping(stat)).count();
           state = self.lock();
-          if n_awake >= n_cores {
+          if 4 * n_awake >= 3 * n_cores.min(MAX_ASKED) && !state.tasks.is_empty() {
             state.n_crowd = (2 * state.n_crowd.max(n_cores)).min(MAX_CROWD * n_cores);
           }
         } else if share > ALONE_SHARE {
@@ -1059,6 +1060,9 @@ mod tests {
   #[cfg_attr(not(target_os = "linux"), ignore)]
   #[cfg_attr(miri, ignore)]
   fn threads_against_other_programs_go_once_those_are_gone() {
+    if std::thread::available_parallelism().unwrap().get() < 2 {
+      return;
+    }
     let pool = pool(2, 100, IDLE);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     fn work(pool: Arc<Pool>, stop: Arc<std::sync::atomic::AtomicBool>) {
