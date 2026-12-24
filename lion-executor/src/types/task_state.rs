@@ -1,39 +1,25 @@
-//! What the proofs know about one task: who refers to it, and who may poll it next.
+//! What the proofs know about one task: who refers to it, whether its worker's list has it, and what
+//! its flags may become.
 //!
-//! - The count equals the references held: one per `ref` token, plus one while the live task list
-//!   holds `owner`. Holding either keeps the allocation, so its address is not reused.
-//! - A task has exactly one `ticket` while it is woken or being polled, and none otherwise.
-//!   The ticket is a linear value: a single queue or the worker polling the task holds it.
-//!   Nothing here depends on which thread that is, so that a ticket may later be stolen.
-//! - No ticket of a live task gets lost. Verus lets code drop any proof value, so each queue
-//!   also owns a `TaskSet`: the tasks whose tickets it must be able to show. While a live task
-//!   has a ticket, one of its executor's queues lists the task there (`FlagsInv`), and the
-//!   membership is locked inside the task's own invariant. It comes out only when the ticket
-//!   is used up or moves on. A dropped ticket leaves a set that names a task its queue does
-//!   not have, which `Executor::inv` and `WokenInv` rule out. While the
-//!   thread that won a wake waits for the lock of the queue, its ticket is in no such set: see
-//!   `WakeNoted`.
-//! - With the ticket goes a `member`, which shows that the task is live. So every task in a
-//!   queue is live, and the log may name it.
+//! - The count equals the references held: one per `ref` token, plus one for the live task list, which has
+//!   `owner`. Holding either keeps the allocation, so its address is not reused.
+//! - The word is atomic, and any thread may read it at any time. It changes only under the lock of the
+//!   worker's queue. While it says `Live`, the list has the task: `WordInv` holds the proof.
+//! - The flags are plain. The permission to use them lies in the task's `Listed`, under that lock. They change only
+//!   as `TaskSm` allows. So no step turns a task that was woken during its poll into an idle one.
 
 use verus_state_machines_macros::tokenized_state_machine;
-use vstd::cell::{pcell, CellId};
-use vstd::invariant::{AtomicInvariant, InvariantPredicate, LocalInvariant};
 use vstd::atomic::{PermissionU8, PermissionUsize};
+use vstd::invariant::{AtomicInvariant, InvariantPredicate};
 use vstd::multiset::Multiset;
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
-use vstd::resource::Loc;
 use vstd::resource::set::{GhostSetAuth, GhostSingleton};
-use vstd::thread::{IsThread, ThreadId};
-use vstd::tokens::{ElementToken, InstanceId, KeyValueToken};
+use vstd::tokens::{InstanceId, KeyValueToken, ValueToken};
 use super::task_raw::{FuturePerm, TaskHeader};
-use super::queue_state::QueueSm;
-use super::queues::Gone;
 use super::task::TaskRef;
 use lion_executor_spec::events::{How, Joined};
-use super::waker::{CtxIds, Told};
-use super::TID;
+use super::waker::Told;
 #[cfg(verus_keep_ghost)]
 pub(super) use vstd::shared::Shared;
 /// vstd leaves the ghost type out of plain builds, where only its name is needed.
@@ -42,119 +28,81 @@ pub struct Shared<T>(std::marker::PhantomData<T>);
 
 verus! {
 
-/// The task's state, in one atomic byte. Whoever sets this flag while no other is set has won the
-/// wake, and must put the task into the queue. The worker clears it when it starts a poll.
-pub const QUEUED: u8 = 1;
-pub const RUNNING: u8 = 2;
-/// The task finished, or its executor went away before it did.
-pub const DONE: u8 = 8;
-/// The task is not yet among the live tasks.
-pub const NEW: u8 = 16;
-/// Stands in for `block_on`'s future.
-pub const BLOCK_ON: u8 = 32;
-
-/// What the flags say.
-pub ghost enum TaskState {
-  /// Spawned, and not yet among the live tasks. It waits in the queue.
-  New,
+/// The task's flags.
+#[derive(Clone, Copy)]
+pub enum Flags {
   /// Waiting for a wake.
   Idle,
-  /// Woken: the ticket is in the queue, or with the thread that won the wake and is about to put
-  /// it there, or with the worker, which is about to poll the task or to queue it again.
+  /// Woken or new: the task is in the queue.
   Queued,
-  /// The worker polling the task holds the ticket, in this state and the next.
+  /// The worker polls it.
   Running,
   /// Woken during this poll, perhaps by itself, which is how it yields: queue it again afterwards.
   RunningWoken,
-  /// Wakes do nothing in this state. The task finished, or the executor went away before.
-  Done,
-  /// Stands in for `block_on`'s future, which no queue holds.
-  BlockOn,
 }
 
-impl TaskState {
-  pub open spec fn has_ticket(self) -> bool {
-    self is Queued || self is Running || self is RunningWoken
+impl Flags {
+  pub open spec fn runs(self) -> bool {
+    self is Running || self is RunningWoken
   }
 
-  /// `flags` stand for this state. Late wakes may set `QUEUED` in the last two.
-  pub open spec fn is(self, flags: u8) -> bool {
+  pub open spec fn woken(self) -> Flags {
     match self {
-      TaskState::New => flags == 16,
-      TaskState::Idle => flags == 0,
-      TaskState::Queued => flags == 1,
-      TaskState::Running => flags == 2,
-      TaskState::RunningWoken => flags == 3,
-      TaskState::Done => flags == 8 || flags == 9,
-      TaskState::BlockOn => flags == 32 || flags == 33,
-    }
-  }
-
-  /// After a wake, which sets `QUEUED`.
-  pub open spec fn woken(self) -> TaskState {
-    match self {
-      TaskState::Idle => TaskState::Queued,
-      TaskState::Running => TaskState::RunningWoken,
+      Flags::Idle => Flags::Queued,
+      Flags::Running => Flags::RunningWoken,
       _ => self,
     }
   }
+}
 
-  proof fn lemma_woken(self, flags: u8)
-    requires self.is(flags) && !(self is New),
-    ensures self.woken().is(flags | QUEUED),
-  {
-    assert(0u8 | 1 == 1 && 1u8 | 1 == 1 && 2u8 | 1 == 3 && 3u8 | 1 == 3
-      && 8u8 | 1 == 9 && 9u8 | 1 == 9 && 32u8 | 1 == 33 && 33u8 | 1 == 33) by (bit_vector);
+/// The word of a task that is new or in the live task list.
+pub const LIVE: u8 = 0;
+/// The task finished, or its executor went away before it did. Wakes do nothing.
+pub const DONE: u8 = 1;
+/// The task stands in for `block_on`'s future, which no queue holds.
+pub const BLOCK_ON: u8 = 2;
+
+/// What the word says.
+pub ghost enum Word {
+  /// Spawned, and not yet in the live task list. Nobody wakes it.
+  New,
+  Live,
+  Done,
+  BlockOn,
+}
+
+impl Word {
+  pub open spec fn is(self, word: u8) -> bool {
+    match self {
+      Word::New | Word::Live => word == LIVE,
+      Word::Done => word == DONE,
+      Word::BlockOn => word == BLOCK_ON,
+    }
   }
 }
 
-/// What is left of the flags after a poll.
-pub proof fn lemma_after_poll()
-  ensures
-    1u8 & AFTER_POLL == 1 && 2u8 & AFTER_POLL == 0 && 3u8 & AFTER_POLL == 1,
-{
-  assert(1u8 & 253 == 1 && 2u8 & 253 == 0 && 3u8 & 253 == 1) by (bit_vector);
-}
-
-/// All but `RUNNING`.
-pub const AFTER_POLL: u8 = 253;
-
 pub type HeaderPerm = PointsTo<TaskHeader>;
 
-/// A set of tasks, by address. Its owner alone can change it, and removing a task takes the
-/// task's `GhostSingleton`.
-pub type TaskSet = GhostSetAuth<nat>;
-
-/// Where a ticket is.
-pub ghost enum Place {
-  /// In the queue, or with a turn, whose `TaskSet` lists it.
-  Listed(Loc),
-  /// With the thread that won the wake and is about to put it into the queue.
-  Sent,
-}
-
-/// None only on the way from one place to another.
-pub type Holder = Option<Place>;
+/// The tasks of a live task list.
+pub type TaskSet = GhostSetAuth<HeaderPerm>;
 
 tokenized_state_machine! {
 TaskSm {
   fields {
     #[sharding(variable)] pub n_refs: nat,
     #[sharding(storage_option)] pub header: Option<HeaderPerm>,
-    /// Stored unless the owner holds it.
+    /// Stored unless the live task list, or the worker for a poll, holds it.
     #[sharding(storage_option)] pub future: Option<FuturePerm>,
     #[sharding(multiset)] pub refs: Multiset<HeaderPerm>,
-    /// The live task list's reference, and the task's index there.
-    #[sharding(option)] pub owner: Option<(HeaderPerm, usize)>,
-    #[sharding(variable)] pub live_idx: usize,
-    #[sharding(variable)] pub state: TaskState,
-    #[sharding(option)] pub ticket: Option<Holder>,
-    /// Goes with a new task instead of a ticket. Whoever has it may make the task live.
+    /// The live task list's reference.
+    #[sharding(option)] pub owner: Option<HeaderPerm>,
+    #[sharding(variable)] pub word: Word,
+    /// Goes with a new task. Whoever has it may make the task live.
     #[sharding(option)] pub newcomer: Option<()>,
-    /// The task is no longer new.
-    #[sharding(persistent_option)] pub accepted: Option<()>,
-    /// What the ticket says, for those who do not hold it.
-    #[sharding(variable)] pub holder: Option<Holder>,
+    /// The task is no longer new, and whether it stands in for `block_on`'s future.
+    #[sharding(persistent_option)] pub accepted: Option<bool>,
+    /// Lies beside the flags, under the lock, and is as they are. Whoever has it may end the task.
+    #[sharding(option)] pub flags: Option<Flags>,
     /// How many polls were started.
     #[sharding(variable)] pub turn: nat,
   }
@@ -166,7 +114,7 @@ TaskSm {
 
   #[invariant]
   pub fn owner_agrees(&self) -> bool {
-    self.owner matches Some((h, i)) ==> self.header == Some(h) && self.live_idx == i
+    self.owner matches Some(h) ==> self.header == Some(h)
   }
 
   #[invariant]
@@ -185,15 +133,10 @@ TaskSm {
   }
 
   #[invariant]
-  pub fn one_ticket_while_woken(&self) -> bool {
-    &&& self.ticket is Some <==> self.state.has_ticket()
-    &&& self.ticket == self.holder
-  }
-
-  #[invariant]
-  pub fn newcomer_while_new(&self) -> bool {
-    &&& self.newcomer is Some <==> self.state is New
-    &&& self.accepted is Some ==> !(self.state is New)
+  pub fn word_agrees(&self) -> bool {
+    &&& self.newcomer is Some <==> self.word is New
+    &&& self.accepted matches Some(b) ==> !(self.word is New) && (b <==> self.word is BlockOn)
+    &&& self.flags is Some <==> self.word is Live
   }
 
   init! {
@@ -203,12 +146,10 @@ TaskSm {
       init future = None;
       init refs = Multiset::empty();
       init owner = None;
-      init live_idx = 0;
-      init state = TaskState::New;
-      init ticket = None;
+      init word = Word::New;
       init newcomer = Some(());
       init accepted = None;
-      init holder = None;
+      init flags = None;
       init turn = 0;
     }
   }
@@ -216,10 +157,9 @@ TaskSm {
   transition! {
     allocate(h: HeaderPerm) {
       require(pre.n_refs == 0);
-      update n_refs = 2;
+      update n_refs = 1;
       deposit header += Some(h);
-      add refs += {h};
-      add owner += Some((h, pre.live_idx));
+      add owner += Some(h);
     }
   }
 
@@ -227,26 +167,34 @@ TaskSm {
   transition! {
     accept() {
       remove newcomer -= Some(());
-      add accepted (union)= Some(());
-      update state = TaskState::Queued;
-      add ticket += Some(None);
-      update holder = Some(None);
+      add accepted (union)= Some(false);
+      update word = Word::Live;
+      add flags += Some(Flags::Queued);
     }
   }
 
   /// A new task never becomes live.
   transition! {
-    turn_away(s: TaskState) {
+    turn_away(w: Word) {
       remove newcomer -= Some(());
-      require(!s.has_ticket() && !(s is New));
-      add accepted (union)= Some(());
-      update state = s;
+      require(w is Done || w is BlockOn);
+      add accepted (union)= Some(w is BlockOn);
+      update word = w;
     }
   }
 
   transition! {
     clone_ref(h: HeaderPerm) {
       have refs >= {h};
+      add refs += {h};
+      update n_refs = pre.n_refs + 1;
+    }
+  }
+
+  /// Another reference beside that of the live task list.
+  transition! {
+    clone_owner(h: HeaderPerm) {
+      have owner >= Some(h);
       add refs += {h};
       update n_refs = pre.n_refs + 1;
     }
@@ -273,8 +221,8 @@ TaskSm {
 
   /// The live task list gives up the task; its reference becomes an ordinary one.
   transition! {
-    retire(h: HeaderPerm, i: usize, f: FuturePerm) {
-      remove owner -= Some((h, i));
+    retire(h: HeaderPerm, f: FuturePerm) {
+      remove owner -= Some(h);
       require(f.fits(h));
       deposit future += Some(f);
       add refs += {h};
@@ -282,64 +230,40 @@ TaskSm {
   }
 
   transition! {
-    set_live_idx(h: HeaderPerm, i: usize, j: usize) {
-      remove owner -= Some((h, i));
-      add owner += Some((h, j));
-      update live_idx = j;
-    }
-  }
-
-  transition! {
     wake() {
-      require(pre.state is Idle);
-      update state = TaskState::Queued;
-      add ticket += Some(None);
-      update holder = Some(None);
+      remove flags -= Some(let f);
+      add flags += Some(f.woken());
     }
   }
 
-  /// The holder of the ticket is about to poll the task. This forgets earlier wakes, so only
-  /// a poll that comes after it may end the turn.
   transition! {
     start_poll() {
-      require(pre.state.has_ticket());
-      update state = TaskState::Running;
+      remove flags -= Some(Flags::Queued);
+      add flags += Some(Flags::Running);
       update turn = pre.turn + 1;
     }
   }
 
-  /// The ticket stays where it is, and the task will be polled again.
+  /// Not if it was woken since the poll started.
   transition! {
-    keep_ticket(s: TaskState) {
-      require(pre.state.has_ticket() && s.has_ticket() && !(s is Running));
-      update state = s;
+    wait_for_wake() {
+      remove flags -= Some(Flags::Running);
+      add flags += Some(Flags::Idle);
     }
   }
 
   transition! {
-    move_ticket(from: Holder, to: Holder) {
-      remove ticket -= Some(from);
-      add ticket += Some(to);
-      update holder = Some(to);
+    queue_again() {
+      remove flags -= Some(Flags::RunningWoken);
+      add flags += Some(Flags::Queued);
     }
   }
 
+  /// The task leaves the live task list.
   transition! {
-    use_up_ticket(s: TaskState) {
-      remove ticket -= Some(None);
-      require(!s.has_ticket() && !(s is New));
-      // Not if it was woken since the poll started.
-      require(s is Idle ==> pre.state is Running);
-      update state = s;
-      update holder = None;
-    }
-  }
-
-  /// The task leaves the live task list unfinished: no wake may bring back a ticket.
-  transition! {
-    cancel() {
-      require(!pre.state.has_ticket() && !(pre.state is New));
-      update state = TaskState::Done;
+    end() {
+      remove flags -= Some(let _);
+      update word = Word::Done;
     }
   }
 
@@ -358,83 +282,53 @@ TaskSm {
   }
 
   property! {
-    owner_guards_header(h: HeaderPerm, i: usize) {
-      have owner >= Some((h, i));
+    owner_guards_header(h: HeaderPerm) {
+      have owner >= Some(h);
       guard header >= Some(h);
     }
   }
 
   property! {
-    owner_knows_live_idx(h: HeaderPerm, i: usize) {
-      have owner >= Some((h, i));
-      assert(pre.live_idx == i);
-    }
-  }
-
-  property! {
-    ticket_agrees(holder: Holder) {
-      have ticket >= Some(holder);
-      assert(pre.holder == Some(holder));
-    }
-  }
-
-  property! {
-    ticket_means_woken(holder: Holder) {
-      have ticket >= Some(holder);
-      assert(pre.state.has_ticket());
-      assert(pre.holder == Some(holder));
-    }
-  }
-
-  property! {
-    newcomer_has_no_ticket(holder: Holder) {
-      have newcomer >= Some(());
-      have ticket >= Some(holder);
-      assert(false);
+    flags_mean_live(f: Flags) {
+      have flags >= Some(f);
+      assert(pre.word is Live);
     }
   }
 
   property! {
     newcomer_is_new() {
       have newcomer >= Some(());
-      assert(pre.state is New);
+      assert(pre.word is New);
     }
   }
 
   property! {
-    accepted_is_not_new() {
-      have accepted >= Some(());
-      assert(!(pre.state is New));
-    }
-  }
-
-  property! {
-    no_holder_without_ticket() {
-      assert(pre.holder is Some <==> pre.state.has_ticket());
+    accepted_is_not_new(b: bool) {
+      have accepted >= Some(b);
+      assert(!(pre.word is New) && (b <==> pre.word is BlockOn));
     }
   }
 
   #[inductive(initialize)] fn initialize_inductive(post: Self) { }
   #[inductive(allocate)] fn allocate_inductive(pre: Self, post: Self, h: HeaderPerm) { }
   #[inductive(accept)] fn accept_inductive(pre: Self, post: Self) { }
-  #[inductive(turn_away)] fn turn_away_inductive(pre: Self, post: Self, s: TaskState) { }
+  #[inductive(turn_away)] fn turn_away_inductive(pre: Self, post: Self, w: Word) { }
   #[inductive(clone_ref)] fn clone_ref_inductive(pre: Self, post: Self, h: HeaderPerm) {
     assert(pre.refs.count(h) > 0);
   }
+  #[inductive(clone_owner)] fn clone_owner_inductive(pre: Self, post: Self, h: HeaderPerm) { }
   #[inductive(drop_ref)] fn drop_ref_inductive(pre: Self, post: Self, h: HeaderPerm) {
     assert(pre.refs.count(h) > 0);
   }
   #[inductive(drop_last_ref)] fn drop_last_ref_inductive(pre: Self, post: Self, h: HeaderPerm) {
     assert(pre.refs.count(h) > 0);
   }
-  #[inductive(retire)] fn retire_inductive(pre: Self, post: Self, h: HeaderPerm, i: usize, f: FuturePerm) { }
-  #[inductive(set_live_idx)] fn set_live_idx_inductive(pre: Self, post: Self, h: HeaderPerm, i: usize, j: usize) { }
+  #[inductive(retire)] fn retire_inductive(pre: Self, post: Self, h: HeaderPerm, f: FuturePerm) { }
   #[inductive(wake)] fn wake_inductive(pre: Self, post: Self) { }
   #[inductive(start_poll)] fn start_poll_inductive(pre: Self, post: Self) { }
-  #[inductive(keep_ticket)] fn keep_ticket_inductive(pre: Self, post: Self, s: TaskState) { }
-  #[inductive(move_ticket)] fn move_ticket_inductive(pre: Self, post: Self, from: Holder, to: Holder) { }
-  #[inductive(use_up_ticket)] fn use_up_ticket_inductive(pre: Self, post: Self, s: TaskState) { }
-  #[inductive(cancel)] fn cancel_inductive(pre: Self, post: Self) { }
+  #[inductive(wait_for_wake)] fn wait_for_wake_inductive(pre: Self, post: Self) { }
+  #[inductive(queue_again)] fn queue_again_inductive(pre: Self, post: Self) { }
+  #[inductive(end)] fn end_inductive(pre: Self, post: Self) { }
 }
 }
 
@@ -446,40 +340,44 @@ pub tracked struct Count {
 
 pub struct CountInv;
 
-impl InvariantPredicate<(int, InstanceId), Count> for CountInv {
-  open spec fn inv(k: (int, InstanceId), v: Count) -> bool {
-    &&& v.perm.id() == k.0
-    &&& v.n_refs.instance_id() == k.1
+impl InvariantPredicate<HeaderPerm, Count> for CountInv {
+  open spec fn inv(h: HeaderPerm, v: Count) -> bool {
+    &&& v.perm.id() == h.value().n_refs.id()
+    &&& v.n_refs.instance_id() == h.value().ticket_issuer@
     &&& v.perm.value() == v.n_refs.value()
   }
 }
 
-/// The task's flags and what goes with them. Opened for one atomic step, by any thread.
-pub tracked struct Flags {
+/// The task's word and what goes with it. Opened for one atomic step, by any thread.
+pub tracked struct WordHeld {
   pub tracked perm: PermissionU8,
-  pub tracked state: TaskSm::state,
-  pub tracked holder: TaskSm::holder,
-  /// The task's place in the `TaskSet` that `holder` names.
-  pub tracked listed: Option<GhostSingleton<nat>>,
-  /// The task's place in the `TaskSet` of its executor's `LiveTasks`.
-  pub tracked live: Option<GhostSingleton<nat>>,
-  /// The task's place in the second such set, while no ticket is out. It goes with the ticket,
-  /// so that whoever holds that can show that the task is live.
-  pub tracked member: Option<GhostSingleton<nat>>,
+  pub tracked word: TaskSm::word,
+  /// The task's place among the `names` of its worker's queue.
+  pub tracked member: Option<GhostSingleton<HeaderPerm>>,
+}
+
+pub struct WordInv;
+
+impl InvariantPredicate<HeaderPerm, WordHeld> for WordInv {
+  open spec fn inv(h: HeaderPerm, v: WordHeld) -> bool {
+    &&& v.perm.id() == h.value().word.id()
+    &&& v.word.instance_id() == h.value().ticket_issuer@
+    &&& v.word.value().is(v.perm.value())
+    &&& v.word.value() is Live ==> (v.member matches Some(m) && m@ == h && m.id() == h.value().ctx.ids().queue.names)
+  }
 }
 
 /// Shows that a wake of a task took effect: the task was seen queued, or due to be queued
-/// after the poll that is running, or finished, or whoever won the wake put it into the queue and
-/// told the worker. If the executor is gone, nothing is left to do. `block_on`'s stand-in is
-/// polled when its flag is set, which no proof covers. Only the functions below, `Flags::noted`
-/// and `Flags::wake` make one.
+/// after the poll that is running, or done, or this wake put it into the queue and
+/// told the worker. `block_on`'s stand-in is
+/// polled when its flag is set, which no proof covers. Only the functions below make one.
 pub tracked struct WakeNoted {
   ghost ticket_issuer: InstanceId,
 }
 
-/// One call of a waker. It is used up by the look at the flags that finds the task woken already, or by the step that
-/// wins the wake. So whoever won cannot say afterwards that the task was woken already: only adding the
-/// task to the queue gives them a `WakeNoted`. Trusted: the waker's plain Rust makes one per call,
+/// One call of a waker. It is used up by the look that finds the task woken already or done, or by the step that
+/// queues the task. So whoever queued it cannot say afterwards that it was woken already: only telling the
+/// worker gives them a `WakeNoted`. Trusted: the waker's plain Rust makes one per call,
 /// and nobody else does.
 pub tracked struct OneWake {
   ghost private: (),
@@ -497,23 +395,12 @@ impl WakeNoted {
     WakeNoted { ticket_issuer: task.ticket_issuer() }
   }
 
-  pub proof fn gone(tracked gone: &Gone, task: &TaskRef) -> (tracked r: Self)
-    requires gone.queue() == task.ctx_ids().queue.sm,
-    ensures r.ticket_issuer() == task.ticket_issuer(),
+  /// The word says that no queue is to have the task.
+  pub proof fn not_live(tracked word: &TaskSm::word, tracked one: OneWake) -> (tracked r: Self)
+    requires word.value() is Done || word.value() is BlockOn,
+    ensures r.ticket_issuer() == word.instance_id(),
   {
-    WakeNoted { ticket_issuer: task.ticket_issuer() }
-  }
-
-  /// The task joined, on the worker's own thread.
-  pub proof fn joined_here(tracked joined: &QueueSm::joined, tracked here: &IsThread, task: &TaskRef) -> (tracked r: Self)
-    requires
-      joined.value() == (Joined { id: task.id(), how: How::Woken }),
-      joined.instance_id() == task.ctx_ids().queue.sm,
-      here@ == task.ctx_ids().thread,
-    ensures
-      r.ticket_issuer() == task.ticket_issuer(),
-  {
-    WakeNoted { ticket_issuer: task.ticket_issuer() }
+    WakeNoted { ticket_issuer: word.instance_id() }
   }
 
   pub closed spec fn ticket_issuer(self) -> InstanceId {
@@ -521,340 +408,54 @@ impl WakeNoted {
   }
 }
 
-pub struct FlagsInv;
-
-pub ghost struct FlagsKey {
-  pub flags: int,
-  pub ticket_issuer: InstanceId,
-  pub addr: nat,
-  pub id: TID,
-  pub ids: CtxIds,
-}
-
-impl InvariantPredicate<FlagsKey, Flags> for FlagsInv {
-  open spec fn inv(k: FlagsKey, v: Flags) -> bool {
-    &&& v.agrees(k)
-    &&& v.state.value() is Idle ==> v.live is Some && v.member is Some
-    &&& v.state.value().has_ticket() ==>
-          v.live is Some && match v.holder.value() {
-            Some(Some(Place::Listed(set))) => set == k.ids.turn || set == k.ids.queue.set,
-            Some(Some(_)) => true,
-            _ => false,
-          }
-  }
-}
-
-impl Flags {
-  /// The parts of `FlagsInv` that hold at every step.
-  pub open spec fn agrees(self, k: FlagsKey) -> bool {
-    &&& self.state.value().is(self.perm.value())
-    &&& self.agrees_but_state(k)
-  }
-
-  /// `agrees`, in the middle of a change to the flags.
-  pub open spec fn agrees_but_state(self, k: FlagsKey) -> bool {
-    let v = self;
-    &&& v.perm.id() == k.flags
-    &&& v.state.instance_id() == k.ticket_issuer
-    &&& v.holder.instance_id() == k.ticket_issuer
-    &&& match v.listed {
-      Some(m) => m@ == k.addr && v.holder.value() == Some(Some(Place::Listed(m.id()))),
-      None => !(v.holder.value() matches Some(Some(Place::Listed(_)))),
-    }
-    &&& v.live matches Some(m) ==> m@ == k.addr && m.id() == k.ids.live
-    &&& v.member matches Some(m) ==> m@ == k.addr && m.id() == k.ids.members
-  }
-
-  /// All but the ticket's place is as in `old`.
-  pub open spec fn keeps(self, old: Self) -> bool {
-    &&& self.perm == old.perm
-    &&& self.state == old.state
-    &&& self.live == old.live
-    &&& self.member == old.member
-  }
-
-  /// The task was woken already, or is done.
-  pub proof fn noted(tracked &self, k: FlagsKey, tracked one: OneWake) -> (tracked r: WakeNoted)
-    requires
-      self.agrees(k),
-      !(self.state.value() is Idle) && !(self.state.value() is Running),
-    ensures
-      r.ticket_issuer() == k.ticket_issuer,
-  {
-    WakeNoted { ticket_issuer: k.ticket_issuer }
-  }
-
-  /// The flag `QUEUED` was just set. If the task was idle, whoever did that has the ticket now,
-  /// and must `send` it in this same step.
-  pub proof fn wake(
-    tracked &mut self,
-    k: FlagsKey,
-    tracked sm: &TaskSm::Instance,
-    tracked accepted: &TaskSm::accepted,
-    before: Flags,
-    tracked one: OneWake,
-  )
-    -> (tracked r: Result<(TaskSm::ticket, GhostSingleton<nat>), WakeNoted>)
-    requires
-      FlagsInv::inv(k, before),
-      sm.id() == k.ticket_issuer && accepted.instance_id() == k.ticket_issuer,
-      *old(self) == (Flags { perm: old(self).perm, ..before }),
-      old(self).perm.id() == before.perm.id(),
-      old(self).perm.value() == before.perm.value() | QUEUED,
-    ensures
-      final(self).agrees(k),
-      final(self).state.value() == before.state.value().woken(),
-      r is Ok <==> before.perm.value() == 0,
-      match r {
-        Ok((ticket, member)) => {
-          &&& final(self).state.value() is Queued && final(self).live is Some
-          &&& ticket.instance_id() == k.ticket_issuer && ticket.value() is None
-          &&& final(self).holder.value() == Some(ticket.value())
-          &&& member.id() == k.ids.members && member@ == k.addr
-        },
-        Err(noted) => FlagsInv::inv(k, *final(self)) && noted.ticket_issuer() == k.ticket_issuer,
-      },
-  {
-    sm.accepted_is_not_new(&self.state, accepted);
-    before.state.value().lemma_woken(before.perm.value());
-    if before.state.value() is Idle {
-      sm.no_holder_without_ticket(&self.state, &self.holder);
-      let tracked ticket = sm.wake(&mut self.state, &mut self.holder);
-      Ok((ticket, self.member.tracked_take()))
-    } else {
-      if before.state.value() is Running {
-        sm.keep_ticket(TaskState::RunningWoken, &mut self.state);
-      }
-      Err(WakeNoted { ticket_issuer: k.ticket_issuer })
-    }
-  }
-
-  /// Whoever won the wake keeps the ticket until it has the lock of the queue. The queue's log says
-  /// already that the task is on its way.
-  pub proof fn send(
-    tracked &mut self,
-    k: FlagsKey,
-    tracked sm: &TaskSm::Instance,
-    tracked ticket: TaskSm::ticket,
-    tracked waking: &QueueSm::on_the_way,
-  )
-    -> (tracked r: TaskSm::ticket)
-    requires
-      old(self).agrees(k),
-      sm.id() == k.ticket_issuer,
-      ticket.instance_id() == k.ticket_issuer,
-      ticket.value() is None,
-      waking.instance_id() == k.ids.queue.sm && waking.value() == k.id,
-    ensures
-      final(self).agrees(k),
-      final(self).keeps(*old(self)),
-      final(self).holder.value() == Some(r.value()),
-      r.instance_id() == k.ticket_issuer,
-      r.value() == Some(Place::Sent),
-  {
-    sm.ticket_agrees(None, &ticket, &self.holder);
-    sm.move_ticket(None, Some(Place::Sent), ticket, &mut self.holder)
-  }
-
-  /// It has the lock.
-  pub proof fn arrive(tracked &mut self, k: FlagsKey, tracked sm: &TaskSm::Instance, tracked ticket: TaskSm::ticket)
-    -> (tracked r: TaskSm::ticket)
-    requires
-      old(self).agrees(k),
-      sm.id() == k.ticket_issuer,
-      ticket.instance_id() == k.ticket_issuer,
-      ticket.value() == Some(Place::Sent),
-    ensures
-      final(self).agrees(k),
-      final(self).keeps(*old(self)),
-      final(self).holder.value() == Some(r.value()),
-      r.instance_id() == k.ticket_issuer,
-      r.value() is None,
-  {
-    sm.ticket_agrees(ticket.value(), &ticket, &self.holder);
-    sm.move_ticket(ticket.value(), None, ticket, &mut self.holder)
-  }
-
-  /// Lists an unlisted ticket in `set`.
-  pub proof fn enter(
-    tracked &mut self,
-    k: FlagsKey,
-    tracked sm: &TaskSm::Instance,
-    tracked ticket: TaskSm::ticket,
-    tracked set: &mut TaskSet,
-  ) -> (tracked r: TaskSm::ticket)
-    requires
-      old(self).agrees_but_state(k),
-      sm.id() == k.ticket_issuer,
-      ticket.instance_id() == k.ticket_issuer,
-      ticket.value() is None,
-      !old(set)@.contains(k.addr),
-    ensures
-      final(self).agrees_but_state(k),
-      final(self).keeps(*old(self)),
-      final(self).holder.value() == Some(r.value()),
-      r.instance_id() == k.ticket_issuer,
-      r.value() == Some(Place::Listed(final(set).id())),
-      final(set).id() == old(set).id(),
-      final(set)@ == old(set)@.insert(k.addr),
-  {
-    sm.ticket_agrees(None, &ticket, &self.holder);
-    self.listed = Some(set.insert(k.addr));
-    sm.move_ticket(None, Some(Place::Listed(set.id())), ticket, &mut self.holder)
-  }
-
-  /// Takes a ticket off `set`, which listed it.
-  pub proof fn leave(
-    tracked &mut self,
-    k: FlagsKey,
-    tracked sm: &TaskSm::Instance,
-    tracked ticket: TaskSm::ticket,
-    tracked set: &mut TaskSet,
-  ) -> (tracked r: TaskSm::ticket)
-    requires
-      old(self).agrees_but_state(k),
-      sm.id() == k.ticket_issuer,
-      ticket.instance_id() == k.ticket_issuer,
-      ticket.value() == Some(Place::Listed(old(set).id())),
-    ensures
-      final(self).agrees_but_state(k),
-      final(self).keeps(*old(self)),
-      final(self).holder.value() == Some(r.value()),
-      r.instance_id() == k.ticket_issuer,
-      r.value() is None,
-      final(set).id() == old(set).id(),
-      final(set)@ == old(set)@.remove(k.addr),
-  {
-    sm.ticket_agrees(ticket.value(), &ticket, &self.holder);
-    set.delete_singleton(self.listed.tracked_take());
-    sm.move_ticket(ticket.value(), None, ticket, &mut self.holder)
-  }
-
-}
-
-/// Yields the invariant for some plain cells only on their owner thread.
-#[verifier::reject_recursive_types(K)]
-#[verifier::reject_recursive_types(V)]
-#[verifier::reject_recursive_types(P)]
-pub tracked struct OwnerThreadOnly<K, V, P: InvariantPredicate<K, V>> {
-  ghost thread: ThreadId,
-  tracked inv: Shared<LocalInvariant<K, V, P>>,
-}
-
-impl<K, V, P: InvariantPredicate<K, V>> OwnerThreadOnly<K, V, P> {
-  pub closed spec fn constant(self) -> K {
-    self.inv@.constant()
-  }
-
-  /// The owner thread.
-  pub closed spec fn thread(self) -> ThreadId {
-    self.thread
-  }
-
-  pub proof fn borrow(tracked &self, tracked here: &IsThread)
-    -> (tracked r: &LocalInvariant<K, V, P>)
-    requires
-      here@ == self.thread(),
-    ensures
-      r.constant() == self.constant(),
-      r.namespace() == self.namespace(),
-  {
-    self.inv.borrow()
-  }
-
-  pub closed spec fn namespace(self) -> int {
-    self.inv@.namespace()
-  }
-
-  pub proof fn new(thread: ThreadId, k: K, tracked v: V, namespace: int) -> (tracked r: Self)
-    requires
-      P::inv(k, v),
-    ensures
-      r.thread() == thread,
-      r.constant() == k,
-      r.namespace() == namespace,
-  {
-    OwnerThreadOnly { thread, inv: Shared::new(LocalInvariant::new(k, v, namespace)) }
-  }
-
-  pub proof fn dup(tracked &self) -> (tracked r: Self)
-    ensures
-      r.thread() == self.thread(),
-      r.constant() == self.constant(),
-      r.namespace() == self.namespace(),
-  {
-    OwnerThreadOnly { thread: self.thread, inv: self.inv.clone() }
-  }
-}
-
-/// The header's `live_idx`, for the owner thread only.
-pub tracked struct LiveIdx {
-  pub tracked cell: pcell::PointsTo<usize>,
-  pub tracked idx: TaskSm::live_idx,
-}
-
-pub struct LiveIdxInv;
-
-impl InvariantPredicate<(CellId, InstanceId), LiveIdx> for LiveIdxInv {
-  open spec fn inv(k: (CellId, InstanceId), v: LiveIdx) -> bool {
-    &&& v.cell.id() == k.0
-    &&& v.idx.instance_id() == k.1
-    &&& *v.cell.value() == v.idx.value()
-  }
+/// A wake, under the lock of the queue. If the task was idle, the caller must put it into the queue.
+pub proof fn wake(tracked sm: &TaskSm::Instance, tracked flags: TaskSm::flags, tracked one: OneWake)
+  -> (tracked r: (TaskSm::flags, Option<WakeNoted>))
+  requires
+    flags.instance_id() == sm.id(),
+  ensures
+    r.0.instance_id() == sm.id(),
+    r.0.value() == flags.value().woken(),
+    r.1 is None <==> flags.value() is Idle,
+    r.1 matches Some(noted) ==> noted.ticket_issuer() == sm.id(),
+{
+  let is_idle = flags.value() is Idle;
+  let tracked flags = sm.wake(flags);
+  (flags, if is_idle { None } else { Some(WakeNoted { ticket_issuer: sm.id() }) })
 }
 
 /// What every reference to a task shares.
 pub tracked struct TaskShared {
   pub tracked sm: TaskSm::Instance,
-  pub tracked count: Shared<AtomicInvariant<(int, InstanceId), Count, CountInv>>,
-  pub tracked flags: Shared<AtomicInvariant<FlagsKey, Flags, FlagsInv>>,
-  pub tracked live_idx: OwnerThreadOnly<(CellId, InstanceId), LiveIdx, LiveIdxInv>,
+  pub tracked count: Shared<AtomicInvariant<HeaderPerm, Count, CountInv>>,
+  pub tracked word: Shared<AtomicInvariant<HeaderPerm, WordHeld, WordInv>>,
 }
 
 impl TaskShared {
   pub open spec fn wf(self, h: HeaderPerm) -> bool {
+    &&& h.is_init()
     &&& self.sm.id() == h.value().ticket_issuer@
-    &&& self.count@.constant() == (h.value().n_refs.id(), self.sm.id())
+    &&& self.count@.constant() == h
     &&& self.count@.namespace() == 0
-    &&& self.flags@.constant() == Self::flags_key(h, self.sm.id())
-    &&& self.flags@.namespace() == 1
-    &&& self.live_idx.constant() == (h.value().live_idx.id(), self.sm.id())
-    &&& self.live_idx.thread() == h.value().ctx.thread()
-    &&& self.live_idx.namespace() == 4
+    &&& self.word@.constant() == h
+    &&& self.word@.namespace() == 1
   }
 
-  pub open spec fn flags_key(h: HeaderPerm, ticket_issuer: InstanceId) -> FlagsKey {
-    FlagsKey {
-      flags: h.value().flags.id(),
-      ticket_issuer,
-      addr: h.ptr()@.addr as nat,
-      id: h.value().id@,
-      ids: h.value().ctx.ids(),
-    }
-  }
-
-  pub proof fn new(
-    h: HeaderPerm,
-    tracked sm: TaskSm::Instance,
-    tracked count: Count,
-    tracked flags: Flags,
-    tracked live_idx: LiveIdx,
-  ) -> (tracked r: Self)
+  pub proof fn new(h: HeaderPerm, tracked sm: TaskSm::Instance, tracked count: Count, tracked word: WordHeld)
+    -> (tracked r: Self)
     requires
+      h.is_init(),
       sm.id() == h.value().ticket_issuer@,
-      CountInv::inv((h.value().n_refs.id(), sm.id()), count),
-      FlagsInv::inv(Self::flags_key(h, sm.id()), flags),
-      LiveIdxInv::inv((h.value().live_idx.id(), sm.id()), live_idx),
+      CountInv::inv(h, count),
+      WordInv::inv(h, word),
     ensures
       r.wf(h),
       r.sm == sm,
   {
-    let id = sm.id();
     TaskShared {
       sm,
-      count: Shared::new(AtomicInvariant::new((h.value().n_refs.id(), id), count, 0)),
-      flags: Shared::new(AtomicInvariant::new(Self::flags_key(h, id), flags, 1)),
-      live_idx: OwnerThreadOnly::new(h.value().ctx.thread(), (h.value().live_idx.id(), id), live_idx, 4),
+      count: Shared::new(AtomicInvariant::new(h, count, 0)),
+      word: Shared::new(AtomicInvariant::new(h, word, 1)),
     }
   }
 
@@ -863,12 +464,7 @@ impl TaskShared {
       forall |h: HeaderPerm| self.wf(h) ==> #[trigger] r.wf(h),
       r.sm == self.sm,
   {
-    TaskShared {
-      sm: self.sm.clone(),
-      count: self.count.clone(),
-      flags: self.flags.clone(),
-      live_idx: self.live_idx.dup(),
-    }
+    TaskShared { sm: self.sm.clone(), count: self.count.clone(), word: self.word.clone() }
   }
 }
 

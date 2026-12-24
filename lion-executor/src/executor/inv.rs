@@ -4,10 +4,8 @@ use crate::spec::log::*;
 #[cfg(verus_keep_ghost)]
 use crate::types::queue_state::{joined_in, joined_of, spawned_in};
 #[cfg(verus_keep_ghost)]
-use crate::types::queues::looked;
-use crate::types::{Entry, IdPair, TID};
-#[cfg(verus_keep_ghost)]
-use crate::types::Place;
+use crate::types::queues::{all_live, looked};
+use crate::types::{Entry, Turn, TID};
 use super::Executor;
 use vstd::prelude::*;
 use vstd::tokens::ValueToken;
@@ -17,15 +15,19 @@ verus! {
 impl Executor {
   /// `id` names an unfinished task.
   pub open spec fn live(self, id: TID) -> bool {
-    self.live_tasks.has_id(id) || spawned_in(self.seen@.value().queue, id)
+    self.ids@.live().contains(id)
   }
 
-  /// `p` names a live task, whose ticket is out. So it is not in the queue.
-  pub open spec fn is_live(self, p: IdPair) -> bool {
-    &&& self.live_tasks@.contains(p.exec_id@) && self.live_tasks.id(p.exec_id@) == p.ghost_id@
-    &&& self.turn@@ == Set::<nat>::empty().insert(p.exec_id@) && p.exec_id.holder() == Some(Place::Listed(self.turn@.id()))
+  /// The executor took this unfinished task out of the queue for a poll that it has not ended yet.
+  pub open spec fn is_open(self, turn: Turn) -> bool {
+    &&& turn.wf()
+    &&& self.seen@.value().polling == Some(turn.header())
+    &&& self.live(turn.id())
     &&& forall |i: int| 0 <= i < self.seen@.value().queue.len() ==>
-          (#[trigger] self.seen@.value().queue[i]).addr != p.exec_id@
+          (#[trigger] self.seen@.value().queue[i]).id != turn.id()
+    // Its poll uses up the first entry of the queue.
+    &&& self.inv_with(drop_n(self.queue(), 1))
+    &&& poll_ok_at(self.log@, self.log@.len() as int, turn.id(), 1)
   }
 
   /// The queue of IDs that the log implies.
@@ -35,9 +37,6 @@ impl Executor {
 
   /// The parts belong together.
   pub open spec fn parts_ok(self) -> bool {
-    &&& self.live_tasks.wf()
-    &&& self.live_tasks.ids() == self.wake_ctx.ids()
-    &&& self.turn@.id() == self.wake_ctx.ids().turn
     &&& self.seen@.instance_id() == self.wake_ctx.ids().queue.sm
     &&& self.ids@.id() == self.wake_ctx.ids().tasks
     &&& self.sleep@.id() == self.wake_ctx.ids().queue.sm
@@ -53,7 +52,7 @@ impl Executor {
     &&& queue_log(self.log@) == self.seen@.value().log
     &&& forall |id: TID| #[trigger] self.live(id) <==> spawned(self.log@, id) && !finished(self.log@, id)
     &&& forall |id: TID| #[trigger] spawned(self.log@, id) <==> self.ids@@.contains(id)
-    &&& self.live_tasks.names(self.seen@.value().queue)
+    &&& all_live(self.seen@.value().queue, self.ids@.live())
     &&& ids(joined_of(self.seen@.value().queue)) == queue
   }
 
@@ -70,7 +69,7 @@ impl Executor {
 
   /// Holds between any two steps of the executor.
   pub open spec fn inv(self) -> bool {
-    self.inv_with(self.queue()) && self.turn@@ == Set::<nat>::empty()
+    self.inv_with(self.queue()) && self.seen@.value().polling is None
   }
 }
 
@@ -136,7 +135,7 @@ pub proof fn queue_grows(l1: Log, l2: Log, ok: spec_fn(ExecutorEvent) -> bool)
 pub proof fn state_after_look(pre: Executor, post: Executor)
   requires
     pre.state_ok(pre.queue()),
-    looked(&pre.live_tasks, pre.seen@.value(), pre.ids@, post.seen@.value(), post.ids@),
+    looked(pre.seen@.value(), pre.ids@, post.seen@.value(), post.ids@),
     post == (Executor { seen: post.seen, ids: post.ids, sleep: post.sleep, log: post.log, ..pre }),
     post.seen@.instance_id() == pre.seen@.instance_id(),
     post.sleep@.id() == pre.sleep@.id(),
@@ -153,22 +152,6 @@ pub proof fn state_after_look(pre: Executor, post: Executor)
   steps_ok_after_news(pre.log@, news);
   assert(ids(joined_of(now.queue)) =~= ids(joined_of(old.queue)) + ids(joined_of(fresh)));
   joined_spawns(fresh);
-  assert forall |id: TID| #[trigger] spawned_in(now.queue, id) <==> spawned_in(old.queue, id) || spawned_in(fresh, id) by {
-    let (q, a, b) = (now.queue, old.queue, fresh);
-    assert(q == a + b);
-    if spawned_in(q, id) {
-      let i = choose |i: int| 0 <= i < q.len() && (#[trigger] q[i]).spawned && q[i].id == id;
-      if i < a.len() { assert(a[i] == q[i]); } else { assert(b[i - a.len()] == q[i]); }
-    }
-    if spawned_in(a, id) {
-      let i = choose |i: int| 0 <= i < a.len() && (#[trigger] a[i]).spawned && a[i].id == id;
-      assert(q[i] == a[i]);
-    }
-    if spawned_in(b, id) {
-      let i = choose |i: int| 0 <= i < b.len() && (#[trigger] b[i]).spawned && b[i].id == id;
-      assert(q[a.len() + i] == b[i]);
-    }
-  }
   assert forall |id: TID| #[trigger] post.live(id) <==> spawned(post.log@, id) && !finished(post.log@, id) by {
     assert(pre.live(id) <==> spawned(pre.log@, id) && !finished(pre.log@, id));
     if finished(pre.log@, id) { finished_was_spawned(pre.log@, id); }
@@ -183,7 +166,7 @@ pub proof fn state_after_look(pre: Executor, post: Executor)
 pub proof fn inv_after_look(pre: Executor, post: Executor)
   requires
     pre.inv(),
-    looked(&pre.live_tasks, pre.seen@.value(), pre.ids@, post.seen@.value(), post.ids@),
+    looked(pre.seen@.value(), pre.ids@, post.seen@.value(), post.ids@),
     post == (Executor { seen: post.seen, ids: post.ids, log: post.log, ..pre }),
     post.seen@.instance_id() == pre.seen@.instance_id(),
     post.log@ == with_news(pre.log@, post.seen@.value().news(pre.seen@.value())),

@@ -1,13 +1,13 @@
 diff --git a/lion-executor/src/executor/next_task.rs b/lion-executor/src/executor/next_task.rs
-index 72428d5..f330b54 100644
+index d6b3a18..0c7c6bf 100644
 --- a/lion-executor/src/executor/next_task.rs
 +++ b/lion-executor/src/executor/next_task.rs
-@@ -97,6 +97,8 @@ impl Executor {
-           && is_found_empty(final(self).log@.last()),
-       },
+@@ -110,6 +110,8 @@ impl Executor {
+         }
+       }),
    {
 +    return None; // M06
 +    #[allow(unreachable_code)]
      let mut locked = self.wake_ctx.queue().lock();
-     locked.look(&self.live_tasks, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()));
-     self.log = Ghost(with_news(self.log@, self.seen@.value().news(old(self).seen@.value())));
+     let mut finished_turn = None;
+     let mut panic = None;

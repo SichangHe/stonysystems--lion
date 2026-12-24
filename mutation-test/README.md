@@ -44,10 +44,12 @@ mutant), then human-reviewed and locked before execution.
 **After the run**: the code has changed since, and only the patches follow it; results/ and RESULTS.md show the
 original run. C1, M05–M09, M11 and M12 fit the executor with one queue behind a mutex. M10 is deleted: the ledger
 it broke is gone. M11 and M12 are new. Some mutants keep their number but aim at the code that does
-the job today, as their text says: C1 loses all that joins the queue, M07 loses tasks that yield, M08 new tasks, M12
-all other woken ones, and M09 polls the newest task first. Verus catches M05–M09, M11 and M12, and passes C1. Under
+the job today, as their text says: C1 loses all that joins the queue, M07 loses tasks that yield, M08 all that join, M12
+those that are woken while idle, and M09 polls the newest task first. Verus catches M05–M09, M11 and M12, and passes C1. Under
 stress, C1, M05–M08 and M12 hang 3 times out of 3. M09, which only breaks the order, and M11, which changes only
 the proof, pass.
+
+M80 came when one hold began to end a poll and to take the next task. Verus rejects it.
 
 M13 is new too. A review found that Verus accepted it; since `OneWake`, Verus rejects it. The test `queue_from_threads` in lion-utility hangs on it.
 

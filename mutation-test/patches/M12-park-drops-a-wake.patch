@@ -1,13 +1,15 @@
-diff --git a/lion-executor/src/types/task.rs b/lion-executor/src/types/task.rs
-index fcd28ff..ea83b49 100644
---- a/lion-executor/src/types/task.rs
-+++ b/lion-executor/src/types/task.rs
-@@ -270,6 +270,8 @@ impl TaskRef {
-     if !won {
-       return Tracked(r.tracked_unwrap_err());
+diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
+index efb4388..e6cc51f 100644
+--- a/lion-executor/src/types/queues.rs
++++ b/lion-executor/src/types/queues.rs
+@@ -646,6 +646,10 @@ impl WokenQueue {
+         before, *g, self.key(), n, id, if before.entries[id].flags.value() is Idle { Some(id) } else { None });
      }
-+    return Tracked(r.tracked_unwrap_err()); // M12: the winner forgets to queue the task
-+    #[allow(unreachable_code)]
-     let tracked Won { ticket, member, slot } = r.tracked_unwrap();
-     let task = self.clone();
-     match ctx.queue().push_woken(task, Tracked(ticket), Tracked(member), Tracked(slot)) {
+     if let Flags::Idle = flags {
++      // M12: the task counts as queued, but is not
++      locked.unlock();
++      return Woken::Already(Tracked(noted.tracked_unwrap()));
++      #[allow(unreachable_code)]
+       let joined = locked.push(TaskPtr { ptr: task.raw() }, Ghost(Entry { id, spawned: false }));
+       locked.unlock();
+       Woken::Joined(joined)

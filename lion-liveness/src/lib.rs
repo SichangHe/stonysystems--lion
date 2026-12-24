@@ -9,5 +9,4 @@ pub mod framework;
 pub mod utilities;
 pub mod executor;
 pub mod reactor;
-// TODO(several workers): the end-to-end theorem over executor, reactor and tasks (module `composed`). The one
-// for exactly one worker is on branch one-worker-theorem.
+pub mod composed;

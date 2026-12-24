@@ -23,8 +23,8 @@
 
 ---
 
-**On this branch the module `composed`, the end-to-end theorem, is not there** (see
-`TCB_and_limitations.md` §2). Items about it are for branch `one-worker-theorem`.
+**On this branch the module `composed` states the end-to-end theorem and proves only parts of it** (see
+`TCB_and_limitations.md` §2). Items about its proof are for branch `one-worker-theorem`.
 
 ## §0. Mechanical gate (first step of every audit; must be all green)
 
@@ -182,8 +182,8 @@
       assumed true by some assumption).
 - [ ] Specifically re-check fairness-style assumptions ("the queue is drained
       infinitely often"): the occurrence of a drain must be **derived**
-      never assumed. That a woken task gets into the queue is proven in lion-executor, but not how long a thread
-      may take from `Waking` to `Joined`: confirm that the TCB doc says so, and that everything from the
+      never assumed. That a woken task gets into the queue is proven in lion-executor, but not how long a waking thread
+      may wait for the queue's lock: confirm that the TCB doc says so, and that everything from the
       queue to the poll is derived.
 
 ### 2.3 Assumption strength (over-strong)

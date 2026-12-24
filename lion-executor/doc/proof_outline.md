@@ -52,7 +52,7 @@ There is no `assume` and no `admit`. What is trusted is listed one by one in
 | All rules together | `src/proof/invariants.rs` (`executor_inv`) |
 | Rules about single events, and the copy of the queue's log | `src/proof/log_steps.rs` |
 | Rules about ticks | `src/proof/preservation.rs` |
-| Tasks, tickets, bits | `src/types/task.rs`, `src/types/task_state.rs` |
-| The queue and its log | `src/types/queues.rs`, `src/types/queue_state.rs` |
+| One task: its references, its word, its flags | `src/types/task.rs`, `src/types/task_state.rs` |
+| The queue, the live task list and the queue's log | `src/types/queues.rs`, `src/types/queue_state.rs` |
 | The mutex | `src/collections/mutex.rs` |
 | The code that runs | `src/executor/` |

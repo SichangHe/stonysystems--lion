@@ -683,7 +683,7 @@ pub proof fn k_rounds_imply_k_poll_events(l: Log, l_prime: Log, k: nat)
   }
 }
 
-proof fn one_round_has_at_least_one_poll_events(l: Log, l_prime: Log)
+pub proof fn one_round_has_at_least_one_poll_events(l: Log, l_prime: Log)
   requires
     reactor_inv(l),
     extends_by_one_round(l, l_prime),
@@ -702,9 +702,9 @@ proof fn one_round_has_at_least_one_poll_events(l: Log, l_prime: Log)
     park_end <= l_prime.len() as int &&
     is_complete_park_cycle(l_prime, park_start, park_end) &&
     (forall |i: int| l.len() as int <= i < park_start ==>
-      crate::reactor::spec::events::is_inbound_non_park(#[trigger] l_prime[i])) &&
+      crate::reactor::may_be_outside_a_park(#[trigger] l_prime[i])) &&
     (forall |i: int| park_end <= i < l_prime.len() as int ==>
-      crate::reactor::spec::events::is_inbound_non_park(#[trigger] l_prime[i]));
+      crate::reactor::may_be_outside_a_park(#[trigger] l_prime[i]));
 
   let park_end_idx = park_end - 1;
   assert(is_park_end_at(l_prime, park_end_idx));

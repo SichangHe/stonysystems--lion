@@ -22,8 +22,7 @@ pub open spec fn wakeup_guarantee() -> ActionSafety<Log> {
 }
 
 pub open spec fn utilities_inv(l: Log) -> bool {
-  action_safety_satisfied(wakeup_guarantee(), l) &&
-  action_safety_satisfied(super::resource_ownership::resource_ownership(), l)
+  action_safety_satisfied(wakeup_guarantee(), l)
 }
 
 }

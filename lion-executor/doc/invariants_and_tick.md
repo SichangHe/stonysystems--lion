@@ -15,21 +15,20 @@ Defined in `src/executor/inv.rs`. Every step of the executor requires and ensure
 | `parts_ok` | The queue, the live task list and the tokens belong to this executor, and a tick has at least one turn. |
 | `steps_ok` | Every event was allowed when it was logged. See below. |
 | two logs | What the worker's log says of the queue is the start of the queue's own log: all that the worker has seen. |
-| the queue | The tasks that waited when the worker last looked are, one by one, those that its log implies. None is there twice. |
-| live tasks | A task is live, or new in the queue, exactly if the log names it as spawned and not as finished. |
+| the queue | The tasks that waited when the worker last looked are, one by one, those that its log implies. None is there twice, and all are live. |
+| live tasks | A task is live (`IdLog::live`) exactly if the log names it as spawned and not as finished. |
 | `is_awake` | There are as many `Park` entries as sleeps, and the worker has looked at the queue since the last one. |
 
 `Executor::new` proves `inv` for the empty log.
 
 ### One queue, two logs
 
-- **The queue** (`src/types/queues.rs`) is a mutex around a `VecDeque`. Any thread adds tasks at the back: new
+- **The queue** (`src/types/queues.rs`) is a mutex around a `VecDeque`. The same mutex guards the live task list and the flags of
+  each task in it. Any thread adds tasks at the back: new
   ones, woken ones, and tasks that yield, which is a wake by the task itself. Only the worker takes tasks out,
   at the front.
-- **The queue's log** (`QueueSm` in `src/types/queue_state.rs`) is written at once, by any thread. `Waking(tid)` is
-  written in the same atomic step in which a thread wins the wake of an idle task. `Joined` is written when the task gets
-  its place, while that thread has the lock. The system may hold up the thread in between. That every
-  `Waking` is followed by its `Joined` is not proven. The theorem will assume it, with a bound.
+- **The queue's log** (`QueueSm` in `src/types/queue_state.rs`) is written at once, by any thread that has the lock.
+  `Joined` is written when a task gets its place. It says whether the task is new or was woken.
 - **The worker's log** also has the worker's own events: polls, parks, and looks that found the queue empty. The worker
   cannot name what others do at the time they do it. So whenever it has the lock, it copies to its log what is new
   in the queue's. It does that at every turn and after every sleep.
@@ -38,16 +37,21 @@ No waker, destructor or future runs while the lock is held.
 
 ### Each task
 
-One atomic byte says what state the task is in (`src/types/task_state.rs`). Any thread may set the
-bit `QUEUED`. Whoever sets it on an idle task has won the wake, and only that one puts the task into
-the queue. If a task is woken during its poll, the worker wins that wake in the step that ends the
-poll. These facts hold between any two atomic steps of any thread:
+A live task's flags are plain memory (`Flags` in `src/types/task_state.rs`): `Idle`, `Queued`, `Running` or
+`RunningWoken`. Whoever has the lock may read and change them. A wake turns `Idle` into `Queued` and puts the task into the queue. It
+turns `Running` into `RunningWoken`, and the worker queues the task when the poll is over. Otherwise it does nothing.
 
-- A task that is woken or running has exactly one ticket. A place answers for it:
-  the queue, the poll that is running, or the thread that won the wake (`Place`).
+One more word per task is atomic, so that a wake can look at it without the lock: whether the task is live, done, or a
+stand-in for the future of `block_on`. It changes only under the lock. A wake looks again once it has the lock.
+
+These facts hold whenever nobody has the lock:
+
+- A task is in the queue exactly if its flags are `Queued`, and it is there once.
+- Every task in the queue is in the live task list. That list's reference keeps the memory, so the queue has only pointers.
+- During a poll the worker has that reference (`Turn`), and the list only the flags and the index.
 - A task woken during its poll does not go idle afterwards.
-- The count equals the references held, and the last one frees the task.
-- While a reference is held, no other task gets the same address.
+
+And between any two atomic steps: the count equals the references held, and the last one frees the task.
 
 What of this is not proven, above all about memory ordering, is in
 [TCB_and_limitations.md](../../TCB_and_limitations.md).
@@ -73,13 +77,14 @@ They are proven in two ways:
    each of its parts adds to the log, and `executor_inv_after_tick`
    (`src/proof/preservation.rs`) derives all rules for the longer log.
 
-So `park`, `poll_task` and `next_task` carry `inv` but not `executor_inv`. Only `tick()` requires
+So `park` and `next_task` carry `inv` but not `executor_inv`. Only `tick()` requires
 and ensures both.
 
 ## A tick
 
 1. Log the begin.
-2. Poll until the tick had its turns (`event_interval`, 128) or the queue is empty.
+2. Poll until the tick had its turns (`event_interval`, 128) or the queue is empty. `next_task` ends one poll and takes the
+   next task in the same hold of the lock. A poll that panicked is ended alone, so that no poll is open when the panic goes on.
 3. `park`: run the reactor. Sleep only if there is nothing to do.
 4. Poll again, with the turns that are left.
 5. Log the end.

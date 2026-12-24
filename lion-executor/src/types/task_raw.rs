@@ -16,7 +16,7 @@ use vstd::raw_ptr::PointsTo;
 use vstd::tokens::InstanceId;
 use super::task::{drop_owner, drop_ref, LiveTask, OwnerToken, RefToken, TaskRef};
 use super::queues::WokenQueue;
-use super::task_state::{HeaderPerm, TaskSm};
+use super::task_state::{Flags, HeaderPerm, TaskShared, TaskSm};
 use super::waker::with_task_context;
 use super::{PollResult, WakeCtx, TID};
 
@@ -26,12 +26,13 @@ pub struct TaskHeader {
   pub n_refs: PAtomicUsize,
   pub vtable: &'static TaskVTable,
   pub ctx: Arc<WakeCtx>,
-  /// The task's state: see `task_state`.
-  pub flags: PAtomicU8,
-  /// The task's index in `LiveTasks`; meaningless outside it. It belongs to the owner thread,
-  /// `ctx.thread()`.
+  /// Whether a wake has anything to do: see `task_state::Word`.
+  pub word: PAtomicU8,
+  /// The lock of the queue in `ctx` guards this and the next.
+  pub flags: PCell<Flags>,
+  /// The task's index in the live task list.
   pub live_idx: PCell<usize>,
-  /// The ID of the task's ghost state, `TaskSm`, which issues the task's tickets.
+  /// The ID of the task's ghost state, `TaskSm`, which issues the tokens about the task.
   pub ticket_issuer: Ghost<InstanceId>,
   /// How the logs name the task. No other task of its executor has this ID.
   pub id: Ghost<TID>,
@@ -67,24 +68,14 @@ impl FuturePerm {
   pub uninterp spec fn finished(&self) -> bool;
 }
 
-/// Two permissions that coexist and have the same address are for the same allocation: the
-/// allocator hands out no address that is in use. (A header is not zero-sized.) Equality
-/// includes the pointer's provenance. That is right for a permission that a `TaskSm` stores,
-/// which came from `allocate`, but not for one derived through `vstd::raw_ptr::ptr_ref2`.
-pub axiom fn same_address_same_task(tracked a: &HeaderPerm, tracked b: &HeaderPerm)
-  requires
-    a.ptr()@.addr == b.ptr()@.addr,
-  ensures
-    a == b,
-;
-
 /// Allocates header and future together.
 #[verifier::external_body]
 pub fn allocate<F: Future<Output = ()> + Send + 'static>(
   future: F,
   ctx: Arc<WakeCtx>,
   n_refs: PAtomicUsize,
-  flags: PAtomicU8,
+  word: PAtomicU8,
+  flags: PCell<Flags>,
   live_idx: PCell<usize>,
   ticket_issuer: Ghost<InstanceId>,
   id: Ghost<TID>,
@@ -94,6 +85,7 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
     r.1@.is_init(),
     r.1@.value().n_refs == n_refs,
     r.1@.value().ctx == ctx,
+    r.1@.value().word == word,
     r.1@.value().flags == flags,
     r.1@.value().live_idx == live_idx,
     r.1@.value().ticket_issuer == ticket_issuer,
@@ -103,7 +95,7 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
 {
   let vtable = &TaskCell::<F>::VTABLE;
   let cell = Box::new(TaskCell {
-    header: TaskHeader { n_refs, vtable, ctx, flags, live_idx, ticket_issuer, id },
+    header: TaskHeader { n_refs, vtable, ctx, word, flags, live_idx, ticket_issuer, id },
     future: UnsafeCell::new(Some(future)),
   });
   (Box::into_raw(cell).cast(), Tracked::assume_new(), Tracked::assume_new())
@@ -151,28 +143,41 @@ impl Polled {
   }
 }
 
-/// Polls the future in place. Wakes and yields during the poll arrive through `task`'s own
+/// Polls the future in place. Wakes and yields during the poll arrive through the task's own
 /// waker and thread-local storage. A panicking poll counts as finished.
+///
+/// The memory stays during the whole call, even if all wakers go meanwhile: `owner` is a reference of its own, which the count
+/// includes (`TaskSm::count_equals_references`). Only `TaskSm::retire` gives it up, and needs the token
+/// itself, which the caller lends to this call.
 #[verifier::external_body]
-pub fn poll_future(task: &TaskRef, future: Tracked<&mut FuturePerm>, turn: Tracked<&TaskSm::turn>)
+pub fn poll_future(
+  ptr: *mut TaskHeader,
+  shared: Tracked<&TaskShared>,
+  owner: Tracked<&TaskSm::owner>,
+  accepted: Tracked<&TaskSm::accepted>,
+  future: Tracked<&mut FuturePerm>,
+  turn: Tracked<&TaskSm::turn>,
+)
   -> (r: (PollResult<()>, Option<PanicPayload>, Tracked<Polled>))
   requires
-    old(future@).ptr() == task.ptr(),
-    old(future@).vtable() == task.vtable(),
+    owner@.value().ptr() == ptr,
+    shared@.wf(owner@.value()),
+    owner@.instance_id() == shared@.sm.id(),
+    old(future@).fits(owner@.value()),
     old(future@).pollable(),
-    turn@.instance_id() == task.ticket_issuer(),
+    turn@.instance_id() == owner@.instance_id(),
     // Its wakers may be used from now on: see `TaskRef::wake`.
-    task.accepted(),
+    accepted@.instance_id() == owner@.instance_id(),
   ensures
-    final(future@).ptr() == task.ptr(),
-    final(future@).vtable() == task.vtable(),
+    final(future@).fits(owner@.value()),
     r.0 == PollResult::<()>::Ready(()) && final(future@).finished()
       || r.0 == PollResult::<()>::Pending && final(future@).pollable(),
-    r.2@.ticket_issuer() == task.ticket_issuer(),
+    r.2@.ticket_issuer() == owner@.instance_id(),
     r.2@.turn() == turn@.value(),
 {
-  let ptr = task.raw();
-  let poll = || with_task_context(task, |cx| unsafe { ((*ptr).vtable.poll)(ptr, cx) });
+  // Not counted, and never dropped: `owner` keeps the task.
+  let task = ManuallyDrop::new(TaskRef::from_raw(ptr, Tracked::assume_new()));
+  let poll = || with_task_context(&task, |cx| unsafe { ((*ptr).vtable.poll)(ptr, cx) });
   match catch_unwind(AssertUnwindSafe(poll)) {
     Ok(result) => (result.into(), None, Tracked::assume_new()),
     Err(payload) => (PollResult::Ready(()), Some(PanicPayload(payload)), Tracked::assume_new()),
@@ -254,11 +259,11 @@ impl LiveTask {
 }
 
 /// Every field access goes through the atomics' own methods, immutable fields, or
-/// `TaskShared::live_idx`, which asks for a proof of being on the owner thread. The future is
+/// a `PCell`, which asks for a permission that only the holder of the queue's lock has. The future is
 /// `Send` and has one owner. A waker makes `&TaskRef` available to other threads too.
 unsafe impl Send for TaskRef {}
 unsafe impl Send for LiveTask {}
-/// Likewise: its lock guards its cells, and the pointers in them are `TaskRef`s.
+/// Likewise: its lock guards its cells, and the pointers in them stand for references and futures as in `LiveTask`.
 unsafe impl Send for WokenQueue {}
 unsafe impl Sync for WokenQueue {}
 

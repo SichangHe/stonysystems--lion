@@ -1,26 +1,25 @@
 mod new;
 mod tick;
 mod next_task;
-mod poll_task;
 mod park;
 mod ext;
 mod inv;
 
 use crate::spec::log::Log;
-use crate::types::{IdLog, LiveTasks, QueueSm, Reactor, SleepToken, TaskSet, WakeCtx};
+use crate::types::{IdLog, QueueSm, Reactor, SleepToken, WakeCtx};
 use std::sync::Arc;
 use vstd::prelude::*;
+use vstd::thread::IsThread;
 
 verus! {
 
 pub struct Executor {
-  pub live_tasks: LiveTasks,
-  /// Lists the ticket of the task being polled.
-  pub turn: Tracked<TaskSet>,
-  /// The queue of `wake_ctx`, and its log, as the executor last saw them. Without this, nobody takes a
-  /// task out.
+  /// Keeps the executor on its thread: that thread's wakes tell nobody.
+  pub here: Tracked<IsThread>,
+  /// The queue of `wake_ctx`, and its log, as the executor last saw them, and the task that it polls. Without this,
+  /// nobody takes a task out.
   pub seen: Tracked<QueueSm::seen>,
-  /// The IDs of the tasks that `log` names as spawned.
+  /// The IDs of the tasks that `log` names as spawned, and of those that are unfinished.
   pub ids: Tracked<IdLog>,
   /// Makes every sleep end with a look at the queue and one `Park` in the log: see `inv`.
   pub sleep: Tracked<SleepToken>,
