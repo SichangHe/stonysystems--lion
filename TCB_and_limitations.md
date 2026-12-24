@@ -245,11 +245,15 @@ theorems:
     deregistered. `Registration` cannot be copied and `deregister` uses it up, so this happens at most once.
   - `read_into` gives memory that is not initialized to a read of the OS (2 `unsafe` lines).
   - Missing, though `everything` has them: Unix sockets, pipes, `AsyncFd`, and moving a socket to the worker that uses it.
+- **`lion::spawn` keeps a task on its thread**, also in a runtime of several threads. So a task that is spawned that way in
+  `MultiRuntime::block_on` does not use the other threads. `MultiHandle::spawn` gives tasks to all threads in turn, but
+  `runtime::RuntimeInstance::handle` names only the thread of `block_on`. Tokio spreads all these tasks.
+- **The thread that calls `block_on` is one of the threads of a runtime**, so `worker_threads = 3` starts two. Tokio starts three.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
-  - *Shown* by the ignored tests in `lion/tests/old_bugs.rs`, in the words of each test's name:
-    - `#[lion::main(flavor = "multi_thread")]` starts one thread. Some tasks of a runtime with several
-      threads run only during `block_on`.
+  - *Shown* by the ignored test in `lion/tests/old_bugs.rs`:
+    - In a runtime of several threads, a task given to the thread that calls `block_on` runs only while somebody is inside
+      `block_on`: one of N tasks of `MultiHandle::spawn`, and all of `RuntimeInstance::handle`.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped. It means that
     somebody else closed the descriptor. Their memory
     then stays as long as the reactor.

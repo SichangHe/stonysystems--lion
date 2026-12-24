@@ -10,6 +10,7 @@ struct MultiHandleInner {
   next: AtomicUsize,
 }
 
+/// Spreads tasks over all threads in turn, also over the one that calls `block_on`.
 #[derive(Clone)]
 pub struct MultiHandle {
   inner: Arc<MultiHandleInner>,
@@ -21,11 +22,21 @@ impl MultiHandle {
     self.inner.handles[idx].spawn(future)
   }
 
+  /// Of the thread that calls `block_on`.
   pub fn executor_handle(&self) -> &ExecutorHandle {
     &self.inner.handles[0]
   }
 }
 
+/// Several threads that run tasks. One of them is the thread that calls `block_on`.
+///
+/// **A task given to that thread runs only while somebody is inside `block_on`.** `handle` gives it one of `num_threads`
+/// tasks. Outside of `block_on` such a task stands still, even if its sleep is over, and whoever waits for it
+/// waits, too. If the runtime is dropped, the task is cancelled. In Tokio such tasks go on.
+///
+/// TODO: let these tasks go on. With all tasks on threads besides the caller, echo lost 13 to 46%. Perhaps because
+/// all sockets then belong to the caller, or because there is a thread more than CPUs: not tested. Smaller, but
+/// only for new tasks: `MultiHandle::spawn` leaves out the caller's thread while nobody is inside `block_on`.
 pub struct MultiRuntime {
   main_runtime: Runtime,
   workers: Vec<thread::JoinHandle<()>>,
@@ -34,6 +45,7 @@ pub struct MultiRuntime {
 }
 
 impl MultiRuntime {
+  /// `num_threads` counts the thread that calls `block_on`, so this starts one less.
   pub fn new(num_threads: usize) -> std::io::Result<Self> {
     assert!(num_threads >= 1, "need at least 1 thread");
 

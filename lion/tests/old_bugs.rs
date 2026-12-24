@@ -294,8 +294,10 @@ fn flavor_is_ignored() -> Check {
   async fn n_threads() -> usize {
     std::fs::read_dir("/proc/self/task").unwrap().count()
   }
-  let n = n_threads();
-  check(n >= 3, format!("{n} threads instead of at least 3"))
+  let before = std::fs::read_dir("/proc/self/task").unwrap().count();
+  let n = n_threads() - before;
+  // The caller's is the third one.
+  check(n == 2, format!("{n} new threads instead of 2"))
 }
 
 type Code = Arc<dyn Fn() + Send + Sync>;
@@ -437,7 +439,6 @@ tests! {
   notify_one_twice
   watch_without_receivers
   broadcast_without_receivers
-  #[ignore = "known problem: one thread only"]
   flavor_is_ignored
   waker_clone_uses_the_semaphore
   broadcast_value_with_its_own_sender
