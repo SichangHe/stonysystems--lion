@@ -285,7 +285,7 @@ theorems:
   `tests/spawn_wakes_park.rs` measure time and fail under Miri, as it is too slow. `tests/waker_panics.rs`
   leaks all panics of a park but the first on purpose, so it needs `-Zmiri-ignore-leaks`,
   and so do `lion-utility/tests/{blocking_threads,join,sync_breadth,panic_abort,other_thread,socket_threads,sockets}.rs` and
-  lion-utility's unit tests, as the threads of the pool never end, and lion-executor's unit tests and `lion/tests/destructors.rs`, as `contain` leaks panics.
+  lion-utility's unit tests, as the threads of the pool never end, and lion-executor's unit tests and `lion/tests/destructors.rs`, as `contain` and `drop_each` leak panics on purpose.
   `lion/tests/old_bugs.rs` cannot run at all, as each test starts a process.
   `tests/socket_threads.rs` needs at least 4 of them, so no lower `LION_BLOCKING_THREADS`.
 - **What was reviewed**: agents other than the author reviewed lion-executor's code at
