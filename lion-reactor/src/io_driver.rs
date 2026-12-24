@@ -156,8 +156,8 @@ impl Registrations {
 
 fn interest_to_mio(interest: Interest) -> mio::Interest {
   let readable = mio::Interest::READABLE;
-  #[cfg(any(target_os = "linux", target_os = "android"))]
-  // To know of urgent data (`Seen::may_stop_early`).
+  #[cfg(all(any(target_os = "linux", target_os = "android"), not(miri)))]
+  // To know of urgent data (`Seen::may_stop_early`). Miri does not know it, and would stop at the first socket.
   let readable = readable.add(mio::Interest::PRIORITY);
   match (interest.readable, interest.writable) {
     (true, true) => readable.add(mio::Interest::WRITABLE),

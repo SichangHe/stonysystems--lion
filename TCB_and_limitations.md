@@ -312,9 +312,15 @@ theorems:
   that need it are marked to be ignored there: `grep -rn "ignore = \"Miri"`. It leaves out `tests/socket_threads_review.rs` and
   `tests/sleep_and_wake.rs` as a whole. So Miri never sees the code of `UdpSocket`. It does run the tests with TCP and Unix sockets. `tests/block_on_wake.rs` and
   `tests/spawn_wakes_park.rs` measure time and fail under Miri, as it is too slow. `tests/waker_panics.rs`
-  leaks all panics of a park but the first on purpose, so it needs `-Zmiri-ignore-leaks`,
-  and so do `lion-utility/tests/{blocking_threads,join,sync_breadth,panic_abort}.rs`, as the threads of the pool never end.
+  leaks all panics of a park but the first on purpose, so it needs `-Zmiri-ignore-leaks`. So do
+  - as the threads of the pool never end: `lion-utility/tests/{blocking_threads,join,sync_breadth,panic_abort,sockets,other_thread,socket_threads}.rs`
+    and the unit tests of lion-utility;
+  - as Lion leaks a panic whose drop could panic too: `lion/tests/destructors.rs` and the unit tests of lion-executor;
+  - as the test itself leaks a runtime: `lion-utility/tests/runtime_context.rs`.
+
   `tests/socket_threads.rs` needs at least 4 of them, so no lower `LION_BLOCKING_THREADS`.
+- **Miri checks slightly other code than runs.** Under Miri the reactor does not ask the OS for urgent data, as Miri does not know
+  it (`cfg(miri)` in `io_driver.rs`). So there `has_urgent` is never set, and `lion-utility/tests/short_reads.rs` is left out.
 - **What was reviewed**: agents other than the author reviewed lion-executor's code at
   9d834d9: its trusted functions and axiom, `Send` and `Sync`, shutdown and panics, reference
   cycles, and what the ticket proof rules out. Another agent reviewed the atomic bits and the
