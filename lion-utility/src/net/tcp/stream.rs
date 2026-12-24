@@ -10,20 +10,20 @@ use crate::net::addr::ToSocketAddrs;
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
 use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source, Waker};
-use std::cell::UnsafeCell;
 use std::future::Future;
 use std::io::{ErrorKind, Read, Result, Write};
 use std::net::SocketAddr;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 pub struct TcpStream {
   inner: mio::net::TcpStream,
   resource: Arc<IoResource>,
-  kernel: IoKernel,
+  /// Locked for one step only: no waker is dropped or woken under the lock.
+  kernel: Mutex<IoKernel>,
 }
 
 impl TcpStream {
@@ -53,7 +53,7 @@ impl TcpStream {
       IoResult::Ok(resource) => resource,
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
     };
-    let kernel = IoKernel::new(resource.id().0);
+    let kernel = Mutex::new(IoKernel::new(resource.id().0));
     Ok(TcpStream { inner: stream, resource, kernel })
   }
 
@@ -95,13 +95,13 @@ impl std::fmt::Debug for TcpStream {
   }
 }
 
-impl AsyncRead for TcpStream {
-  fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
-    let this = self.get_mut();
+// These take &self, as the halves of a stream may be on two threads.
+impl TcpStream {
+  fn poll_read_shared(&self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
     let handle = ReactorHandle::new();
 
     // Observe the raw facts; the kernel decides Arm vs Complete.
-    let was_ready = this.resource.is_readable();
+    let was_ready = self.resource.is_readable();
     let mut would_block = false;
     let mut completed: Poll<Result<()>> = Poll::Ready(Ok(()));
     if was_ready {
@@ -110,117 +110,121 @@ impl AsyncRead for TcpStream {
         std::slice::from_raw_parts_mut(u.as_mut_ptr() as *mut u8, u.len())
       };
       let len = unfilled.len();
-      match this.inner.read(unfilled) {
+      match (&self.inner).read(unfilled) {
         Ok(n) => {
-          if 0 < n && n < len { this.resource.clear_readable(); }
+          if 0 < n && n < len { self.resource.clear_readable(); }
           unsafe { buf.assume_init(n); }
           buf.advance(n);
           completed = Poll::Ready(Ok(()));
         }
         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
           would_block = true;
-          this.resource.clear_readable();
+          self.resource.clear_readable();
         }
         Err(e) => { completed = Poll::Ready(Err(e)); }
       }
     }
 
-    match this.kernel.poll_step(IoMethod::Read, was_ready, would_block) {
+    let action = self.kernel.lock().unwrap().poll_step(IoMethod::Read, was_ready, would_block);
+    match action {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(&this.resource, Interest::READABLE, waker);
+        handle.set_waker(&self.resource, Interest::READABLE, waker);
         Poll::Pending
       }
       IoAction::Complete => completed,
     }
+  }
+
+  fn poll_write_shared(&self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
+    let handle = ReactorHandle::new();
+
+    let was_ready = self.resource.is_writable();
+    let mut would_block = false;
+    let mut completed: Poll<Result<usize>> = Poll::Ready(Ok(0));
+    if was_ready {
+      let len = buf.len();
+      match (&self.inner).write(buf) {
+        Ok(n) => {
+          if 0 < n && n < len { self.resource.clear_writable(); }
+          completed = Poll::Ready(Ok(n));
+        }
+        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
+          would_block = true;
+          self.resource.clear_writable();
+        }
+        Err(e) => { completed = Poll::Ready(Err(e)); }
+      }
+    }
+
+    let action = self.kernel.lock().unwrap().poll_step(IoMethod::Write, was_ready, would_block);
+    match action {
+      IoAction::Arm => {
+        let waker = Waker::from_std(cx.waker().clone());
+        handle.set_waker(&self.resource, Interest::WRITABLE, waker);
+        Poll::Pending
+      }
+      IoAction::Complete => completed,
+    }
+  }
+
+  fn shutdown_write(&self) -> Poll<Result<()>> {
+    self.inner.shutdown(std::net::Shutdown::Write)?;
+    Poll::Ready(Ok(()))
+  }
+}
+
+impl AsyncRead for TcpStream {
+  fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
+    self.poll_read_shared(cx, buf)
   }
 }
 
 impl AsyncWrite for TcpStream {
   fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
-    let this = self.get_mut();
-    let handle = ReactorHandle::new();
-
-    let was_ready = this.resource.is_writable();
-    let mut would_block = false;
-    let mut completed: Poll<Result<usize>> = Poll::Ready(Ok(0));
-    if was_ready {
-      let len = buf.len();
-      match this.inner.write(buf) {
-        Ok(n) => {
-          if 0 < n && n < len { this.resource.clear_writable(); }
-          completed = Poll::Ready(Ok(n));
-        }
-        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
-          would_block = true;
-          this.resource.clear_writable();
-        }
-        Err(e) => { completed = Poll::Ready(Err(e)); }
-      }
-    }
-
-    match this.kernel.poll_step(IoMethod::Write, was_ready, would_block) {
-      IoAction::Arm => {
-        let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(&this.resource, Interest::WRITABLE, waker);
-        Poll::Pending
-      }
-      IoAction::Complete => completed,
-    }
+    self.poll_write_shared(cx, buf)
   }
-
   fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {
     Poll::Ready(Ok(()))
   }
-
   fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {
-    let this = self.get_mut();
-    this.inner.shutdown(std::net::Shutdown::Write)?;
-    Poll::Ready(Ok(()))
+    self.shutdown_write()
   }
 }
 
 // ── into_split: two owned halves sharing one TcpStream (hence one IoKernel) ──
-// thread-per-core ⇒ no cross-thread sharing of a stream ⇒ the UnsafeCell + unsafe
-// Send is sound. Both halves' polls go through the SAME verified IoKernel, so this
-// adds no new proof obligation — it reuses the stream's verified poll path.
+// Both halves' polls go through the SAME verified IoKernel, so this adds no new
+// proof obligation: it reuses the stream's verified poll path.
 pub struct OwnedReadHalf {
-  inner: Arc<UnsafeCell<TcpStream>>,
+  inner: Arc<TcpStream>,
 }
 
 pub struct OwnedWriteHalf {
-  inner: Arc<UnsafeCell<TcpStream>>,
+  inner: Arc<TcpStream>,
 }
-
-unsafe impl Send for OwnedReadHalf {}
-unsafe impl Send for OwnedWriteHalf {}
 
 impl TcpStream {
   pub fn into_split(self) -> (OwnedReadHalf, OwnedWriteHalf) {
-    let arc = Arc::new(UnsafeCell::new(self));
+    let arc = Arc::new(self);
     (OwnedReadHalf { inner: arc.clone() }, OwnedWriteHalf { inner: arc })
   }
 }
 
 impl AsyncRead for OwnedReadHalf {
   fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<Result<()>> {
-    let stream = unsafe { &mut *self.inner.get() };
-    Pin::new(stream).poll_read(cx, buf)
+    self.inner.poll_read_shared(cx, buf)
   }
 }
 
 impl AsyncWrite for OwnedWriteHalf {
   fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize>> {
-    let stream = unsafe { &mut *self.inner.get() };
-    Pin::new(stream).poll_write(cx, buf)
+    self.inner.poll_write_shared(cx, buf)
   }
-  fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
-    let stream = unsafe { &mut *self.inner.get() };
-    Pin::new(stream).poll_flush(cx)
+  fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {
+    Poll::Ready(Ok(()))
   }
-  fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
-    let stream = unsafe { &mut *self.inner.get() };
-    Pin::new(stream).poll_shutdown(cx)
+  fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<()>> {
+    self.inner.shutdown_write()
   }
 }
 
@@ -229,7 +233,7 @@ impl Drop for TcpStream {
     let handle = ReactorHandle::new();
     let mut source = Source::new(&mut self.inner);
     let _ = handle.deregister_io_resource(&self.resource, &mut source);
-    self.kernel.drop_step();
+    self.kernel.get_mut().unwrap().drop_step();
   }
 }
 
@@ -249,7 +253,7 @@ impl Connect {
       IoResult::Ok(resource) => resource,
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
     };
-    let kernel = IoKernel::new(resource.id().0);
+    let kernel = Mutex::new(IoKernel::new(resource.id().0));
     Ok(Connect { stream: Some(TcpStream { inner: mio_stream, resource, kernel }) })
   }
 }

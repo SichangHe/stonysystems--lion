@@ -2,31 +2,27 @@
 // the socket; recv uses the Read direction, send the Write direction). Like the
 // TCP glue, the kernel decides Arm-vs-Complete at the points where the real
 // reactor effects (set_waker) happen, so the logical event log stays faithful.
-// recv_from/send_to take &self (matching tokio), so the kernel sits behind an
-// UnsafeCell (thread-per-core ⇒ sound). verus::trusted under Verus, plain Rust
-// under cargo.
+// recv_from/send_to take &self (matching tokio), and threads may share a socket,
+// so the kernel sits in a Mutex, locked for its step only: no waker is dropped or
+// woken under the lock. verus::trusted under Verus, plain Rust under cargo.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::net::addr::ToSocketAddrs;
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
 use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source, Waker};
-use std::cell::UnsafeCell;
 use std::future::Future;
 use std::io::{ErrorKind, Result};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 pub struct UdpSocket {
   inner: mio::net::UdpSocket,
   resource: Arc<IoResource>,
-  kernel: UnsafeCell<IoKernel>,
+  kernel: Mutex<IoKernel>,
 }
-
-unsafe impl Send for UdpSocket {}
-unsafe impl Sync for UdpSocket {}
 
 impl UdpSocket {
   pub async fn bind<A: ToSocketAddrs>(addr: A) -> Result<UdpSocket> {
@@ -51,7 +47,7 @@ impl UdpSocket {
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
     };
     let kernel = IoKernel::new(resource.id().0);
-    Ok(UdpSocket { inner: socket, resource, kernel: UnsafeCell::new(kernel) })
+    Ok(UdpSocket { inner: socket, resource, kernel: Mutex::new(kernel) })
   }
 
   pub fn from_std(socket: std::net::UdpSocket) -> Result<UdpSocket> {
@@ -99,8 +95,8 @@ impl<'a> Future for RecvFrom<'a> {
       }
     }
 
-    let kernel = unsafe { &mut *this.socket.kernel.get() };
-    match kernel.poll_step(IoMethod::Read, was_ready, would_block) {
+    let action = this.socket.kernel.lock().unwrap().poll_step(IoMethod::Read, was_ready, would_block);
+    match action {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
         handle.set_waker(resource, Interest::READABLE, waker);
@@ -139,8 +135,8 @@ impl<'a> Future for SendTo<'a> {
       }
     }
 
-    let kernel = unsafe { &mut *this.socket.kernel.get() };
-    match kernel.poll_step(IoMethod::Write, was_ready, would_block) {
+    let action = this.socket.kernel.lock().unwrap().poll_step(IoMethod::Write, was_ready, would_block);
+    match action {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
         handle.set_waker(resource, Interest::WRITABLE, waker);
@@ -156,6 +152,6 @@ impl Drop for UdpSocket {
     let handle = ReactorHandle::new();
     let mut source = Source::new(&mut self.inner);
     let _ = handle.deregister_io_resource(&self.resource, &mut source);
-    self.kernel.get_mut().drop_step();
+    self.kernel.get_mut().unwrap().drop_step();
   }
 }

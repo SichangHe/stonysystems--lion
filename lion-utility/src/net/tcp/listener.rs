@@ -1,9 +1,9 @@
 // Trusted glue: a real TcpListener wrapping the verified IoKernel. Like the
 // stream glue this whole module is the trust boundary (`verus::trusted` under
 // Verus, plain Rust under cargo). The listener's own io resource is tracked by a
-// kernel; because accept() takes &self, the kernel sits behind an UnsafeCell with
-// an unsafe Send/Sync justified by lion's thread-per-core (no cross-thread
-// sharing of a listener) model.
+// kernel; because accept() takes &self, and threads may share a listener, the
+// kernel sits in a Mutex, locked for its step only: no waker is dropped or woken
+// under the lock.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::net::addr::ToSocketAddrs;
@@ -11,23 +11,19 @@ use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
 use crate::net::tcp::stream::TcpStream;
 use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source, Waker};
-use std::cell::UnsafeCell;
 use std::future::Future;
 use std::io::{ErrorKind, Result};
 use std::os::unix::io::AsRawFd;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 pub struct TcpListener {
   inner: mio::net::TcpListener,
   resource: Arc<IoResource>,
-  kernel: UnsafeCell<IoKernel>,
+  kernel: Mutex<IoKernel>,
 }
-
-unsafe impl Send for TcpListener {}
-unsafe impl Sync for TcpListener {}
 
 impl TcpListener {
   pub async fn bind<A: ToSocketAddrs>(addr: A) -> Result<TcpListener> {
@@ -52,7 +48,7 @@ impl TcpListener {
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
     };
     let kernel = IoKernel::new(resource.id().0);
-    Ok(TcpListener { inner: listener, resource, kernel: UnsafeCell::new(kernel) })
+    Ok(TcpListener { inner: listener, resource, kernel: Mutex::new(kernel) })
   }
 
   pub fn from_std(listener: std::net::TcpListener) -> Result<TcpListener> {
@@ -77,7 +73,6 @@ impl<'a> Future for Accept<'a> {
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let l = self.listener;
     let handle = ReactorHandle::new();
-    let kernel = unsafe { &mut *l.kernel.get() };
 
     let was_ready = l.resource.is_readable();
     let mut would_block = false;
@@ -98,7 +93,8 @@ impl<'a> Future for Accept<'a> {
       }
     }
 
-    match kernel.poll_step(IoMethod::Accept, was_ready, would_block) {
+    let action = l.kernel.lock().unwrap().poll_step(IoMethod::Accept, was_ready, would_block);
+    match action {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
         handle.set_waker(&l.resource, Interest::READABLE, waker);
@@ -114,7 +110,7 @@ impl Drop for TcpListener {
     let handle = ReactorHandle::new();
     let mut source = Source::new(&mut self.inner);
     let _ = handle.deregister_io_resource(&self.resource, &mut source);
-    self.kernel.get_mut().drop_step();
+    self.kernel.get_mut().unwrap().drop_step();
   }
 }
 
