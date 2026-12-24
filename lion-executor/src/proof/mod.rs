@@ -1,4 +1,4 @@
 pub mod invariants;
 pub mod preservation;
-pub mod helpers;
-pub mod fifo_helpers;
+pub mod log_steps;
+pub mod global_log;

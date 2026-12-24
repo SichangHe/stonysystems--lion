@@ -26,7 +26,6 @@ use std::sync::Arc;
 use lion_reactor::Reactor;
 use config::RuntimeConfig;
 use handle::InnerHandle;
-use collections::mpsc_queue;
 use types::{NewTask, ReactorGuard, WakeCtx};
 use executor::Executor;
 
@@ -67,19 +66,9 @@ impl Runtime {
     }
   };
 
-  let (cross_thread_tx, cross_thread_rx) = mpsc_queue();
-
-  let (injection_sender, injection_receiver) = mpsc_queue();
-  let mut executor = Box::new(Executor::new(
-    reactor,
-    injection_receiver,
-    cross_thread_tx,
-    cross_thread_rx,
-    interrupt_handle,
-    config,
-  ));
+  let mut executor = Box::new(Executor::new(reactor, interrupt_handle, config));
   let guard = executor.enter();
-  let inner_handle = InnerHandle::new(injection_sender, executor.wake_ctx.clone());
+  let inner_handle = InnerHandle::new(executor.wake_ctx.clone());
   let handle = ExecutorHandle { inner: inner_handle };
 
   CURRENT_HANDLE.with(|h| {
@@ -103,11 +92,11 @@ impl Runtime {
     let task = NewTask::new(std::future::ready(()), self.handle.inner.ctx.clone()).into_block_on();
 
     loop {
-      tls::set_block_on_woken(false);
+      self.handle.inner.ctx.take_block_on_woken();
       let poll_result = types::with_task_context(&task, |cx| future.as_mut().poll(cx));
       if let Poll::Ready(result) = poll_result {
         // If this call is nested in another `block_on`, that one's wakes used the same flag.
-        tls::set_block_on_woken(true);
+        self.handle.inner.ctx.wake_block_on();
         return result;
       }
       let mut exec = self.executor.borrow_mut();
@@ -153,6 +142,25 @@ impl RuntimeBuilder {
   assert!(interval > 0, "event_interval must be > 0");
   self.config.event_interval = interval;
   self
+  }
+
+  /// Every so many turns the worker looks at the global queue, where tasks wait that other
+  /// threads spawned or woke, before it looks at its local queue. 61 by default, as in Tokio.
+  ///
+  /// With 1, other threads can keep the tasks in the local queue waiting forever. The liveness
+  /// theorem holds from 2 on.
+  pub fn global_queue_interval(mut self, interval: usize) -> Self {
+    assert!(interval > 0, "global_queue_interval must be > 0");
+    self.config.look_interval = interval;
+    self
+  }
+
+  /// How many tasks the worker takes at most from the global queue at once, when its local
+  /// queue is empty. 128 by default, as in Tokio.
+  pub fn global_queue_batch(mut self, limit: usize) -> Self {
+    assert!(limit > 0, "global_queue_batch must be > 0");
+    self.config.batch = limit;
+    self
   }
 
   pub fn build(self) -> std::io::Result<Runtime> {

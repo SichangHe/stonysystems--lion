@@ -4,13 +4,11 @@ mod tick;
 mod next_task;
 mod poll_task;
 mod park;
-mod wake_deferred;
 mod ext;
 mod inv;
 
-use crate::collections::MpscReceiver;
 use crate::spec::log::Log;
-use crate::types::{GhostIdAllocator, LiveTasks, NewTask, QueueSm, Reactor, SleepToken, TaskRef, TaskSet, WakeCtx, TID};
+use crate::types::{GlobalReceiver, GlobalView, IdLog, LiveTasks, QueueSm, Reactor, SleepToken, TaskSet, WakeCtx};
 use std::sync::Arc;
 use vstd::prelude::*;
 
@@ -20,23 +18,25 @@ pub struct Executor {
   pub task_slab: LiveTasks,
   /// Lists the ticket of the task being polled.
   pub turn: Tracked<TaskSet>,
-  /// The queues of `wake_ctx` as the executor last saw them. Without these, nobody takes a
-  /// task out.
+  /// The queue of `wake_ctx` as the executor last saw it. Without this, nobody takes a task out.
   pub local: Tracked<QueueSm::seen>,
-  pub deferred: Tracked<QueueSm::seen>,
+  /// The IDs of the tasks that `log` names as spawned.
+  pub ids: Tracked<IdLog>,
   /// Makes every sleep end with a look at the local queue and one `Park` in the log: see `inv`.
   pub sleep: Tracked<SleepToken>,
-  pub injection_queue: MpscReceiver<NewTask>,
-  pub cross_thread_wakes: MpscReceiver<TaskRef>,
+  /// The global queue: tasks that other threads spawned or woke, and those that yielded.
+  pub receiver: GlobalReceiver,
+  /// Its log, up to the executor's last look.
+  pub global: Tracked<GlobalView>,
   pub wake_ctx: Arc<WakeCtx>,
   pub reactor: Reactor,
+  /// See `RuntimeBuilder` for these three.
   pub event_interval: usize,
+  pub look_interval: usize,
+  pub batch: usize,
+  /// The turns until the next that looks at the global queue before the local one.
+  pub turns_left: usize,
   pub log: Ghost<Log>,
-  /// Exec ID to ghost ID, for live tasks. The log names tasks by ghost ID, which
-  /// is never reused; an exec ID is the task's address, which may be reused once
-  /// no reference to the finished task is left.
-  pub live_map: Ghost<Map<TID, TID>>,
-  pub ids: Tracked<GhostIdAllocator>,
 }
 
 }

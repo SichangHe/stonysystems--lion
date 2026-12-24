@@ -1,6 +1,7 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, RawWaker, RawWakerVTable, Waker};
 use lion_reactor::InterruptHandle;
 use std::sync::Arc;
@@ -8,22 +9,17 @@ use vstd::cell::CellId;
 use vstd::prelude::*;
 use vstd::resource::Loc;
 use vstd::thread::{thread_id, IsThread, ThreadId};
-use super::queues::{ExecutorTokens, QueueIds, WokenKey, WokenQueue};
+use super::queues::{ExecutorTokens, QueueIds, QueueParts, WokenQueue};
 use super::task::TaskRef;
-use super::task_state::{TaskSet, WakeNoted};
-use crate::collections::MpscSender;
+use vstd::tokens::{InstanceId, KeyValueToken, ValueToken};
+use super::global_queue::{Arrival, GlobalSm, GlobalView, IdSource};
+#[cfg(verus_keep_ghost)]
+use super::global_queue::{entry_of, looked};
+use super::task_state::TaskSet;
+use crate::collections::{mpsc_queue, MpscReceiver, MpscSender};
 use crate::tls;
 
 verus! {
-
-/// Where a woken task waits for its next poll.
-#[derive(Clone, Copy)]
-pub enum WakeQueue {
-  /// In polling order. New tasks join it too.
-  Local,
-  /// Tasks that yielded. They join the local queue when the next tick begins.
-  Deferred,
-}
 
 /// What the proofs know about a `WakeCtx`: the executor's thread and its `TaskSet`s.
 pub ghost struct CtxIds {
@@ -35,35 +31,27 @@ pub ghost struct CtxIds {
   /// The set that lists the ticket of the task being polled.
   pub turn: Loc,
   pub local: QueueIds,
-  pub deferred: QueueIds,
-}
-
-impl CtxIds {
-  pub open spec fn woken(self, queue: WakeQueue) -> WokenKey {
-    let queue = match queue {
-      WakeQueue::Local => self.local,
-      WakeQueue::Deferred => self.deferred,
-    };
-    WokenKey { queue, live: self.live, members: self.members, turn: self.turn, thread: self.thread }
-  }
-
-  pub open spec fn has_queue(self, set: Loc) -> bool {
-    set == self.turn || exists |q: WakeQueue| set == (#[trigger] self.woken(q)).queue.set
-  }
+  /// The `GlobalSm` of the global queue.
+  pub global: InstanceId,
+  /// The `IdSm` that names the tasks.
+  pub tasks: InstanceId,
 }
 
 /// What waking a task needs to know about its executor. Shared by all tasks of
-/// one executor. The receiving end of `cross_thread_tx` belongs to the executor, not to
-/// this struct: otherwise a queued task would keep its own queue alive.
+/// one executor. The receiving end of `global` belongs to the executor, not to this struct:
+/// otherwise a queued task would keep its own queue alive.
 /// Opaque because Verus rejects the cycle task -> context -> queue -> task.
 #[verifier::external_body]
 pub struct WakeCtx {
-  cross_thread_tx: MpscSender<TaskRef>,
+  global: MpscSender<Arrival>,
   pub(crate) interrupt: InterruptHandle,
   thread_id: std::thread::ThreadId,
-  /// By `WakeQueue`. Queued tasks keep this struct alive and it them, until
-  /// `LiveTasks::shut_down` empties the queues.
-  queues: [WokenQueue; 2],
+  /// The local queue. Queued tasks keep this struct alive and it them, until
+  /// `LiveTasks::shut_down` empties the queue.
+  local: WokenQueue,
+  /// `block_on`'s own future was woken or yielded since its last poll. It is no task, so its
+  /// wakes enter no queue; while this is set, the executor must not sleep.
+  block_on_woken: AtomicBool,
 }
 
 impl WakeCtx {
@@ -74,59 +62,62 @@ impl WakeCtx {
     self.ids().thread
   }
 
+  /// Makes the global queue too, whose log is that of `ids.global`.
   #[verifier::external_body]
   fn from_parts(
-    cross_thread_tx: MpscSender<TaskRef>,
     interrupt: InterruptHandle,
-    queues: [WokenQueue; 2],
+    local: WokenQueue,
     ids: Ghost<CtxIds>,
     here: Tracked<&IsThread>,
-  ) -> (r: Self)
+  ) -> (r: (Self, GlobalReceiver))
     requires
-      queues@.len() == 2,
-      queues@[WakeQueue::Local as int].key() == ids@.woken(WakeQueue::Local),
-      queues@[WakeQueue::Deferred as int].key() == ids@.woken(WakeQueue::Deferred),
+      local.key() == ids@,
       ids@.thread == here@@,
     ensures
-      r.ids() == ids@,
+      r.0.ids() == ids@,
+      r.1.ids() == ids@,
   {
-    WakeCtx { cross_thread_tx, interrupt, thread_id: tls::thread_id(), queues }
+    let (global, receiver) = mpsc_queue();
+    (WakeCtx { global, interrupt, thread_id: tls::thread_id(), local, block_on_woken: AtomicBool::new(false) }, receiver)
   }
 
   /// The context of a new executor on this thread, with what that executor owns.
-  pub fn new(cross_thread_tx: MpscSender<TaskRef>, interrupt: InterruptHandle)
-    -> (r: (Self, Tracked<ExecutorTokens>))
+  pub fn new(interrupt: InterruptHandle) -> (r: (Self, GlobalReceiver, Tracked<ExecutorTokens>))
     ensures
-      r.1@.wf(r.0.ids()),
+      r.1.ids() == r.0.ids(),
+      r.2@.wf(r.0.ids()),
   {
     let (_, Tracked(here)) = thread_id();
     let tracked (turn, _) = TaskSet::new(Set::empty());
     let tracked (live, _) = TaskSet::new(Set::empty());
     let tracked (members, _) = TaskSet::new(Set::empty());
-    let ghost k = WokenKey { queue: arbitrary(), live: live.id(), members: members.id(), turn: turn.id(), thread: here@ };
-    let (local, Tracked(local_seen), Tracked(sleep)) = WokenQueue::new(Ghost(k));
-    let (deferred, Tracked(deferred_seen), _) = WokenQueue::new(Ghost(k));
-    let ghost ids = CtxIds {
+    let tracked (global, wake_log) = GlobalView::new();
+    let tracked (source, ids, live_ids) = IdSource::new();
+    let (local, Tracked(local_seen), Tracked(sleep)) = QueueParts::new();
+    let ghost ctx_ids = CtxIds {
       thread: here@,
       live: live.id(),
       members: members.id(),
       turn: turn.id(),
-      local: local.key().queue,
-      deferred: deferred.key().queue,
+      local: local.ids(),
+      global: global.id(),
+      tasks: ids.id(),
     };
-    let queues = [local, deferred];
-    let ctx = Self::from_parts(cross_thread_tx, interrupt, queues, Ghost(ids), Tracked(&here));
-    (ctx, Tracked(ExecutorTokens { here, turn, live, members, local: local_seen, sleep, deferred: deferred_seen }))
+    let local = WokenQueue::new(Ghost(ctx_ids), local, Tracked(source), Tracked(wake_log));
+    let (ctx, receiver) = Self::from_parts(interrupt, local, Ghost(ctx_ids), Tracked(&here));
+    (ctx, receiver, Tracked(ExecutorTokens {
+      here, turn, live, members, local: local_seen, sleep, global, ids, live_ids,
+    }))
   }
 
   #[verifier::external_body]
   #[inline(always)]
-  pub fn queue(&self, queue: WakeQueue) -> (r: &WokenQueue)
-    ensures r.key() == self.ids().woken(queue),
+  pub fn local(&self) -> (r: &WokenQueue)
+    ensures r.key() == self.ids(),
     opens_invariants none
     no_unwind
   {
-    &self.queues[queue as usize]
+    &self.local
   }
 
   /// Whether the caller is on that thread. As `vstd::thread::thread_id`, with the ID cached.
@@ -147,14 +138,65 @@ impl WakeCtx {
     Arc::ptr_eq(self, other)
   }
 
-  /// Hands a wake over to the executor's thread and interrupts its park.
+  /// `block_on`'s future wants another poll.
   #[verifier::external_body]
-  pub fn send(&self, task: TaskRef) -> (r: Tracked<WakeNoted>)
-    ensures r@.sm_id() == task.sm_id(),
+  pub fn wake_block_on(&self) {
+    // A swap, not a store: that would hide what an earlier waker wrote.
+    self.block_on_woken.swap(true, Ordering::AcqRel);
+    if tls::thread_id() != self.thread_id {
+      self.interrupt.wake();
+    }
+  }
+
+  /// Whether `block_on`'s future was woken since the last call. What the waker wrote before is
+  /// visible afterwards.
+  #[verifier::external_body]
+  pub fn take_block_on_woken(&self) -> bool {
+    self.block_on_woken.swap(false, Ordering::AcqRel)
+  }
+
+  /// Puts a task into the global queue and interrupts the executor's park, unless this is its
+  /// thread. The log says so from the instant on in which the task gets its place. That comes
+  /// after all that the worker has `seen`, if it is the one that sends. Nobody reads the entry
+  /// if the executor is gone.
+  #[verifier::external_body]
+  pub fn send(&self, arrival: Arrival, seen: Tracked<Option<&GlobalView>>) -> (r: Tracked<GlobalSm::sent>)
+    requires
+      arrival.ctx_ids() == self.ids(),
+      arrival.ok(),
+      seen@ matches Some(seen) ==> seen.id() == self.ids().global,
+    ensures
+      seen@ matches Some(seen) ==> r@.key() >= seen@.len(),
+      r@.instance_id() == self.ids().global,
+      r@.value() == arrival.entry(),
   {
-    self.cross_thread_tx.send(task);
-    self.interrupt.wake();
+    self.global.send(arrival);
+    if tls::thread_id() != self.thread_id {
+      self.interrupt.wake();
+    }
     Tracked::assume_new()
+  }
+}
+
+/// The executor's end of the global queue.
+pub type GlobalReceiver = MpscReceiver<Arrival>;
+
+impl MpscReceiver<Arrival> {
+  /// Those of the `WakeCtx` with the other end.
+  pub uninterp spec fn ids(&self) -> CtxIds;
+
+  /// Takes the oldest entry, or finds that there is none. The log says so, after what joined
+  /// since the last look.
+  #[verifier::external_body]
+  pub fn take(&self, seen: Tracked<&mut GlobalView>) -> (r: Option<Arrival>)
+    requires
+      old(seen@).id() == self.ids().global,
+    ensures
+      final(seen@).id() == old(seen@).id(),
+      looked(old(seen@)@, final(seen@)@, entry_of(r)),
+      r matches Some(arrival) ==> arrival.ctx_ids() == self.ids() && arrival.ok(),
+  {
+    self.try_recv()
   }
 }
 

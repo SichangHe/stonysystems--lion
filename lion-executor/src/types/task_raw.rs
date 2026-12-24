@@ -9,16 +9,16 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use vstd::atomic::{PAtomicUsize, PermissionUsize};
+use vstd::atomic::{PAtomicU8, PAtomicUsize, PermissionUsize};
 use vstd::cell::pcell::PCell;
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
 use vstd::tokens::InstanceId;
 use super::task::{drop_owner, drop_ref, LiveTask, OwnerToken, RefToken, TaskRef};
 use super::queues::WokenQueue;
-use super::task_state::{HeaderPerm, TaskSm, TaskState};
+use super::task_state::{HeaderPerm, TaskSm};
 use super::waker::with_task_context;
-use super::{PollResult, WakeCtx};
+use super::{PollResult, WakeCtx, TID};
 
 verus! {
 
@@ -26,11 +26,14 @@ pub struct TaskHeader {
   pub n_refs: PAtomicUsize,
   pub vtable: &'static TaskVTable,
   pub ctx: Arc<WakeCtx>,
-  /// This and `live_idx` belong to the owner thread, `ctx.thread()`.
-  pub state: PCell<TaskState>,
-  /// The task's index in `LiveTasks`; meaningless outside it.
+  /// The task's state: see `task_state`.
+  pub bits: PAtomicU8,
+  /// The task's index in `LiveTasks`; meaningless outside it. It belongs to the owner thread,
+  /// `ctx.thread()`.
   pub live_idx: PCell<usize>,
   pub sm_id: Ghost<InstanceId>,
+  /// How the logs name the task. No other task of its executor has this ID.
+  pub id: Ghost<TID>,
 }
 
 #[verifier::external_body]
@@ -80,24 +83,26 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
   future: F,
   ctx: Arc<WakeCtx>,
   n_refs: PAtomicUsize,
-  state: PCell<TaskState>,
+  bits: PAtomicU8,
   live_idx: PCell<usize>,
   sm_id: Ghost<InstanceId>,
+  id: Ghost<TID>,
 ) -> (r: (*mut TaskHeader, Tracked<HeaderPerm>, Tracked<FuturePerm>))
   ensures
     r.1@.ptr() == r.0,
     r.1@.is_init(),
     r.1@.value().n_refs == n_refs,
     r.1@.value().ctx == ctx,
-    r.1@.value().state == state,
+    r.1@.value().bits == bits,
     r.1@.value().live_idx == live_idx,
     r.1@.value().sm_id == sm_id,
+    r.1@.value().id == id,
     r.2@.fits(r.1@),
     r.2@.pollable(),
 {
   let vtable = &TaskCell::<F>::VTABLE;
   let cell = Box::new(TaskCell {
-    header: TaskHeader { n_refs, vtable, ctx, state, live_idx, sm_id },
+    header: TaskHeader { n_refs, vtable, ctx, bits, live_idx, sm_id, id },
     future: UnsafeCell::new(Some(future)),
   });
   (Box::into_raw(cell).cast(), Tracked::assume_new(), Tracked::assume_new())
@@ -155,6 +160,8 @@ pub fn poll_future(task: &TaskRef, future: Tracked<&mut FuturePerm>, turn: Track
     old(future@).vtable() == task.vtable(),
     old(future@).pollable(),
     turn@.instance_id() == task.sm_id(),
+    // Its wakers may be used from now on: see `TaskRef::wake`.
+    task.accepted(),
   ensures
     final(future@).ptr() == task.ptr(),
     final(future@).vtable() == task.vtable(),
@@ -236,6 +243,7 @@ impl LiveTask {
       r.1@.wf(r.0),
       r.0@.addr == self@,
       r.1@.sm_id() == self.sm_id(),
+      r.1@.header() == self.spec_header(),
       r.1@.future.pollable(),
   {
     (ManuallyDrop::new(self).ptr, Tracked::assume_new())
@@ -245,7 +253,7 @@ impl LiveTask {
 }
 
 /// Every field access goes through the atomics' own methods, immutable fields, or
-/// `TaskShared::local`, which asks for a proof of being on the owner thread. The future is
+/// `TaskShared::live_idx`, which asks for a proof of being on the owner thread. The future is
 /// `Send` and has one owner. A waker makes `&TaskRef` available to other threads too.
 unsafe impl Send for TaskRef {}
 unsafe impl Send for LiveTask {}

@@ -2,27 +2,21 @@ use vstd::prelude::*;
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;
-use crate::types::PollResult;
+use crate::proof::log_steps::*;
 
 verus! {
 
 pub open spec fn well_formed_tick_segment(
   l: Log,
   tick_start: int,
-  deferred_pos: int,
-  first_pop_pos: int,
   park_pos: int,
   tick_end_pos: int,
 ) -> bool {
   &&& 0 <= tick_start
-  &&& tick_start < deferred_pos
-  &&& deferred_pos < first_pop_pos
-  &&& first_pop_pos <= park_pos
+  &&& tick_start < park_pos
   &&& park_pos < tick_end_pos
   &&& tick_end_pos < l.len()
   &&& is_tick_begin_at(l, tick_start)
-  &&& is_drain_deferred_at(l, deferred_pos)
-  &&& is_pop_injection_at(l, first_pop_pos)
   &&& is_park_at(l, park_pos)
   &&& is_tick_end_at(l, tick_end_pos)
   &&& tick_end_pos == l.len() - 1
@@ -41,14 +35,13 @@ pub open spec fn old_log_compatible(old_log: Log, new_log: Log, tick_start: int)
 // E5 preservation
 proof fn tick_has_park_preserved(
   old_log: Log, new_log: Log,
-  tick_start: int, deferred_pos: int, first_pop_pos: int,
+  tick_start: int,
   park_pos: int, tick_end_pos: int,
 )
   requires
     inv_tick_has_park(old_log),
     old_log_compatible(old_log, new_log, tick_start),
-    well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, tick_end_pos),
+    well_formed_tick_segment(new_log, tick_start, park_pos, tick_end_pos),
   ensures inv_tick_has_park(new_log),
 {
   assert forall |i: int| is_tick_end_at(new_log, i) implies
@@ -74,89 +67,16 @@ proof fn tick_has_park_preserved(
   }
 }
 
-// E6 preservation
-proof fn tick_has_pop_injection_preserved(
-  old_log: Log, new_log: Log,
-  tick_start: int, deferred_pos: int, first_pop_pos: int,
-  park_pos: int, tick_end_pos: int,
-)
-  requires
-    inv_tick_has_pop_injection(old_log),
-    old_log_compatible(old_log, new_log, tick_start),
-    well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, tick_end_pos),
-  ensures inv_tick_has_pop_injection(new_log),
-{
-  assert forall |i: int| is_tick_end_at(new_log, i) implies
-    exists |p: int| #![auto] 0 <= p < i && is_pop_injection_at(new_log, p) &&
-      no_tick_begin_between(new_log, p, i)
-  by {
-    if i < old_log.len() as int {
-      assert(is_tick_end_at(old_log, i));
-      let p = choose |p: int| 0 <= p < i && is_pop_injection_at(old_log, p) &&
-        no_tick_begin_between(old_log, p, i);
-      assert(is_pop_injection_at(new_log, p));
-      assert forall |k: int| p < k <= i implies !is_tick_begin_at(new_log, k) by {
-        assert(!is_tick_begin_at(old_log, k));
-      }
-    } else {
-      assert(i == tick_end_pos);
-      assert(is_pop_injection_at(new_log, first_pop_pos));
-      assert forall |k: int| first_pop_pos < k <= tick_end_pos implies
-        !is_tick_begin_at(new_log, k) by {
-        if k < tick_end_pos { assert(!is_tick_begin_at(new_log, k)); }
-      }
-    }
-  }
-}
-
-// E7 preservation
-proof fn tick_has_drain_deferred_preserved(
-  old_log: Log, new_log: Log,
-  tick_start: int, deferred_pos: int, first_pop_pos: int,
-  park_pos: int, tick_end_pos: int,
-)
-  requires
-    inv_tick_has_drain_deferred(old_log),
-    old_log_compatible(old_log, new_log, tick_start),
-    well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, tick_end_pos),
-  ensures inv_tick_has_drain_deferred(new_log),
-{
-  assert forall |i: int| is_tick_end_at(new_log, i) implies
-    exists |d: int| #![auto] 0 <= d < i && is_drain_deferred_at(new_log, d) &&
-      no_tick_begin_between(new_log, d, i)
-  by {
-    if i < old_log.len() as int {
-      assert(is_tick_end_at(old_log, i));
-      let d = choose |d: int| 0 <= d < i && is_drain_deferred_at(old_log, d) &&
-        no_tick_begin_between(old_log, d, i);
-      assert(is_drain_deferred_at(new_log, d));
-      assert forall |k: int| d < k <= i implies !is_tick_begin_at(new_log, k) by {
-        assert(!is_tick_begin_at(old_log, k));
-      }
-    } else {
-      assert(i == tick_end_pos);
-      assert(is_drain_deferred_at(new_log, deferred_pos));
-      assert forall |k: int| deferred_pos < k <= tick_end_pos implies
-        !is_tick_begin_at(new_log, k) by {
-        if k < tick_end_pos { assert(!is_tick_begin_at(new_log, k)); }
-      }
-    }
-  }
-}
-
 // E3 preservation: poll_within_tick
 proof fn poll_within_tick_preserved(
   old_log: Log, new_log: Log,
-  tick_start: int, deferred_pos: int, first_pop_pos: int,
+  tick_start: int,
   park_pos: int, tick_end_pos: int,
 )
   requires
     inv_poll_within_tick(old_log),
     old_log_compatible(old_log, new_log, tick_start),
-    well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, tick_end_pos),
+    well_formed_tick_segment(new_log, tick_start, park_pos, tick_end_pos),
   ensures inv_poll_within_tick(new_log),
 {
   assert forall |i: int| is_poll_task_at(new_log, i) implies
@@ -183,50 +103,17 @@ proof fn poll_within_tick_preserved(
   }
 }
 
-// E4 preservation: valid_task_polling
-proof fn valid_task_polling_preserved(
-  old_log: Log, new_log: Log,
-  tick_start: int, tick_end_pos: int,
-)
-  requires
-    inv_valid_task_polling(old_log),
-    old_log_compatible(old_log, new_log, tick_start),
-    tick_end_pos == new_log.len() as int - 1,
-    forall |i: int| tick_start <= i <= tick_end_pos && is_poll_task_at(new_log, i) ==> {
-      let tid = get_poll_task_id(new_log[i]);
-      let result = get_poll_result(new_log[i]);
-      tid_was_injected_before(new_log, i, tid) &&
-      (result == PollResult::<()>::Invalid <==> tid_is_invalid(new_log, i, tid))
-    },
-  ensures inv_valid_task_polling(new_log),
-{
-  assert forall |i: int| is_poll_task_at(new_log, i) implies ({
-    let tid = get_poll_task_id(new_log[i]);
-    let result = get_poll_result(new_log[i]);
-    tid_was_injected_before(new_log, i, tid) &&
-    (result == PollResult::<()>::Invalid <==> tid_is_invalid(new_log, i, tid))
-  })
-  by {
-    if i < old_log.len() as int {
-      assert(old_log[i] == new_log[i]);
-      assert(is_poll_task_at(old_log, i));
-      crate::proof::helpers::e4_enhanced_survives_extension(old_log, new_log, i, get_poll_task_id(old_log[i]));
-    }
-  }
-}
-
 // E2 preservation: tick_polls_if_runnable
 proof fn tick_polls_if_runnable_preserved(
   old_log: Log, new_log: Log,
-  tick_start: int, deferred_pos: int, first_pop_pos: int,
+  tick_start: int,
   park_pos: int, tick_end_pos: int,
   new_tick_has_poll: bool,
 )
   requires
     inv_tick_polls_if_runnable(old_log),
     old_log_compatible(old_log, new_log, tick_start),
-    well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, tick_end_pos),
+    well_formed_tick_segment(new_log, tick_start, park_pos, tick_end_pos),
     // For the new tick: if fifo_queue_at(new_log, tick_start) is non-empty, there's a PollTask
     new_tick_has_poll || !has_live_entry(new_log, tick_start),
     new_tick_has_poll ==> exists |q: int| #![auto] tick_start < q < tick_end_pos &&
@@ -259,137 +146,97 @@ proof fn tick_polls_if_runnable_preserved(
   }
 }
 
-// E9 preservation: fifo_task_selection
-proof fn fifo_task_selection_preserved(
-  old_log: Log, new_log: Log,
-  tick_start: int, tick_end_pos: int,
+/// The rules about whole ticks survive one more tick.
+pub proof fn executor_inv_after_tick(
+  old_log: Log, new_log: Log, every: nat, per_tick: nat,
+  tick_start: int, park_pos: int, tick_end_pos: int,
 )
   requires
-    inv_fifo_task_selection(old_log),
+    executor_inv(old_log, every, per_tick),
+    steps_ok(new_log, every),
     old_log_compatible(old_log, new_log, tick_start),
-    tick_end_pos == new_log.len() as int - 1,
-    forall |i: int| tick_start <= i <= tick_end_pos && is_poll_task_at(new_log, i) ==> {
-      let tid = get_poll_task_id(new_log[i]);
-      poll_ok_at(new_log, i, tid, get_poll_consumed(new_log[i]))
-    },
-  ensures inv_fifo_task_selection(new_log),
+    well_formed_tick_segment(new_log, tick_start, park_pos, tick_end_pos),
+    looks_in_vain_between(new_log, tick_start, tick_end_pos)
+      || count_poll_tasks_in_range(new_log, tick_start, tick_end_pos) >= per_tick,
+    has_live_entry(new_log, tick_start) ==>
+      exists |q: int| tick_start < q < tick_end_pos && is_poll_task_at(new_log, q),
+  ensures
+    executor_inv(new_log, every, per_tick),
 {
-  assert forall |i: int| is_poll_task_at(new_log, i) implies ({
-    let tid = get_poll_task_id(new_log[i]);
-    poll_ok_at(new_log, i, tid, get_poll_consumed(new_log[i]))
-  })
-  by {
-    if i < old_log.len() as int {
+  eq_tick_has_park(old_log);
+  eq_tick_polls_if_runnable(old_log);
+  eq_poll_within_tick(old_log);
+  tick_has_park_preserved(old_log, new_log, tick_start, park_pos, tick_end_pos);
+  poll_within_tick_preserved(old_log, new_log, tick_start, park_pos, tick_end_pos);
+  let has_poll = exists |q: int| tick_start < q < tick_end_pos && is_poll_task_at(new_log, q);
+  tick_polls_if_runnable_preserved(
+    old_log, new_log, tick_start, park_pos, tick_end_pos, has_poll);
+  eq_tick_has_park(new_log);
+  eq_tick_polls_if_runnable(new_log);
+  eq_poll_within_tick(new_log);
+  let p = tick_looks_at_global(per_tick);
+  assert forall |i: int| #[trigger] (p.acceptance)(new_log, i) implies (p.validity)(new_log, i) by {
+    assert(is_tick_end_at(new_log, i));
+    if i < old_log.len() {
       assert(old_log[i] == new_log[i]);
-      assert(is_poll_task_at(old_log, i));
-      crate::spec::fifo_queue::poll_ok_prefix(old_log, new_log, i, get_poll_task_id(old_log[i]), get_poll_consumed(old_log[i]));
+      assert((p.acceptance)(old_log, i));
+      last_tick_begin_prefix(old_log, new_log, i);
+      last_tick_begin_bounds(old_log, i);
+      let begin = find_last_tick_begin(old_log, i);
+      if looks_in_vain_between(old_log, begin, i) {
+        let q = choose |q: int| begin <= q < i && #[trigger] is_take_global_at(old_log, q)
+          && fifo_queue_at(old_log, q + 1).len() == 0;
+        fifo_queue_prefix_preserved(old_log, new_log, q + 1);
+        assert(is_take_global_at(new_log, q));
+      } else if begin >= 0 {
+        count_polls(old_log, begin, i);
+        count_polls(new_log, begin, i);
+        assert(old_log.take(i) =~= new_log.take(i));
+        assert(old_log.take(begin) =~= new_log.take(begin));
+      }
+    } else {
+      assert(i == tick_end_pos);
+      last_tick_begin_is(new_log, tick_start, tick_end_pos);
     }
+  }
+  steps_follow_rules(new_log, every);
+}
+
+proof fn last_tick_begin_prefix(old_log: Log, new_log: Log, i: int)
+  requires
+    -1 <= i < old_log.len() <= new_log.len(),
+    old_log =~= new_log.subrange(0, old_log.len() as int),
+  ensures
+    find_last_tick_begin(old_log, i) == find_last_tick_begin(new_log, i),
+  decreases i + 1,
+{
+  if i >= 0 {
+    assert(old_log[i] == new_log[i]);
+    last_tick_begin_prefix(old_log, new_log, i - 1);
   }
 }
 
-pub proof fn structural_inv_preserved(
-  old_log: Log, new_log: Log,
-  tick_start: int, deferred_pos: int, first_pop_pos: int,
-  park_pos: int, tick_end_pos: int,
-)
-  requires
-    structural_inv(old_log),
-    old_log_compatible(old_log, new_log, tick_start),
-    well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, tick_end_pos),
-  ensures structural_inv(new_log),
+proof fn last_tick_begin_bounds(l: Log, i: int)
+  requires -1 <= i,
+  ensures -1 <= find_last_tick_begin(l, i) <= i,
+  decreases i + 1,
 {
-  crate::proof::invariants::eq_tick_has_park(old_log);
-  crate::proof::invariants::eq_tick_has_pop_injection(old_log);
-  crate::proof::invariants::eq_tick_has_drain_deferred(old_log);
-  tick_has_park_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, tick_end_pos);
-  tick_has_pop_injection_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, tick_end_pos);
-  tick_has_drain_deferred_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, tick_end_pos);
-  crate::proof::invariants::eq_tick_has_park(new_log);
-  crate::proof::invariants::eq_tick_has_pop_injection(new_log);
-  crate::proof::invariants::eq_tick_has_drain_deferred(new_log);
+  if i >= 0 { last_tick_begin_bounds(l, i - 1); }
 }
 
-pub proof fn semantic_inv_preserved(
-  old_log: Log, new_log: Log,
-  tick_start: int, deferred_pos: int, first_pop_pos: int,
-  park_pos: int, tick_end_pos: int,
-  new_tick_has_poll: bool,
-)
+proof fn last_tick_begin_is(l: Log, begin: int, i: int)
   requires
-    semantic_inv(old_log),
-    old_log_compatible(old_log, new_log, tick_start),
-    well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, tick_end_pos),
-    // E4 for new events
-    forall |i: int| tick_start <= i <= tick_end_pos && is_poll_task_at(new_log, i) ==> {
-      let tid = get_poll_task_id(new_log[i]);
-      let result = get_poll_result(new_log[i]);
-      tid_was_injected_before(new_log, i, tid) &&
-      (result == PollResult::<()>::Invalid <==> tid_is_invalid(new_log, i, tid))
-    },
-    // E9 for new events
-    forall |i: int| tick_start <= i <= tick_end_pos && is_poll_task_at(new_log, i) ==> {
-      let tid = get_poll_task_id(new_log[i]);
-      poll_ok_at(new_log, i, tid, get_poll_consumed(new_log[i]))
-    },
-    // E2 for new tick
-    new_tick_has_poll || !has_live_entry(new_log, tick_start),
-    new_tick_has_poll ==> exists |q: int| #![auto] tick_start < q < tick_end_pos &&
-      is_poll_task_at(new_log, q),
-  ensures semantic_inv(new_log),
+    0 <= begin <= i < l.len(),
+    is_tick_begin_at(l, begin),
+    forall |k: int| begin < k <= i ==> !is_tick_begin_at(l, k),
+  ensures
+    find_last_tick_begin(l, i) == begin,
+  decreases i,
 {
-  crate::proof::invariants::eq_tick_polls_if_runnable(old_log);
-  crate::proof::invariants::eq_poll_within_tick(old_log);
-  crate::proof::invariants::eq_valid_task_polling(old_log);
-  crate::proof::invariants::eq_fifo_task_selection(old_log);
-  poll_within_tick_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, tick_end_pos);
-  valid_task_polling_preserved(old_log, new_log, tick_start, tick_end_pos);
-  tick_polls_if_runnable_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, tick_end_pos,
-    new_tick_has_poll);
-  fifo_task_selection_preserved(old_log, new_log, tick_start, tick_end_pos);
-  crate::proof::invariants::eq_tick_polls_if_runnable(new_log);
-  crate::proof::invariants::eq_poll_within_tick(new_log);
-  crate::proof::invariants::eq_valid_task_polling(new_log);
-  crate::proof::invariants::eq_fifo_task_selection(new_log);
-}
-
-pub proof fn executor_inv_preserved(
-  old_log: Log, new_log: Log,
-  tick_start: int, deferred_pos: int, first_pop_pos: int,
-  park_pos: int, tick_end_pos: int,
-  new_tick_has_poll: bool,
-)
-  requires
-    executor_inv(old_log),
-    old_log_compatible(old_log, new_log, tick_start),
-    well_formed_tick_segment(new_log, tick_start, deferred_pos, first_pop_pos,
-      park_pos, tick_end_pos),
-    forall |i: int| tick_start <= i <= tick_end_pos && is_poll_task_at(new_log, i) ==> {
-      let tid = get_poll_task_id(new_log[i]);
-      let result = get_poll_result(new_log[i]);
-      tid_was_injected_before(new_log, i, tid) &&
-      (result == PollResult::<()>::Invalid <==> tid_is_invalid(new_log, i, tid))
-    },
-    forall |i: int| tick_start <= i <= tick_end_pos && is_poll_task_at(new_log, i) ==> {
-      let tid = get_poll_task_id(new_log[i]);
-      poll_ok_at(new_log, i, tid, get_poll_consumed(new_log[i]))
-    },
-    new_tick_has_poll || !has_live_entry(new_log, tick_start),
-    new_tick_has_poll ==> exists |q: int| #![auto] tick_start < q < tick_end_pos &&
-      is_poll_task_at(new_log, q),
-  ensures executor_inv(new_log),
-{
-  structural_inv_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, tick_end_pos);
-  semantic_inv_preserved(old_log, new_log, tick_start, deferred_pos,
-    first_pop_pos, park_pos, tick_end_pos,
-    new_tick_has_poll);
+  if i > begin {
+    assert(!is_tick_begin_at(l, i));
+    last_tick_begin_is(l, begin, i - 1);
+  }
 }
 
 }

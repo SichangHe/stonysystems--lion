@@ -12,6 +12,6 @@ pub mod types;
 pub mod events;
 pub mod log;
 pub mod fifo_queue;
-pub mod injection_schedule;
+pub mod global_log;
 pub mod invariants;
 pub mod contracts;
