@@ -38,6 +38,7 @@ async fn read_all(stream: &mut TcpStream, n: usize) -> Vec<u8> {
 
 /// All has come before the reactor looks for the first time, or after it did.
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no urgent data")]
 fn urgent_data_does_not_stall_a_read() {
   for is_seen_before in [false, true] {
     let (here, mut there) = pair();
@@ -62,6 +63,7 @@ fn urgent_data_does_not_stall_a_read() {
 
 /// It wakes the reader in vain, which must then wait on, and get what comes next.
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no urgent data")]
 fn urgent_data_alone_is_no_data() {
   let (here, mut there) = pair();
   Runtime::new().unwrap().block_on(async move {
@@ -77,6 +79,7 @@ fn urgent_data_alone_is_no_data() {
 
 /// The two sides on two threads, so that the urgent data comes at any point of a read.
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no urgent data")]
 fn urgent_data_does_not_stall_an_exchange() {
   let (here, mut there) = pair();
   there.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
