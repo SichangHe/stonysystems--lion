@@ -55,7 +55,8 @@ pub open spec fn timers_behave(s: WorkerView, tid: TaskId) -> bool {
 /// another task, the future of `block_on`, or code outside of any task. The same waker may be set again: a socket may give
 /// the reactor one waker that stands for all tasks that wait for it, and then many tasks can read from one socket.
 ///
-/// NOT COVERED: a waker that is set without an entry in the reactor's log. No code does this today.
+/// NOT COVERED: a task whose waker is set without an entry in the reactor's log. In lion-utility these are the wakers in the list
+/// of a socket (`Waiters`), such as those of tasks on other workers. They have a place of their own, so they replace no waker here.
 pub open spec fn waker_stays(l: rl::Log, r: int, reading: bool) -> bool {
   let rid = re::get_set_waker_rid(l[r]);
   forall |j: int| #![trigger l[j]] r < j < l.len() ==>

@@ -1,5 +1,6 @@
 use crate::reactor::Reactor;
 use crate::io_resource::{IoResource, Marked};
+use crate::types::waker::Called;
 use crate::spec::log::*;
 use crate::spec::types::ResourceIdView;
 use std::sync::Arc;
@@ -227,11 +228,13 @@ impl Reactor {
     self.registrations.poll(timeout)
   }
 
-  /// Logs that a polled event was handled, once its resource is marked ready.
+  /// Logs that a polled event was handled, once its resource is marked ready and the waker that
+  /// was set elsewhere, which has no place in this log, was called.
   #[verifier::external_body]
-  pub(crate) fn io_event_ready_action(&mut self, event: &IoEvent, marked: Tracked<Marked>)
+  pub(crate) fn io_event_ready_action(&mut self, event: &IoEvent, marked: Tracked<Marked>, called: Tracked<Option<Called>>)
     requires
       marked@.event() == *event,
+      marked@.elsewhere() matches Some(waker) ==> (called@ matches Some(called) && called.waker() == waker),
       old(self).registrations.polled().contains(*event),
     ensures
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::IoEventReady {

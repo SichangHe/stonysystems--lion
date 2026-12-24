@@ -8,6 +8,7 @@ use std::task::{Context, Poll};
 
 /// What an operation will cost.
 pub const CHEAP: u32 = 1;
+pub const SYSTEM_CALL: u32 = 8;
 
 #[inline(always)]
 pub fn limited<T>(

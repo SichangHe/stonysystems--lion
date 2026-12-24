@@ -1,3 +1,5 @@
+use std::marker::PhantomData;
+use std::os::fd::{AsRawFd, RawFd};
 use vstd::prelude::*;
 use crate::spec::types::SourceView;
 
@@ -5,7 +7,8 @@ verus! {
 
 #[verifier::external_body]
 pub struct Source<'a> {
-  pub(crate) inner: &'a mut dyn mio::event::Source,
+  pub(crate) fd: RawFd,
+  _source: PhantomData<&'a ()>,
 }
 
 impl View for Source<'_> {
@@ -19,17 +22,35 @@ impl View for Source<'_> {
 
 } // end verus!
 
-/// What the OS can give events for.
-/// The reactor gets the events of a source only if `register` passes on the token that it was given.
-pub trait OsSource: mio::event::Source {}
+/// What the OS can give events for. It is registered by its number, so that any reactor can take
+/// it over and any thread can deregister it: mio's own types refuse a second `Registry` in debug
+/// builds.
+///
+/// `fd` must return the same number each time, and that descriptor must stay open while it is registered. Else
+/// events are lost or come for the wrong source.
+pub trait OsSource {
+  fn fd(&self) -> RawFd;
+}
 
-impl OsSource for mio::net::TcpListener {}
-impl OsSource for mio::net::TcpStream {}
-impl OsSource for mio::net::UdpSocket {}
-impl OsSource for mio::net::UnixStream {}
+macro_rules! mio_sources {
+  ($($T:ty),* $(,)?) => {
+    $(
+      impl OsSource for $T {
+        fn fd(&self) -> RawFd {
+          self.as_raw_fd()
+        }
+      }
+    )*
+  };
+}
+
+mio_sources! {
+  mio::net::TcpListener, mio::net::TcpStream, mio::net::UdpSocket,
+  mio::net::UnixStream,
+}
 
 impl<'a> Source<'a> {
-  pub fn new(source: &'a mut impl OsSource) -> Self {
-    Source { inner: source }
+  pub fn new(source: &'a impl OsSource) -> Self {
+    Source { fd: source.fd(), _source: PhantomData }
   }
 }

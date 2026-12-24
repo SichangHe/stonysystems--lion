@@ -5,6 +5,7 @@ use crate::sync::waiter::kernel::{WaitAction, WaiterKernel};
 use crate::sync::channel_kernel::ChannelKernel;
 #[cfg(verus_keep_ghost)]
 use crate::sync::channel_kernel::ch_wf;
+use lion_executor::contain;
 use std::collections::VecDeque;
 use std::task::Waker;
 use vstd::prelude::*;
@@ -535,32 +536,33 @@ impl<G> Queue<G> {
         Turn::Served(_) => final(self).line().contains(old(self).line()[i]),
       },
   {
-    let mut rest = Vec::new();
+    let mut wakers = Wakers { first: None, rest: Vec::new() };
     while !self.is_empty()
       invariant
+        wakers.first is None ==> wakers.rest@.len() == 0,
         self.wf() && self.gives() == old(self).gives() && self.has_permit() == old(self).has_permit(),
         forall |i: int| 0 <= i < old(self).line().len() ==> self.line().contains(#[trigger] old(self).line()[i])
-          || old(self).line()[i].turn is Waits && rest@.contains(old(self).line()[i].turn->Waits_0),
+          || old(self).line()[i].turn is Waits && wakers.all().contains(old(self).line()[i].turn->Waits_0),
         forall |i: int| 0 <= i < self.line().len() ==> old(self).line().contains(#[trigger] self.line()[i]),
       decreases self.n_unserved(),
     {
-      let ghost (line, first, wakers) = (self.waiters@, self.first as int, rest@);
+      let ghost (line, first, before) = (self.waiters@, self.first as int, wakers.all());
       if let Some(Waiter { turn: Turn::Waits(waker), .. }) = self.waiters.remove(self.first) {
-        rest.push(waker);
+        wakers.push(waker);
       }
       self.skip_served();
       proof {
-        assert(rest@[wakers.len() as int] == line[first].turn->Waits_0);
+        assert(wakers.all()[before.len() as int] == line[first].turn->Waits_0);
         assert forall |x: Waiter<G>| #[trigger] line.contains(x) && x != line[first] implies self.waiters@.contains(x) by {
           let i = line.index_of(x);
           assert(self.waiters@[if i > first { i - 1 } else { i }] == x);
         }
-        assert forall |w: Waker| wakers.contains(w) implies rest@.contains(w) by {
-          assert(rest@[wakers.index_of(w)] == w);
+        assert forall |w: Waker| before.contains(w) implies wakers.all().contains(w) by {
+          assert(wakers.all()[before.index_of(w)] == w);
         }
       }
     }
-    Wakers { first: None, rest }
+    wakers
   }
 
   /// For the next that comes, if nobody waits. At most one is kept.
@@ -599,12 +601,64 @@ impl Wakers {
     (if self.first is Some { seq![self.first.unwrap()] } else { Seq::empty() }) + self.rest@
   }
 
+  /// The first needs no memory of its own.
+  fn push(&mut self, waker: Waker)
+    requires old(self).first is None ==> old(self).rest@.len() == 0,
+    ensures final(self).first is Some && final(self).all() == old(self).all().push(waker),
+  {
+    if self.first.is_none() {
+      self.first = Some(waker);
+    } else {
+      self.rest.push(waker);
+    }
+    assert(self.all() =~= old(self).all().push(waker));
+  }
+
+  /// Not inlined, so that a release of a semaphore for which nobody waits saves fewer registers.
   #[verifier::external_body]
-  pub(crate) fn wake(self) {
-    self.first.into_iter().chain(self.rest).for_each(Waker::wake);
+  #[inline(never)]
+  pub(crate) fn wake(self) -> (r: Tracked<Called>)
+    ensures r@.wakers() == self.all(),
+  {
+    let mut wakers = WakeAll(self.first.into_iter().chain(self.rest));
+    while let Some(waker) = wakers.0.next() {
+      waker.wake();
+    }
+    Tracked::assume_new()
   }
 }
 
+/// Shows that these wakers were called. Only `Wakers::wake` makes one, and nothing outside this file can.
+pub(crate) tracked struct Called {
+  ghost wakers: Seq<Waker>,
+}
+
+impl Called {
+  pub(crate) closed spec fn wakers(self) -> Seq<Waker> {
+    self.wakers
+  }
+}
+
+/// Those of `wakers`, if there are any.
+pub(crate) open spec fn all_of(wakers: Option<Wakers>) -> Seq<Waker> {
+  match wakers { Some(wakers) => wakers.all(), None => Seq::empty() }
+}
+
+pub(crate) open spec fn called_by(called: Option<Called>) -> Seq<Waker> {
+  match called { Some(called) => called.wakers(), None => Seq::empty() }
+}
+
+}
+
+/// If a waker panics, the others are woken before the panic goes on: they have left the queue, so nobody else would.
+struct WakeAll<I: Iterator<Item = Waker>>(I);
+
+impl<I: Iterator<Item = Waker>> Drop for WakeAll<I> {
+  fn drop(&mut self) {
+    for waker in &mut self.0 {
+      contain(|| waker.wake());
+    }
+  }
 }
 
 /// For the only receiver or sender of a channel.

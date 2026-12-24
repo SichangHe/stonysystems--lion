@@ -232,33 +232,23 @@ fn poll_read_ready_spins() -> Check {
   })
 }
 
-/// A type of the user says which addresses there are.
-struct Addresses(Vec<std::net::SocketAddr>, std_mpsc::Sender<std::thread::ThreadId>);
-
-impl lion::net::ToSocketAddrs for Addresses {
-  type Iter = std::vec::IntoIter<std::net::SocketAddr>;
-
-  fn to_socket_addrs(&self) -> std::io::Result<Self::Iter> {
-    self.1.send(std::thread::current().id()).unwrap();
-    Ok(self.0.clone().into_iter())
-  }
-}
-
 fn connect_tries_all_addresses() -> Check {
   let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
   // Bound but not listening, so that nobody else gets it: a connection is refused.
   let refusing = lion::net::TcpSocket::new_v4().unwrap();
   refusing.bind("127.0.0.1:0".parse().unwrap()).unwrap();
   let addresses = vec![refusing.local_addr().unwrap(), listener.local_addr().unwrap()];
-  let result = run(TcpStream::connect(Addresses(addresses, std_mpsc::channel().0)));
+  let result = run(TcpStream::connect(&addresses[..]));
   result.map(|_| ()).map_err(|e| format!("the second address listens, but: {e}"))
 }
 
-/// Names go the same way: `str` calls `std`'s lookup in `to_socket_addrs`.
+/// So the first poll cannot have the answer yet.
 fn names_are_looked_up_off_the_thread() -> Check {
-  let (tx, rx) = std_mpsc::channel();
-  run(async { drop(TcpListener::bind(Addresses(vec!["127.0.0.1:0".parse().unwrap()], tx)).await) });
-  check(rx.recv().unwrap() != std::thread::current().id(), "the lookup blocks the runtime's thread")
+  let pending = run(async {
+    let mut bind = std::pin::pin!(TcpListener::bind("localhost:0"));
+    bind.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending()
+  });
+  check(pending, "the lookup blocks the runtime's thread")
 }
 
 fn dropped_write_half() -> Check {
@@ -304,8 +294,10 @@ fn flavor_is_ignored() -> Check {
   async fn n_threads() -> usize {
     std::fs::read_dir("/proc/self/task").unwrap().count()
   }
-  let n = n_threads();
-  check(n >= 3, format!("{n} threads instead of at least 3"))
+  let before = std::fs::read_dir("/proc/self/task").unwrap().count();
+  let n = n_threads() - before;
+  // The caller's is the third one.
+  check(n == 2, format!("{n} new threads instead of 2"))
 }
 
 type Code = Arc<dyn Fn() + Send + Sync>;
@@ -374,7 +366,7 @@ fn try_io_of_a_write_stops_a_read() -> Check {
     theirs.write_all(b"xy").unwrap();
     check(ours.read_u8().await.unwrap() == b'x', "wrong")?;
     lion::time::sleep(Duration::from_millis(20)).await;
-    let _ = ours.try_io(0u8, || Err::<(), _>(std::io::ErrorKind::WouldBlock.into()));
+    let _ = ours.try_io(lion::io::Interest::WRITABLE, || Err::<(), _>(std::io::ErrorKind::WouldBlock.into()));
     check(ours.read_u8().await.unwrap() == b'y', "wrong")
   })
 }
@@ -431,7 +423,6 @@ tests! {
   panic_in_a_blocking_closure
   blocking_closure_waits_for_a_later_one
   data_and_end_in_one_event
-  #[ignore = "known problem: one is never woken"]
   two_tasks_accept
   recv_after_close
   two_borrows_of_a_watch
@@ -441,29 +432,21 @@ tests! {
   two_runtimes_one_dropped
   sleep_ends_early
   first_tick
-  #[ignore = "known problem: polls without a pause"]
   poll_read_ready_spins
-  #[ignore = "known problem: it tries only the first"]
   connect_tries_all_addresses
-  #[ignore = "known problem: the lookup blocks the runtime"]
   names_are_looked_up_off_the_thread
-  #[ignore = "known problem: the peer sees no end"]
   dropped_write_half
   notify_one_twice
   watch_without_receivers
   broadcast_without_receivers
-  #[ignore = "known problem: one thread only"]
   flavor_is_ignored
   waker_clone_uses_the_semaphore
   broadcast_value_with_its_own_sender
   broadcast_keeps_a_value_all_have_seen
   #[ignore = "known problem: some run only in `block_on`"]
   task_of_several_threads_without_block_on
-  #[ignore = "known problem: waits for ever"]
   read_after_the_runtime_ended
-  #[ignore = "known problem: waits for ever"]
   udp_refused
-  #[ignore = "known problem: the reader waits for ever"]
   try_io_of_a_write_stops_a_read
   spawn_in_a_thread_local_destructor
 }

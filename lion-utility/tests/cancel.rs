@@ -200,3 +200,17 @@ fn notify_waiters_reaches_one_made_before_it() {
   assert!(std::pin::pin!(before).poll(&mut cx).is_ready());
   assert!(std::pin::pin!(after).poll(&mut cx).is_pending());
 }
+
+// A waiter that `notify_waiters` sent away and that is dropped before it looks must not take the
+// notification that `notify_one` kept for the next one to come.
+#[test]
+fn dropped_notified_leaves_the_kept_notification() {
+  let notify = Notify::new();
+  let mut a = Box::pin(notify.notified());
+  assert!(poll_once(&mut a).is_pending()); // a waits
+  notify.notify_waiters(); // a is sent away, but does not look
+  notify.notify_one(); // nobody waits: one notification is kept
+  drop(a); // a goes away without looking
+  let mut b = Box::pin(notify.notified());
+  assert!(poll_once(&mut b).is_ready(), "the kept notification is gone");
+}

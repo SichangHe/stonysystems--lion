@@ -1,11 +1,14 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::reactor::Reactor;
+use crate::io_driver::IoDriver;
 use crate::reactor::enter::with_current_reactor;
-use crate::io_resource::IoResource;
-use crate::types::{Instant, Interest, IoResult, ResourceId, Source, Waker};
+use crate::io_resource::{IoResource, Seen};
+use crate::types::{Instant, Interest, IoError, IoResult, OsSource, ResourceId, Source, Waker};
 use lion_timer_wheel::Timer;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::ops::Deref;
+use std::os::fd::RawFd;
 use std::sync::Arc;
 
 // Park-cycle clock cache. `get_current_time_action` (the reactor's one real
@@ -25,6 +28,69 @@ pub fn store_cached_now(now_ms: u64) {
   CACHED_NOW.with(|c| c.set(Some(now_ms)));
 }
 
+thread_local! {
+  /// The reactors whose threads wait until this thread is done.
+  static WAIT_FOR_US: RefCell<Vec<Arc<IoDriver>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// For a new thread that this one will wait for: which reactors stand still meanwhile.
+pub struct StandStill(Vec<Arc<IoDriver>>);
+
+impl StandStill {
+  pub fn new() -> Self {
+    let mut drivers = WAIT_FOR_US.with_borrow(Vec::clone);
+    drivers.extend(with_current_reactor(|reactor| reactor.registrations.driver().clone()));
+    StandStill(drivers)
+  }
+
+  /// To be called on the new thread.
+  pub fn note(self) {
+    WAIT_FOR_US.set(self.0);
+  }
+}
+
+const NO_REACTOR: &str = "no Lion runtime is running here, or a waker used its reactor during a park";
+
+/// A resource that the OS knows. Neither `Clone` nor made elsewhere, and used up by `deregister`: so
+/// it is deregistered at most once. Without that it stays registered.
+pub struct Registration {
+  resource: Arc<IoResource>,
+  /// What the source gave then.
+  fd: RawFd,
+}
+
+impl Deref for Registration {
+  type Target = Arc<IoResource>;
+
+  fn deref(&self) -> &Arc<IoResource> {
+    &self.resource
+  }
+}
+
+impl Registration {
+  /// Must be called while the source that was registered still lives. Also works where the resource's reactor
+  /// is not the current one, or is gone.
+  ///
+  /// If `source` has another number, it is not the one that was registered. Then the OS may still
+  /// know the resource, so that stays as long as the reactor.
+  pub fn deregister(self, source: &impl OsSource) -> IoResult<()> {
+    let Registration { resource, fd } = self;
+    let source = &mut Source::new(source);
+    if source.fd != fd {
+      return IoResult::Err(IoError { inner: std::io::ErrorKind::InvalidInput.into() });
+    }
+    let result = with_current_reactor(|reactor| {
+      let ours = Arc::ptr_eq(reactor.registrations.driver(), resource.driver());
+      ours.then(|| reactor.deregister_io_resource(&resource, source))
+    });
+    match result.flatten() {
+      Some((result, _wakers)) => result,
+      // Its wakers stay until the resource is freed.
+      None => resource.driver().deregister(&resource, source),
+    }
+  }
+}
+
 #[derive(Copy, Clone)]
 pub struct ReactorHandle;
 
@@ -42,55 +108,60 @@ impl ReactorHandle {
     CACHED_NOW.with(|c| c.get()).map(|ms| Instant { inner: ms })
   }
 
-  pub fn register_io_resource(
-    &self,
-    source: &mut Source,
-    interest: Interest,
-  ) -> IoResult<Arc<IoResource>> {
-    with_current_reactor(|reactor| reactor.register_io_resource(source, interest))
-      .expect("ReactorHandle used outside reactor context")
+  pub fn register_io_resource(&self, source: &impl OsSource, interest: Interest) -> IoResult<Registration> {
+    let source = &mut Source::new(source);
+    let result = with_current_reactor(|reactor| reactor.register_io_resource(source, interest));
+    match result.expect(NO_REACTOR) {
+      IoResult::Ok(resource) => IoResult::Ok(Registration { resource, fd: source.fd }),
+      IoResult::Err(e) => IoResult::Err(e),
+    }
   }
 
-  /// Also works where the resource's reactor is not the current one, or is gone.
+  /// Whether `set_waker` would take a waker for `resource` here.
+  pub fn is_here(&self, resource: &IoResource) -> bool {
+    with_current_reactor(|reactor| Arc::ptr_eq(reactor.registrations.driver(), resource.driver())).unwrap_or(false)
+  }
+
+  /// Stores the waker in the reactor's own place, which its log shows. `seen` is the look that found
+  /// the resource not ready.
   ///
-  /// `source` must be what `resource` was registered with, and a resource must be deregistered
-  /// only once: the reactor's proofs need that, and else sockets lose events.
-  pub fn deregister_io_resource(
-    &self,
-    resource: &Arc<IoResource>,
-    source: &mut Source,
-  ) -> IoResult<()> {
-    let result = with_current_reactor(|reactor| {
-      let ours = Arc::ptr_eq(reactor.registrations.driver(), resource.driver());
-      ours.then(|| reactor.deregister_io_resource(resource, source))
+  /// Gives the waker back, and stores nothing, if the resource's reactor is not at hand: not the current
+  /// one, or in use, as in a waker that a park calls.
+  ///
+  /// Wakes at once if an event came since `seen`, which found the waker before or none: on that
+  /// reactor's thread, or here, if code that the caller ran since then parked the reactor.
+  pub fn set_waker(&self, seen: Seen<'_>, interest: Interest, waker: Waker) -> Result<(), Waker> {
+    let resource = seen.resource();
+    let mut waker = Some(waker);
+    let old_wakers = with_current_reactor(|reactor| {
+      if !Arc::ptr_eq(reactor.registrations.driver(), resource.driver()) {
+        return None;
+      }
+      Some(reactor.set_waker(resource, interest, waker.take()?))
     });
-    match result.flatten() {
-      Some((result, _wakers)) => result,
-      // Its wakers stay until the resource is freed.
-      None => resource.driver().deregister(resource, source),
+    if let Some(waker) = waker {
+      return Err(waker);
     }
+    // When nothing borrows the reactor: this can run any code. If that parks, an event from then finds
+    // the new waker.
+    drop(old_wakers);
+    seen.wake_if_event_since(interest);
+    Ok(())
   }
 
-  /// Fails on another thread than that of the resource's reactor, which could miss an event there
-  /// between the last attempt and this call, and then never wake.
-  pub fn set_waker(&self, resource: &IoResource, interest: Interest, waker: Waker) -> std::io::Result<()> {
-    let mut waker = Some(waker);
-    // All wakers are dropped when nothing borrows the reactor: that can run any code.
-    let old_wakers = with_current_reactor(|reactor| {
-      let ours = Arc::ptr_eq(reactor.registrations.driver(), resource.driver());
-      (ours || resource.driver().is_of_this_thread())
-        .then(|| reactor.set_waker(resource, interest, waker.take().unwrap()))
-    });
-    if old_wakers.flatten().is_none() {
-      assert!(!resource.driver().is_of_this_thread(), "ReactorHandle used outside reactor context");
-      resource.assume_ready(interest);
-      return Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "this Lion socket belongs to a runtime on another thread and cannot wait here. Use it in a task of that \
-         runtime, or make it in the runtime that uses it, for example from a std socket with `from_std`",
-      ));
-    }
-    Ok(())
+  /// As `set_waker`, but works anywhere: stores the waker in the second place, which no log shows. An
+  /// event wakes both places, and neither replaces the waker of the other.
+  pub fn set_waker_elsewhere(&self, seen: Seen<'_>, interest: Interest, waker: Waker) {
+    drop(seen.resource().set_waker_elsewhere(interest, waker));
+    seen.wake_if_event_since(interest);
+  }
+
+  /// Whether this thread would wait for itself if it waited for an event of `resource`.
+  pub fn stands_still(&self, resource: &IoResource) -> bool {
+    // Fails in destructors of other thread-locals.
+    WAIT_FOR_US
+      .try_with(|drivers| drivers.borrow().iter().any(|driver| Arc::ptr_eq(driver, resource.driver())))
+      .unwrap_or(false)
   }
 
   /// Uses the allocation of the timer that was deregistered last, if it can. A deadline that
@@ -106,7 +177,7 @@ impl ReactorHandle {
       let deadline = Instant { inner: deadline.inner.max(reactor.wheel.elapsed + 1) };
       reactor.register_timer(deadline, waker)
     })
-      .expect("ReactorHandle used outside reactor context");
+      .expect(NO_REACTOR);
     result
   }
 

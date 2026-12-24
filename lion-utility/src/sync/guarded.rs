@@ -26,6 +26,9 @@ pub struct Lock<T: Invariant>(Mutex<T>);
 impl<T: Invariant> Lock<T> {
   pub uninterp spec fn id(&self) -> T::Id;
 
+  /// At some time, somebody who had this lock changed the contents from `before` to `after`. Only `with` shows it.
+  pub uninterp spec fn has_changed(&self, before: T, after: T) -> bool;
+
   #[verifier::external_body]
   pub const fn new(value: T, id: Ghost<T::Id>) -> (r: Self)
     requires value.inv(id@),
@@ -44,7 +47,8 @@ impl<T: Invariant> Lock<T> {
       forall |value: &mut T, r: R| value.inv(self.id()) && #[trigger] f.ensures((value,), r)
         ==> final(value).inv(self.id()),
     ensures
-      exists |value: &mut T| value.inv(self.id()) && #[trigger] f.ensures((value,), r),
+      exists |value: &mut T| value.inv(self.id()) && #[trigger] f.ensures((value,), r)
+        && self.has_changed(*value, *final(value)),
   {
     f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
   }

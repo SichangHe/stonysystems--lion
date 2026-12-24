@@ -71,3 +71,9 @@ impl std::fmt::Debug for IoError {
     self.inner.fmt(f)
   }
 }
+
+impl From<IoError> for std::io::Error {
+  fn from(e: IoError) -> Self {
+    e.inner
+  }
+}

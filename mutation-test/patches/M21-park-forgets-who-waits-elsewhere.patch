@@ -1,0 +1,12 @@
+diff --git a/lion-reactor/src/reactor/park.rs b/lion-reactor/src/reactor/park.rs
+--- a/lion-reactor/src/reactor/park.rs
++++ b/lion-reactor/src/reactor/park.rs
+@@ -550,6 +550,8 @@
+       let rid: Ghost<ResourceIdView> = Ghost(event.resource.resource()@);
+       let resource = self.registrations.get(&event.resource);
+       let (waker_opt, elsewhere, marked) = resource.mark_ready(event, Tracked(self.io_wakers.borrow().tracked_borrow(rid@)));
++      // M21: who waits on another thread is forgotten
++      let elsewhere: Option<Waker> = None;
+       let called = match elsewhere {
+         Some(waker) => {
+           let Tracked(called) = call_waker_set_elsewhere(waker);

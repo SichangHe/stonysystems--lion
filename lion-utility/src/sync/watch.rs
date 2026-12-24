@@ -1,7 +1,8 @@
 //! A channel that keeps only the last value. The verified `WatchKernel` counts the versions.
 //!
-//! TODO: slow: with 1 receiver, 0.66 of the throughput of the version before (median 141 ns instead of 100), and
-//! 0.79 with 64. Neither the cause nor a better way is known.
+//! TODO: slow: with 1 receiver, a message costs 146 ns instead of 112 in the version before, which had one lock for all. This
+//! one takes four locks to send and six to wait, wake up and read. To try: keep the version and the number of senders in
+//! atomic numbers too, so that `look` needs no lock and `borrow` only that of the value.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::sync::notify::Notify;
@@ -129,6 +130,7 @@ impl<T> Sender<T> {
 
   /// Gives the value back if there is no receiver.
   pub fn send(&self, value: T) -> Result<(), SendError<T>> {
+    // Before the value is locked: without receivers, this must also work while somebody holds a `Ref`.
     if self.receiver_count() == 0 {
       return Err(SendError(value));
     }

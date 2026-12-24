@@ -1,7 +1,7 @@
 diff --git a/lion-reactor/src/io_resource.rs b/lion-reactor/src/io_resource.rs
 --- a/lion-reactor/src/io_resource.rs
 +++ b/lion-reactor/src/io_resource.rs
-@@ -147,7 +147,7 @@
+@@ -210,7 +210,7 @@
    {
      let mode = event.mode;
      let closed = match mode {
