@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
-index 8c6cdaf..5e2f2f8 100644
+index 73170bf..70fc52f 100644
 --- a/lion-executor/src/types/queues.rs
 +++ b/lion-executor/src/types/queues.rs
-@@ -632,6 +632,13 @@ impl WokenQueue {
+@@ -646,6 +646,13 @@ impl WokenQueue {
          before, *g, self.key(), n, id, if before.entries[id].flags.value() is Idle { Some(id) } else { None });
      }
      if let Flags::Idle = flags {

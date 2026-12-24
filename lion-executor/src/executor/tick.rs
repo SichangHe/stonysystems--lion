@@ -1,5 +1,6 @@
 use super::Executor;
 use super::inv::*;
+use crate::types::QueueSm;
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;
@@ -87,6 +88,7 @@ impl Executor {
     ensures
       final(self).inv(),
       final(self).event_interval == old(self).event_interval,
+      final(self).wake_ctx.ids() == old(self).wake_ctx.ids(),
       *old(count) <= *final(count) <= final(self).event_interval,
       grows_by(old(self).log@, final(self).log@, in_loop()),
       n_polls(final(self).log@) - n_polls(old(self).log@) == *final(count) - *old(count),
@@ -98,6 +100,7 @@ impl Executor {
       invariant
         self.inv(),
         self.event_interval == old(self).event_interval,
+        self.wake_ctx.ids() == old(self).wake_ctx.ids(),
         *old(count) <= *count <= self.event_interval,
         grows_by(old(self).log@, self.log@, in_loop()),
         n_polls(self.log@) - n_polls(old(self).log@) == *count - *old(count),
@@ -134,15 +137,19 @@ impl Executor {
     }
   }
 
+  /// `earlier`: what was in the queue's log at some time before the tick. The worker's log has all of it afterwards.
   #[verifier::spinoff_prover]
-  pub fn tick(&mut self)
+  pub fn tick(&mut self, earlier: Tracked<QueueSm::logged>)
     requires
       old(self).inv(),
+      earlier@.instance_id() == old(self).wake_ctx.ids().queue.sm,
       executor_inv(old(self).log@, old(self).event_interval as nat),
     ensures
       final(self).inv(),
       final(self).event_interval == old(self).event_interval,
+      final(self).wake_ctx.ids() == old(self).wake_ctx.ids(),
       executor_inv(final(self).log@, final(self).event_interval as nat),
+      earlier@.element().is_prefix_of(queue_log(final(self).log@)),
   {
     hide(executor_inv);
     hide(Executor::state_ok);
@@ -159,7 +166,7 @@ impl Executor {
     let ghost l3 = self.log@;
     let ghost polled = count > 0;
 
-    self.park();
+    self.park(Tracked(earlier.borrow()));
     let ghost l4 = self.log@;
 
     self.poll_loop(&mut count);
@@ -170,6 +177,8 @@ impl Executor {
     proof {
       inv_after_quiet_event(pre_end, *self, self.log@.last());
       parts_of_inv(*self);
+      queue_log_grows(l4, l5);
+      after_push(l5, self.log@.last());
       after_tick(l0, l1, l3, l4, l5, self.log@, self.event_interval as nat, polled);
     }
   }

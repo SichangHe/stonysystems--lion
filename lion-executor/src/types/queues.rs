@@ -460,7 +460,7 @@ impl QueueParts {
     let (ptrs, Tracked(ptrs_perm)) = PCell::new(VecDeque::new());
     let (closed, Tracked(closed_perm)) = PCell::new(false);
     let tracked (names, _) = TaskSet::new(Set::empty());
-    let tracked (Tracked(sm), Tracked(log), Tracked(queue), Tracked(n_seen), Tracked(polling), Tracked(seen), _, _, Tracked(sleep)) =
+    let tracked (Tracked(sm), Tracked(log), Tracked(queue), Tracked(n_seen), Tracked(polling), Tracked(seen), _, _, _, Tracked(sleep)) =
       QueueSm::Instance::initialize();
     let tracked sleep = SleepToken::new(sm.clone(), sleep);
     let tracked log = QueueLog::new(sm.clone(), log);
@@ -509,6 +509,20 @@ impl WokenQueue {
     &&& self.closed.id() == self.key().queue.closed
     &&& self.log@.id() == self.key().queue.sm
     &&& self.ids@.id() == self.key().tasks
+  }
+
+  /// What the log of the queue is now, for `Executor::tick`. Costs nothing at run time.
+  #[inline(always)]
+  pub fn note_log(&self) -> (r: Tracked<QueueSm::logged>)
+    ensures r@.instance_id() == self.key().queue.sm,
+  {
+    proof { use_type_invariant(self); }
+    let tracked log = self.log.borrow();
+    let tracked mut noted = None;
+    open_atomic_invariant!(log.inv() => l => {
+      proof { noted = Some(log.note(&l)); }
+    });
+    Tracked(noted.tracked_unwrap())
   }
 
   /// Where a new task gets its ID.
@@ -759,13 +773,14 @@ impl Locked<'_> {
     self.len()
   }
 
-  /// `look` at the end of a sleep.
+  /// `look` at the end of a sleep: sees all that came until now, so also what was in the log earlier.
   #[inline(always)]
   pub fn look_after_sleep(
     &mut self,
     Tracked(seen): Tracked<&mut QueueSm::seen>,
     Tracked(ids): Tracked<&mut IdLog>,
     Tracked(sleep): Tracked<&mut SleepToken>,
+    Tracked(earlier): Tracked<&QueueSm::logged>,
   )
     requires
       old(self).wf(),
@@ -773,6 +788,7 @@ impl Locked<'_> {
       old(seen).instance_id() == old(self).key().queue.sm,
       old(sleep).id() == old(self).key().queue.sm,
       old(sleep)@.stage is Asleep,
+      earlier.instance_id() == old(self).key().queue.sm,
     ensures
       final(self).wf(),
       final(self).key() == old(self).key(),
@@ -782,6 +798,7 @@ impl Locked<'_> {
       looked(old(seen).value(), *old(ids), final(seen).value(), *final(ids)),
       final(sleep).id() == old(sleep).id(),
       final(sleep)@ == (Sleep { stage: SleepStage::Awake, n_over: old(sleep)@.n_over + 1 }),
+      earlier.element().is_prefix_of(final(seen).value().log),
   {
     proof { use_type_invariant(self.queue); }
     let tracked log = self.queue.log.borrow();
@@ -790,6 +807,7 @@ impl Locked<'_> {
       proof {
         let tracked g = self.tokens.borrow_mut();
         let before = *g;
+        g.sm.grew_since(earlier.element(), &log, earlier);
         g.sm.now_extends_seen(&log, &g.queue, seen);
         g.sm.seen_agrees(&g.queue, &g.n_seen, seen);
         sleep.wake_up(&log, &g.queue, &mut g.n_seen, seen);
@@ -1382,7 +1400,7 @@ impl Locked<'_> {
       proof {
         let tracked g = self.tokens.borrow_mut();
         // The queue keeps the executor's token, which gets a useless one.
-        let tracked (_, _, _, _, _, Tracked(mut other), _, _, _) = QueueSm::Instance::initialize();
+        let tracked (_, _, _, _, _, Tracked(mut other), _, _, _, _) = QueueSm::Instance::initialize();
         vstd::modes::tracked_swap(seen, &mut other);
         g.sm.take_all(&log, &mut g.queue, &mut g.n_seen, &mut other);
         g.seen = Some(other);

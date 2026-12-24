@@ -117,7 +117,9 @@ theorems:
     verified, calls `tick` again after it, though what `tick` requires is not shown then. The code uses neither
     the log nor the token.
   - That a thread which wakes a task ever gets the lock. Proven is that its wake cannot return before the task has
-    joined, if it was idle. How long it may take is not bounded yet. The theorem will need a bound, in ticks.
+    joined, if it was idle. How long it may take is not proven. The
+    theorem assumes that the task is in the queue in time (`called_wakers_wake` and `somebody_wakes_in_time` in
+    lion-liveness), counted in ticks of the worker that owns the task.
   - Which of two entries comes first in the worker's log: a poll, or that the task joined again after it. The code logs the poll
     first (`Executor::poll_task`), but Verus would also accept the other order.
   - That shutdown and the last reference free everything. Tests under Miri check that.
@@ -347,11 +349,39 @@ theorems:
   the assumption that a tick ends, and that others get it under the one that each `Waking` is
   followed by its `Joined` in time.
   When an executor goes away, it holds the lock until all its tasks are marked as done, however many there are.
-- **The top theorem is not on this branch.** The joined liveness theorem over executor, reactor and tasks
-  fits the executor from before this queue, and its files are removed here. A version for exactly one
-  worker is on branch `one-worker-theorem`. What this file says below about the theorem, its
-  assumptions and its environment is about the version before. On this branch lion-liveness proves the
-  parts: the wait in the queue (`waiting_task_is_polled`), and what the reactor does.
+- **The top theorem holds under assumptions.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
+  of workers (`every_task_finishes`), and `composed/proof/every_task_finishes.rs` proves it. The proof speaks of logs. That the
+  code writes such logs is proven only where that file says PROVEN. The assumptions do not contradict each other. Three whole
+  runs show it: `the_assumptions_can_hold` with one timer,
+  `the_assumptions_can_hold_with_a_socket` with a socket, a timeout dropped early, and a wake by another
+  thread, and `the_assumptions_can_hold_for_a_server`, where the future of `block_on` accepts connections
+  and spawns a task for each. That a called waker puts the task into its queue in time is assumed. That a
+  woken task joins only the queue that it was spawned into is proven at the code (`WokenQueue::wake` in lion-executor),
+  and is no part of the theorem. The theorem
+  before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
+  below about the theorem, its assumptions and its environment is about the version before. What the new statement assumes
+  is marked ASSUMED in that file. Known limits:
+  - Each worker has its own reactor and its own task numbers, as in the code. One reactor for all workers does not fit.
+  - **Nobody may take a socket or timer away while our task waits for it.** A task may use a socket that another one opened,
+    one may read while another writes, and nothing is asked of sockets that our task does not wait for. But until our waker
+    is called, nobody may drop the socket, nor set a different waker for the same direction. If two tasks wait for one
+    direction with `poll_*` methods, the last one replaces the waker of the first, as in Tokio. Then the theorem does not cover
+    the first, which may really wait for ever. Otherwise the first keeps its place and stays covered.
+  - Other tasks can still break it for ours if they block the thread, or put more than `max_local_q` tasks into the queue.
+  - It assumes that the reactor does one round per tick, and that each wait of a task for a timer or socket has its event in
+    the reactor's log. No proof links the logs of the crates.
+  - Within one worker the logs fit for timers that are set again, dropped early, or dropped after they fired. This is
+    checked by reading the code and against the statement, not proven. `SleepKernel` gives the utility log
+    `result: true` in each case, also for a timer that had fired. The rules ignore that field.
+  - **A socket or sleep waited for on another worker than its own.** The wait has no event in the right reactor, so the
+    theorem says nothing about the task while it waits so. Other tasks are not affected. So a server whose connections go to
+    tasks of other workers works, but these tasks are not covered. The same holds for a socket of another runtime on the
+    same thread.
+  - **Wakers without a log entry are not covered.** These are the wakers in the list of a socket (`set_waker_elsewhere`, see the
+    top of this file). They have a place of their own, so they never replace the waker that the log shows, and the tasks
+    whose waker it shows stay covered.
+  - A sleep that is dropped outside of all runtimes, or by a waker inside a park, has no event for the drop. The theorem says
+    nothing about the task whose log has that drop. The timer stays until its time.
 - **The top theorem (before) is a bounded, filtered (□env ⇒ ◇goal) statement** (theorem statement scope): it quantifies
   over runs that maintain the environment assumptions at every state, and does not
   itself assert such runs exist from every qualifying state. Non-vacuity is
@@ -397,19 +427,11 @@ theorems:
   decoupled from the task-completion bound `cap`; the proof budget is
   chunk = K + B + C + cap + 2 with B the io bound (io wake window B + 1 rounds).
 
-- **The model's clock is idealized to strict monotonicity** (environment
-  idealization; identified by audit): the env clause
-  `timestamps_strictly_increasing` demands every pair of `GetCurrentTime`
-  events observe strictly increasing timestamps, while the implementation
-  clock (`get_current_time_action`) is millisecond-granularity and only
-  non-strictly clamped (`result >= wheel.elapsed`). A run in which two clock
-  reads land in the same millisecond therefore falls outside the theorem's
-  □env-filtered domain — the theorem speaks to executions at the time scale
-  where each observation sees a fresh timestamp. Strictness is load-bearing
-  for the timer bound (the proof counts clock reads as progress toward the
-  deadline); weakening it to non-decreasing would require a replacement
-  progress source (e.g. a time-advances-across-park clause) and is left as
-  future work.
+- **The clock need not move between two looks.** The reactor looks at the clock once per park, in milliseconds, so
+  many ticks of a busy worker see the same time. The theorem before excluded such runs: it wanted a later time at each
+  look. The one in `composed/spec/theorem.rs` assumes only that the deadline of a timer that the task waits for
+  shows within `max_timer_rounds` rounds of the reactor (`deadline_comes_within`). For a busy worker that number is large,
+  as it counts rounds. That the clock never goes back is not assumed: the proof of the wake (`timer_wakes`) does not need it.
 - **All loops that Verus reads are proven to end, except one.** Trusted and plain Rust is not read. This does not cover the code that a
   drop at the end of a scope runs, nor a wait for a lock (see the semaphore's part below).
 - **One loop is not proven to end**: that of `Readiness::clear` (`lion-reactor/src/readiness.rs`), which each read or write of a socket

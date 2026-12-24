@@ -58,6 +58,7 @@ impl Executor {
       old(self).inv(),
     ensures
       final(self).event_interval == old(self).event_interval,
+      final(self).wake_ctx.ids() == old(self).wake_ctx.ids(),
       old(self).queue().len() > 0 ==> ret is Some,
       match ret {
         Some(turn) => final(self).polls(turn)

@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
-index 8c6cdaf..3d125a5 100644
+index 73170bf..4d002ec 100644
 --- a/lion-executor/src/types/queues.rs
 +++ b/lion-executor/src/types/queues.rs
-@@ -1163,7 +1163,7 @@ impl Locked<'_> {
+@@ -1181,7 +1181,7 @@ impl Locked<'_> {
        Guarded::lemma_flags_changed(before, *g, k, n, id, if was_woken { Some(id) } else { None });
      }
      if was_woken {

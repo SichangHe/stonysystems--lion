@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
-index 8c6cdaf..c511b93 100644
+index 73170bf..a7165e3 100644
 --- a/lion-executor/src/types/queues.rs
 +++ b/lion-executor/src/types/queues.rs
-@@ -962,7 +962,7 @@ impl Locked<'_> {
+@@ -980,7 +980,7 @@ impl Locked<'_> {
      let ghost k = self.queue.key();
      let ghost before = self.tokens@;
      let ghost q0 = before.contents();
