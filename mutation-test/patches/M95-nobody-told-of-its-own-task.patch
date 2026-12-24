@@ -1,0 +1,14 @@
+diff --git a/lion-executor/src/crew.rs b/lion-executor/src/crew.rs
+index ec03528..682c915 100644
+--- a/lion-executor/src/crew.rs
++++ b/lion-executor/src/crew.rs
+@@ -121,7 +121,8 @@ impl Crew {
+         idle.n_searching += u32::from(one.is_some());
+         has_own.set(one.is_some_and(|one| self.workers[one as usize].is_busy.swap(true, Ordering::Relaxed)));
+         one
+-      }, |_, left| left || has_own.get());
++      }, |_, left| left); // M95
++
+       // Else somebody was faster.
+       if let Some(one) = one { return self.workers[one as usize].interrupt.wake(); }
+     }

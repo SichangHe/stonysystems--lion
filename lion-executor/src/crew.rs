@@ -5,6 +5,10 @@
 //! searches. Then it only leaves a mark (`LEFT`). The woken one finds the task, or finds another one. In the second case, if it is the last that searches and the
 //! mark is there, it wakes the next. So tasks that come in a burst wake one worker after the other, until one finds nothing.
 //!
+//! The woken one may take a task of its own first. Then the mark must be there, so that it wakes the next. If its own task came before it was chosen, whoever
+//! chose it leaves the mark. If it came after that, its sender does, as the chosen one counts as busy.
+//! Not right would be to choose another one instead: a sender may be slow to say so, and then a worker counts as busy that has done its task and sleeps again.
+//!
 //! Without the mark, workers would chase a single task that yields for ever: each that steals it would wake the next.
 //!
 //! **Why no task is overlooked.** A worker enters the list, and leaves the count of those that search, before it looks at each queue under
@@ -40,7 +44,7 @@ fn n_searching(counts: u64) -> u32 {
 
 struct OneOfAll {
   interrupt: InterruptHandle,
-  /// It is awake, or somebody has sent it a task since it entered the list. So it has something to do, and further tasks are for others.
+  /// It is awake, or since it entered the list somebody has sent it a task, or has chosen it to steal one. So it has something to do, and further tasks are for others.
   is_busy: AtomicBool,
 }
 
@@ -72,7 +76,11 @@ struct Leaves(Member);
 impl Drop for Leaves {
   fn drop(&mut self) {
     self.0.leave_list(false);
-    self.0.end_search();
+    if SEARCHES.get() {
+      self.0.end_search();
+      // Somebody chose it for a task, which it will not take.
+      self.0.crew.wake_one();
+    }
   }
 }
 
@@ -107,11 +115,13 @@ impl Crew {
         // One of them may have been the last, and be done. So again.
         continue;
       }
+      let has_own = Cell::new(false);
       let (one, _) = self.change(|idle| {
         let one = if idle.n_searching == 0 { idle.sleepers.pop() } else { None };
         idle.n_searching += u32::from(one.is_some());
+        has_own.set(one.is_some_and(|one| self.workers[one as usize].is_busy.swap(true, Ordering::Relaxed)));
         one
-      }, |_, left| left);
+      }, |_, left| left || has_own.get());
       // Else somebody was faster.
       if let Some(one) = one { return self.workers[one as usize].interrupt.wake(); }
     }
@@ -259,6 +269,56 @@ mod tests {
     // They left when their threads ended.
     let idle = crew.idle.lock().unwrap();
     assert!(idle.sleepers.is_empty() && idle.n_searching == 0);
+  }
+
+  /// Two workers sleep, and two tasks come: then none may sleep on. The one that would be woken first may get a task of its own,
+  /// or end.
+  #[test]
+  fn a_task_does_not_wait_for_one_that_has_its_own() {
+    type Case = (&'static str, fn(&Member, &Member));
+    let cases: [Case; 5] = [
+      ("its own first", |last, busy| { last.has_task(false); busy.has_task(false); }),
+      ("its own second", |last, busy| { busy.has_task(false); last.has_task(false); }),
+      ("its own second, from its reactor", |last, busy| { busy.has_task(false); last.has_task(true); }),
+      ("both its own", |last, _| { last.has_task(false); last.has_task(false); }),
+      ("it ends", |_, busy| busy.has_task(false)),
+    ];
+    for (name, tasks_come) in cases {
+      let (_reactors, interrupts): (Vec<_>, Vec<_>) = (0..3).map(|_| new_reactor().unwrap()).unzip();
+      let crew = Crew::new(interrupts);
+      let (busy, last) = (Member::new(crew.clone(), 0), Member::new(crew.clone(), 2));
+      // Worker 1 has no thread here, so it sleeps until somebody takes it out.
+      crew.workers[1].is_busy.store(false, Ordering::Relaxed);
+      crew.change(|idle| idle.sleepers.push(1), |_, left| left);
+      std::thread::scope(|scope| {
+        scope.spawn(|| {
+          last.enter_list();
+          tasks_come(&last, &busy);
+          if name != "it ends" {
+            last.leave_list(false);
+            // It takes its own task.
+            before_poll();
+          }
+        }).join().unwrap();
+      });
+      assert!(crew.idle.lock().unwrap().sleepers.is_empty(), "{name}: nobody comes for the other task");
+    }
+  }
+
+  /// A sender was slow: when it says that it gave a task, the worker has done it and sleeps again. It is still good for other tasks.
+  #[test]
+  fn a_late_word_of_a_task_does_not_hide_a_sleeper() {
+    let (_reactors, interrupts): (Vec<_>, Vec<_>) = (0..2).map(|_| new_reactor().unwrap()).unzip();
+    let crew = Crew::new(interrupts);
+    let (busy, sleeper) = (Member::new(crew.clone(), 0), Member::new(crew.clone(), 1));
+    std::thread::scope(|scope| {
+      scope.spawn(|| {
+        sleeper.enter_list();
+        sleeper.has_task(false);
+        busy.has_task(false);
+        assert!(crew.idle.lock().unwrap().sleepers.is_empty(), "nobody comes");
+      }).join().unwrap();
+    });
   }
 
   struct Moves(Reactor);

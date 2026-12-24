@@ -151,7 +151,8 @@ theorems:
     may wait up to 100 ms for a thief, or until its own worker is free. The wake of a task's own worker comes first and does not depend on it.
     Whoever sends a task looks at the list of sleepers after the task joined; a worker looks at all queues after it entered the list. The first is so in
     `tell`, which needs the proof that the task joined. The second is so in `Executor::park`, by reading. Miri tests both on a
-    copy of these steps (`crew.rs`, 32 seeds), and finds each of them turned round. `lion/tests/wakes_end_sleeps.rs` tests the real ones.
+    copy of these steps (`crew.rs`, 32 seeds), and finds each of them turned round. `lion/tests/wakes_end_sleeps.rs` tests the real ones, also that
+    a task does not wait for a woken worker that has one of its own.
     With one worker or `never_steal` there is no crew.
   - **Known cost, not measured in detail:** before a sleep, an idle worker takes the lock of each other queue. Two tasks that wake each other in turn, beside
     idle workers, are stolen again and again.
