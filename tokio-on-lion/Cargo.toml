@@ -8,15 +8,20 @@ publish = false
 
 # Tokio's names, so that dependencies can ask for them. They switch nothing: everything here is always on, and what is not here
 # does not compile. A feature that is not listed is an error of Cargo.
+# So `full` or `process` can be asked for, but there is no `tokio::process` to use.
 [features]
 default = []
 bytes = []
 fs = []
+full = []
+io-std = []
 io-util = []
 libc = []
 macros = []
 mio = []
 net = []
+parking_lot = []
+process = []
 rt = []
 rt-multi-thread = []
 signal = []
@@ -27,6 +32,7 @@ tokio-macros = []
 [dependencies]
 lion = { path = "lion/lion" }
 lion-executor = { path = "lion/lion-executor" }
+lion-utility = { path = "lion/lion-utility" }
 # Only the traits and helpers of `io`, and some macros. Not `rt`: so its runtime is not even compiled.
 real = { package = "tokio", git = "https://github.com/tokio-rs/tokio", tag = "tokio-1.55.0", features = ["io-util", "macros"] }
 tokio-macros = "~2.7.0"
