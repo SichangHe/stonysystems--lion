@@ -1,0 +1,31 @@
+[package]
+name = "lion-utility"
+version = "0.1.0"
+edition = "2021"
+authors = ["Lion Team"]
+description = "Formally verified Lion async utilities (verified kernel + thin glue)"
+license = "MIT"
+
+[dependencies]
+vstd = "=0.0.0-2026-12-20-0236"
+verus_state_machines_macros = "=0.0.0-2026-12-06-0432"
+lion-utility-spec = { path = "lion-utility-spec", package = "lion-utility-spec" }
+lion-framework-spec = { path = "../lion-framework-spec", package = "lion-framework-spec" }
+lion-reactor = { path = "../lion-reactor", package = "lion-reactor" }
+lion-executor = { path = "../lion-executor", package = "lion-executor" }
+mio = { version = "1.2.1", features = ["os-poll", "net"] }
+bytes = "1"
+socket2 = { version = "0.5", features = ["all"] }
+tokio = { git = "https://github.com/tokio-rs/tokio", tag = "tokio-1.55.0", default-features = false, features = ["io-util", "net"] }
+
+[dev-dependencies]
+tokio = { git = "https://github.com/tokio-rs/tokio", tag = "tokio-1.55.0", default-features = false, features = ["macros"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ["cfg(verus_keep_ghost)"] }
+
+[package.metadata.verus]
+verify = true
+
+[package.metadata.verus.ide]
+extra_args = "--crate-type=lib --expand-errors"

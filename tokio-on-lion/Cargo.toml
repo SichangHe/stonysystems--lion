@@ -1,0 +1,32 @@
+[package]
+name = "tokio"
+version = "1.55.0"
+edition = "2021"
+description = "Lion under Tokio's name, so that a program made for Tokio runs on Lion unchanged"
+license = "MIT"
+publish = false
+
+# Tokio's names, so that dependencies can ask for them. They switch nothing: everything here is always on, and what is not here
+# does not compile. A feature that is not listed is an error of Cargo.
+[features]
+default = []
+bytes = []
+fs = []
+io-util = []
+libc = []
+macros = []
+mio = []
+net = []
+rt = []
+rt-multi-thread = []
+signal = []
+sync = []
+time = []
+tokio-macros = []
+
+[dependencies]
+lion = { path = "lion/lion" }
+lion-executor = { path = "lion/lion-executor" }
+# Only the traits and helpers of `io`, and some macros. Not `rt`: so its runtime is not even compiled.
+real = { package = "tokio", git = "https://github.com/tokio-rs/tokio", tag = "tokio-1.55.0", features = ["io-util", "macros"] }
+tokio-macros = "~2.7.0"
