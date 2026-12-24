@@ -27,8 +27,4 @@ pub struct Reactor {
   pub pending_deregister: Option<(u64, u64)>,
 }
 
-pub struct ReactorGuard {
-  pub _private: (),
-}
-
 }

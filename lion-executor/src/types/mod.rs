@@ -21,7 +21,7 @@ pub(crate) use queues::{ExecutorTokens, Joins, QueueSm, Sleep, SleepStage, Sleep
 pub(crate) use task::{LiveTasks, NewTask, TaskRef, Turn};
 pub(crate) use lion_executor_spec::types::TaskView;
 pub(crate) use waker::{with_task_context, WakeCtx, WakeQueue};
-pub(crate) use reactor::{Reactor, ReactorGuard};
+pub(crate) use reactor::Reactor;
 pub use join_handle::JoinHandle;
 pub use join_handle::JoinSender;
 

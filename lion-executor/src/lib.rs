@@ -14,6 +14,7 @@ mod framework;
 mod spec;
 mod proof;
 pub mod types;
+mod current;
 mod handle;
 pub mod tls;
 pub mod blocking;
@@ -25,9 +26,10 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use lion_reactor::Reactor;
 use config::RuntimeConfig;
+use current::Built;
 use handle::InnerHandle;
 use collections::mpsc_queue;
-use types::{NewTask, ReactorGuard, WakeCtx};
+use types::{NewTask, WakeCtx};
 use executor::Executor;
 
 #[derive(Clone)]
@@ -41,14 +43,11 @@ impl ExecutorHandle {
   }
 }
 
-thread_local! {
-  static CURRENT_HANDLE: RefCell<Option<ExecutorHandle>> = RefCell::new(None);
-}
-
 pub struct Runtime {
   executor: RefCell<Box<Executor>>,
   handle: ExecutorHandle,
-  _guard: ReactorGuard,
+  /// Dropped last.
+  built: Built,
 }
 
 impl Runtime {
@@ -78,18 +77,14 @@ impl Runtime {
     interrupt_handle,
     config,
   ));
-  let guard = executor.enter();
   let inner_handle = InnerHandle::new(injection_sender, executor.wake_ctx.clone());
   let handle = ExecutorHandle { inner: inner_handle };
 
-  CURRENT_HANDLE.with(|h| {
-    *h.borrow_mut() = Some(handle.clone());
-  });
-
+  let built = Built::new(handle.clone(), executor.reactor.share());
   Ok(Runtime {
     executor: RefCell::new(executor),
     handle,
-    _guard: guard,
+    built,
   })
   }
 
@@ -98,6 +93,8 @@ impl Runtime {
   }
 
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+    // Before `future` is pinned, so that its destructor runs in this runtime too.
+    let _entered = self.built.enter();
     let mut future = pin!(future);
     // Stands in for `future`, which stays on this stack.
     let task = NewTask::new(std::future::ready(()), self.handle.inner.ctx.clone()).into_block_on();
@@ -127,19 +124,14 @@ impl Drop for WakesOuterBlockOn {
 
 impl Drop for Runtime {
   fn drop(&mut self) {
-  // A runtime kept in a thread-local may outlive this one.
-  let _ = CURRENT_HANDLE.try_with(|h| h.take());
+  // Destructors of tasks may use timers or spawn.
+  let _entered = self.built.enter();
   self.executor.get_mut().shut_down();
   }
 }
 
 pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
-  CURRENT_HANDLE.with(|h| {
-  h.borrow()
-    .as_ref()
-    .expect("lion::spawn() called outside Lion runtime context")
-    .spawn(future)
-  })
+  current::with_handle(|h| h.expect("lion::spawn() called outside Lion runtime context").spawn(future))
 }
 
 pub use types::JoinHandle;

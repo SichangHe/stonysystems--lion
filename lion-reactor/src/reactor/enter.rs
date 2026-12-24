@@ -1,35 +1,32 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
+//! Which reactor the timers and sockets of this thread use. A thread may have several.
 
-use crate::reactor::{Reactor, ReactorGuard};
-use std::cell::Cell;
+use crate::reactor::Reactor;
+use std::cell::RefCell;
+use std::mem::ManuallyDrop;
+use std::rc::Rc;
+
+type Shared = Option<Rc<RefCell<Reactor>>>;
 
 thread_local! {
-  static CURRENT_REACTOR: Cell<Option<*mut Reactor>> = const { Cell::new(None) };
+  /// Without a destructor, so that it still works while the thread ends.
+  static CURRENT_REACTOR: ManuallyDrop<RefCell<Shared>> = const { ManuallyDrop::new(RefCell::new(None)) };
 }
 
-impl Reactor {
-  pub fn enter(&mut self) -> ReactorGuard {
-    CURRENT_REACTOR.with(|r| {
-      r.set(Some(self as *mut Reactor));
-    });
-    ReactorGuard { _private: () }
-  }
+/// Makes this reactor the current one, or none. It stays alive until another call.
+pub fn set_current_reactor(reactor: Shared) {
+  // Dropped after the borrow: a reactor drops wakers, which may run any code.
+  let _previous = CURRENT_REACTOR.with(|current| current.replace(reactor));
 }
 
-impl Drop for ReactorGuard {
-  fn drop(&mut self) {
-    CURRENT_REACTOR.with(|r| {
-      r.set(None);
-    });
-  }
-}
-
+/// `None` without a current reactor, or while it is in use: a waker that is not Lion's own may
+/// run inside `park`, and cannot use the reactor then.
 pub(crate) fn with_current_reactor<F, R>(f: F) -> Option<R>
 where
   F: FnOnce(&mut Reactor) -> R,
 {
-  CURRENT_REACTOR.with(|r| {
-    let ptr = r.get();
-    ptr.and_then(|ptr| unsafe { ptr.as_mut().map(f) })
-  })
+  // A clone, so that it stays, whatever `f` does.
+  let reactor = CURRENT_REACTOR.with(|current| current.borrow().clone())?;
+  let mut reactor = reactor.try_borrow_mut().ok()?;
+  Some(f(&mut reactor))
 }

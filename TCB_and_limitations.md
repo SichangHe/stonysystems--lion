@@ -8,10 +8,10 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
-**Count**: 127 trusted `external_body` items — lion-reactor 57, lion-executor 55,
+**Count**: 125 trusted `external_body` items — lion-reactor 57, lion-executor 53,
 lion-timer-wheel 11, lion-slab 4, lion-utility 0. By trust kind: 42 `semantic`,
-17 `ghost-log`, 41 `raw`, 27 `view` (definitions in §3). The ghost-log family of
-lion-reactor is macro-generated, so a raw grep undercounts (116 attribute lines for 127
+17 `ghost-log`, 40 `raw`, 26 `view` (definitions in §3). The ghost-log family of
+lion-reactor is macro-generated, so a raw grep undercounts (114 attribute lines for 125
 items); the §3 tables plus the macro-invocation list are the authoritative
 inventory. lion-executor writes its log in verified code. Beyond these: one axiom and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
@@ -92,6 +92,10 @@ theorems:
   one that `LiveTasks::insert` refuses; wakes of `block_on`'s own future (a flag); and
   that shutdown and the last reference free everything (tests under Miri check that). The
   model-side arrival assumptions remain.
+- **Several runtimes on one thread**: inside `block_on`, `lion::spawn`, timers and sockets use the runtime
+  that runs. Outside of any `block_on` they use the latest one that was built on the thread and still
+  lives. If nobody drives that one, what is spawned there does not run. `src/current.rs` does this in plain
+  Rust. `lion-utility/tests/runtime_context.rs` tests it.
 - **What was reviewed**: agents other than the author reviewed lion-executor's code at
   9d834d9: its trusted functions and axiom, `Send` and `Sync`, shutdown and panics, reference
   cycles, and what the ticket proof rules out. The commits after it up to 9c0c605 are the
@@ -211,8 +215,8 @@ file:line is the `reactor_log_action!` / `executor_log_action!` invocation site 
 the single external_body attribute lives in the macro body (reactor ext.rs:91,
 executor ext.rs:32), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
-of this, `grep -rn "verifier::external_body"` is auxiliary only (117 attribute
-lines stand for the 135 items); the AUTHORITATIVE inventory is these tables plus
+of this, `grep -rn "verifier::external_body"` is auxiliary only (114 attribute
+lines stand for the 125 items); the AUTHORITATIVE inventory is these tables plus
 the two macro-invocation lists. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -229,7 +233,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 127 items = 42 semantic + 17 ghost-log + 41 raw + 27 view.
+Tally: 125 items = 42 semantic + 17 ghost-log + 40 raw + 26 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -299,7 +303,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/poll.rs:5 | `struct Poll` | view | opaque wrapper of `mio::Poll` |
 | src/types/poll.rs:13 | `Poll::view` | view | uninterpreted spec view (`int`) |
 
-### lion-executor (55 items)
+### lion-executor (53 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
@@ -323,9 +327,8 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/instant.rs:48 | `From<ReactorInstant>` | raw | no ensures (opaque effect) |
 | src/collections/mpsc_queue.rs:8 | `struct MpscSender<T>` | view | opaque wrapper of `std::sync::mpsc::Sender` |
 | src/collections/mpsc_queue.rs:14 | `struct MpscReceiver<T>` | view | opaque wrapper of `std::sync::mpsc::Receiver` |
-| src/types/reactor.rs:7 | `struct Reactor` | view | opaque wrapper of lion-reactor `Reactor` |
-| src/types/reactor.rs:12 | `struct ReactorGuard` | view | opaque wrapper of `LionReactorGuard` |
-| src/types/reactor.rs:18 | `Reactor::new` | raw | no ensures (opaque effect) |
+| src/types/reactor.rs:9 | `struct Reactor` | view | opaque wrapper of lion-reactor `Reactor` |
+| src/types/reactor.rs:16 | `Reactor::new` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:14 | `Duration::view` | view | uninterpreted spec view (`nat`) |
 | src/types/duration.rs:21 | `Duration::zero` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:27 | `Duration::from_millis` | raw | no ensures (opaque effect) |
@@ -357,7 +360,6 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/executor/ext.rs:183 | `Executor::park_raw` | raw | no ensures — reactor flush + park. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the local queue. Verified code logs the park |
 | src/executor/ext.rs:210 | `Executor::reset_interrupt_action` | raw | no ensures (opaque effect) — resets the park interrupt, returns whether there was one |
 | src/executor/ext.rs:242 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
-| src/executor/enter.rs:8 | `Executor::enter` | raw | no ensures (opaque effect) — installs reactor TLS context |
 
 One axiom, `same_address_same_task` (`src/types/task_raw.rs`): two permissions to task headers
 that coexist and have the same address are equal, because the allocator hands out no address
@@ -379,6 +381,8 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
   queues are private to the crate, and its unverified code must not call the queues' methods.
 - The `RawWaker` vtable and `CURRENT_TASK`: a data pointer stands for one `TaskRef`.
 - The vtable functions behind the leaves above, and `block_on`.
+- `src/current.rs`: which runtime is the current one. It shares each reactor of the thread through an
+  `Rc<RefCell<..>>`. A waker that is not Lion's own and uses a timer or socket inside a park panics.
 
 ### lion-timer-wheel (11 items)
 
@@ -431,7 +435,7 @@ trusted), `std::task::Waker` cloning/waking, plus the macro-generated ghost-log
 action family (each trusted to append exactly one history event and touch
 nothing else). `Reactor::new` is verified: only the mio handles are opaque.
 
-**lion-executor (55).** Scheduling plumbing: claim-free raw access to the
+**lion-executor (53).** Scheduling plumbing: claim-free raw access to the
 channels from other threads (`try_recv_raw`), the single point where arbitrary user code runs
 (`poll_future`, a free function with no executor access), the memory of
 a task and its `Drop` and waker glue, and a semantic `VecDeque` FIFO model the

@@ -1,0 +1,166 @@
+//! Which runtime `spawn`, timers and sockets use.
+
+use lion_executor::{spawn, Runtime};
+use lion_utility::net::{TcpListener, TcpStream};
+use lion_utility::time::sleep;
+use lion_utility::yield_now;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc;
+use std::time::Duration;
+
+const SHORT: Duration = Duration::from_millis(5);
+
+/// Fails instead of hanging.
+fn run(test: impl FnOnce() + Send + 'static) {
+  let (tx, rx) = mpsc::channel();
+  let thread = std::thread::spawn(move || {
+    test();
+    tx.send(()).unwrap();
+  });
+  if let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(Duration::from_secs(20)) {
+    panic!("the test hangs");
+  }
+  if let Err(e) = thread.join() {
+    std::panic::resume_unwind(e);
+  }
+}
+
+/// Hangs or panics unless the runtime that runs this is the current one.
+async fn use_all() {
+  sleep(SHORT).await;
+  spawn(sleep(SHORT)).await.unwrap();
+}
+
+#[test]
+fn each_of_two_runtimes_has_its_own_timers_and_tasks() {
+  run(|| {
+    let (first, second) = (Runtime::new().unwrap(), Runtime::new().unwrap());
+    for rt in [&first, &second, &first] {
+      rt.block_on(use_all());
+      assert_eq!(rt.block_on(rt.handle().spawn(async { sleep(SHORT).await; 3 })).unwrap(), 3);
+    }
+    drop(second);
+    first.block_on(use_all());
+    drop(first);
+  });
+}
+
+#[test]
+fn each_of_two_runtimes_has_its_own_sockets() {
+  run(|| {
+    let (first, _second) = (Runtime::new().unwrap(), Runtime::new().unwrap());
+    first.block_on(async {
+      let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let addr = listener.local_addr().unwrap();
+      let client = spawn(async move { TcpStream::connect(addr).await.unwrap() });
+      listener.accept().await.unwrap();
+      client.await.unwrap();
+    });
+  });
+}
+
+#[test]
+fn runtimes_may_be_dropped_in_any_order() {
+  run(|| {
+    let (first, second) = (Runtime::new().unwrap(), Runtime::new().unwrap());
+    drop(first.handle().spawn(sleep(Duration::from_secs(100))));
+    first.block_on(async { yield_now().await; yield_now().await });
+    drop(first);
+    second.block_on(use_all());
+  });
+}
+
+#[test]
+fn a_nested_runtime_gives_the_outer_one_back() {
+  run(|| {
+    let outer = Runtime::new().unwrap();
+    outer.block_on(async {
+      spawn(async {
+        Runtime::new().unwrap().block_on(use_all());
+        use_all().await;
+      }).await.unwrap();
+    });
+  });
+}
+
+#[test]
+fn a_nested_block_on_that_panics_gives_the_outer_runtime_back() {
+  run(|| {
+    let (outer, inner) = (Runtime::new().unwrap(), Runtime::new().unwrap());
+    outer.block_on(async {
+      let nested = catch_unwind(AssertUnwindSafe(|| inner.block_on(async { panic!("on purpose") })));
+      assert!(nested.is_err());
+      use_all().await;
+    });
+  });
+}
+
+#[test]
+fn a_runtime_built_inside_block_on_waits_for_its_own() {
+  run(|| {
+    let outer = Runtime::new().unwrap();
+    let inner = outer.block_on(async {
+      let inner = Runtime::new().unwrap();
+      use_all().await;
+      inner
+    });
+    inner.block_on(use_all());
+    drop(outer);
+    inner.block_on(use_all());
+  });
+}
+
+/// As long as there was only one runtime, `spawn` outside of `block_on` meant that one. With several, it
+/// means the latest that still lives.
+#[test]
+fn outside_of_block_on_the_latest_runtime_counts() {
+  run(|| {
+    let first = Runtime::new().unwrap();
+    let on_first = spawn(async { 1 });
+    let second = Runtime::new().unwrap();
+    let on_second = spawn(async { 2 });
+    assert_eq!(first.block_on(on_first).unwrap(), 1);
+    assert_eq!(second.block_on(on_second).unwrap(), 2);
+    drop(second);
+    let on_first = spawn(async { 3 });
+    assert_eq!(first.block_on(on_first).unwrap(), 3);
+    drop(first);
+    assert!(catch_unwind(|| drop(spawn(async {}))).is_err());
+  });
+}
+
+/// Destructors run while the runtime is dropped, and may spawn.
+#[test]
+fn a_destructor_may_spawn_at_shutdown() {
+  struct Spawns(mpsc::Sender<bool>);
+  impl Drop for Spawns {
+    fn drop(&mut self) {
+      let result = catch_unwind(|| drop(spawn(async {})));
+      self.0.send(result.is_ok()).unwrap();
+    }
+  }
+  let (tx, rx) = mpsc::channel();
+  let rt = Runtime::new().unwrap();
+  let spawns = Spawns(tx);
+  drop(rt.handle().spawn(async move { let _spawns = spawns; std::future::pending::<()>().await }));
+  rt.block_on(async { yield_now().await; yield_now().await });
+  drop(rt);
+  assert!(rx.recv().unwrap());
+}
+
+/// A timer leaves the reactor of its own runtime, not that of the latest.
+#[test]
+fn a_dropped_runtime_leaves_the_timers_of_others_alone() {
+  run(|| {
+    let (first, second) = (Runtime::new().unwrap(), Runtime::new().unwrap());
+    let start = |rt: &Runtime, time| {
+      let task = rt.handle().spawn(sleep(time));
+      rt.block_on(async { yield_now().await; yield_now().await });
+      task
+    };
+    drop(start(&first, Duration::from_secs(100)));
+    let task = start(&second, Duration::from_millis(50));
+    drop(first);
+    second.block_on(task).unwrap();
+  });
+}
