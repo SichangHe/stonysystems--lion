@@ -306,7 +306,8 @@ theorems:
   and spawns a task for each), the wait in the queue, from the log of the queue on: a task that is in the queue, or on its way there after a
   `Waking`, is polled in time (`composed/proof/queue_place.rs`, `queue_wait.rs`), and that a
   task that waits for a timer or a socket has its waker called in time (`composed/proof/reactor_wakes.rs`). Not proven:
-  that the called waker puts the task into its queue (assumed), and the induction over the polls. The theorem
+  that `Executor::tick` appends a whole tick to the log, so that it polls tasks at all (its contract also holds of a tick that does
+  nothing), that the called waker puts the task into its queue (assumed), and the induction over the polls. The theorem
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
   below about the theorem, its assumptions and its environment is about the version before. What the new statement assumes
   is marked ASSUMED in that file. Known limits:
