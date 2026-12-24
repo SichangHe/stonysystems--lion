@@ -6,3 +6,4 @@ pub mod wakes;
 pub mod every_task_finishes;
 pub mod example_run;
 pub mod example_run_with_a_timer;
+pub mod example_run_with_a_wait_elsewhere;

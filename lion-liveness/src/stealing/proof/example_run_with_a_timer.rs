@@ -22,7 +22,8 @@ use lion_executor_spec::fifo_queue::just_stolen;
 //   2. Nothing to do. The clock shows 1 again.
 //   3. The clock shows 2, and the timer wakes ours. The rest of the tick polls it, and it is finished.
 //   4 and later: nothing to do.
-// NOT TRIED in any run: a socket, and a wake by another task or thread.
+// `example_run_with_a_wait_elsewhere.rs` has the same run, but ours waits for a socket of its old worker. NOT TRIED in any run: a socket of
+// the owner.
 
 verus! {
 
@@ -190,7 +191,7 @@ proof fn reactor_b_facts(tid: TaskId, k: nat)
 
 // === The states ===
 
-proof fn both_are_ok(tid: TaskId, n: int, per_tick: nat)
+pub proof fn both_are_ok(tid: TaskId, n: int, per_tick: nat)
   requires
     n >= 0,
   ensures
@@ -213,7 +214,7 @@ proof fn both_are_ok(tid: TaskId, n: int, per_tick: nat)
 }
 
 /// Worker 0 owns ours until the steal, and worker 1 from then on.
-proof fn its_owner(tid: TaskId, limits: Limits, n: int)
+pub proof fn its_owner(tid: TaskId, limits: Limits, n: int)
   requires
     n >= 0,
   ensures
@@ -235,7 +236,7 @@ proof fn its_owner(tid: TaskId, limits: Limits, n: int)
   assert(s.has_worker(0) && s.has_worker(1));
 }
 
-spec fn timer_step(tid: TaskId, n: int) -> Step {
+pub open spec fn timer_step(tid: TaskId, n: int) -> Step {
   if n == 2 { Step::Steals { thief: 1, victim: 0, n: 1 } }
   else if n == 3 { Step::PutsDown { thief: 1, victim: 0 } }
   else if n == 15 { Step::Joins { w: 1, task: Joined { id: tid, how: How::Woken } } }
@@ -244,7 +245,7 @@ spec fn timer_step(tid: TaskId, n: int) -> Step {
   else { Step::Logs { w: 1, e: event_b(tid, n_b(n) as int) } }
 }
 
-proof fn this_step_is_allowed(tid: TaskId, limits: Limits, n: int)
+pub proof fn this_step_is_allowed(tid: TaskId, limits: Limits, n: int)
   requires
     n >= 0,
     limits.per_tick >= 1,
@@ -308,7 +309,7 @@ proof fn it_is_a_run(tid: TaskId, limits: Limits)
 
 // === Ours is idle from step 5 to step 15 ===
 
-proof fn when_it_is_idle(tid: TaskId, limits: Limits, n: int)
+pub proof fn when_it_is_idle(tid: TaskId, limits: Limits, n: int)
   requires
     n >= 0,
   ensures
@@ -369,7 +370,7 @@ proof fn how_often_polled(tid: TaskId, k: nat)
   }
 }
 
-proof fn the_limits_hold(tid: TaskId, limits: Limits, n: int)
+pub proof fn the_limits_hold(tid: TaskId, limits: Limits, n: int)
   requires
     n >= 0,
     enough_for_the_timer(limits),
@@ -386,7 +387,7 @@ proof fn the_limits_hold(tid: TaskId, limits: Limits, n: int)
 }
 
 /// How many ticks are counted while ours waits.
-proof fn ticks_while_idle(tid: TaskId, limits: Limits, n: int)
+pub proof fn ticks_while_idle(tid: TaskId, limits: Limits, n: int)
   requires
     0 <= n <= 15,
     limits.per_tick >= 1,
@@ -498,7 +499,25 @@ proof fn the_timer_environment_is_ok(tid: TaskId, limits: Limits)
       not_called_before(tid, limits, i);
     }
   }
-  assert(somebody_wakes_in_time(run, tid));
+  assert(somebody_wakes_in_time(run, tid)) by {
+    assert forall |i: int, j: int| #[trigger] is_idle_from(run, tid, i, j) implies !waits_only_elsewhere(run[i], tid) by {
+      its_timer_is_at_its_owner(tid, limits, i);
+    }
+  }
+}
+
+proof fn its_timer_is_at_its_owner(tid: TaskId, limits: Limits, n: int)
+  requires
+    5 <= n <= 15,
+  ensures
+    is_at_owner(timer_state(tid, limits, n), tid, 1),
+    crate::composed::spec::alignment::waits_since(first_poll(), 1),
+{
+  its_owner(tid, limits, n);
+  task_events(first_poll());
+  reveal_with_fuel(ul::find_last_poll_begin, 4);
+  assert(ul::in_current_poll_cycle(first_poll(), 1, 2));
+  assert(timer_state(tid, limits, n).has_worker(1));
 }
 
 /// Before step 15 the waker was not called.
@@ -520,7 +539,7 @@ proof fn not_called_before(tid: TaskId, limits: Limits, i: int)
 }
 
 /// What it says: after m more ticks, at least m are counted.
-proof fn each_tick_counts(tid: TaskId, limits: Limits, m: nat)
+pub proof fn each_tick_counts(tid: TaskId, limits: Limits, m: nat)
   requires
     limits.per_tick >= 1,
     m <= ticks_to_finish(limits),
@@ -585,6 +604,7 @@ pub proof fn the_assumptions_can_hold_with_a_timer(tid: TaskId, limits: Limits)
   reveal_with_fuel(ul::find_last_poll_begin, 4);
   assert(ul::in_current_poll_cycle(first_poll(), 1, 2));
   assert(ul::waits_for_timer(run[15].tasks[tid], 1, 2));
+  its_timer_is_at_its_owner(tid, limits, 15);
   each_tick_counts(tid, limits, ticks_to_finish(limits));
 }
 
