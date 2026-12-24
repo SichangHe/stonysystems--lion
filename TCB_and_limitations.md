@@ -95,9 +95,11 @@ theorems:
 - **Memory ordering is only tested.** vstd's atomics, which hold a task's bits and its count, are
   sequentially consistent, but its contracts say nothing about what else one thread sees of another's writes.
   A poll must see what was written before each wake, also before one that changed nothing because the
-  task was woken already. The code gets this by changing the bits in every wake, and by a swap, not a store, before each poll. Verus also accepts a version in which such a wake
-  only reads the bits. Four tests in `lion-utility/tests/atomic_bits.rs` check this under Miri. They catch
-  that version, and one of them a store before the poll.
+  task was woken already. The code gets this by changing the bits in every wake from another
+  thread, and by a swap, not a store, before each poll. Verus also accepts a version in which such a wake
+  only reads the bits. The tests in `lion-utility/tests/atomic_bits.rs` catch that version under Miri. They do not
+  catch a store before the poll: the worker reads the bits just before, when it takes the task out of the queue, so
+  the store would lose only a wake that comes between the two.
 - **Wakes of `block_on`'s own future** go through a flag (`WakeCtx::wake_block_on`), as that future is no
   task. Nothing about it is proven: Verus accepts code that never sets it, or that sleeps though it is
   set. `lion-utility/tests/block_on_wake.rs` catches both. A wake that is missed costs a sleep of up to

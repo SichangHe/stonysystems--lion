@@ -1,10 +1,8 @@
 crate: lion-executor
-# M08 — an injected task is accepted but never enrolled
+# M08 — a new task is accepted but never queued
 
-**Target**: `LiveTasks::insert` in `types/task.rs`, which `pop_injection_action` calls.
-**Mutation**: delete `self.admit(task, ..);`, which queues the new task.
-**Liveness violation**: a spawned task is popped off the injection queue and
-then never queued — it is never polled.
-**Predicted catch**: insert's ensures that the new task joined the queue
-(`history.last() == r@`).
+**Target**: `Locked::push_new` in `types/queues.rs`.
+**Mutation**: delete the `push_back`.
+**Liveness violation**: a spawned task is never polled, though the log says that it joined.
+**Predicted catch**: the mutex's invariant: the real queue holds what the ghost queue does.
 **Validity**: compiles.

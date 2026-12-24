@@ -89,7 +89,8 @@ fn no_wake_is_lost_while_the_worker_falls_asleep() {
 /// dropped, exactly once.
 #[test]
 fn spawns_and_wakes_race_with_the_end_of_the_runtime() {
-  let n_rounds = if cfg!(miri) { 3 } else { 500 };
+  // The limit on tasks keeps the queue from growing faster than the worker empties it.
+  let (n_rounds, max_tasks) = if cfg!(miri) { (4, 20) } else { (500, 1000) };
   for round in 0..n_rounds {
     let runtime = Runtime::new().unwrap();
     let (n_made, n_dropped) = <(Arc<AtomicUsize>, Arc<AtomicUsize>)>::default();
@@ -99,7 +100,10 @@ fn spawns_and_wakes_race_with_the_end_of_the_runtime() {
       let (n_made, n_dropped) = (n_made.clone(), n_dropped.clone());
       std::thread::spawn(move || {
         let (send, wakers) = mpsc::channel();
-        while !stop.load(SeqCst) {
+        for _ in 0..max_tasks {
+          if stop.load(SeqCst) {
+            break;
+          }
           n_made.fetch_add(1, SeqCst);
           let (guard, wait) = (CountDrop(n_dropped.clone()), hand_over_waker(send.clone()));
           drop(handle.spawn(async move {

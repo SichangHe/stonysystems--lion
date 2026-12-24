@@ -1,9 +1,10 @@
 crate: lion-executor
-# M12 — of the wakes of other threads, only the first is used
+# M12 — whoever wins a wake forgets to queue the task
 
-**Target**: the loop in `take_cross_thread_wakes`.
-**Mutation**: stop after the first wake.
-**Liveness violation**: the second wake is out of the channel already, and is lost. The
-rest stay in the channel until the next time.
-**Predicted catch**: the loop's `ensures next is None`, and so `SleepToken::take_wakes`.
-**Validity**: compiles.
+**Target**: `TaskRef::wake_by_ref` in `types/task.rs`. (The loop over the wakes of other threads, which
+this mutant changed at first, is gone.)
+**Mutation**: return after `set_queued`, without `push_woken`.
+**Liveness violation**: the task counts as queued, so later wakes do nothing, and it never runs again.
+**Predicted catch**: only a task that joined gives the proof `WakeNoted`; a winner gets none from
+`set_queued`.
+**Validity**: compiles; stress must hang.

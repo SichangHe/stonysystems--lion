@@ -1,10 +1,9 @@
 crate: lion-executor
-# M09 — polls something other than the FIFO head
+# M09 — polls something other than the head of the queue
 
-**Target**: `pop_current` in `next_task.rs`, which picks the task that `poll_loop` polls.
-**Mutation**: put the head task at the back and take the next one. (A poll now needs
-the `Turn` that only the queue gives, so an invented ID does not compile.).
-**Liveness violation**: the head task starves — FIFO fairness (which
-fifo_task_selection depends on) is broken.
-**Predicted catch**: `queue[0] == id` and the `poll_ok_at` ensures of `pop_current`.
+**Target**: `Locked::pop_front` in `types/queues.rs`, which picks the task that `poll_loop` polls.
+**Mutation**: `pop_back` on the `VecDeque`: the newest task first.
+**Liveness violation**: the oldest task starves while others keep joining, so
+`fifo_task_selection` is broken.
+**Predicted catch**: the ensures of `pop_front`, that the first entry of the queue came out.
 **Validity**: compiles.

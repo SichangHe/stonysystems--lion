@@ -1,11 +1,13 @@
 diff --git a/lion-executor/src/executor/next_task.rs b/lion-executor/src/executor/next_task.rs
+index 72428d5..f330b54 100644
 --- a/lion-executor/src/executor/next_task.rs
 +++ b/lion-executor/src/executor/next_task.rs
-@@ -78,6 +78,7 @@ impl Executor {
-         None => final(self).inv(),
+@@ -97,6 +97,8 @@ impl Executor {
+           && is_found_empty(final(self).log@.last()),
        },
    {
 +    return None; // M06
-     let mut next = self.pop_current();
-     let ghost after_first = self.log@;
-     if next.is_none() {
++    #[allow(unreachable_code)]
+     let mut locked = self.wake_ctx.queue().lock();
+     locked.look(&self.task_slab, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()));
+     self.log = Ghost(with_news(self.log@, self.seen@.value().news(old(self).seen@.value())));

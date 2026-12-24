@@ -1,12 +1,13 @@
-diff --git a/lion-executor/src/types/task.rs b/lion-executor/src/types/task.rs
---- a/lion-executor/src/types/task.rs
-+++ b/lion-executor/src/types/task.rs
-@@ -712,7 +712,7 @@ impl LiveTasks {
+diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
+index fcadf63..9412437 100644
+--- a/lion-executor/src/types/queues.rs
++++ b/lion-executor/src/types/queues.rs
+@@ -1132,7 +1132,7 @@ impl Locked<'_> {
+         assert(false);
+       }
      }
-     let idx = self.tasks.len();
-     let Tracked(token) = Self::set_live_idx(ptr, Tracked(token), Tracked(self.here.borrow()), idx);
--    self.admit(task, Tracked(ticket), Tracked(seen));
+-    self.queue.cell.borrow_mut(Tracked(&mut self.tokens.borrow_mut().perm)).push_back(TaskPtr { ptr });
 +    // M08: enqueue dropped
-     self.tasks.push(ptr);
-     proof {
-       let ghost old_tasks = old(self).tasks@;
+     let Tracked(log) = self.queue.log();
+     let tracked mut joined = None;
+     let tracked e = QueueEntry { task, claim: Claim::New { owner, newcomer, id: NewId::Fresh(fresh) } };

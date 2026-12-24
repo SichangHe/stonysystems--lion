@@ -41,14 +41,13 @@ mutant), then human-reviewed and locked before execution.
 5. **One mutant at a time**: apply → build → verify → record → revert
    (git checkout). No stacking.
 
-**After the run**: the code has changed since, and only the patches follow it. C1 and M05–M09
-were fitted to the new executor (Verus still catches M05–M09 and passes C1). M10 is deleted:
-the ledger it broke is gone. M11 and M12 are new. M07 now loses yields, since the drains of the wake queues are gone,
-and M08 is in `LiveTasks::insert`. results/ and RESULTS.md show the original run. Two mutants are
-milder now: M09 takes the second task and puts the head last, which only breaks the order, and
-C1 loses only wakes from other threads. Both pass stress; under C1,
-`lion-utility/tests/task_alloc.rs::wakes_from_other_threads_arrive` hangs. M05–M08, with the new M07
-and M08, hang stress 3 times out of 3.
+**After the run**: the code has changed since, and only the patches follow it; results/ and RESULTS.md show the
+original run. C1, M05–M09, M11 and M12 fit the executor with one queue behind a mutex. M10 is deleted: the ledger
+it broke is gone. M11 and M12 are new. Some mutants keep their number but aim at the code that does
+the job today, as their text says: C1 loses all that joins the queue, M07 loses tasks that yield, M08 new tasks, M12
+all other woken ones, and M09 polls the newest task first. Verus catches M05–M09, M11 and M12, and passes C1. Under
+stress, C1, M05–M08 and M12 hang 3 times out of 3. M09, which only breaks the order, and M11, which changes only
+the proof, pass.
 
 ## Expected output
 
