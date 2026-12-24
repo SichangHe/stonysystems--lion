@@ -1,12 +1,22 @@
 //! Whoever waits in line for a semaphore gets its permits some day, or leaves, or the semaphore is closed: `everyone_is_served`. Only proofs.
 //!
-//! A `Run` is an endless list of what the semaphore's lock holds, after each time that somebody had it. Verus checks, by
-//! `State::may_become`, that whoever takes the lock makes a `moved`. That the contents then form a run is argued, not proven: the
-//! lock lets in one at a time, so each finds what the last one left.
+//! A `Run` is an endless list of what the semaphore's lock holds, after each time that somebody had it.
 //!
-//! Assumed, not proven, as they are not about this code: there are never 2^64 permits (`has_room`), nobody takes away free permits
-//! (`none_forgotten`), as long as somebody waits some permit comes back some day, or the first in line leaves
-//! (`users_make_room`), and the one in question polls again or leaves once it was served (`served_task_polls`), which takes that a waker reaches its task and that the runtime runs it.
+//! What a program must do for it:
+//! 1. There are never 2^64 permits (`has_room`).
+//! 2. From some time on, nobody calls `forget_permits` (`none_forgotten`).
+//! 3. As long as one waits, some day a permit comes back or is added, or the first in line leaves (`users_make_room`). If the first asks for
+//!    more permits than there will ever be, all behind it wait until it leaves.
+//! 4. Once a waiter was served, it polls again some day, or is dropped (`served_task_polls`). This also needs that its waker reaches its task, and
+//!    that the runtime runs the task.
+//!
+//! Argued, not proven:
+//! - The lock lets in one at a time. So each finds what the last one left, and what the lock holds forms a run.
+//! - No two waiters have the same ID. In the line this is proven, but not that only one `Acquire` holds each ID.
+//! - A dropped `Acquire` leaves the line: its `Drop` is plain Rust.
+//!
+//! `Lock::with` asks each caller to make one of the moves below (`State::may_become`). Verus checks all callers there are, which are in
+//! `semaphore.rs` inside `verus!`. It would not check one in plain Rust.
 
 use super::*;
 use crate::sync::queue::{is_first, n_unseen_of};

@@ -723,7 +723,7 @@ that the semaphore is closed. That this never happens is argued (the queue finds
 `Acquire` keeps the ID that a poll gave it, and polls with it (`Acquire::step`).
 Under the lock it is proven who is in the line after each step (`served`, `left`, `closed` and `polled` in
 `sync/semaphore.rs`): a waiter that leaves takes nobody else along, a poll takes only the grant of the ID that it was
-given, and all others stay until they are served or the semaphore is closed. No step under the lock loses a permit: the stock, which is the free permits and
+given, and all others stay until they are served or the semaphore is closed. **No step under the lock loses a permit; for the way from the lock to the caller this is not proven.** For the steps: the stock, which is the free permits and
 those of waiters that were served but did not look yet, falls only by what a poll hands out, and what a leaver got but did not
 see goes back (`stocked`; not promised beyond 2^64 permits). A dropped `Permit` gives back what it had (`has_got_back`); the grant that
 `Permit::try_merge` cannot take is given back too, but Verus does not check that. Also checked: whoever is served there, or sent away, has
@@ -747,6 +747,16 @@ what the lock holds forms such a run is argued: it lets in one at a time. The th
 - once the waiter was served, it polls again some day with its own ID, or leaves. This takes that its waker reaches its task, that the runtime
   runs it, and that a dropped `Acquire` leaves the line. An `Acquire` that is kept but never polled holds its permits for ever, so for those
   behind it the third point can fail.
+
+Three points of it are argued, not proven:
+- the lock lets in one at a time, so each finds what the last one left, and what the lock holds forms a run;
+- no two waiters have the same ID. Under the lock it is proven that the IDs in the line are distinct, but not that only one `Acquire` holds each;
+- a dropped `Acquire` leaves the line: its `Drop` is plain Rust.
+
+`Lock::with` asks two things of whoever calls it: that the closure keeps the invariant, and that it makes one of the moves. Verus checks
+this for each caller there is: 10 calls, all in `sync/semaphore.rs` inside `verus!`, none in a function that Verus skips. The lock is
+private to that file. Plain Rust in the same file could call `with` unchecked; none does. That the closure runs none of the user's code is asked too, but
+not checked (§3).
 
 Which move a function makes is what its contract says. `may_become` alone allows any, so a new function could throw away free permits, as
 `forget_permits` does; today's `is_closed`, `available_permits` and `forget` promise that they do not (`has_looked`).
