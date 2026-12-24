@@ -1,11 +1,12 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::reactor::Reactor;
+use crate::io_driver::IoDriver;
 use crate::reactor::enter::with_current_reactor;
 use crate::io_resource::{IoResource, Seen};
 use crate::types::{Instant, Interest, IoError, IoResult, OsSource, ResourceId, Source, Waker};
 use lion_timer_wheel::Timer;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::os::fd::RawFd;
 use std::sync::Arc;
@@ -25,6 +26,27 @@ thread_local! {
 #[inline]
 pub fn store_cached_now(now_ms: u64) {
   CACHED_NOW.with(|c| c.set(Some(now_ms)));
+}
+
+thread_local! {
+  /// The reactors whose threads wait until this thread is done.
+  static WAIT_FOR_US: RefCell<Vec<Arc<IoDriver>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// For a new thread that this one will wait for: which reactors stand still meanwhile.
+pub struct StandStill(Vec<Arc<IoDriver>>);
+
+impl StandStill {
+  pub fn new() -> Self {
+    let mut drivers = WAIT_FOR_US.with_borrow(Vec::clone);
+    drivers.extend(with_current_reactor(|reactor| reactor.registrations.driver().clone()));
+    StandStill(drivers)
+  }
+
+  /// To be called on the new thread.
+  pub fn note(self) {
+    WAIT_FOR_US.set(self.0);
+  }
 }
 
 const NO_REACTOR: &str = "no Lion runtime is running here, or a waker used its reactor during a park";
@@ -114,6 +136,14 @@ impl ReactorHandle {
     // the new waker.
     drop(old_wakers);
     seen.wake_if_event_since(interest);
+  }
+
+  /// Whether this thread would wait for itself if it waited for an event of `resource`.
+  pub fn stands_still(&self, resource: &IoResource) -> bool {
+    // Fails in destructors of other thread-locals.
+    WAIT_FOR_US
+      .try_with(|drivers| drivers.borrow().iter().any(|driver| Arc::ptr_eq(driver, resource.driver())))
+      .unwrap_or(false)
   }
 
   /// Uses the allocation of the timer that was deregistered last, if it can. A deadline that

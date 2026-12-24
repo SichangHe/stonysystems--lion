@@ -136,8 +136,14 @@ theorems:
   Rust. `lion-utility/tests/runtime_context.rs` tests it.
 - **A socket gets events only while its own runtime runs**, the one in which it was made. A task elsewhere, as
   on another worker or in another runtime on the thread, may wait for it, but is woken only when that runtime parks.
-  If nobody calls `block_on` of that runtime, it waits forever; once that runtime is gone, it gets an error. Tokio has the
-  same limit. Sockets do not move to the worker that uses them, so each of their events costs a wake between threads.
+  If nobody calls `block_on` of that runtime, it waits forever; once that runtime is gone, it gets an error. Tokio's
+  `current_thread` runtime has the same limit. Where Tokio's `multi_thread` runtime goes on, ours does not, and `everything` does:
+  - A socket made in `MultiRuntime::block_on` stands still once that call has returned, also for tasks on the workers.
+  - A socket made in `runtime::Handle::block_on` gives an error after that call, as the call has a runtime of its own.
+  - In `block_in_place`, an inner `block_on` cannot wait for a socket of the worker that called it, as that worker waits
+    for the closure. It gets an error of the kind `Unsupported` (`lion/tests/block_in_place.rs`).
+
+  Sockets do not move to the worker that uses them, so each of their events costs a wake between threads.
 - **What the reactor proves about its storage**: a timer that fires is one that was
   registered, not before its deadline, and the waker woken is the one it was registered with.
   An event wakes the waker that was set last for its socket, and a socket's memory is not used
@@ -202,7 +208,8 @@ theorems:
     called, not which task was woken. That no waiter is missing in the list is only tested.
   - `Io::poll` looks at the readiness before it asks the OS, and gives this same look to `set_waker` and `clear`. An older
     or newer one could lose an event.
-  - `Io::try_io` and `ready` clear the readiness without `IoKernel`, so its log does not show them. After the error that the
+  - `Io::try_io` clears the readiness without `IoKernel`, and so does a read or write that moved less than it could: we
+    trust that the OS then has no more, and sends an event when it has. The kernel's log shows neither. After the error that the
     runtime of the socket has ended, that log says wrongly that the socket waits.
   - Sockets are registered by the number of their descriptor (`OsSource`), which must stay open until they are
     deregistered. `Registration` cannot be copied and `deregister` uses it up, so this happens at most once.
@@ -230,8 +237,7 @@ theorems:
   `one-queue-arc` still has all four. It is a step in the history and stays as it is.
 - **What Miri does not run** (`cargo +nightly miri test`, with `-Zmiri-disable-isolation`). It has no UDP, so the tests
   that need it are marked to be ignored there: `grep -rn "ignore = \"Miri"`. It leaves out `tests/socket_threads_review.rs` and
-  `tests/sleep_and_wake.rs` as a whole.
-  So Miri never sees the code of `UdpSocket`. It does run the tests with TCP and Unix sockets. `tests/block_on_wake.rs` and
+  `tests/sleep_and_wake.rs` as a whole. So Miri never sees the code of `UdpSocket`. It does run the tests with TCP and Unix sockets. `tests/block_on_wake.rs` and
   `tests/spawn_wakes_park.rs` measure time and fail under Miri, as it is too slow. `tests/waker_panics.rs`
   leaks all panics of a park but the first on purpose, so it needs `-Zmiri-ignore-leaks`,
   and so does `lion-utility/tests/blocking_threads.rs`, as the threads of the pool never end.
@@ -444,7 +450,7 @@ invariants, which every function of `Reactor` keeps:
 | `register_timer` → `register_timer` | the deadline is after `wheel.elapsed` | `register_timer` raises an earlier deadline to 1 ms after `wheel.elapsed` |
 | `deregister_timer` → `deregister_timer` | this reactor registered the timer under this ID (`is_pair`) | `owns` was just checked; `register_timer` gave the `Sleep` both together |
 | lion-executor's `park_raw` → `park` | no timer waits in `pending_deregister` | `flush_dropped_timers` ran before, until none was left; between the two, `Executor::park` runs no code of the user |
-| `set_waker` → `set_waker` | this reactor registered the resource and has not deregistered it (`is_registered`) | the resource's driver was just compared with the reactor's, and `seen` borrows from the socket, whose `deregister` needs it whole. For a socket of another reactor, `set_waker_elsewhere` is called instead, which requires nothing |
+| `set_waker` → `set_waker` | this reactor registered the resource and has not deregistered it (`is_registered`) | the resource's driver was just compared with the reactor's, and `seen` borrows from the socket, whose `deregister` needs it whole. Whoever uses lion-reactor alone can break it with a clone of the `Arc<IoResource>`: that waiter then waits forever. For a socket of another reactor, `set_waker_elsewhere` is called instead, which requires nothing |
 | `deregister_io_resource` → `deregister_io_resource` | `is_registered`, and with this source | the resource's driver was just compared with the reactor's, and the source's number with that of the registration; once: `Registration` cannot be copied, and `deregister` uses it up |
 | `deregister_io_resource` → `IoDriver::deregister` | the resource was registered with this driver, and is deregistered once | the driver comes from the resource; the same |
 

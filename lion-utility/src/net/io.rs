@@ -17,6 +17,9 @@ use tokio::io::{Interest, Ready};
 /// On a thread that is not the runtime's, `Handle::block_on` makes sockets that work alone only until it returns.
 const ENDED: &str = "the runtime of this socket has ended, or the `Handle::block_on` that made it";
 
+/// TODO: `everything` can wait there, as its inner `block_on` uses the reactor of the outer one.
+const STANDS_STILL: &str = "the thread that gets this socket's events waits in `block_in_place` for this one";
+
 /// The key of whoever calls a `poll_*` method of a socket. Only the last one is woken.
 pub(crate) const POLLER: usize = 0;
 
@@ -129,7 +132,8 @@ impl<S: OsSource> Io<S> {
   /// would block, or the source is not ready, the waiter `key` is woken at the next event. It gets
   /// the look from before it ran, to clear.
   ///
-  /// Where it would wait for a socket whose runtime has ended, it gives an error: nothing would wake it.
+  /// Where it would wait for a socket whose runtime has ended, or whose thread waits for this one, it gives an
+  /// error: nothing would wake it.
   /// Tokio's gives one also if the source is ready.
   pub(crate) fn poll<'a, T>(
     &'a self,
@@ -170,6 +174,9 @@ impl<S: OsSource> Io<S> {
           ReactorHandle::new().set_waker(seen, interest, waker);
           if seen.resource().is_abandoned() {
             return Poll::Ready(Err(std::io::Error::other(ENDED)));
+          }
+          if ReactorHandle::new().stands_still(seen.resource()) {
+            return Poll::Ready(Err(std::io::Error::new(ErrorKind::Unsupported, STANDS_STILL)));
           }
           Poll::Pending
         }

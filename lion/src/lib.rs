@@ -71,13 +71,22 @@ pub mod task {
   // it on an isolated scoped thread so that a nested block_on inside the closure
   // gets its own runtime/TLS and cannot perturb this worker's executor queues.
   // The worker thread blocks on the join, which is exactly block_in_place's
-  // contract (this worker is given over to blocking work).
+  // contract (this worker is given over to blocking work). A socket of this
+  // worker that has to wait there gives an error, as no event of it can come.
   pub fn block_in_place<F, R>(f: F) -> R
   where
     F: FnOnce() -> R + Send,
     R: Send,
   {
-    std::thread::scope(|s| s.spawn(f).join().unwrap())
+    let stand_still = lion_reactor::StandStill::new();
+    std::thread::scope(|s| {
+      s.spawn(move || {
+        stand_still.note();
+        f()
+      })
+      .join()
+      .unwrap()
+    })
   }
 }
 
