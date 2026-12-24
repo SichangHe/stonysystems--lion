@@ -27,7 +27,9 @@ impl InterruptHandleInner {
   /// the worker finds the work, or its `will_sleep` happens before this load, which then sees it.
   /// That is why `Relaxed` is enough here: nothing is passed on through the flag itself.
   // TODO: a thread that is paused between the swap and the system call delays the wakes of all others: they
-  // see that the flag is down and return, and the worker may sleep on for up to 100 ms.
+  // see that the flag is down and return, and the worker may sleep on for up to 100 ms. Better: count the
+  // sleeps in place of the flag. Each waker makes the call first, and then marks the sleep with this
+  // number as ended, which cannot touch the next sleep. Costs a few more calls.
   pub fn wake(&self) {
     // The load first: a swap takes the cache line from the other wakers each time.
     if self.0.asleep.load(Ordering::Relaxed) && self.0.asleep.swap(false, Ordering::Relaxed) {
