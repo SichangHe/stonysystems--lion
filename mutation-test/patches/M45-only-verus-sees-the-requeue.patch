@@ -1,0 +1,10 @@
+--- a/lion-executor/src/types/task.rs
++++ b/lion-executor/src/types/task.rs
+@@ -1510,6 +1510,7 @@
+       drop_ref(ptr, Tracked(token));
+     } else {
+       let tracked (ticket, member, slot) = again.tracked_unwrap();
++      #[cfg(verus_keep_ghost)] // M45
+       queue.requeue(
+         ptr, Tracked(token), Tracked(ticket), Tracked(member), Tracked(slot), Tracked(set), Tracked(seen));
+     }

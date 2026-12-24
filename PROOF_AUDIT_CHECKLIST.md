@@ -48,7 +48,10 @@
       to its declared trust category (utility whole-module glue / type wrappers / OS
       boundary), that it contains **no verus!{} proof code counted as verified**, and
       no undisclosed executable logic.
-- [ ] `grep -rn "exec_allows_no_decreases_clause"` returns empty: every exec loop is proven to end.
+- [ ] `tools/check_source.py` passes: every loop and recursion that Verus reads is proven to end, except those on its list
+      (`ENDS_UNPROVEN`, now `Readiness::clear` alone). Check that `TCB_and_limitations.md` argues why each of these ends.
+- [ ] The same script lists every `cfg` mark, as the compiler may read other code than Verus there. Check that each on its list
+      (`ALLOWED_CFG`) is harmless, and that each `use` line only for Verus changes no name that code which runs uses.
 - [ ] `grep -rn "Ghost::assume_new"` returns empty (ghost values must be legitimately
       constructed via Ghost(..)).
 - [ ] Full unsafe inventory (not just slab): `grep -rn "unsafe" <crate>/src` — currently
