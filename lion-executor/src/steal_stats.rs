@@ -1,0 +1,100 @@
+//! Only for measurements: how long thieves hold the locks of others. Each worker writes to memory of its own. Printed as the process exits.
+
+use std::cell::Cell;
+use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::Mutex;
+use std::time::Instant;
+
+const N: usize = 40;
+
+#[repr(align(128))]
+struct Stats {
+  worker: u16,
+  robberies: Holds,
+  /// The looks before a sleep, which take nothing.
+  looks: Holds,
+}
+
+struct Holds {
+  n: AtomicU64,
+  n_empty: AtomicU64,
+  n_tasks: AtomicU64,
+  longest_ns: AtomicU64,
+  tasks_of_longest: AtomicU64,
+  /// Entry i: of 2^(i-1) ns up to below 2^i.
+  by_length: [AtomicU64; N],
+}
+
+static ALL: Mutex<Vec<&'static Stats>> = Mutex::new(Vec::new());
+
+thread_local! {
+  static MINE: Cell<Option<&'static Stats>> = const { Cell::new(None) };
+}
+
+extern "C" {
+  fn atexit(f: extern "C" fn()) -> i32;
+}
+
+/// Only its worker writes.
+fn add(to: &AtomicU64, n: u64) {
+  to.store(to.load(Relaxed) + n, Relaxed);
+}
+
+impl Holds {
+  const fn new() -> Self {
+    Holds {
+      n: AtomicU64::new(0), n_empty: AtomicU64::new(0), n_tasks: AtomicU64::new(0), longest_ns: AtomicU64::new(0),
+      tasks_of_longest: AtomicU64::new(0), by_length: [const { AtomicU64::new(0) }; N],
+    }
+  }
+
+  fn note(&self, ns: u64, tasks: u64) {
+    add(&self.n, 1);
+    add(&self.n_empty, u64::from(tasks == 0));
+    add(&self.n_tasks, tasks);
+    if ns > self.longest_ns.load(Relaxed) {
+      self.longest_ns.store(ns, Relaxed);
+      self.tasks_of_longest.store(tasks, Relaxed);
+    }
+    add(&self.by_length[((64 - ns.leading_zeros()) as usize).min(N - 1)], 1);
+  }
+
+  fn text(&self) -> String {
+    let get = |x: &AtomicU64| x.load(Relaxed);
+    let by_length: Vec<_> = self.by_length.iter().enumerate().filter(|(_, n)| get(n) > 0).map(|(i, n)| format!("<{}:{}", 1u64 << i, get(n))).collect();
+    format!("n={} empty={} tasks={} longest_ns={} tasks_of_longest={} holds_ns=[{}]", get(&self.n), get(&self.n_empty), get(&self.n_tasks),
+      get(&self.longest_ns), get(&self.tasks_of_longest), by_length.join(" "))
+  }
+}
+
+fn mine(worker: u16) -> &'static Stats {
+  if let Some(stats) = MINE.get() { return stats; }
+  let stats: &'static Stats = Box::leak(Box::new(Stats { worker, robberies: Holds::new(), looks: Holds::new() }));
+  let mut all = ALL.lock().unwrap();
+  // SAFETY: `print` takes nothing and does not unwind.
+  if all.is_empty() { unsafe { atexit(print); } }
+  all.push(stats);
+  MINE.set(Some(stats));
+  stats
+}
+
+/// `start`: right after the thief got the lock. To be called right before it lets go.
+pub(crate) fn robbed(worker: u16, start: Instant, tasks: usize) {
+  let ns = start.elapsed().as_nanos() as u64;
+  mine(worker).robberies.note(ns, tasks as u64);
+}
+
+/// The same for a look. `has_task`: whether it saw one.
+pub(crate) fn looked(worker: u16, start: Instant, has_task: bool) {
+  let ns = start.elapsed().as_nanos() as u64;
+  mine(worker).looks.note(ns, u64::from(has_task));
+}
+
+extern "C" fn print() {
+  let Ok(all) = ALL.lock() else { return };
+  let mut err = std::io::stderr();
+  for stats in all.iter() {
+    let _ = writeln!(err, "steal-stats worker={} robberies: {} | looks: {}", stats.worker, stats.robberies.text(), stats.looks.text());
+  }
+}

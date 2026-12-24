@@ -15,6 +15,8 @@ mod spec;
 mod proof;
 pub mod types;
 mod crew;
+#[cfg(feature = "steal-stats")]
+mod steal_stats;
 mod current;
 mod handle;
 mod local_set;

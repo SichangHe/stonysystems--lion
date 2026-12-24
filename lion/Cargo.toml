@@ -6,6 +6,9 @@ authors = ["Lion Team"]
 description = "Lion async runtime backed by formally verified components (lion-executor + lion-reactor)"
 license = "MIT"
 
+[features]
+steal-stats = ["lion-executor/steal-stats"]
+
 [dependencies]
 lion-executor = { path = "../lion-executor", package = "lion-executor" }
 lion-reactor = { path = "../lion-reactor", package = "lion-reactor" }
