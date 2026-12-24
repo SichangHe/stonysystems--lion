@@ -165,7 +165,11 @@ theorems:
     no proof would see it. Also that the poll keeps to its limit, that a logged wake
     wakes, and that `free_released` frees all that was released before the call.
   - *Not covered*: that the readiness bits of an event stay. `Marked` shows that they were set at some moment, but any
-    thread may clear them, so a `park` that sets and then clears them verifies.
+    thread may clear them, so a `park` that sets and then clears them verifies. So does one that clears the bits of the
+    other direction, or sets more bits than the event has. The first would lose a wake; tests catch both.
+  - *Not covered*: that `park` reads the clock (the time in the log is only not before the last one), that a kept panic
+    goes on at all, and that the poll waits as long as it may: one that never waits verifies, and burns a core.
+    Tests catch the first two.
   - *Only a convention*: the log changes by the trusted `*_action` functions alone. `Reactor::log` is a public ghost
     field, so verified code of the reactor that writes an event into it by itself needs no `Marked`.
   - *Not covered*: a `park` that a waker's `clone` or destructor ends by a panic (next item). lion-executor's
@@ -385,7 +389,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/lock.rs:69 | `Locked::take` | semantic | moves the contents out. If they are never put back, later uses panic |
 | src/lock.rs:83 | `Taken::put` | semantic | requires the invariant; unlocks |
 | src/types/waker.rs:30 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
-| src/types/waker.rs:86 | `resume_waker_panic` | raw | no ensures, requires `is_one_park` — at the end of a park, continues the first panic of a waker in it |
+| src/types/waker.rs:86 | `resume_waker_panic` | raw | no ensures, requires `is_one_park` and that no registration was lost — at the end of a park, continues the first panic of a waker in it |
 | src/types/source.rs:6 | `struct Source` | view | opaque wrapper of `&mut dyn mio::event::Source` |
 | src/types/source.rs:14 | `Source::view` | view | uninterpreted spec view onto `SourceView` |
 | src/types/interrupt_handle.rs:57 | `struct InterruptHandle` | view | opaque wrapper (Arc + AtomicBool + mio::Waker) |
