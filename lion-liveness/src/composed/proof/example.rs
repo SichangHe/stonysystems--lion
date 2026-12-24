@@ -9,7 +9,7 @@ use crate::executor::invariants::fifo_task_selection::*;
 use crate::executor::spec::events::*;
 use crate::reactor::spec::types::ResourceIdView;
 
-// The theorem has a state to start from. This does not show that a run from there exists.
+// The theorem has a state to start from. For a run from there see `example_run`.
 
 verus! {
 
