@@ -66,6 +66,10 @@ impl Built {
     Built(entry)
   }
 
+  pub(crate) fn entry(&self) -> &Entry {
+    &self.0
+  }
+
   /// Until the guard is dropped, this runtime is the current one.
   pub(crate) fn enter(&self) -> Entered<'_> {
     change(|entries| entries.running.push(self.0.clone()));

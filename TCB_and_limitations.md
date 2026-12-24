@@ -294,16 +294,15 @@ theorems:
     deregistered. `Registration` cannot be copied and `deregister` uses it up, so this happens at most once.
   - `read_into` gives memory that is not initialized to a read of the OS (2 `unsafe` lines).
   - Missing, though `everything` has them: Unix sockets, pipes, `AsyncFd`, and moving a socket to the worker that uses it.
-- **`lion::spawn` keeps a task on its thread**, also in a runtime of several threads. So a task that is spawned that way in
-  `MultiRuntime::block_on` does not use the other threads. `MultiHandle::spawn` gives tasks to all threads in turn, but
-  `runtime::RuntimeInstance::handle` names only the thread of `block_on`. Tokio spreads all these tasks.
-- **The thread that calls `block_on` is one of the threads of a runtime**, so `worker_threads = 3` starts two. Tokio starts three.
+- **`lion::spawn` in a task keeps the new task on the same worker**, also if others have nothing to do. In
+  `MultiRuntime::block_on` it gives tasks to the workers in turn, as the runtime's handles do everywhere.
+- **The thread that calls `block_on` is no worker**: `worker_threads = 3` starts three. It runs what `block_on` is given and
+  the tasks of `spawn_local`, and both only while it is inside `block_on`. `spawn_local` on a worker panics.
+- **Each worker watches only its own sockets and timers.** While one task runs for long without a pause, no socket of its worker is
+  looked at: tasks on other workers that wait for such a socket wait as well. So give long work to `spawn_blocking`, which has
+  threads of its own. `block_in_place` does not help: its worker waits until the closure is done.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
-  - *Shown* by the ignored test in `lion/tests/old_bugs.rs`:
-    - In a runtime of several threads, a task given to the thread that calls `block_on` runs only while somebody is inside
-      `block_on`: one of N tasks of `MultiHandle::spawn`, all of `RuntimeInstance::handle`, and all that `lion::spawn`
-      starts in `block_on` or in such a task.
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
     the next deadline.
 - **A timer that gets due while `park` waits for the OS is woken only by the next `park`.** This is a known limit: `park` looks for due

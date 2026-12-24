@@ -55,17 +55,17 @@ async fn serve(spawn: impl Fn(Serve) -> JoinHandle<ThreadId>) -> HashSet<ThreadI
   threads
 }
 
-/// `lion::spawn` keeps tasks on the thread of `block_on`, with their sockets.
+/// `lion::spawn` in `block_on` gives tasks to the workers.
 #[test]
 fn tasks_of_spawn_serve_connections() {
   #[lion::main(flavor = "multi_thread", worker_threads = 3)]
   async fn run() -> HashSet<ThreadId> {
     serve(|task| spawn(task)).await
   }
-  assert_eq!(run(), HashSet::from([thread::current().id()]));
+  let threads = run();
+  assert!(threads.len() == 3 && !threads.contains(&thread::current().id()));
 }
 
-/// Also the thread of `block_on`, with which the sockets stay.
 #[test]
 fn workers_serve_connections() {
   let runtime = MultiRuntime::new(3).unwrap();
@@ -76,6 +76,6 @@ fn workers_serve_connections() {
 #[test]
 fn the_handle_of_the_builders_runtime_serves_connections() {
   let runtime = Builder::new_multi_thread().worker_threads(3).build().unwrap();
-  let here = HashSet::from([thread::current().id()]);
-  assert_eq!(runtime.block_on(serve(|task| runtime.handle().spawn(task))), here);
+  let threads = runtime.block_on(serve(|task| runtime.handle().spawn(task)));
+  assert!(threads.len() == 3 && !threads.contains(&thread::current().id()));
 }

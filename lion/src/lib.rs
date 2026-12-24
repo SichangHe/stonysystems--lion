@@ -180,8 +180,8 @@ pub mod runtime {
       self
     }
 
-    /// For `new_multi_thread`; without effect for `new_current_thread`. Counts the thread that calls `block_on`, so it
-    /// starts `n - 1`: Tokio starts `n`. Panics if `n` is 0.
+    /// How many threads run tasks, for `new_multi_thread`; without effect for `new_current_thread`. The thread that calls
+    /// `block_on` comes on top. Panics if `n` is 0.
     #[track_caller]
     pub fn worker_threads(&mut self, n: usize) -> &mut Self {
       assert!(n > 0, "Worker threads cannot be set to 0");
@@ -210,8 +210,7 @@ pub mod runtime {
       }
     }
 
-    /// Of the thread that calls `block_on`, also with several threads: its tasks run there, and only while somebody is
-    /// inside `block_on` (see `MultiRuntime`). To spread tasks, use `MultiRuntime::handle`.
+    /// With several threads, gives tasks to the workers in turn.
     pub fn handle(&self) -> &crate::Handle {
       match self {
         RuntimeInstance::Single(rt) => rt.handle(),

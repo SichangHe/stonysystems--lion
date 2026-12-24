@@ -38,10 +38,8 @@ fn a_task_of_a_runtime_of_one_thread_may_spawn_local_ones() {
 fn spawn_local_on_a_worker_panics() {
   let rt = MultiRuntime::new(2).unwrap();
   let calls: [fn(); 2] = [|| drop(spawn_local(async {})), || drop(LocalSet::new().spawn_local(async {}))];
-  // The first of two is the caller's.
   for call in calls {
-    let mut tasks: Vec<_> = (0..2).map(|_| rt.handle().spawn(async move { call() })).collect();
-    let error = rt.block_on(tasks.pop().unwrap()).unwrap_err();
+    let error = rt.block_on(rt.handle().spawn(async move { call() })).unwrap_err();
     let message = *error.into_panic().downcast::<&str>().unwrap();
     assert!(message.contains("`spawn_local` on a worker"), "{message}");
   }

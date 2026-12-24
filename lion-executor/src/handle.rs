@@ -23,6 +23,7 @@ fn spawn(ctx: &WakeCtx, new: NewTask) -> (refused: Option<NewTask>)
 
 }
 
+/// Of one executor.
 #[derive(Clone)]
 pub(crate) struct InnerHandle {
   pub(crate) ctx: Arc<WakeCtx>,
