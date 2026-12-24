@@ -1010,7 +1010,7 @@ proof fn timers_and_sockets_ok(tid: TaskId, limits: Limits, n: nat)
     reveal_with_fuel(count_poll_events_in_range, 7);
     assert forall |j: int| !rl::io_syscall_deregistered_at(r, j) && !rl::is_succ_deregister_timer_at(r, j)
       && (rl::is_succ_set_waker_at(r, j) ==> j == 4) by { what_is_at(r, k, j); }
-    assert(nobody_else_touched(r, 4, true));
+    assert(waker_stays(r, 4, true));
     assert(v.events[(tid, 2)] == 4 && v.events[(tid, 3)] == 5);
     let t = v.task_logs[tid];
     assert forall |i: int| #[trigger] ul::waits_for_timer(t, i, t.len() - 1) implies i == 3 by { task_does(n, i); }

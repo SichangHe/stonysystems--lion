@@ -202,29 +202,39 @@ theorems:
   followed by its `Joined` in time.
 - **The top theorem is stated but not proven.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
   of workers (`every_task_finishes`). Nothing may rely on it yet. Proven so far: that its assumptions
-  do not contradict each other (two whole runs: `the_assumptions_can_hold` with one timer, and
+  do not contradict each other (three whole runs: `the_assumptions_can_hold` with one timer,
   `the_assumptions_can_hold_with_a_socket` with a socket, a timeout dropped early, and a wake by another thread that is held
-  up before the task joins), the wait in the queue, from the log of the queue on (`composed/proof/queue_place.rs`), and that a
+  up before the task joins, and `the_assumptions_can_hold_for_a_server`, where the future of `block_on` accepts connections
+  and spawns a task for each), the wait in the queue, from the log of the queue on (`composed/proof/queue_place.rs`), and that a
   task that waits for a timer or a socket has its waker called in time (`composed/proof/reactor_wakes.rs`). Not proven:
   that the called waker puts the task into its queue (assumed), and the induction over the polls. The theorem
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
   below about the theorem, its assumptions and its environment is about the version before. What the new statement assumes
   is marked ASSUMED in that file. Known limits:
   - Each worker has its own reactor and its own task numbers, as in the code. One reactor for all workers does not fit.
-  - **Only the task that registered a socket may use it.** So the usual server is outside: `accept` registers the
-    connection for the task that accepts, and a spawned task then uses it. So is a listener in an `Arc` that two tasks use,
-    or the halves of a stream in two tasks. As `runtime_ok` asks this of all tasks of the worker, one such task is enough,
-    and the theorem says nothing about any task of that worker.
+  - **Nobody may take a socket or timer away while our task waits for it.** A task may use a socket that another one opened,
+    one may read while another writes, and nothing is asked of sockets that our task does not wait for. But until our waker
+    is called, nobody may drop the socket, nor set a different waker for the same direction. So if two tasks read from one
+    socket, or accept from one listener, the theorem does not cover the one that waited first: the reactor keeps only the
+    last waker, so this task may really wait for ever. If the sockets give the reactor one waker for all tasks that wait, as
+    on branch `everything`, such runs fit.
+  - Other tasks can still break it for ours if they block the thread, put more than `max_local_q` tasks into the queue, or
+    use a socket of another worker's reactor (see the point on that below).
   - It assumes that the reactor does one round per tick, and that each timer or socket operation of a task has its event in
     the reactor's log. No proof links the logs of the crates.
   - Within one worker the logs fit for timers that are set again, dropped early, or dropped after they fired. This is
     checked by reading the code and against the statement, not proven. `SleepKernel` gives the utility log
     `result: true` in each case, also for a timer that had fired. The rules ignore that field.
-  - A sleep or a socket may move to a task of another worker, for example through a channel. If that task drops it,
-    resets it, or polls a sleep before its end, its log names an operation that its worker's reactor does not have. So the
-    theorem says nothing about any task of that worker in this run. It still holds for the first worker, where the timer
-    stays until its time and then wakes the old task once more than needed. A sleep that is dropped outside of all runtimes, or by a waker inside a park, takes
-    out the worker that set the timer.
+  - **A socket or sleep used on another worker than its own.** The operation has no event in the right reactor, so the
+    theorem says nothing about the task that does it. For a socket it is worse: `ReactorHandle::set_waker` gives the waker to
+    the reactor of the current thread, which may not know this number, or knows it as another socket. That breaks the rules of that
+    reactor, and the theorem says nothing about any task of that worker. The socket may never wake its task. So a server
+    whose connections go to tasks of other workers is not covered, and does not work with this code yet.
+  - **Wakers without a log entry are not covered.** Our code sets none. Branch `everything` does, if a socket is used on
+    another thread than its reactor's (`set_waker_elsewhere`). If that comes to this line, either it gets an entry, or such
+    runs stay outside.
+  - A sleep that is dropped outside of all runtimes, or by a waker inside a park, has no event for the drop. The theorem says
+    nothing about the task whose log has that drop. The timer stays until its time.
 - **The top theorem (before) is a bounded, filtered (□env ⇒ ◇goal) statement** (theorem statement scope): it quantifies
   over runs that maintain the environment assumptions at every state, and does not
   itself assert such runs exist from every qualifying state. Non-vacuity is

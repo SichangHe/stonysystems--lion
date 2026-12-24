@@ -891,7 +891,7 @@ proof fn handler_is_left_alone(tid: TaskId, limits: Limits, n: nat)
   ensures
     ({
       let (l, r) = (server_reactor(n), if n == 1 { 17int } else { 38 });
-      &&& nobody_else_touched(l, r, true) && !socket_waker_called(l, r)
+      &&& waker_stays(l, r, true) && !socket_waker_called(l, r)
       &&& count_poll_events_in_range(l, r, l.len() as int) <= 1
       &&& server_events(tid, n)[(tid, handler_len(n) - 2)] == r
     }),

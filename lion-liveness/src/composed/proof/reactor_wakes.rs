@@ -132,31 +132,38 @@ proof fn timer_fires(l: rl::Log, r: int, n: nat)
   timer_wakes(l, r, n);
 }
 
-/// The waker set at r is still the latest one of its direction at `before`.
-proof fn latest_waker_is(l: rl::Log, r: int, reading: bool, before: int)
+/// The latest waker of this direction at `before` is the one that was set at r. Maybe it was set again since then.
+proof fn latest_waker_is(l: rl::Log, r: int, reading: bool, before: int) -> (at: int)
   requires
     0 <= r < before <= l.len(),
     rl::is_succ_set_waker_at(l, r) && is_for(l[r], reading),
-    nobody_else_touched(l, r, reading),
+    waker_stays(l, r, reading),
   ensures
-    reading ==> find_last_set_waker_for_rid_readable_rec(l, re::get_set_waker_rid(l[r]), before) == r,
-    !reading ==> find_last_set_waker_for_rid_writable_rec(l, re::get_set_waker_rid(l[r]), before) == r,
+    r <= at < before && rl::is_succ_set_waker_at(l, at) && is_for(l[at], reading),
+    re::get_set_waker_rid(l[at]) == re::get_set_waker_rid(l[r]),
+    re::get_set_waker_waker(l[at]) == re::get_set_waker_waker(l[r]),
+    reading ==> find_last_set_waker_for_rid_readable_rec(l, re::get_set_waker_rid(l[r]), before) == at,
+    !reading ==> find_last_set_waker_for_rid_writable_rec(l, re::get_set_waker_rid(l[r]), before) == at,
   decreases before,
 {
-  if before > r + 1 {
-    assert(l[before - 1] == l[before - 1]);
-    latest_waker_is(l, r, reading, before - 1);
+  let last = before - 1;
+  assert(l[last] == l[last]);
+  if last == r || rl::is_succ_set_waker_at(l, last) && re::get_set_waker_rid(l[last]) == re::get_set_waker_rid(l[r])
+    && is_for(l[last], reading) {
+    last
+  } else {
+    latest_waker_is(l, r, reading, last)
   }
 }
 
-/// The reactor got a waker for a socket at r. Nobody else touched that direction, and the socket got ready. So the reactor
+/// The reactor got a waker for a socket at r. It stayed, and the socket got ready. So the reactor
 /// called this waker, and not that of a task that waits for the other direction.
 #[verifier::rlimit(50)]
 proof fn socket_wakes(l: rl::Log, r: int, reading: bool)
   requires
     reactor_inv(l),
     rl::is_succ_set_waker_at(l, r) && is_for(l[r], reading),
-    nobody_else_touched(l, r, reading),
+    waker_stays(l, r, reading),
     got_ready_since(l, r, reading),
   ensures
     socket_waker_called(l, r),
@@ -167,12 +174,12 @@ proof fn socket_wakes(l: rl::Log, r: int, reading: bool)
     && if reading { re::get_io_event(l[i]).readable } else { re::get_io_event(l[i]).writable };
   let a = crate::reactor::invariants::set_waker_active_io::set_waker_active_io();
   assert(action_safety_satisfied(a, l));
-  assert((a.acceptance)(l, r));
-  assert((a.validity)(l, r));
-  assert(rl::io_syscall_active_at_set_waker(l, rid, r));
-  assert forall |k: int| r < k < i implies !(rl::io_syscall_deregistered_at(l, k)
+  let at = latest_waker_is(l, r, reading, i);
+  assert((a.acceptance)(l, at));
+  assert((a.validity)(l, at));
+  assert(rl::io_syscall_active_at_set_waker(l, rid, at));
+  assert forall |k: int| at < k < i implies !(rl::io_syscall_deregistered_at(l, k)
     && re::get_io_syscall_deregister_rid(l[k]) == rid) by { assert(l[k] == l[k]); }
-  latest_waker_is(l, r, reading, i);
   if reading {
     let p = wake_on_io_ready_readable();
     assert(local_liveness_satisfied(p, l));

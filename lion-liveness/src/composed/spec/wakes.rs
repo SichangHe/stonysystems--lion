@@ -8,7 +8,7 @@ use crate::utilities::spec::log as task_log;
 verus! {
 
 /// The reactor called the waker that it got at r for a socket. It must be this very waker: two tasks may use one socket, one to
-/// read and one to write.
+/// read and one to write. If the waker stands for all tasks that wait for the socket, its call counts for each of them.
 pub open spec fn socket_waker_called(l: rl::Log, r: int) -> bool {
   exists |w: int| #![trigger l[w]]
     r < w < l.len() && rl::is_wake_task_at(l, w) && re::get_wake_task_source_rid(l[w]) == re::get_set_waker_rid(l[r])

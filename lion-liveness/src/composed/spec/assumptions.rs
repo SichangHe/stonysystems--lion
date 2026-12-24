@@ -51,13 +51,17 @@ pub open spec fn timers_behave(s: WorkerView, tid: TaskId) -> bool {
     }
 }
 
-/// Since r, nobody has dropped the socket, nor set another waker for the same direction. Whoever it is: another task, the
-/// future of `block_on`, or code outside of any task.
-pub open spec fn nobody_else_touched(l: rl::Log, r: int, reading: bool) -> bool {
+/// Since r, nobody has dropped the socket, nor replaced the waker for this direction by a different one. Whoever it is:
+/// another task, the future of `block_on`, or code outside of any task. The same waker may be set again: a socket may give
+/// the reactor one waker that stands for all tasks that wait for it, and then many tasks can read from one socket.
+///
+/// NOT COVERED: a waker that is set without an entry in the reactor's log. No code does this today.
+pub open spec fn waker_stays(l: rl::Log, r: int, reading: bool) -> bool {
   let rid = re::get_set_waker_rid(l[r]);
   forall |j: int| #![trigger l[j]] r < j < l.len() ==>
     !(rl::io_syscall_deregistered_at(l, j) && re::get_io_syscall_deregister_rid(l[j]) == rid)
-      && !(rl::is_succ_set_waker_at(l, j) && re::get_set_waker_rid(l[j]) == rid && is_for(l[j], reading))
+      && !(rl::is_succ_set_waker_at(l, j) && re::get_set_waker_rid(l[j]) == rid && is_for(l[j], reading)
+        && re::get_set_waker_waker(l[j]) != re::get_set_waker_waker(l[r]))
 }
 
 /// The waker is for reading, or for writing.
@@ -72,7 +76,7 @@ pub open spec fn got_ready_since(l: rl::Log, r: int, reading: bool) -> bool {
       && if reading { re::get_io_event(l[i]).readable } else { re::get_io_event(l[i]).writable }
 }
 
-/// While tid waits for a socket, nobody else touches that direction of it, and the socket gets ready after the reactor asked
+/// While tid waits for a socket, its waker for that direction stays, and the socket gets ready after the reactor asked
 /// `max_io_rounds` times. Once the socket has woken tid, nothing is asked any more. Of sockets that tid does not wait for,
 /// nothing is asked at all. One task may read while another one writes.
 pub open spec fn sockets_behave(s: WorkerView, tid: TaskId) -> bool {
@@ -82,7 +86,7 @@ pub open spec fn sockets_behave(s: WorkerView, tid: TaskId) -> bool {
     forall |t: int, reading: bool| #[trigger] task_log::waits_for_socket(log, t, reading, log.len() - 1) ==> {
       let r = s.events[(tid, t)];
       ||| socket_waker_called(l, r)
-      ||| nobody_else_touched(l, r, reading)
+      ||| waker_stays(l, r, reading)
             && (count_poll_events_in_range(l, r, l.len() as int) >= s.limits.max_io_rounds ==> got_ready_since(l, r, reading))
     }
 }

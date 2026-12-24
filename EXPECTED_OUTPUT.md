@@ -58,7 +58,7 @@ can print their own results, including 18 verified for `lion-utility-spec`.
 | lion-reactor | 231 |
 | lion-executor | 248 |
 | lion-utility | 94 |
-| lion-liveness | 227 |
+| lion-liveness | 238 |
 
 and the run ends with:
 
