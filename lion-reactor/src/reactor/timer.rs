@@ -551,8 +551,13 @@ impl Reactor {
     }
   }
 
-  #[verifier::external_body]
   pub fn next_deadline(&self) -> (result: Option<Instant>)
+    requires self.wheel.full_wf(),
+    ensures
+      match result {
+        Some(d) => forall |id: nat| #[trigger] self.wheel@.contains_key(id) ==> d@ <= self.wheel@[id],
+        None => self.wheel@ == IMap::<nat, int>::empty(),
+      },
   {
     match self.wheel.next_deadline() {
       Some(d) => Some(Instant { inner: d }),

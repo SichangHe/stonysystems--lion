@@ -3,21 +3,16 @@
 
 use crate::io_driver::IoDriver;
 use crate::lock::{Invariant, Lock};
+use crate::readiness::*;
 use crate::spec::types::{ResourceIdView, WakerView};
-use crate::types::{Interest, IoMode, ResourceId, Waker};
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use crate::types::{Interest, IoEvent, IoMode, ResourceId, Waker};
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use vstd::prelude::*;
 use vstd::resource::ghost_var::{GhostVar, GhostVarAuth};
 use vstd::resource::Loc;
 
 verus! {
-
-const READABLE: u8 = 1;
-const WRITABLE: u8 = 2;
-/// The other side sends no more, or takes no more. Then no event comes again, so these stay.
-const READ_CLOSED: u8 = 4;
-const WRITE_CLOSED: u8 = 8;
 
 pub struct Wakers {
   pub read: Option<Waker>,
@@ -54,9 +49,40 @@ impl Invariant for Held {
   }
 }
 
+/// The bits that an event sets.
+spec fn bits_of(event: IoEvent) -> u8 {
+  match (event.mode, event.closed()) {
+    (IoMode::Readable, false) => READABLE,
+    (IoMode::Readable, true) => READABLE | READ_CLOSED,
+    (IoMode::Writable, false) => WRITABLE,
+    (IoMode::Writable, true) => WRITABLE | WRITE_CLOSED,
+  }
+}
+
+/// Shows that the bits of the event, and no others with them, were set in its resource at some moment.
+/// Any thread may have cleared them since.
+pub tracked struct Marked {
+  ghost event: IoEvent,
+}
+
+impl Marked {
+  pub closed spec fn event(self) -> IoEvent {
+    self.event
+  }
+
+  proof fn new(event: IoEvent, tracked set: BitsSet) -> (tracked r: Self)
+    requires
+      set.of() == event.resource.resource().readiness.id(),
+      set.bits() == bits_of(event),
+    ensures r.event() == event,
+  {
+    Marked { event }
+  }
+}
+
 pub struct IoResource {
   id: ResourceId,
-  readiness: AtomicU8,
+  readiness: Readiness,
   /// Locked because the socket can be dropped or used on another thread.
   wakers: Lock<Held>,
   driver: Arc<IoDriver>,
@@ -89,7 +115,7 @@ impl IoResource {
     let resource = IoResource {
       id,
       // Assume ready: the first attempt finds out.
-      readiness: AtomicU8::new(READABLE | WRITABLE),
+      readiness: Readiness::new(READABLE | WRITABLE),
       wakers: Lock::new(held, Ghost(auth.id())),
       driver,
       key: AtomicUsize::new(0),
@@ -109,28 +135,38 @@ impl IoResource {
   }
 
   /// Notes that the resource is ready, for good if this side is closed, and returns whom to wake.
-  pub(crate) fn mark_ready(&self, mode: IoMode, closed: bool, Tracked(auth): Tracked<&GhostVarAuth<WakersView>>)
-    -> (r: Option<Waker>)
-    requires auth.id() == self.wakers_id(),
+  pub(crate) fn mark_ready(&self, event: &IoEvent, Tracked(auth): Tracked<&GhostVarAuth<WakersView>>)
+    -> (r: (Option<Waker>, Tracked<Marked>))
+    requires
+      event.resource.resource() == *self,
+      auth.id() == self.wakers_id(),
     ensures
-      match mode { IoMode::Readable => auth@.read, IoMode::Writable => auth@.write }
-        == match r { Some(w) => Some(w@), None => None },
+      match event.mode { IoMode::Readable => auth@.read, IoMode::Writable => auth@.write }
+        == match r.0 { Some(w) => Some(w@), None => None },
+      r.1@.event() == *event,
   {
-    let bits = match (mode, closed) {
+    let mode = event.mode;
+    let closed = match mode {
+      IoMode::Readable => event.read_closed,
+      IoMode::Writable => event.write_closed,
+    };
+    let set = match (mode, closed) {
       (IoMode::Readable, false) => READABLE,
       (IoMode::Readable, true) => READABLE | READ_CLOSED,
       (IoMode::Writable, false) => WRITABLE,
       (IoMode::Writable, true) => WRITABLE | WRITE_CLOSED,
     };
-    self.readiness.fetch_or(bits, Ordering::AcqRel);
+    let Tracked(set) = self.readiness.set(set);
+    let tracked marked = Marked::new(*event, set);
     let locked = self.wakers.lock();
     let held = locked.get();
     proof { auth.agree(held.half.borrow()); }
     let waker = match mode { IoMode::Readable => &held.wakers.read, IoMode::Writable => &held.wakers.write };
-    match waker {
+    let waker = match waker {
       Some(w) => Some(w.clone()),
       None => None,
-    }
+    };
+    (waker, Tracked(marked))
   }
 
   /// Returns the wakers that this one replaces.
@@ -161,6 +197,18 @@ impl IoResource {
     Wakers { read, write }
   }
 
+  /// The next attempt finds out. For a caller that cleared the readiness but cannot wait, as an event
+  /// may have come before it did so.
+  pub(crate) fn assume_ready(&self, interest: Interest) {
+    let set = match (interest.readable, interest.writable) {
+      (true, true) => READABLE | WRITABLE,
+      (true, false) => READABLE,
+      (false, true) => WRITABLE,
+      (false, false) => 0,
+    };
+    self.readiness.set(set);
+  }
+
   pub(crate) fn clear_wakers(&self, Tracked(auth): Tracked<&mut GhostVarAuth<WakersView>>)
     -> (old_wakers: Wakers)
     requires old(auth).id() == self.wakers_id(),
@@ -176,24 +224,33 @@ impl IoResource {
     wakers
   }
 
+  /// The OS was asked, and had no more to read, or takes no more.
+  pub closed spec fn has_no_more(&self, mode: IoMode) -> bool {
+    os_has_no_more(self.readiness.id(), match mode { IoMode::Readable => READABLE, IoMode::Writable => WRITABLE })
+  }
+
   #[inline]
   pub fn is_readable(&self) -> bool {
-    self.readiness.load(Ordering::Acquire) & (READABLE | READ_CLOSED) != 0
+    self.readiness.load() & (READABLE | READ_CLOSED) != 0
   }
 
   #[inline]
   pub fn is_writable(&self) -> bool {
-    self.readiness.load(Ordering::Acquire) & (WRITABLE | WRITE_CLOSED) != 0
+    self.readiness.load() & (WRITABLE | WRITE_CLOSED) != 0
   }
 
   #[inline]
-  pub fn clear_readable(&self) {
-    self.readiness.fetch_and(!READABLE, Ordering::AcqRel);
+  pub fn clear_readable(&self)
+    requires self.has_no_more(IoMode::Readable),
+  {
+    self.readiness.clear(READABLE)
   }
 
   #[inline]
-  pub fn clear_writable(&self) {
-    self.readiness.fetch_and(!WRITABLE, Ordering::AcqRel);
+  pub fn clear_writable(&self)
+    requires self.has_no_more(IoMode::Writable),
+  {
+    self.readiness.clear(WRITABLE)
   }
 }
 
@@ -248,7 +305,7 @@ mod tests {
     resource.clear_readable();
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
-    ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker);
+    ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker).unwrap();
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     assert_eq!(wakes.0.load(SeqCst), 1);
@@ -279,7 +336,7 @@ mod tests {
     for _ in 0..2 {
       let (mut a, mut b) = UnixStream::pair().unwrap();
       let resource = register(&mut a);
-      ReactorHandle::new().set_waker(&resource, Interest::READABLE, Waker::from_std(all.clone().into()));
+      ReactorHandle::new().set_waker(&resource, Interest::READABLE, Waker::from_std(all.clone().into())).unwrap();
       b.write_all(b"x").unwrap();
       resources.push((Arc::downgrade(&resource), b));
       all.0.lock().unwrap().push((resource, a));
@@ -315,7 +372,7 @@ mod tests {
     b.write_all(b"x").unwrap();
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
-    ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker);
+    ReactorHandle::new().set_waker(&resource, Interest::READABLE, waker).unwrap();
     let weak = Arc::downgrade(&resource);
     drop(guard);
     std::thread::spawn(move || deregister(&resource, &mut a)).join().unwrap();

@@ -4,7 +4,10 @@ use std::mem::ManuallyDrop;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::task::Waker as StdWaker;
 use vstd::prelude::*;
+use crate::proof::park_events::*;
+use crate::reactor::Reactor;
 use crate::spec::types::WakerView;
+use crate::types::{Duration, IoResult};
 
 verus! {
 
@@ -79,9 +82,21 @@ pub(crate) fn wake_in_park(waker: Waker) {
 
 verus! {
 
-/// To be called at the end of a park.
+/// Only for the end of a park, as nothing after it may run.
 #[verifier::external_body]
-pub(crate) fn resume_waker_panic() {
+pub(crate) fn resume_waker_panic(
+  _reactor: &Reactor,
+  _before: Ghost<Reactor>,
+  _timeout: Option<Duration>,
+  _result: &IoResult<()>,
+)
+  requires
+    is_one_park(
+      _before@.log@, _reactor.log@, _timeout.deep_view(), _before@.resources.timer_map_view(),
+      _reactor.registrations.polled(), _result@,
+    ),
+    _reactor.registrations.sources() == _before@.registrations.sources(),
+{
   if let Some(panic) = WAKER_PANIC.take() {
     resume_unwind(ManuallyDrop::into_inner(panic));
   }

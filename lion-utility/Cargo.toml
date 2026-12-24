@@ -8,6 +8,7 @@ license = "MIT"
 
 [dependencies]
 vstd = "=0.0.0-2026-12-20-0236"
+verus_state_machines_macros = "=0.0.0-2026-12-06-0432"
 lion-utility-spec = { path = "lion-utility-spec", package = "lion-utility-spec" }
 lion-framework-spec = { path = "../lion-framework-spec", package = "lion-framework-spec" }
 lion-reactor = { path = "../lion-reactor", package = "lion-reactor" }

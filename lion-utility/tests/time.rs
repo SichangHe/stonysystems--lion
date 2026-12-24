@@ -44,7 +44,8 @@ fn a_reset_moves_the_deadline() {
   run(async {
     let mut timer = std::pin::pin!(sleep(Duration::from_secs(100)));
     assert!(timeout(5 * MS, timer.as_mut()).await.is_err());
-    let deadline = Instant::now() + 5 * MS;
+    // Long enough for the check that comes next.
+    let deadline = Instant::now() + if cfg!(miri) { 1000 } else { 5 } * MS;
     timer.as_mut().reset(deadline);
     assert!(!timer.is_elapsed() && timer.deadline() == deadline);
     timer.as_mut().await;

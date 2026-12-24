@@ -121,7 +121,7 @@ impl TaskRef {
     self.spec_header().vtable
   }
 
-  /// It is no longer new. Wakers point only to such tasks.
+  /// It is no longer new. Wakers wake only such tasks: see `abort` in `join_handle.rs`.
   pub closed spec fn accepted(self) -> bool {
     self.token@.accepted is Some
   }
@@ -641,6 +641,10 @@ impl NewTask {
 }
 
 impl NewTask {
+  pub fn task(&self) -> &TaskRef {
+    &self.task
+  }
+
   /// Turns the task into a stand-in for `block_on`'s future: it can be woken and can yield,
   /// but never polled or queued.
   pub fn into_block_on(self) -> (r: TaskRef)

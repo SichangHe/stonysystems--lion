@@ -240,6 +240,13 @@ impl TaskWaker {
   }
 }
 
+/// Wakes `task`, and keeps its memory, but not its future. Must not be woken before the task's first poll:
+/// see `TaskRef::accepted`.
+pub(crate) fn waker_of(task: &TaskRef) -> Waker {
+  // SAFETY: `clone` takes the data of a task that lives, and gives a new reference.
+  unsafe { Waker::from_raw(TaskWaker::clone(task.raw() as *const ())) }
+}
+
 /// Runs `f` with `task` as the current task and with its waker. Both borrow `task`'s
 /// reference, so that polling a task that stores no waker leaves the count alone.
 pub(crate) fn with_task_context<R>(task: &TaskRef, f: impl FnOnce(&mut Context<'_>) -> R) -> R {

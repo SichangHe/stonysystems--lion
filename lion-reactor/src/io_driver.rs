@@ -16,6 +16,7 @@ use crate::types::{
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::ThreadId;
 use vstd::prelude::*;
 
 verus! {
@@ -25,6 +26,8 @@ verus! {
 pub struct IoDriver {
   registry: mio::Registry,
   registered: Mutex<Registered>,
+  /// Where the reactor was made. A `Runtime` cannot leave it.
+  thread: ThreadId,
 }
 
 /// The resource that an event is for.
@@ -52,6 +55,12 @@ impl Registrations {
   /// was deregistered on another thread stays here.
   pub uninterp spec fn sources(&self) -> Map<nat, SourceView>;
 
+  /// The events that the last poll returned. Only a poll changes it.
+  pub uninterp spec fn polled(&self) -> Seq<IoEvent>;
+
+  /// `free_released` ran since the last poll.
+  pub uninterp spec fn has_freed(&self) -> bool;
+
   /// The resource of the event is not freed.
   pub open spec fn has(&self, ptr: IoResourcePtr) -> bool {
     let resource = ptr.resource();
@@ -74,6 +83,7 @@ impl Registrations {
     ensures
       final(self).resources() <= old(self).resources(),
       final(self).sources() == old(self).sources(),
+      final(self).has_freed(),
   {
     let released = std::mem::take(&mut lock(&self.driver.registered).released);
     drop(released);
@@ -111,6 +121,7 @@ impl Registrations {
     let driver = Arc::new(IoDriver {
       registry: poll.registry().try_clone()?,
       registered: Mutex::default(),
+      thread: std::thread::current().id(),
     });
     let waker = mio::Waker::new(poll.registry(), INTERRUPT)?;
     let interrupt_handle = InterruptHandle { inner: InterruptHandleInner::new(waker) };
@@ -206,6 +217,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl IoDriver {
+  pub(crate) fn is_of_this_thread(&self) -> bool {
+    std::thread::current().id() == self.thread
+  }
+
   pub(crate) fn register(
     &self,
     resource: &Arc<IoResource>,

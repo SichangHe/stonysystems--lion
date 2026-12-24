@@ -99,7 +99,7 @@ impl<'a> Future for RecvFrom<'a> {
     match action {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(resource, Interest::READABLE, waker);
+        handle.set_waker(resource, Interest::READABLE, waker)?;
         Poll::Pending
       }
       IoAction::Complete => completed,
@@ -139,7 +139,7 @@ impl<'a> Future for SendTo<'a> {
     match action {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(resource, Interest::WRITABLE, waker);
+        handle.set_waker(resource, Interest::WRITABLE, waker)?;
         Poll::Pending
       }
       IoAction::Complete => completed,

@@ -71,10 +71,26 @@ impl ReactorHandle {
     }
   }
 
-  pub fn set_waker(&self, resource: &IoResource, interest: Interest, waker: Waker) {
-    // The old wakers are dropped when nothing borrows the reactor: that can run any code.
-    let _old_wakers = with_current_reactor(|reactor| reactor.set_waker(resource, interest, waker))
-      .expect("ReactorHandle used outside reactor context");
+  /// Fails on another thread than that of the resource's reactor, which could miss an event there
+  /// between the last attempt and this call, and then never wake.
+  pub fn set_waker(&self, resource: &IoResource, interest: Interest, waker: Waker) -> std::io::Result<()> {
+    let mut waker = Some(waker);
+    // All wakers are dropped when nothing borrows the reactor: that can run any code.
+    let old_wakers = with_current_reactor(|reactor| {
+      let ours = Arc::ptr_eq(reactor.registrations.driver(), resource.driver());
+      (ours || resource.driver().is_of_this_thread())
+        .then(|| reactor.set_waker(resource, interest, waker.take().unwrap()))
+    });
+    if old_wakers.flatten().is_none() {
+      assert!(!resource.driver().is_of_this_thread(), "ReactorHandle used outside reactor context");
+      resource.assume_ready(interest);
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "this Lion socket belongs to a runtime on another thread and cannot wait here. Use it in a task of that \
+         runtime, or make it in the runtime that uses it, for example from a std socket with `from_std`",
+      ));
+    }
+    Ok(())
   }
 
   /// Uses the allocation of the timer that was deregistered last, if it can. A deadline that
@@ -156,6 +172,23 @@ mod tests {
       reactor.borrow_mut().park(Some(Duration::from_millis(5)));
     }
     assert_eq!(waker.wakes.load(SeqCst), 1);
+  }
+
+  /// Verus shows only that a park waits no longer than it may.
+  #[test]
+  fn a_park_without_events_waits() {
+    let reactor = reactor();
+    let start = std::time::Instant::now();
+    reactor.borrow_mut().park(Some(Duration::from_millis(100)));
+    assert!(start.elapsed().as_millis() >= 90, "{:?}", start.elapsed());
+    let deadline = Instant { inner: reactor.borrow().wheel.elapsed + 200 };
+    let guard = ReactorGuard::new(&reactor);
+    register(deadline, &count(false));
+    drop(guard);
+    let start = std::time::Instant::now();
+    reactor.borrow_mut().park(None);
+    // The clock of the wheel is of the last park, 100 ms ago.
+    assert!(start.elapsed().as_millis() >= 50, "{:?}", start.elapsed());
   }
 
   /// The timers that were due with the panicking one stay in the wheel's list of due timers.

@@ -1,0 +1,12 @@
+diff --git a/lion-reactor/src/io_resource.rs b/lion-reactor/src/io_resource.rs
+--- a/lion-reactor/src/io_resource.rs
++++ b/lion-reactor/src/io_resource.rs
+@@ -147,7 +147,7 @@
+   {
+     let mode = event.mode;
+     let closed = match mode {
+-      IoMode::Readable => event.read_closed,
++      IoMode::Readable => false, // M18
+       IoMode::Writable => event.write_closed,
+     };
+     let set = match (mode, closed) {
