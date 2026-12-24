@@ -41,8 +41,12 @@ A live task's flags are plain memory (`Flags` in `src/types/task_state.rs`): `Id
 `RunningWoken`. Whoever has the lock may read and change them. A wake turns `Idle` into `Queued` and puts the task into the queue. It
 turns `Running` into `RunningWoken`, and the worker queues the task when the poll is over. Otherwise it does nothing.
 
-One more word per task is atomic, so that a wake can look at it without the lock: whether the task is live, done, or a
-stand-in for the future of `block_on`. It changes only under the lock. A wake looks again once it has the lock.
+One more word per task is atomic, so that a wake can look at it without the lock. It says whether the task is live, done, or a
+stand-in for the future of `block_on`. While the task is live, the word also names the worker that owns it, counts how often the
+task was stolen, and has a mark (`MOVING`) for the time between two locks: out of the old owner's queue, not yet in the new one's.
+It changes only under the lock of the owner's queue. A wake takes that lock and looks again. If the task has a new owner by
+then, the wake goes to that one's queue. The count grows with each theft and has a limit, so this ends.
+Nothing steals yet: today every task stays with the worker that spawned it.
 
 These facts hold whenever nobody has the lock:
 

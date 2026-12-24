@@ -15,15 +15,25 @@ use super::ids::IdSource;
 use super::queue_state::{QueueSm, Sleep, SleepStage, SleepToken};
 use lion_executor_spec::events::Joined;
 use crate::tls;
+use super::WorkerId;
 
 verus! {
 
 /// What the proofs know about a `WakeCtx`: the executor's thread, its queue and its tasks.
 pub ghost struct CtxIds {
   pub thread: ThreadId,
+  /// The number of its worker.
+  pub worker: WorkerId,
   pub queue: QueueIds,
   /// The `IdSm` that names the tasks.
   pub tasks: InstanceId,
+}
+
+impl CtxIds {
+  /// The queue of worker w. PLANNED: this knows all workers of the runtime. Today a task can only be with its first one.
+  pub open spec fn queue_of(self, w: WorkerId) -> Option<QueueIds> {
+    if w == self.worker { Some(self.queue) } else { None }
+  }
 }
 
 /// What waking a task needs to know about its executor. Shared by all tasks of
@@ -76,10 +86,11 @@ impl WakeCtx {
     let (queue, Tracked(seen), Tracked(sleep)) = QueueParts::new(Ghost(ids.id()));
     let ghost ctx_ids = CtxIds {
       thread: here@,
+      worker: 0,
       queue: queue.ids(),
       tasks: ids.id(),
     };
-    let queue = WokenQueue::new(Ghost(ctx_ids), queue, Tracked(source));
+    let queue = WokenQueue::new(Ghost(ctx_ids), 0, queue, Tracked(source));
     let ctx = Self::from_parts(interrupt, queue, Ghost(ctx_ids), Tracked(&here));
     (ctx, Tracked(ExecutorTokens { here, seen, sleep, ids }))
   }

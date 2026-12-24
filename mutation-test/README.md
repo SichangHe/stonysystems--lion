@@ -51,6 +51,8 @@ the proof, pass.
 
 M80 came when one hold began to end a poll and to take the next task. Verus rejects it.
 
+M81 and M82 came when a task's word began to name its owner. Verus rejects both.
+
 M13 is new too. A review found that Verus accepted it; since `OneWake`, Verus rejects it. The test `queue_from_threads` in lion-utility hangs on it.
 
 M14 came with the flag that says that the worker sleeps. Verus rejects it.

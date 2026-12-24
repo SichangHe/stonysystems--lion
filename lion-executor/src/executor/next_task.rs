@@ -110,12 +110,12 @@ impl Executor {
     if let Some(Ended { turn, result, panic: payload, polled, finished }) = ended {
       let is_finished = match result { PollResult::Ready(()) => true, _ => false };
       let ghost turn0 = turn;
-      // First a task that was woken during the poll joins the queue, whose own log says so. Then the executor's log gets
-      // the poll. Only the look below copies that the task joined, so the log names it after the poll: Verus refuses
+      // First the executor's log gets the poll. Then a task that was woken during the poll joins the queue: only from then on
+      // may another worker steal it. The look below copies that it joined, so the log names it after the poll: Verus refuses
       // another order. What no proof shows is that the poll, and `FoundEmpty`, are logged during this hold, not later.
+      self.log = Ghost(self.log@.push(poll_event(turn0.id(), result)));
       finished_turn = locked.end_poll(
         turn, is_finished, polled, finished, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()));
-      self.log = Ghost(self.log@.push(poll_event(turn0.id(), result)));
       panic = payload;
       proof { inv_after_poll(*old(self), *self, turn0, result); }
     }

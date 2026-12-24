@@ -31,7 +31,7 @@ use super::task_raw::{Polled, TaskHeader};
 use super::task_state::*;
 use super::ids::{IdLog, IdSm, IdSource};
 use super::queue_state::*;
-use super::TID;
+use super::{TID, WorkerId};
 use super::waker::CtxIds;
 use crate::collections::{Held, Mutex};
 use std::collections::VecDeque;
@@ -75,6 +75,7 @@ pub tracked struct Listed {
   pub tracked named: TaskSm::named,
   /// As `cell` says.
   pub tracked flags: TaskSm::flags,
+  pub tracked place: TaskSm::place,
   pub tracked cell: pcell::PointsTo<Flags>,
   pub tracked index: pcell::PointsTo<usize>,
   /// No other task has its ID.
@@ -91,6 +92,7 @@ impl Listed {
     &&& self.accepted.instance_id() == sm && !self.accepted.value()
     &&& self.named.instance_id() == sm && self.named.value() == self.header
     &&& self.flags.instance_id() == sm && self.flags.value() == *self.cell.value()
+    &&& self.place.instance_id() == sm && self.place.value().owner == k.worker && !self.place.value().moving
     &&& self.cell.id() == h.flags.id()
     &&& self.index.id() == h.live_idx.id()
     &&& self.owned.instance_id() == k.tasks && self.owned.element() == id
@@ -388,6 +390,8 @@ impl QueueParts {
 }
 
 pub struct WokenQueue {
+  /// The number of its worker.
+  worker: u16,
   lock: Mutex<CtxIds, Guarded, GuardedInv>,
   /// The live task list: all unfinished tasks, in any order. The task at index `i` has `live_idx == i`.
   /// `shut_down` must take them out: dropping this would leak them.
@@ -414,11 +418,14 @@ pub enum Woken {
   Already(Tracked<WakeNoted>),
   /// It is in the queue now. The caller must tell the worker.
   Joined(Tracked<QueueSm::joined>),
+  /// Another worker stole the task before this thread had the lock. The word names the new owner.
+  Elsewhere(u64, Tracked<TaskSm::owners>, Tracked<OneWake>),
 }
 
 impl WokenQueue {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
+    &&& self.worker as WorkerId == self.key().worker
     &&& self.tasks.id() == self.key().queue.tasks
     &&& self.ptrs.id() == self.key().queue.queue
     &&& self.closed.id() == self.key().queue.closed
@@ -453,17 +460,26 @@ impl WokenQueue {
     self.lock.constant()
   }
 
+  #[inline(always)]
+  pub(super) fn worker(&self) -> (r: u16)
+    ensures r as WorkerId == self.key().worker,
+  {
+    proof { use_type_invariant(self); }
+    self.worker
+  }
+
   /// `k` says whose queue it is.
-  pub fn new(k: Ghost<CtxIds>, parts: QueueParts, ids: Tracked<IdSource>) -> (r: Self)
+  pub fn new(k: Ghost<CtxIds>, worker: u16, parts: QueueParts, ids: Tracked<IdSource>) -> (r: Self)
     requires
       parts.wf(),
+      worker as WorkerId == k@.worker,
       parts.ids() == k@.queue && parts.tasks() == k@.tasks,
       ids@.id() == k@.tasks,
     ensures
       r.key() == k@,
   {
     let QueueParts { tasks, ptrs, closed, tokens, log } = parts;
-    WokenQueue { lock: Mutex::new(k, tokens), tasks, ptrs, closed, log, ids }
+    WokenQueue { worker, lock: Mutex::new(k, tokens), tasks, ptrs, closed, log, ids }
   }
 
   #[inline(always)]
@@ -497,22 +513,32 @@ impl WokenQueue {
     Ok(joined)
   }
 
-  /// A wake of a task that was live a moment ago. Puts it into the queue if it is idle. If the worker polls it, the
+  /// A wake of a task that was in this worker's list a moment ago, as `word` says. Puts it into the queue if it is idle. If the worker polls it, the
   /// worker does that afterwards.
   ///
   /// A woken task goes into the queue of its own worker, and no other: this asks for the queue of the task's own context
   /// (`key`), and `WakeNoted::told` takes only a `Joined` of that queue.
-  pub(super) fn wake(&self, task: &TaskRef, Tracked(one): Tracked<OneWake>) -> (r: Woken)
+  pub(super) fn wake(
+    &self, task: &TaskRef, word: u64, Tracked(seen): Tracked<TaskSm::owners>, Tracked(one): Tracked<OneWake>,
+  ) -> (r: Woken)
     requires
       self.key() == task.ctx_ids(),
+      task.has_seen(word, seen),
+      place_in(word).owner == self.key().worker,
       task.accepted() && !task.is_block_on(),
     ensures
       match r {
         Woken::Already(noted) => noted@.ticket_issuer() == task.ticket_issuer(),
         Woken::Joined(joined) => joined@.instance_id() == self.key().queue.sm
           && joined@.value() == (Joined { id: task.id(), how: How::Woken }),
+        Woken::Elsewhere(now, seen, _) => {
+          &&& now & 0x6_0000 == 0 && task.has_seen(now, seen@)
+          &&& place_in(word).n_steals < place_in(now).n_steals <= MAX_STEALS
+          &&& task.ctx_ids().queue_of(place_in(now).owner) is Some
+        },
       },
   {
+    proof { use_type_invariant(self); }
     let mut locked = self.lock();
     let header = task.header();
     let tracked token = task.token();
@@ -520,22 +546,41 @@ impl WokenQueue {
     let ghost id = h.value().id@;
     let tracked mut unused = None;
     let tracked mut noted = None;
-    let word;
-    // Again, as the task may have ended since the caller looked. While this thread has the lock, it does not.
+    let tracked mut now_seen = None;
+    let now;
+    // Again, as the task may have ended since the caller looked, or have a new owner. While this thread has the lock, neither happens
+    // to a task of this worker.
     open_atomic_invariant!(token.shared.word.borrow() => held => {
-      word = header.word.load(Tracked(&held.perm));
+      now = header.word.load(Tracked(&held.perm));
       proof {
         let tracked accepted = token.accepted.tracked_borrow();
         token.shared.sm.accepted_is_not_new(accepted.value(), &held.word, accepted);
-        if word == LIVE {
-          held.member.tracked_borrow().agree(&locked.tokens.borrow().names);
-          unused = Some(one);
+        if let Word::At(p) = held.word.value() {
+          token.shared.sm.steals_grow(seen.key(), seen.value(), &held.word, &seen);
+          if p.owner == self.key().worker && p.moving {
+            noted = Some(WakeNoted::moving(&held.word, one));
+          } else {
+            unused = Some(one);
+            now_seen = Some(token.shared.sm.see_owner(&held.word));
+            if p.owner == self.key().worker { held.member.tracked_borrow().agree(&locked.tokens.borrow().names); }
+          }
         } else {
           noted = Some(WakeNoted::not_live(&held.word, one));
         }
       }
     });
-    if word != LIVE {
+    if !has_place(now) {
+      locked.unlock();
+      return Woken::Already(Tracked(noted.tracked_unwrap()));
+    }
+    if owner_in(now) != self.worker {
+      locked.unlock();
+      return Woken::Elsewhere(now, Tracked(now_seen.tracked_unwrap()), Tracked(unused.tracked_unwrap()));
+    }
+    if is_moving(now) {
+      // This worker stole the task and will put it into the queue, so it is polled in any case. But it must see then what this thread
+      // wrote before the wake. This hold does that: the worker takes the lock after it. NO PROOF SHOWS THIS: a
+      // return before the lock would verify, too.
       locked.unlock();
       return Woken::Already(Tracked(noted.tracked_unwrap()));
     }
@@ -550,11 +595,11 @@ impl WokenQueue {
       _ => { },
     }
     proof {
-      let tracked Listed { header, shared, accepted, named, flags, cell, index, owned, own } = e;
+      let tracked Listed { header, shared, accepted, named, flags, place, cell, index, owned, own } = e;
       let tracked (flags, n2) = wake(&shared.sm, flags, unused.tracked_unwrap());
       noted = n2;
       let tracked g = locked.tokens.borrow_mut();
-      g.entries.tracked_insert(id, Listed { header, shared, accepted, named, flags, cell, index, owned, own });
+      g.entries.tracked_insert(id, Listed { header, shared, accepted, named, flags, place, cell, index, owned, own });
       assert(g.entries =~= before.entries.insert(id, g.entries[id]));
       Guarded::lemma_flags_changed(
         before, *g, self.key(), id,
@@ -778,11 +823,11 @@ impl Locked<'_> {
     }
     let tracked accepted = e.accepted.clone();
     proof {
-      let tracked Listed { header, shared, accepted, named, flags, cell, index, owned, own: _ } = e;
-      let tracked flags = shared.sm.start_poll(flags, &mut own.turn);
+      let tracked Listed { header, shared, accepted, named, flags, place, cell, index, owned, own: _ } = e;
+      let tracked flags = shared.sm.start_poll(flags, &place, &mut own.turn);
       let tracked g = self.tokens.borrow_mut();
       g.sm.take_first(header, &mut g.queue, &g.news, &mut g.polling, seen);
-      g.entries.tracked_insert(id, Listed { header, shared, accepted, named, flags, cell, index, owned, own: None });
+      g.entries.tracked_insert(id, Listed { header, shared, accepted, named, flags, place, cell, index, owned, own: None });
       assert(g.entries =~= old_g.entries.insert(id, g.entries[id]));
       Guarded::lemma_popped(k, old_g, *g);
     }
@@ -964,7 +1009,7 @@ impl Locked<'_> {
       let header = ptr_ref(ptr, Tracked(own.header_perm()));
       header.live_idx.write(Tracked(&mut index), idx);
       let tracked shared = &own.shared;
-      // The word says `LIVE` already.
+      // The word names this worker already.
       open_atomic_invariant!(shared.word.borrow() => held => {
         proof {
           shared.sm.newcomer_is_new(&held.word, &newcomer);
@@ -975,11 +1020,11 @@ impl Locked<'_> {
     }
     let ghost j = Joined { id, how: How::Spawned };
     proof {
-      let tracked (Tracked(accepted), Tracked(named), Tracked(flags)) = live.tracked_unwrap();
+      let tracked (Tracked(accepted), Tracked(named), Tracked(flags), Tracked(place)) = live.tracked_unwrap();
       let tracked g = self.tokens.borrow_mut();
       g.list = g.list.push(id);
       g.entries.tracked_insert(id, Listed {
-        header: h, shared: own.shared.dup(), accepted, named, flags, cell, index, owned, own: Some(own),
+        header: h, shared: own.shared.dup(), accepted, named, flags, place, cell, index, owned, own: Some(own),
       });
       let g = *g;
       assert forall |id2: TID| #[trigger] g.entries.contains_key(id2) implies g.entry_ok(k, id2, Some(j)) by {
@@ -1078,10 +1123,10 @@ impl Locked<'_> {
     let was_woken = match header.flags.read(Tracked(&e.cell)) { Flags::RunningWoken => true, _ => false };
     header.flags.write(Tracked(&mut e.cell), if was_woken { Flags::Queued } else { Flags::Idle });
     proof {
-      let tracked Listed { header, shared, accepted, named, flags, cell, index, owned, own: _ } = e;
+      let tracked Listed { header, shared, accepted, named, flags, place, cell, index, owned, own: _ } = e;
       let tracked flags = if was_woken { shared.sm.queue_again(flags) } else { shared.sm.wait_for_wake(flags) };
       let tracked g = self.tokens.borrow_mut();
-      g.entries.tracked_insert(id, Listed { header, shared, accepted, named, flags, cell, index, owned, own: Some(own) });
+      g.entries.tracked_insert(id, Listed { header, shared, accepted, named, flags, place, cell, index, owned, own: Some(own) });
       assert(g.entries =~= before.entries.insert(id, g.entries[id]));
       Guarded::lemma_flags_changed(before, *g, k, id, if was_woken { Some(Joined { id, how: How::Woken }) } else { None });
     }
@@ -1128,14 +1173,14 @@ impl Locked<'_> {
     let header = ptr_ref(ptr, Tracked(own.header_perm()));
     let tracked e = self.tokens.borrow_mut().entries.tracked_remove(id);
     let idx = header.live_idx.read(Tracked(&e.index));
-    let tracked Listed { header: _, shared, accepted: _, named: _, flags, cell: _, index: _, owned, own: _ } = e;
+    let tracked Listed { header: _, shared, accepted: _, named: _, flags, place, cell: _, index: _, owned, own: _ } = e;
     let tracked mut unlisted = None;
     open_atomic_invariant!(shared.word.borrow() => held => {
       header.word.store(Tracked(&mut held.perm), DONE);
       proof {
-        shared.sm.flags_mean_live(flags.value(), &held.word, &flags);
+        shared.sm.word_says_place(place.value(), &held.word, &place);
         self.tokens.borrow_mut().names.delete_singleton(held.member.tracked_take());
-        unlisted = Some(shared.sm.end(&mut held.word, flags));
+        unlisted = Some(shared.sm.end(&mut held.word, flags, place));
       }
     });
     proof { ids.finish(owned); }
@@ -1268,7 +1313,7 @@ impl Locked<'_> {
       let ghost id = list[i as int];
       assert(g0.entries.contains_key(id));
       let TaskPtr { ptr } = tasks[i];
-      let tracked Listed { header: _, shared, accepted: _, named: _, flags, cell: _, index: _, owned: _, own } =
+      let tracked Listed { header: _, shared, accepted: _, named: _, flags, place, cell: _, index: _, owned: _, own } =
         self.tokens.borrow_mut().entries.tracked_remove(id);
       let tracked mut own = own.tracked_unwrap();
       {
@@ -1276,9 +1321,9 @@ impl Locked<'_> {
         open_atomic_invariant!(shared.word.borrow() => held => {
           header.word.store(Tracked(&mut held.perm), DONE);
           proof {
-            shared.sm.flags_mean_live(flags.value(), &held.word, &flags);
+            shared.sm.word_says_place(place.value(), &held.word, &place);
             self.tokens.borrow_mut().names.delete_singleton(held.member.tracked_take());
-            own.unlisted = Some(shared.sm.end(&mut held.word, flags));
+            own.unlisted = Some(shared.sm.end(&mut held.word, flags, place));
           }
         });
       }

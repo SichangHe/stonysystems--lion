@@ -130,6 +130,9 @@ theorems:
   worker before each poll. Verus demands both, as the flags are plain memory that only the lock gives access to. That the lock
   orders all other writes too is the contract of `std::sync::Mutex`. `lion-utility/tests/writes_before_wakes.rs` tests it under Miri. A wake
   that finds the word `DONE` takes no lock and orders nothing: no poll follows.
+  A wake that finds the mark `MOVING` changes no flag, as the new owner will queue the task anyway. It must still take the
+  new owner's lock before it returns, or that poll may miss what was written before the wake. The code does so. *Not proven*: a return before
+  the lock would verify, too. No code sets the mark yet.
 - **Wakes of `block_on`'s own future** go through a flag (`WakeCtx::wake_block_on`), as that future is no
   task. Proven is only that the worker does not wait in a park in which it found that flag set. Verus accepts code that
   never sets it; `lion-utility/tests/block_on_wake.rs` catches that. A wake that is missed costs a sleep of up to

@@ -9,7 +9,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use vstd::atomic::{PAtomicU8, PAtomicUsize};
+use vstd::atomic::{PAtomicU64, PAtomicUsize};
 use vstd::cell::pcell::{self, PCell};
 use vstd::invariant::InvariantPredicate;
 use vstd::open_atomic_invariant;
@@ -189,28 +189,60 @@ impl TaskRef {
     let tracked token = self.token.borrow();
     let tracked mut noted = None;
     let tracked mut unused = None;
-    let word;
+    let tracked mut seen = None;
+    let mut word;
     open_atomic_invariant!(token.shared.word.borrow() => held => {
       word = header.word.load(Tracked(&held.perm));
       proof {
         let tracked accepted = token.accepted.tracked_borrow();
         token.shared.sm.accepted_is_not_new(accepted.value(), &held.word, accepted);
-        if word == LIVE { unused = Some(one); } else { noted = Some(WakeNoted::not_live(&held.word, one)); }
+        if held.word.value() is At {
+          unused = Some(one);
+          seen = Some(token.shared.sm.see_owner(&held.word));
+        } else {
+          noted = Some(WakeNoted::not_live(&held.word, one));
+        }
       }
     });
-    if word != LIVE {
+    if !has_place(word) {
       if word == BLOCK_ON {
         header.ctx.wake_block_on();
       }
       return Tracked(noted.tracked_unwrap());
     }
-    match header.ctx.queue().wake(self, Tracked(unused.tracked_unwrap())) {
-      Woken::Already(noted) => noted,
-      Woken::Joined(joined) => {
-        let Tracked(told) = header.ctx.tell(joined);
-        Tracked(WakeNoted::told(&told, self))
-      },
+    loop
+      invariant
+        self.wf() && self.accepted() && !self.is_block_on(),
+        *header == self.ref_token().header(),
+        word & 0x6_0000 == 0,
+        place_in(word).n_steals <= MAX_STEALS,
+        self.ctx_ids().queue_of(place_in(word).owner) is Some,
+        seen matches Some(s) && self.has_seen(word, s),
+        unused is Some,
+      decreases MAX_STEALS - place_in(word).n_steals,
+    {
+      match header.ctx.queue().wake(self, word, Tracked(seen.tracked_unwrap()), Tracked(unused.tracked_unwrap())) {
+        Woken::Already(noted) => return noted,
+        Woken::Joined(joined) => {
+          let Tracked(told) = header.ctx.tell(joined);
+          return Tracked(WakeNoted::told(&told, self));
+        },
+        // It was stolen meanwhile, so it was stolen more often. Again, with its new owner.
+        Woken::Elsewhere(now, now_seen, one) => {
+          word = now;
+          proof {
+            seen = Some(now_seen.get());
+            unused = Some(one.get());
+          }
+        },
+      }
     }
+  }
+
+  /// The word was read, and names the owner.
+  pub open spec fn has_seen(self, word: u64, seen: TaskSm::owners) -> bool {
+    &&& seen.instance_id() == self.ticket_issuer()
+    &&& seen.key() == place_in(word).n_steals && seen.value() == place_in(word).owner
   }
 }
 
@@ -436,10 +468,10 @@ impl NewTask {
     ensures r.ctx_ids() == ctx.ids(),
   {
     let (id, Tracked(owned), Tracked(fresh)) = IdSource::fresh(ctx.queue().ids());
-    let tracked (Tracked(sm), Tracked(mut n_refs), _, _, Tracked(word), Tracked(newcomer), _, _, Tracked(unlisted), _, Tracked(turn)) =
-      TaskSm::Instance::initialize(None, None);
+    let tracked (Tracked(sm), Tracked(mut n_refs), _, _, Tracked(word), Tracked(newcomer), _, _, Tracked(unlisted), _, _, _, Tracked(turn)) =
+      TaskSm::Instance::initialize(ctx.ids().worker, None, None);
     let (c_n_refs, Tracked(n_refs_perm)) = PAtomicUsize::new(1);
-    let (c_word, Tracked(word_perm)) = PAtomicU8::new(LIVE);
+    let (c_word, Tracked(word_perm)) = PAtomicU64::new(new_word(ctx.queue().worker()));
     let (c_flags, Tracked(flags)) = PCell::new(Flags::Queued);
     let (c_live_idx, Tracked(live_idx)) = PCell::new(0usize);
     let (ptr, Tracked(header), Tracked(future)) =

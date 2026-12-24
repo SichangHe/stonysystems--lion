@@ -9,7 +9,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use vstd::atomic::{PAtomicU8, PAtomicUsize, PermissionUsize};
+use vstd::atomic::{PAtomicU64, PAtomicUsize, PermissionUsize};
 use vstd::cell::pcell::PCell;
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
@@ -26,8 +26,8 @@ pub struct TaskHeader {
   pub n_refs: PAtomicUsize,
   pub vtable: &'static TaskVTable,
   pub ctx: Arc<WakeCtx>,
-  /// Whether a wake has anything to do: see `task_state::Word`.
-  pub word: PAtomicU8,
+  /// Whose queue a wake must go to, if it has anything to do: see `task_state::Word`.
+  pub word: PAtomicU64,
   /// The lock of the queue in `ctx` guards this and the next.
   pub flags: PCell<Flags>,
   /// The task's index in the live task list.
@@ -74,7 +74,7 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
   future: F,
   ctx: Arc<WakeCtx>,
   n_refs: PAtomicUsize,
-  word: PAtomicU8,
+  word: PAtomicU64,
   flags: PCell<Flags>,
   live_idx: PCell<usize>,
   ticket_issuer: Ghost<InstanceId>,
