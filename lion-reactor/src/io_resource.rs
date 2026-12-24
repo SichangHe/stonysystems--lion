@@ -4,9 +4,12 @@
 use crate::io_driver::IoDriver;
 use crate::lock::{Invariant, Lock};
 use crate::spec::types::{ResourceIdView, WakerView};
-use crate::types::{Interest, IoMode, ResourceId, Waker};
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use crate::types::{Interest, IoEvent, IoMode, ResourceId, Waker};
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
+use vstd::atomic::{AtomicCellId, PAtomicU8, PermissionU8};
+use vstd::invariant::{AtomicInvariant, InvariantPredicate};
+use vstd::open_atomic_invariant;
 use vstd::prelude::*;
 use vstd::resource::ghost_var::{GhostVar, GhostVarAuth};
 use vstd::resource::Loc;
@@ -29,6 +32,24 @@ pub ghost struct WakersView {
   pub write: Option<WakerView>,
 }
 
+impl WakersView {
+  pub open spec fn of(self, mode: IoMode) -> Option<WakerView> {
+    match mode { IoMode::Readable => self.read, IoMode::Writable => self.write }
+  }
+}
+
+pub open spec fn waker_view(waker: Option<Waker>) -> Option<WakerView> {
+  match waker { Some(w) => Some(w@), None => None }
+}
+
+impl Wakers {
+  fn of(&self, mode: IoMode) -> (r: Option<Waker>)
+    ensures waker_view(r) == self@.of(mode),
+  {
+    match mode { IoMode::Readable => self.read.clone(), IoMode::Writable => self.write.clone() }
+  }
+}
+
 impl View for Wakers {
   type V = WakersView;
 
@@ -40,10 +61,12 @@ impl View for Wakers {
   }
 }
 
-/// Only the reactor can change the wakers: it has the other half of `half`.
 struct Held {
+  /// Only the reactor can change these: it has the other half of `half`, and its log has them.
   wakers: Wakers,
   half: Tracked<GhostVar<WakersView>>,
+  /// Set where the reactor is not at hand, as on another thread. Its log does not have them.
+  elsewhere: Wakers,
 }
 
 impl Invariant for Held {
@@ -54,9 +77,64 @@ impl Invariant for Held {
   }
 }
 
+struct BitsInv;
+
+impl InvariantPredicate<AtomicCellId, PermissionU8> for BitsInv {
+  closed spec fn inv(readiness: AtomicCellId, bits: PermissionU8) -> bool {
+    bits@.patomic == readiness
+  }
+}
+
+/// The bits that an event sets.
+spec fn bits_of(event: IoEvent) -> u8 {
+  match (event.mode, event.closed()) {
+    (IoMode::Readable, false) => READABLE,
+    (IoMode::Readable, true) => READABLE | READ_CLOSED,
+    (IoMode::Writable, false) => WRITABLE,
+    (IoMode::Writable, true) => WRITABLE | WRITE_CLOSED,
+  }
+}
+
+/// Shows that the event's resource had the bits of the event set at some moment. Any thread may
+/// have cleared them since.
+pub tracked struct Marked {
+  ghost event: IoEvent,
+  ghost elsewhere: Option<WakerView>,
+}
+
+impl Marked {
+  pub closed spec fn event(self) -> IoEvent {
+    self.event
+  }
+
+  /// The waker for this event that was set elsewhere, once the bits were set.
+  pub closed spec fn elsewhere(self) -> Option<WakerView> {
+    self.elsewhere
+  }
+
+  proof fn found(tracked self, held: Held) -> (tracked r: Self)
+    ensures
+      r.event() == self.event(),
+      r.elsewhere() == held.elsewhere@.of(self.event().mode),
+  {
+    Marked { event: self.event, elsewhere: held.elsewhere@.of(self.event.mode) }
+  }
+
+  proof fn new(event: IoEvent, tracked bits: &PermissionU8) -> (tracked r: Self)
+    requires
+      bits@.patomic == event.resource.resource().readiness.id(),
+      bits@.value & bits_of(event) == bits_of(event),
+    ensures r.event() == event,
+  {
+    Marked { event, elsewhere: None }
+  }
+}
+
 pub struct IoResource {
   id: ResourceId,
-  readiness: AtomicU8,
+  readiness: PAtomicU8,
+  /// Any thread may change the bits at any time.
+  bits: Tracked<AtomicInvariant<AtomicCellId, PermissionU8, BitsInv>>,
   /// Locked because the socket can be dropped or used on another thread.
   wakers: Lock<Held>,
   driver: Arc<IoDriver>,
@@ -73,6 +151,11 @@ impl View for IoResource {
 }
 
 impl IoResource {
+  #[verifier::type_invariant]
+  spec fn wf(self) -> bool {
+    self.bits@.constant() == self.readiness.id()
+  }
+
   pub closed spec fn wakers_id(&self) -> Loc {
     self.wakers.constant()
   }
@@ -85,11 +168,13 @@ impl IoResource {
       r.1@@ == (WakersView { read: None, write: None }),
   {
     let tracked (auth, half) = GhostVarAuth::new(WakersView { read: None, write: None });
-    let held = Held { wakers: Wakers { read: None, write: None }, half: Tracked(half) };
+    let held = Held { wakers: Wakers { read: None, write: None }, half: Tracked(half), elsewhere: Wakers { read: None, write: None } };
+    // Assume ready: the first attempt finds out.
+    let (readiness, Tracked(bits)) = PAtomicU8::new(READABLE | WRITABLE);
     let resource = IoResource {
       id,
-      // Assume ready: the first attempt finds out.
-      readiness: AtomicU8::new(READABLE | WRITABLE),
+      bits: Tracked(AtomicInvariant::new(readiness.id(), bits, 0)),
+      readiness,
       wakers: Lock::new(held, Ghost(auth.id())),
       driver,
       key: AtomicUsize::new(0),
@@ -108,29 +193,59 @@ impl IoResource {
     &self.driver
   }
 
-  /// Notes that the resource is ready, for good if this side is closed, and returns whom to wake.
-  pub(crate) fn mark_ready(&self, mode: IoMode, closed: bool, Tracked(auth): Tracked<&GhostVarAuth<WakersView>>)
-    -> (r: Option<Waker>)
-    requires auth.id() == self.wakers_id(),
+  /// Notes that the resource is ready, for good if this side is closed, and returns whom to wake:
+  /// the waker that the reactor set, and the one that was set elsewhere.
+  pub(crate) fn mark_ready(&self, event: &IoEvent, Tracked(auth): Tracked<&GhostVarAuth<WakersView>>)
+    -> (r: (Option<Waker>, Option<Waker>, Tracked<Marked>))
+    requires
+      event.resource.resource() == *self,
+      auth.id() == self.wakers_id(),
     ensures
-      match mode { IoMode::Readable => auth@.read, IoMode::Writable => auth@.write }
-        == match r { Some(w) => Some(w@), None => None },
+      waker_view(r.0) == auth@.of(event.mode),
+      waker_view(r.1) == r.2@.elsewhere(),
+      r.2@.event() == *event,
   {
-    let bits = match (mode, closed) {
+    proof { use_type_invariant(self); }
+    let mode = event.mode;
+    let closed = match mode {
+      IoMode::Readable => event.read_closed,
+      IoMode::Writable => event.write_closed,
+    };
+    let set = match (mode, closed) {
       (IoMode::Readable, false) => READABLE,
       (IoMode::Readable, true) => READABLE | READ_CLOSED,
       (IoMode::Writable, false) => WRITABLE,
       (IoMode::Writable, true) => WRITABLE | WRITE_CLOSED,
     };
-    self.readiness.fetch_or(bits, Ordering::AcqRel);
+    let tracked mut marked = None;
+    open_atomic_invariant!(self.bits.borrow() => bits => {
+      let before = self.readiness.fetch_or(Tracked(&mut bits), set);
+      proof {
+        assert((before | set) & set == set) by (bit_vector);
+        marked = Some(Marked::new(*event, &bits));
+      }
+    });
     let locked = self.wakers.lock();
     let held = locked.get();
     proof { auth.agree(held.half.borrow()); }
-    let waker = match mode { IoMode::Readable => &held.wakers.read, IoMode::Writable => &held.wakers.write };
-    match waker {
-      Some(w) => Some(w.clone()),
-      None => None,
+    let tracked marked = marked.tracked_unwrap().found(*held);
+    (held.wakers.of(mode), held.elsewhere.of(mode), Tracked(marked))
+  }
+
+  /// As `set_waker`, where the reactor is not at hand: on another thread, inside another runtime,
+  /// or during a park. Returns the wakers that this one replaces.
+  pub(crate) fn set_waker_elsewhere(&self, interest: Interest, waker: Waker) -> (old_wakers: Wakers) {
+    let mut write = if interest.writable { Some(waker.clone()) } else { None };
+    let mut read = if interest.readable { Some(waker) } else { None };
+    let (mut held, taken) = self.wakers.lock().take();
+    if interest.readable {
+      std::mem::swap(&mut held.elsewhere.read, &mut read);
     }
+    if interest.writable {
+      std::mem::swap(&mut held.elsewhere.write, &mut write);
+    }
+    taken.put(held);
+    Wakers { read, write }
   }
 
   /// Returns the wakers that this one replaces.
@@ -164,13 +279,14 @@ impl IoResource {
   /// The next attempt finds out. For a caller that cleared the readiness but cannot wait, as an event
   /// may have come before it did so.
   pub(crate) fn assume_ready(&self, interest: Interest) {
-    let bits = match (interest.readable, interest.writable) {
+    proof { use_type_invariant(self); }
+    let set = match (interest.readable, interest.writable) {
       (true, true) => READABLE | WRITABLE,
       (true, false) => READABLE,
       (false, true) => WRITABLE,
       (false, false) => 0,
     };
-    self.readiness.fetch_or(bits, Ordering::AcqRel);
+    open_atomic_invariant!(self.bits.borrow() => bits => { self.readiness.fetch_or(Tracked(&mut bits), set); });
   }
 
   pub(crate) fn clear_wakers(&self, Tracked(auth): Tracked<&mut GhostVarAuth<WakersView>>)
@@ -189,23 +305,37 @@ impl IoResource {
   }
 
   #[inline]
+  fn readiness(&self) -> u8 {
+    proof { use_type_invariant(self); }
+    let r;
+    open_atomic_invariant!(self.bits.borrow() => bits => { r = self.readiness.load(Tracked(&bits)); });
+    r
+  }
+
+  #[inline]
+  fn clear(&self, bit: u8) {
+    proof { use_type_invariant(self); }
+    open_atomic_invariant!(self.bits.borrow() => bits => { self.readiness.fetch_and(Tracked(&mut bits), !bit); });
+  }
+
+  #[inline]
   pub fn is_readable(&self) -> bool {
-    self.readiness.load(Ordering::Acquire) & (READABLE | READ_CLOSED) != 0
+    self.readiness() & (READABLE | READ_CLOSED) != 0
   }
 
   #[inline]
   pub fn is_writable(&self) -> bool {
-    self.readiness.load(Ordering::Acquire) & (WRITABLE | WRITE_CLOSED) != 0
+    self.readiness() & (WRITABLE | WRITE_CLOSED) != 0
   }
 
   #[inline]
   pub fn clear_readable(&self) {
-    self.readiness.fetch_and(!READABLE, Ordering::AcqRel);
+    self.clear(READABLE)
   }
 
   #[inline]
   pub fn clear_writable(&self) {
-    self.readiness.fetch_and(!WRITABLE, Ordering::AcqRel);
+    self.clear(WRITABLE)
   }
 }
 
@@ -268,6 +398,24 @@ mod tests {
     let _guard = ReactorGuard::new(&reactor);
     deregister(&resource, &mut a);
     assert_eq!(Arc::strong_count(&wakes), 1);
+  }
+
+  #[test]
+  fn an_event_also_wakes_who_waits_on_another_thread() {
+    let reactor = reactor();
+    let _guard = ReactorGuard::new(&reactor);
+    let (mut a, mut b) = UnixStream::pair().unwrap();
+    let resource = register(&mut a);
+    let [here, there] = [(); 2].map(|_| Arc::new(CountWakes(AtomicUsize::new(0))));
+    ReactorHandle::new().set_waker(&resource, Interest::READABLE, Waker::from_std(here.clone().into())).unwrap();
+    let waker = Waker::from_std(there.clone().into());
+    std::thread::scope(|scope| {
+      scope.spawn(|| resource.set_waker_elsewhere(Interest::READABLE, waker));
+    });
+    b.write_all(b"x").unwrap();
+    reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
+    assert_eq!([here, there].map(|wakes| wakes.0.load(SeqCst)), [1, 1]);
+    deregister(&resource, &mut a);
   }
 
   /// Both sockets are ready in one poll, and the first wake deregisters both.

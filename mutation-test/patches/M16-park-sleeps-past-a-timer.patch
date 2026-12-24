@@ -1,0 +1,13 @@
+diff --git a/lion-reactor/src/reactor/park.rs b/lion-reactor/src/reactor/park.rs
+index 192a03f..b269030 100644
+--- a/lion-reactor/src/reactor/park.rs
++++ b/lion-reactor/src/reactor/park.rs
+@@ -1042,7 +1042,7 @@ impl Reactor {
+       free_rids_wf_preserved_by_append(self.free_rids@, log1, e, self.resources@, old_next_rid);
+     }
+ 
+-    let wait = self.time_to_wait(now, timeout);
++    let wait = timeout; // M16
+ 
+     // The events of the last poll are done with.
+     let ghost before = *self;

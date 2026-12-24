@@ -1,0 +1,13 @@
+diff --git a/lion-reactor/src/io_resource.rs b/lion-reactor/src/io_resource.rs
+index 5f363c8..cd54f3c 100644
+--- a/lion-reactor/src/io_resource.rs
++++ b/lion-reactor/src/io_resource.rs
+@@ -172,7 +172,7 @@ impl IoResource {
+     proof { use_type_invariant(self); }
+     let mode = event.mode;
+     let closed = match mode {
+-      IoMode::Readable => event.read_closed,
++      IoMode::Readable => false, // M18
+       IoMode::Writable => event.write_closed,
+     };
+     let set = match (mode, closed) {

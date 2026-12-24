@@ -55,6 +55,12 @@ impl Registrations {
   /// was deregistered on another thread stays here.
   pub uninterp spec fn sources(&self) -> Map<nat, SourceView>;
 
+  /// The events that the last poll returned. Only a poll changes it.
+  pub uninterp spec fn polled(&self) -> Seq<IoEvent>;
+
+  /// `free_released` ran since the last poll.
+  pub uninterp spec fn has_freed(&self) -> bool;
+
   /// The resource of the event is not freed.
   pub open spec fn has(&self, ptr: IoResourcePtr) -> bool {
     let resource = ptr.resource();
@@ -77,6 +83,7 @@ impl Registrations {
     ensures
       final(self).resources() <= old(self).resources(),
       final(self).sources() == old(self).sources(),
+      final(self).has_freed(),
   {
     let released = std::mem::take(&mut lock(&self.driver.registered).released);
     drop(released);

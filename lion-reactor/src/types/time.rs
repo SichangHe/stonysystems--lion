@@ -46,7 +46,9 @@ impl DeepView for Instant {
 }
 
 impl Duration {
-  pub fn from_millis(millis: u64) -> Self {
+  pub fn from_millis(millis: u64) -> (r: Self)
+    ensures r.inner == millis,
+  {
     Duration { inner: millis }
   }
 
@@ -60,7 +62,9 @@ impl Duration {
     }
   }
 
-  pub fn as_millis(&self) -> u64 {
+  pub fn as_millis(&self) -> (r: u64)
+    ensures r == self.inner,
+  {
     self.inner
   }
 
