@@ -3,7 +3,7 @@
 
 use lion_executor::Runtime;
 use lion_utility::net::TcpStream;
-use lion_utility::sync::{oneshot, Notify, Semaphore};
+use lion_utility::sync::{mpsc, oneshot, Notify, Semaphore};
 use lion_utility::time::{sleep, timeout};
 use std::future::Future;
 use std::io::Write;
@@ -165,4 +165,41 @@ fn a_oneshot_receivers_waker_that_panics_keeps_no_sender_asleep() {
   let rx = Arc::new(Mutex::new(rx));
   let recv = std::future::poll_fn(|cx| pin!(&mut *rx.lock().unwrap()).poll(cx));
   assert_eq!(wakes_after_a_panic(recv, tx.closed(), || rx.lock().unwrap_or_else(|e| e.into_inner()).close()), 1);
+}
+
+#[test]
+fn a_queued_senders_waker_that_panics() {
+  let full = || {
+    let (tx, rx) = mpsc::channel(1);
+    tx.try_send(Arc::new(1)).unwrap();
+    (tx, rx)
+  };
+
+  // Those in `closed` are woken all the same.
+  let (tx, mut rx) = full();
+  assert_eq!(wakes_after_a_panic(tx.reserve(), tx.closed(), || rx.close()), 1);
+
+  // The value in the queue is dropped all the same.
+  let (tx, rx) = mpsc::channel(1);
+  let value = Arc::new(1);
+  tx.try_send(value.clone()).unwrap();
+  assert_eq!(wakes_after_a_panic(tx.reserve(), tx.closed(), move || drop(rx)), 1);
+  assert_eq!(Arc::strong_count(&value), 1);
+
+  // No value is lost, so the panic is not passed on.
+  type Receive = fn(&mut mpsc::Receiver<Arc<i32>>) -> Option<Arc<i32>>;
+  let try_recv: Receive = |rx| rx.try_recv().ok();
+  let recv: Receive = |rx| match rx.poll_recv(&mut Context::from_waker(Waker::noop())) {
+    Poll::Ready(value) => value,
+    Poll::Pending => None,
+  };
+  for receive in [try_recv, recv] {
+    let (tx, mut rx) = full();
+    let waker = Arc::new(Panicking::default());
+    let mut reserve = pin!(tx.reserve());
+    assert!(reserve.as_mut().poll(&mut Context::from_waker(&waker.clone().into())).is_pending());
+    assert_eq!(receive(&mut rx), Some(Arc::new(1)));
+    assert_eq!(waker.0.load(SeqCst), 1);
+    assert!(reserve.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
+  }
 }

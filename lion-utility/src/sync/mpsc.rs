@@ -8,9 +8,9 @@
 use crate::sync::block_on;
 use crate::sync::channel_kernel::ChannelKernel;
 use crate::sync::notify::Notify;
-use crate::sync::queue::{any_unit, Look, Queue, Single, Wakers, USED_UP};
+use crate::sync::queue::{any_unit, both, Look, Queue, Single, Wakers, USED_UP};
 use crate::time::{timeout, Duration};
-use lion_executor::coop;
+use lion_executor::{contain, coop};
 use std::collections::VecDeque;
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
@@ -233,7 +233,7 @@ impl<T> Channel<T> {
       if !state.queue.is_empty() {
         let wakers = state.serve_senders();
         drop(state);
-        wakers.map(Wakers::wake);
+        wake_with_value(wakers);
       }
       return Some(Poll::Ready(Some(value)));
     }
@@ -268,7 +268,7 @@ impl<T> Channel<T> {
     };
     let wakers = state.serve_senders();
     drop(state);
-    wakers.map(Wakers::wake);
+    wake_with_value(wakers);
     Ok(value)
   }
 
@@ -278,18 +278,26 @@ impl<T> Channel<T> {
     state.is_closed = true;
     let wakers = state.queue.send_away();
     drop(state);
-    wakers.wake();
-    self.closed.notify_waiters();
+    both(|| drop(wakers.wake()), || self.closed.notify_waiters());
   }
 
   fn drop_receiver(&self) {
-    self.close();
-    let mut state = self.lock();
-    state.is_receiver_gone = true;
-    let values: Vec<T> = std::iter::from_fn(|| state.pop()).collect();
-    drop(state);
-    // Not under the lock: their `drop` may run any code.
-    drop(values);
+    both(|| self.close(), || {
+      let mut state = self.lock();
+      state.is_receiver_gone = true;
+      let values: Vec<T> = std::iter::from_fn(|| state.pop()).collect();
+      drop(state);
+      // Not under the lock: their `drop` may run any code.
+      drop(values);
+    });
+  }
+}
+
+/// For who has taken a value out: a waker that panics must not lose it.
+#[inline(always)]
+fn wake_with_value(wakers: Option<Wakers>) {
+  if let Some(wakers) = wakers {
+    contain(|| drop(wakers.wake()));
   }
 }
 
