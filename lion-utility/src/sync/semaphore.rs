@@ -277,13 +277,21 @@ pub struct Semaphore {
   state: Lock<State>,
 }
 
+/// Not inlined, so that a release for which nobody waits saves fewer registers.
+#[inline(never)]
+fn wake_all(wakers: Wakers) -> (r: Tracked<Called>)
+  ensures r@.wakers() == wakers.all(),
+{
+  wakers.wake()
+}
+
 #[inline(always)]
 fn wake(wakers: Option<Wakers>) -> (r: Tracked<Option<Called>>)
   ensures called_by(r@) == all_of(wakers),
 {
   match wakers {
     Some(wakers) => {
-      let Tracked(called) = wakers.wake();
+      let Tracked(called) = wake_all(wakers);
       Tracked(Some(called))
     }
     None => Tracked(None),
