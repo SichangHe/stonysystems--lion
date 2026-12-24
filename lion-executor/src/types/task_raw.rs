@@ -246,11 +246,8 @@ impl LiveTask {
   #[verifier::external_body]
   pub(super) fn into_parts(self) -> (r: (*mut TaskHeader, Tracked<OwnerToken>))
     ensures
-      r.1@.wf(r.0),
-      r.0@.addr == self@,
-      r.1@.ticket_issuer() == self.ticket_issuer(),
-      r.1@.header() == self.spec_header(),
-      r.1@.future.pollable(),
+      r.0 == self.ptr,
+      r.1@ == self.token@,
   {
     (ManuallyDrop::new(self).ptr, Tracked::assume_new())
   }

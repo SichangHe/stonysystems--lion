@@ -5,7 +5,7 @@ use crate::spec::fifo_queue::*;
 use crate::spec::log::*;
 use crate::types::{PollResult, TID};
 #[cfg(verus_keep_ghost)]
-use crate::types::queue_state::{all_from_others, queue_after_news, spawned_in, spawned_one_more};
+use crate::types::queue_state::{is_from_others, live_after, live_after_news, news_ok, queue_after_news};
 
 // The rules about single events. Each is checked once, when the event is logged, as a claim about
 // the event and the log before it (`event_ok`).
@@ -30,6 +30,24 @@ pub open spec fn log_queue(l: Log) -> Seq<TID> {
 /// The poll `e` finishes tid.
 pub open spec fn finishes(e: ExecutorEvent, tid: TID) -> bool {
   is_poll_task(e) && get_poll_task_id(e) == tid && get_poll_result(e) == PollResult::<()>::Ready(())
+}
+
+/// The worker's unfinished tasks: they came to it, and were neither stolen since nor finished.
+pub open spec fn live_in(l: Log) -> Set<TID>
+  decreases l.len(),
+{
+  if l.len() == 0 {
+    Set::empty()
+  } else {
+    let (live, e) = (live_in(l.drop_last()), l.last());
+    if let ExecutorEvent::Queue(q) = e {
+      live_after(live, q)
+    } else if finishes(e, get_poll_task_id(e)) {
+      live.remove(get_poll_task_id(e))
+    } else {
+      live
+    }
+  }
 }
 
 pub open spec fn n_polls(l: Log) -> nat
@@ -71,8 +89,9 @@ pub open spec fn event_ok(l: Log, e: ExecutorEvent) -> bool {
     &&& poll_ok_at(l, l.len() as int, tid, get_poll_consumed(e))
   }
   &&& is_found_empty(e) ==> log_queue(l).len() == 0
+  &&& is_stolen(e) ==> is_from_others(log_queue(l), e->Queue_0)
   // No code steals yet.
-  &&& !is_stolen(e) && !is_theft(e)
+  &&& !is_theft(e)
 }
 
 pub open spec fn steps_ok(l: Log) -> bool {
@@ -100,7 +119,7 @@ pub proof fn steps_ok_after_push(l: Log, e: ExecutorEvent)
 pub proof fn steps_ok_after_news(l: Log, news: Seq<QueueEvent>)
   requires
     steps_ok(l),
-    all_from_others(news),
+    news_ok(log_queue(l), news),
   ensures
     steps_ok(with_news(l, news)),
   decreases news.len(),
@@ -111,6 +130,7 @@ pub proof fn steps_ok_after_news(l: Log, news: Seq<QueueEvent>)
     let e = ExecutorEvent::Queue(news.last());
     assert(with_news(l, news) =~= with_news(l, news.drop_last()).push(e));
     steps_ok_after_news(l, news.drop_last());
+    after_news(l, news.drop_last());
     steps_ok_after_push(with_news(l, news.drop_last()), e);
   }
 }
@@ -118,17 +138,15 @@ pub proof fn steps_ok_after_news(l: Log, news: Seq<QueueEvent>)
 /// What the news do to all that the proofs compute from the log.
 pub proof fn after_news(l: Log, news: Seq<QueueEvent>)
   requires
-    all_from_others(news),
+    news_ok(log_queue(l), news),
   ensures
     ({
       let l2 = with_news(l, news);
-      &&& forall |tid: TID| #[trigger] spawned(l2, tid)
-            <==> spawned(l, tid) || spawned_in(news, tid)
+      &&& live_in(l2) == live_after_news(live_in(l), news)
       &&& forall |tid: TID| #[trigger] finished(l2, tid) <==> finished(l, tid)
       &&& n_polls(l2) == n_polls(l) && n_parks(l2) == n_parks(l)
       &&& queue_log(l2) == queue_log(l) + news
       &&& log_queue(l2) == queue_after_news(log_queue(l), news)
-      &&& log_queue(l).len() <= log_queue(l2).len()
       &&& l =~= l2.subrange(0, l.len() as int)
       &&& forall |i: int| l.len() <= i < l2.len() ==> is_news(#[trigger] l2[i])
     }),
@@ -147,10 +165,6 @@ pub proof fn after_news(l: Log, news: Seq<QueueEvent>)
     after_push(l1, e);
     assert(news =~= rest.push(news.last()));
     assert(queue_log(l2) =~= queue_log(l) + news);
-    assert forall |tid: TID| #[trigger] spawned(l2, tid) <==> spawned(l, tid) || spawned_in(news, tid) by {
-      assert(spawned(l2, tid) <==> spawned(l1, tid) || spawns(e, tid) || brings(e, tid));
-      spawned_one_more(news, news.last(), tid);
-    }
   }
 }
 
@@ -175,6 +189,13 @@ pub proof fn after_push(l: Log, e: ExecutorEvent)
       let l2 = l.push(e);
       &&& forall |tid: TID| #[trigger] spawned(l2, tid) <==> spawned(l, tid) || spawns(e, tid) || brings(e, tid)
       &&& forall |tid: TID| #[trigger] finished(l2, tid) <==> finished(l, tid) || finishes(e, tid)
+      &&& live_in(l2) == if let ExecutorEvent::Queue(q) = e {
+        live_after(live_in(l), q)
+      } else if finishes(e, get_poll_task_id(e)) {
+        live_in(l).remove(get_poll_task_id(e))
+      } else {
+        live_in(l)
+      }
       &&& n_polls(l2) == n_polls(l) + if is_poll_task(e) { 1nat } else { 0 }
       &&& n_parks(l2) == n_parks(l) + if is_park(e) { 1nat } else { 0 }
       &&& queue_log(l2) == if is_news(e) { queue_log(l).push(e->Queue_0) } else { queue_log(l) }
@@ -221,19 +242,16 @@ pub proof fn after_push(l: Log, e: ExecutorEvent)
   }
 }
 
-/// A task that finished was spawned.
-pub proof fn finished_was_spawned(l: Log, tid: TID)
-  requires
-    steps_ok(l),
-    finished(l, tid),
-  ensures
-    spawned(l, tid),
+/// A live task came to this worker.
+pub proof fn live_was_spawned(l: Log, tid: TID)
+  requires live_in(l).contains(tid),
+  ensures spawned(l, tid),
+  decreases l.len(),
 {
-  let j = choose |j: int| #![trigger l[j]] 0 <= j < l.len() && is_poll_task_at(l, j) && get_poll_task_id(l[j]) == tid
-    && get_poll_result(l[j]) == PollResult::<()>::Ready(());
-  assert(event_ok(l.take(j), l[j]));
-  let k = choose |k: int| 0 <= k < j && k < l.take(j).len() && (spawns(#[trigger] l.take(j)[k], tid) || brings(l.take(j)[k], tid));
-  assert(l[k] == l[k]);
+  let (l1, e) = (l.drop_last(), l.last());
+  assert(l1.push(e) =~= l);
+  after_push(l1, e);
+  if live_in(l1).contains(tid) { live_was_spawned(l1, tid); } else { assert(spawns(e, tid)); }
 }
 
 /// `count_poll_tasks_in_range` by `n_polls`.

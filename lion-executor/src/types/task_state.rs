@@ -7,6 +7,8 @@
 //!   worker's queue. While it says `Live`, the list has the task: `WordInv` holds the proof.
 //! - The flags are plain. The permission to use them lies in the task's `Listed`, under that lock. They change only
 //!   as `TaskSm` allows. So no step turns a task that was woken during its poll into an idle one.
+//! - Whoever has the flags may read the header (`flags_guard_header`), also while the worker polls the task and so has
+//!   `owner`: a task that leaves the list gives its index to the last one, which may be that task.
 
 use verus_state_machines_macros::tokenized_state_machine;
 use vstd::atomic::{PermissionU8, PermissionUsize};
@@ -101,6 +103,10 @@ TaskSm {
     #[sharding(option)] pub newcomer: Option<()>,
     /// The task is no longer new, and whether it stands in for `block_on`'s future.
     #[sharding(persistent_option)] pub accepted: Option<bool>,
+    /// The header of a task that is or was live.
+    #[sharding(persistent_option)] pub named: Option<HeaderPerm>,
+    /// No live task list has the task: it is new, turned away or done.
+    #[sharding(option)] pub unlisted: Option<()>,
     /// Lies beside the flags, under the lock, and is as they are. Whoever has it may end the task.
     #[sharding(option)] pub flags: Option<Flags>,
     /// How many polls were started.
@@ -114,7 +120,9 @@ TaskSm {
 
   #[invariant]
   pub fn owner_agrees(&self) -> bool {
-    self.owner matches Some(h) ==> self.header == Some(h)
+    &&& self.owner matches Some(h) ==> self.header == Some(h)
+    &&& self.named is Some && self.header is Some ==> self.named == self.header
+    &&& self.newcomer is Some ==> self.named is None
   }
 
   #[invariant]
@@ -137,6 +145,9 @@ TaskSm {
     &&& self.newcomer is Some <==> self.word is New
     &&& self.accepted matches Some(b) ==> !(self.word is New) && (b <==> self.word is BlockOn)
     &&& self.flags is Some <==> self.word is Live
+    &&& self.flags is Some <==> self.unlisted is None
+    // The list's reference keeps the memory.
+    &&& self.flags is Some ==> self.owner is Some
   }
 
   init! {
@@ -149,6 +160,8 @@ TaskSm {
       init word = Word::New;
       init newcomer = Some(());
       init accepted = None;
+      init named = None;
+      init unlisted = Some(());
       init flags = None;
       init turn = 0;
     }
@@ -157,6 +170,7 @@ TaskSm {
   transition! {
     allocate(h: HeaderPerm) {
       require(pre.n_refs == 0);
+      have newcomer >= Some(());
       update n_refs = 1;
       deposit header += Some(h);
       add owner += Some(h);
@@ -165,8 +179,11 @@ TaskSm {
 
   /// A new task becomes live, and is woken.
   transition! {
-    accept() {
+    accept(h: HeaderPerm) {
       remove newcomer -= Some(());
+      remove unlisted -= Some(());
+      have owner >= Some(h);
+      add named (union)= Some(h);
       add accepted (union)= Some(false);
       update word = Word::Live;
       add flags += Some(Flags::Queued);
@@ -223,6 +240,7 @@ TaskSm {
   transition! {
     retire(h: HeaderPerm, f: FuturePerm) {
       remove owner -= Some(h);
+      have unlisted >= Some(());
       require(f.fits(h));
       deposit future += Some(f);
       add refs += {h};
@@ -263,6 +281,7 @@ TaskSm {
   transition! {
     end() {
       remove flags -= Some(let _);
+      add unlisted += Some(());
       update word = Word::Done;
     }
   }
@@ -284,6 +303,15 @@ TaskSm {
   property! {
     owner_guards_header(h: HeaderPerm) {
       have owner >= Some(h);
+      guard header >= Some(h);
+    }
+  }
+
+  /// Also while another thread has the list's reference, for a poll.
+  property! {
+    flags_guard_header(h: HeaderPerm, f: Flags) {
+      have flags >= Some(f);
+      have named >= Some(h);
       guard header >= Some(h);
     }
   }
@@ -311,7 +339,7 @@ TaskSm {
 
   #[inductive(initialize)] fn initialize_inductive(post: Self) { }
   #[inductive(allocate)] fn allocate_inductive(pre: Self, post: Self, h: HeaderPerm) { }
-  #[inductive(accept)] fn accept_inductive(pre: Self, post: Self) { }
+  #[inductive(accept)] fn accept_inductive(pre: Self, post: Self, h: HeaderPerm) { }
   #[inductive(turn_away)] fn turn_away_inductive(pre: Self, post: Self, w: Word) { }
   #[inductive(clone_ref)] fn clone_ref_inductive(pre: Self, post: Self, h: HeaderPerm) {
     assert(pre.refs.count(h) > 0);

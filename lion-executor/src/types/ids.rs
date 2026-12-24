@@ -21,13 +21,16 @@ IdSm {
     #[sharding(set)] pub fresh: Set<TID>,
     /// Some executor's log names the task as spawned.
     #[sharding(persistent_set)] pub logged: Set<TID>,
+    /// Some executor's log names the task as finished.
+    #[sharding(persistent_set)] pub done: Set<TID>,
   }
 
   #[invariant]
   pub fn ids_are_unique(&self) -> bool {
-    &&& forall |id: TID| #[trigger] self.owned.contains(id) ==> id < self.next
+    &&& forall |id: TID| #[trigger] self.owned.contains(id) ==> id < self.next && !self.done.contains(id)
     &&& forall |id: TID| #[trigger] self.fresh.contains(id) ==> id < self.next && !self.logged.contains(id)
     &&& forall |id: TID| #[trigger] self.logged.contains(id) ==> id < self.next
+    &&& forall |id: TID| #[trigger] self.done.contains(id) ==> id < self.next
   }
 
   init! {
@@ -36,6 +39,7 @@ IdSm {
       init owned = Set::empty();
       init fresh = Set::empty();
       init logged = Set::empty();
+      init done = Set::empty();
     }
   }
 
@@ -54,6 +58,22 @@ IdSm {
     }
   }
 
+  /// The last poll of the task is over, and its executor's log says so.
+  transition! {
+    finish(id: TID) {
+      remove owned -= set {id};
+      add done (union)= set {id};
+    }
+  }
+
+  property! {
+    owned_is_not_done(id: TID) {
+      have owned >= set {id};
+      have done >= set {id};
+      assert(false);
+    }
+  }
+
   property! {
     fresh_is_not_logged(id: TID) {
       have fresh >= set {id};
@@ -65,6 +85,7 @@ IdSm {
   #[inductive(initialize)] fn initialize_inductive(post: Self) { }
   #[inductive(spawn)] fn spawn_inductive(pre: Self, post: Self) { }
   #[inductive(log_spawns)] fn log_spawns_inductive(pre: Self, post: Self, ids: Set<TID>) { }
+  #[inductive(finish)] fn finish_inductive(pre: Self, post: Self, id: TID) { }
 }
 }
 
@@ -94,17 +115,17 @@ impl IdSource {
 
   pub proof fn new() -> (tracked r: Self)
   {
-    let tracked (Tracked(sm), Tracked(next), _, _, _) = IdSm::Instance::initialize();
+    let tracked (Tracked(sm), Tracked(next), _, _, _, _) = IdSm::Instance::initialize();
     let ghost id = sm.id();
     IdSource { sm, next: Shared::new(AtomicInvariant::new(id, next, 3)) }
   }
 
   /// For an executor whose log names no task yet.
   pub proof fn new_log(tracked &self) -> (tracked r: IdLog)
-    ensures r.id() == self.id() && r@ == Set::<TID>::empty(),
+    ensures r.id() == self.id() && r@ == Set::<TID>::empty() && r.finished() == Set::<TID>::empty(),
   {
-    let tracked r = IdLog { sm: self.sm.clone(), logged: Map::tracked_empty() };
-    assert(r@ =~= Set::<TID>::empty());
+    let tracked r = IdLog { sm: self.sm.clone(), logged: Map::tracked_empty(), done: Map::tracked_empty() };
+    assert(r@ =~= Set::<TID>::empty() && r.finished() =~= Set::<TID>::empty());
     r
   }
 
@@ -128,10 +149,11 @@ impl IdSource {
   }
 }
 
-/// The IDs that the executor's log names as spawned. The executor has this.
+/// The IDs that the executor's log names as spawned, and those that it names as finished. The executor has this.
 pub tracked struct IdLog {
   tracked sm: IdSm::Instance,
   tracked logged: Map<TID, IdSm::logged>,
+  tracked done: Map<TID, IdSm::done>,
 }
 
 impl View for IdLog {
@@ -145,12 +167,44 @@ impl View for IdLog {
 impl IdLog {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    forall |id: TID| #[trigger] self.logged.contains_key(id) ==>
-      self.logged[id].instance_id() == self.sm.id() && self.logged[id].element() == id
+    &&& forall |id: TID| #[trigger] self.logged.contains_key(id) ==>
+          self.logged[id].instance_id() == self.sm.id() && self.logged[id].element() == id
+    &&& forall |id: TID| #[trigger] self.done.contains_key(id) ==>
+          self.done[id].instance_id() == self.sm.id() && self.done[id].element() == id
   }
 
   pub closed spec fn id(self) -> InstanceId {
     self.sm.id()
+  }
+
+  pub closed spec fn finished(self) -> Set<TID> {
+    self.done.dom()
+  }
+
+  /// The log is about to name the task as finished.
+  pub proof fn finish(tracked &mut self, tracked owned: IdSm::owned)
+    requires
+      owned.instance_id() == old(self).id(),
+    ensures
+      final(self).id() == old(self).id(),
+      final(self)@ == old(self)@,
+      final(self).finished() == old(self).finished().insert(owned.element()),
+  {
+    use_type_invariant(&*self);
+    let id = owned.element();
+    let tracked done = self.sm.finish(id, owned);
+    self.done.tracked_insert(id, done);
+    assert(self.finished() =~= old(self).finished().insert(id));
+  }
+
+  /// The task has not finished, on whatever worker.
+  pub proof fn lemma_owned(tracked &self, tracked owned: &IdSm::owned)
+    requires owned.instance_id() == self.id(),
+    ensures !self.finished().contains(owned.element()),
+  {
+    use_type_invariant(self);
+    let id = owned.element();
+    if self.done.contains_key(id) { self.sm.owned_is_not_done(id, owned, self.done.tracked_borrow(id)); }
   }
 
   /// The log is about to name all of `fresh` as spawned. No log did so before.
@@ -160,6 +214,7 @@ impl IdLog {
     ensures
       final(self).id() == old(self).id(),
       final(self)@ == old(self)@.union(fresh.set()),
+      final(self).finished() == old(self).finished(),
       forall |id: TID| #[trigger] fresh.set().contains(id) ==> !old(self)@.contains(id),
   {
     use_type_invariant(&*self);

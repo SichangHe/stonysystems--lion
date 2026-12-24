@@ -279,9 +279,15 @@ pub tracked struct OwnerToken {
   pub tracked owner: TaskSm::owner,
   pub tracked future: FuturePerm,
   pub tracked turn: TaskSm::turn,
+  /// Here while no live task list has the task.
+  pub tracked unlisted: Option<TaskSm::unlisted>,
 }
 
 impl OwnerToken {
+  pub open spec fn is_unlisted(self) -> bool {
+    self.unlisted matches Some(t) && t.instance_id() == self.owner.instance_id()
+  }
+
   pub open spec fn header(self) -> TaskHeader {
     self.owner.value().value()
   }
@@ -309,10 +315,10 @@ impl OwnerToken {
 /// Gives the live task list's reference back. The future stays until the last reference goes.
 pub(super) fn retire(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToken>)
   requires
-    token.wf(ptr),
+    token.wf(ptr) && token.is_unlisted(),
 {
-  let tracked OwnerToken { shared, owner, future, turn: _ } = token;
-  let tracked token = shared.sm.retire(owner.value(), future, future, owner);
+  let tracked OwnerToken { shared, owner, future, turn: _, unlisted } = token;
+  let tracked token = shared.sm.retire(owner.value(), future, future, owner, unlisted.tracked_borrow());
   drop_ref(ptr, Tracked(RefToken { shared, token, accepted: None }));
 }
 
@@ -321,11 +327,11 @@ pub(super) fn retire(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToken>)
 /// If the future's destructor panicked, the caller must continue the panic.
 pub(super) fn drop_owner(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToken>) -> Option<PanicPayload>
   requires
-    token.wf(ptr),
+    token.wf(ptr) && token.is_unlisted(),
 {
-  let tracked OwnerToken { shared, owner, mut future, turn } = token;
+  let tracked OwnerToken { shared, owner, mut future, turn, unlisted } = token;
   let panic = drop_future(ptr, Tracked(shared.sm.owner_guards_header(owner.value(), &owner)), Tracked(&mut future));
-  retire(ptr, Tracked(OwnerToken { shared, owner, future, turn }));
+  retire(ptr, Tracked(OwnerToken { shared, owner, future, turn, unlisted }));
   panic
 }
 
@@ -346,11 +352,11 @@ impl View for LiveTask {
 impl LiveTask {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    self.token@.wf(self.ptr) && self.token@.future.pollable()
+    self.token@.wf(self.ptr) && self.token@.is_unlisted() && self.token@.future.pollable()
   }
 
   pub(super) fn new(ptr: *mut TaskHeader, token: Tracked<OwnerToken>) -> (r: Self)
-    requires token@.wf(ptr) && token@.future.pollable(),
+    requires token@.wf(ptr) && token@.is_unlisted() && token@.future.pollable(),
     ensures r.ticket_issuer() == token@.ticket_issuer(),
   {
     LiveTask { ptr, token }
@@ -412,7 +418,7 @@ impl NewTask {
 
   pub(super) fn into_parts(self) -> (r: (*mut TaskHeader, Tracked<OwnerToken>, Tracked<Newcomer>))
     ensures
-      r.1@.wf(r.0) && r.1@.future.pollable(),
+      r.1@.wf(r.0) && r.1@.is_unlisted() && r.1@.future.pollable(),
       r.2@.fits(r.1@.owner.value()),
       r.1@.ticket_issuer() == self.ticket_issuer(),
       r.1@.header().id@ == self.id(),
@@ -430,7 +436,7 @@ impl NewTask {
     ensures r.ctx_ids() == ctx.ids(),
   {
     let (id, Tracked(owned), Tracked(fresh)) = IdSource::fresh(ctx.queue().ids());
-    let tracked (Tracked(sm), Tracked(mut n_refs), _, _, Tracked(word), Tracked(newcomer), _, _, Tracked(turn)) =
+    let tracked (Tracked(sm), Tracked(mut n_refs), _, _, Tracked(word), Tracked(newcomer), _, _, Tracked(unlisted), _, Tracked(turn)) =
       TaskSm::Instance::initialize(None, None);
     let (c_n_refs, Tracked(n_refs_perm)) = PAtomicUsize::new(1);
     let (c_word, Tracked(word_perm)) = PAtomicU8::new(LIVE);
@@ -439,11 +445,11 @@ impl NewTask {
     let (ptr, Tracked(header), Tracked(future)) =
       allocate(future, ctx, c_n_refs, c_word, c_flags, c_live_idx, Ghost(sm.id()), id);
     let ghost h = header;
-    let tracked owner = sm.allocate(h, &mut n_refs, header);
+    let tracked owner = sm.allocate(h, &mut n_refs, header, newcomer.tracked_borrow());
     let tracked shared = TaskShared::new(
       h, sm, Count { perm: n_refs_perm, n_refs }, WordHeld { perm: word_perm, word, member: None });
     NewTask {
-      live: LiveTask { ptr, token: Tracked(OwnerToken { shared, owner, future, turn }) },
+      live: LiveTask { ptr, token: Tracked(OwnerToken { shared, owner, future, turn, unlisted }) },
       parts: Tracked(Newcomer { newcomer: newcomer.tracked_unwrap(), owned, fresh, flags, live_idx }),
     }
   }
@@ -533,6 +539,11 @@ impl Turn {
     self.token@.future.pollable()
   }
 
+  /// No live task list has the task any more.
+  pub open(super) spec fn is_unlisted(self) -> bool {
+    self.token@.is_unlisted()
+  }
+
   /// The receipt is for this very poll.
   pub open spec fn has_receipt(self, polled: Polled) -> bool {
     polled.ticket_issuer() == self.header().value().ticket_issuer@ && polled.turn() == self.turn()
@@ -545,7 +556,7 @@ impl Turn {
 
   /// Gives the reference of a finished task back, which may free the task. The caller must not have the lock.
   pub fn retire(self)
-    requires self.wf(),
+    requires self.wf() && self.is_unlisted(),
   {
     let Turn { ptr, token, accepted: _ } = self;
     retire(ptr, token)
@@ -561,7 +572,7 @@ impl Turn {
       r.turn.header() == self.header(),
   {
     let Turn { ptr, token: Tracked(token), accepted: Tracked(accepted) } = self;
-    let tracked OwnerToken { shared, owner, mut future, turn } = token;
+    let tracked OwnerToken { shared, owner, mut future, turn, unlisted } = token;
     let (result, panic, polled) = poll_future(
       ptr, Tracked(&shared), Tracked(&owner), Tracked(&accepted), Tracked(&mut future), Tracked(&turn));
     let mut panic = panic;
@@ -571,7 +582,7 @@ impl Turn {
       let drop_panic = drop_future(ptr, Tracked(shared.sm.owner_guards_header(owner.value(), &owner)), Tracked(&mut future));
       panic = PanicPayload::first(panic, drop_panic);
     }
-    let turn = Turn { ptr, token: Tracked(OwnerToken { shared, owner, future, turn }), accepted: Tracked(accepted) };
+    let turn = Turn { ptr, token: Tracked(OwnerToken { shared, owner, future, turn, unlisted }), accepted: Tracked(accepted) };
     Ended { turn, result, panic, polled, finished: Tracked(finished) }
   }
 }

@@ -31,7 +31,6 @@ impl Executor {
       log: Ghost(Seq::empty()),
     };
     proof {
-      assert forall |id: TID| !#[trigger] r.live(id) by { }
     }
     r
   }

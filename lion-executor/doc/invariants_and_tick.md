@@ -15,8 +15,8 @@ Defined in `src/executor/inv.rs`. Every step of the executor requires and ensure
 | `parts_ok` | The queue, the live task list and the tokens belong to this executor, and a tick has at least one turn. |
 | `steps_ok` | Every event was allowed when it was logged. See below. |
 | two logs | What the worker's log says of the queue is the start of the queue's own log: all that the worker has seen. |
-| the queue | The tasks that waited when the worker last looked are, one by one, those that its log implies. None is there twice, and all are live. |
-| live tasks | A task is live (`Seen::live`, which is the live task list) exactly if the log names it as spawned and not as finished. |
+| the queue | The tasks that waited when the worker last looked are, one by one, those that its log implies. None is there twice, and all are live. Since then others may have joined, and other workers may have stolen the first ones. |
+| live tasks | A task is live (`Seen::live`, which is the live task list) exactly if the log says so (`live_in`): the task came to this worker, and was neither stolen since nor finished. No live task has an ID that this worker's log names as finished. |
 | `is_awake` | There are as many `Park` entries as sleeps, and the worker has looked at the queue since the last one. |
 
 `Executor::new` proves `inv` for the empty log.
@@ -31,7 +31,7 @@ Defined in `src/executor/inv.rs`. Every step of the executor requires and ensure
   `Joined` is written when a task gets its place. It says whether the task is new or was woken.
 - **The worker's log** also has the worker's own events: polls, parks, and looks that found the queue empty. The worker
   cannot name what others do at the time they do it. So whenever it has the lock, it copies to its log what is new
-  in the queue's. It does that at every turn and after every sleep.
+  in the queue's. It does that at every turn and after every sleep. It logs that the queue is empty before it lets go of the lock.
 
 No waker, destructor or future runs while the lock is held.
 
@@ -69,7 +69,7 @@ which lion-liveness uses too. [proof_outline.md](./proof_outline.md) lists all n
 
 They are proven in two ways:
 
-1. **Rules about single events** (five of them, two of which are about steals and say nothing today) are checked once, when the event is logged:
+1. **Rules about single events** (five of them, two of which are about steals: no code steals yet, but the proofs allow that others steal from this worker) are checked once, when the event is logged:
    `event_ok` in `src/proof/log_steps.rs` is a claim about the event and the log before it. `steps_ok`
    says that it held for all events, and `steps_follow_rules` derives the rules.
 2. **Rules about whole ticks** (four: `tick_has_park`, `poll_within_tick`, `tick_polls_if_runnable`,

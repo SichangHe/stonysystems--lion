@@ -62,7 +62,7 @@ impl ExecutorTokens {
     &&& self.here@ == ids.thread
     &&& self.seen.instance_id() == ids.queue.sm && self.seen.value() == Seen::empty()
     &&& self.sleep.id() == ids.queue.sm && self.sleep@ == (Sleep { stage: SleepStage::Awake, n_over: 0 })
-    &&& self.ids.id() == ids.tasks && self.ids@ == Set::<TID>::empty()
+    &&& self.ids.id() == ids.tasks && self.ids@ == Set::<TID>::empty() && self.ids.finished() == Set::<TID>::empty()
   }
 }
 
@@ -72,6 +72,7 @@ pub tracked struct Listed {
   pub ghost header: HeaderPerm,
   pub tracked shared: TaskShared,
   pub tracked accepted: TaskSm::accepted,
+  pub tracked named: TaskSm::named,
   /// As `cell` says.
   pub tracked flags: TaskSm::flags,
   pub tracked cell: pcell::PointsTo<Flags>,
@@ -88,6 +89,7 @@ impl Listed {
     &&& h.id@ == id && h.ctx.ids() == k
     &&& self.shared.wf(self.header)
     &&& self.accepted.instance_id() == sm && !self.accepted.value()
+    &&& self.named.instance_id() == sm && self.named.value() == self.header
     &&& self.flags.instance_id() == sm && self.flags.value() == *self.cell.value()
     &&& self.cell.id() == h.flags.id()
     &&& self.index.id() == h.live_idx.id()
@@ -222,7 +224,7 @@ impl InvariantPredicate<CtxIds, Guarded> for GuardedInv {
 
 /// The new tasks among `news` are in `ids` too.
 pub open spec fn logs_new(old: IdLog, ids: IdLog, news: Seq<QueueEvent>) -> bool {
-  &&& ids.id() == old.id()
+  &&& ids.id() == old.id() && ids.finished() == old.finished()
   &&& forall |id: TID| #[trigger] ids@.contains(id) <==> old@.contains(id) || spawned_in(news, id)
   &&& forall |id: TID| #[trigger] spawned_in(news, id) ==> !old@.contains(id)
 }
@@ -237,6 +239,7 @@ pub open spec fn all_live(queue: Seq<TID>, live: Set<TID>) -> bool {
 pub open spec fn looked(old_seen: Seen, old_ids: IdLog, seen: Seen, ids: IdLog) -> bool {
   &&& seen.extends(old_seen)
   &&& all_live(seen.queue, seen.live)
+  &&& seen.live.disjoint(ids.finished())
   &&& logs_new(old_ids, ids, seen.news(old_seen))
 }
 
@@ -253,10 +256,16 @@ impl Guarded {
       *final(self) == (Guarded { fresh: final(self).fresh, ..*old(self) }),
       logs_new(*old(ids), *final(ids), before.news.value()),
       all_live(final(self).contents(), final(self).live.value()),
+      final(self).live.value().disjoint(final(ids).finished()),
   {
     let tracked mut fresh = SetToken::empty(k.tasks);
     vstd::modes::tracked_swap(&mut self.fresh, &mut fresh);
     ids.log_spawns(fresh);
+    if exists |id: TID| self.entries.contains_key(id) && #[trigger] ids.finished().contains(id) {
+      let id = choose |id: TID| self.entries.contains_key(id) && #[trigger] ids.finished().contains(id);
+      assert(before.entry_ok(k, id, None));
+      ids.lemma_owned(&self.entries.tracked_borrow(id).owned);
+    }
     assert forall |id: TID| #[trigger] spawned_in(before.news.value(), id) implies !old(ids)@.contains(id) by {
       assert(before.fresh.set().contains(id));
     }
@@ -541,11 +550,11 @@ impl WokenQueue {
       _ => { },
     }
     proof {
-      let tracked Listed { header, shared, accepted, flags, cell, index, owned, own } = e;
+      let tracked Listed { header, shared, accepted, named, flags, cell, index, owned, own } = e;
       let tracked (flags, n2) = wake(&shared.sm, flags, unused.tracked_unwrap());
       noted = n2;
       let tracked g = locked.tokens.borrow_mut();
-      g.entries.tracked_insert(id, Listed { header, shared, accepted, flags, cell, index, owned, own });
+      g.entries.tracked_insert(id, Listed { header, shared, accepted, named, flags, cell, index, owned, own });
       assert(g.entries =~= before.entries.insert(id, g.entries[id]));
       Guarded::lemma_flags_changed(
         before, *g, self.key(), id,
@@ -769,11 +778,11 @@ impl Locked<'_> {
     }
     let tracked accepted = e.accepted.clone();
     proof {
-      let tracked Listed { header, shared, accepted, flags, cell, index, owned, own: _ } = e;
+      let tracked Listed { header, shared, accepted, named, flags, cell, index, owned, own: _ } = e;
       let tracked flags = shared.sm.start_poll(flags, &mut own.turn);
       let tracked g = self.tokens.borrow_mut();
-      g.sm.take_first(header, &mut g.queue, &g.live, &g.news, &mut g.polling, seen);
-      g.entries.tracked_insert(id, Listed { header, shared, accepted, flags, cell, index, owned, own: None });
+      g.sm.take_first(header, &mut g.queue, &g.news, &mut g.polling, seen);
+      g.entries.tracked_insert(id, Listed { header, shared, accepted, named, flags, cell, index, owned, own: None });
       assert(g.entries =~= old_g.entries.insert(id, g.entries[id]));
       Guarded::lemma_popped(k, old_g, *g);
     }
@@ -880,13 +889,14 @@ impl Locked<'_> {
     proof { use_type_invariant(self.queue); }
     let ghost k = self.queue.key();
     let ghost before = self.tokens@;
+    assert(before.entry_ok(k, j.id, Some(j)));
     self.queue.ptrs.borrow_mut(Tracked(&mut self.tokens.borrow_mut().ptrs)).push_back(ptr);
     let tracked log = self.queue.log.borrow();
     let tracked mut joined = None;
     open_atomic_invariant!(log.inv() => events => {
       proof {
         let tracked g = self.tokens.borrow_mut();
-        joined = Some(g.sm.join(j, &mut events, &mut g.queue, &mut g.live, &mut g.news));
+        joined = Some(g.sm.join(j, &mut events, &mut g.queue, &mut g.live, &mut g.news, &g.polling));
         if let Some(fresh) = fresh { g.fresh.insert(fresh); }
       }
     });
@@ -900,7 +910,6 @@ impl Locked<'_> {
         }
         if id == j.id { assert(q[q0.len() as int] == id); }
       }
-      assert(before.entry_ok(k, j.id, Some(j)));
       assert forall |id: TID| #[trigger] g.entries.contains_key(id) implies g.entry_ok(k, id, None) by {
         assert(before.entry_ok(k, id, Some(j)));
       }
@@ -931,6 +940,8 @@ impl Locked<'_> {
   {
     proof { use_type_invariant(self.queue); }
     let (ptr, Tracked(own), Tracked(parts)) = new.into_parts();
+    let tracked mut own = own;
+    let tracked unlisted = own.unlisted.tracked_take();
     let ghost k = self.queue.key();
     let ghost h = own.owner.value();
     let ghost id = h.value().id@;
@@ -957,18 +968,18 @@ impl Locked<'_> {
       open_atomic_invariant!(shared.word.borrow() => held => {
         proof {
           shared.sm.newcomer_is_new(&held.word, &newcomer);
-          live = Some(shared.sm.accept(&mut held.word, newcomer));
+          live = Some(shared.sm.accept(h, &own.owner, &mut held.word, newcomer, unlisted));
           held.member = Some(self.tokens.borrow_mut().names.insert(h));
         }
       });
     }
     let ghost j = Joined { id, how: How::Spawned };
     proof {
-      let tracked (Tracked(accepted), Tracked(flags)) = live.tracked_unwrap();
+      let tracked (Tracked(accepted), Tracked(named), Tracked(flags)) = live.tracked_unwrap();
       let tracked g = self.tokens.borrow_mut();
       g.list = g.list.push(id);
       g.entries.tracked_insert(id, Listed {
-        header: h, shared: own.shared.dup(), accepted, flags, cell, index, owned, own: Some(own),
+        header: h, shared: own.shared.dup(), accepted, named, flags, cell, index, owned, own: Some(own),
       });
       let g = *g;
       assert forall |id2: TID| #[trigger] g.entries.contains_key(id2) implies g.entry_ok(k, id2, Some(j)) by {
@@ -1020,6 +1031,7 @@ impl Locked<'_> {
     Tracked(polled): Tracked<Polled>,
     Tracked(finished): Tracked<Option<Finished>>,
     Tracked(seen): Tracked<&mut QueueSm::seen>,
+    Tracked(ids): Tracked<&mut IdLog>,
   ) -> (r: Option<Turn>)
     requires
       old(self).wf(),
@@ -1028,6 +1040,7 @@ impl Locked<'_> {
       if is_finished { turn.has_finished(finished) } else { turn.pollable() },
       old(seen).instance_id() == old(self).key().queue.sm,
       old(seen).value().polling == Some(turn.header()),
+      old(ids).id() == old(self).key().tasks,
     ensures
       final(self).wf(),
       final(self).key() == old(self).key(),
@@ -1037,14 +1050,17 @@ impl Locked<'_> {
         live: if is_finished { old(seen).value().live.remove(turn.id()) } else { old(seen).value().live },
         ..old(seen).value()
       }),
+      final(ids).id() == old(ids).id() && final(ids)@ == old(ids)@,
+      final(ids).finished() == if is_finished { old(ids).finished().insert(turn.id()) } else { old(ids).finished() },
       r is Some <==> is_finished,
-      r matches Some(t) ==> t.wf(),
+      r matches Some(t) ==> t.wf() && t.is_unlisted(),
   {
     proof { use_type_invariant(self.queue); }
     let ghost k = self.queue.key();
     let ghost before = self.tokens@;
     let ghost id = turn.id();
     let Turn { ptr, token: Tracked(own), accepted } = turn;
+    let tracked mut own = own;
     proof {
       let tracked g = self.tokens.borrow_mut();
       g.sm.polling_is_seen(&g.polling, seen);
@@ -1053,7 +1069,8 @@ impl Locked<'_> {
       if is_finished { g.sm.finish(&mut g.live, &mut g.polling, seen); } else { g.sm.end_poll(&mut g.polling, seen); }
     }
     if is_finished {
-      self.remove(ptr, Tracked(&own), Ghost(before));
+      let unlisted = self.remove(ptr, Tracked(&own), Ghost(before), Tracked(ids));
+      proof { own.unlisted = Some(unlisted.get()); }
       return Some(Turn { ptr, token: Tracked(own), accepted });
     }
     let tracked mut e = self.tokens.borrow_mut().entries.tracked_remove(id);
@@ -1061,10 +1078,10 @@ impl Locked<'_> {
     let was_woken = match header.flags.read(Tracked(&e.cell)) { Flags::RunningWoken => true, _ => false };
     header.flags.write(Tracked(&mut e.cell), if was_woken { Flags::Queued } else { Flags::Idle });
     proof {
-      let tracked Listed { header, shared, accepted, flags, cell, index, owned, own: _ } = e;
+      let tracked Listed { header, shared, accepted, named, flags, cell, index, owned, own: _ } = e;
       let tracked flags = if was_woken { shared.sm.queue_again(flags) } else { shared.sm.wait_for_wake(flags) };
       let tracked g = self.tokens.borrow_mut();
-      g.entries.tracked_insert(id, Listed { header, shared, accepted, flags, cell, index, owned, own: Some(own) });
+      g.entries.tracked_insert(id, Listed { header, shared, accepted, named, flags, cell, index, owned, own: Some(own) });
       assert(g.entries =~= before.entries.insert(id, g.entries[id]));
       Guarded::lemma_flags_changed(before, *g, k, id, if was_woken { Some(Joined { id, how: How::Woken }) } else { None });
     }
@@ -1074,14 +1091,15 @@ impl Locked<'_> {
     None
   }
 
-  /// The task of the poll that was just ended leaves the list. Its wakes do nothing from now on. `before`: as it was before
-  /// that end.
+  /// The task of the poll that was just ended leaves the list, as the result shows. Its wakes do nothing from now on. `before`: as
+  /// it was before that end.
   fn remove(
     &mut self,
     ptr: *mut TaskHeader,
     Tracked(own): Tracked<&OwnerToken>,
     Ghost(before): Ghost<Guarded>,
-  )
+    Tracked(ids): Tracked<&mut IdLog>,
+  ) -> (r: Tracked<TaskSm::unlisted>)
     requires
       own.wf(ptr),
       GuardedInv::inv(old(self).key(), before),
@@ -1093,9 +1111,13 @@ impl Locked<'_> {
       old(self).guarded().live.value() == before.live.value().remove(own.header().id@),
       old(self).guarded().polling.instance_id() == before.polling.instance_id(),
       before.polling.value() == Some(own.owner.value()) && old(self).guarded().polling.value() is None,
+      old(ids).id() == old(self).key().tasks,
     ensures
       final(self).wf(),
       final(self).key() == old(self).key(),
+      final(ids).id() == old(ids).id() && final(ids)@ == old(ids)@,
+      final(ids).finished() == old(ids).finished().insert(own.header().id@),
+      r@.instance_id() == own.ticket_issuer(),
   {
     proof { use_type_invariant(self.queue); }
     let ghost k = self.queue.key();
@@ -1106,15 +1128,17 @@ impl Locked<'_> {
     let header = ptr_ref(ptr, Tracked(own.header_perm()));
     let tracked e = self.tokens.borrow_mut().entries.tracked_remove(id);
     let idx = header.live_idx.read(Tracked(&e.index));
-    let tracked Listed { header: _, shared, accepted: _, flags, cell: _, index: _, owned: _, own: _ } = e;
+    let tracked Listed { header: _, shared, accepted: _, named: _, flags, cell: _, index: _, owned, own: _ } = e;
+    let tracked mut unlisted = None;
     open_atomic_invariant!(shared.word.borrow() => held => {
       header.word.store(Tracked(&mut held.perm), DONE);
       proof {
         shared.sm.flags_mean_live(flags.value(), &held.word, &flags);
         self.tokens.borrow_mut().names.delete_singleton(held.member.tracked_take());
-        shared.sm.end(&mut held.word, flags);
+        unlisted = Some(shared.sm.end(&mut held.word, flags));
       }
     });
+    proof { ids.finish(owned); }
     let ghost last = before.list.len() - 1;
     let ghost moved_id = before.list[last];
     assert(before.entries.contains_key(before.list[last]));
@@ -1126,7 +1150,7 @@ impl Locked<'_> {
       assert(moved_id != id);
       let tracked mut e = self.tokens.borrow_mut().entries.tracked_remove(moved_id);
       {
-        let header = ptr_ref(moved, Tracked(e.own.tracked_borrow().header_perm()));
+        let header = ptr_ref(moved, Tracked(e.shared.sm.flags_guard_header(e.header, e.flags.value(), &e.named, &e.flags)));
         header.live_idx.write(Tracked(&mut e.index), idx);
       }
       proof { self.tokens.borrow_mut().entries.tracked_insert(moved_id, e); }
@@ -1176,6 +1200,7 @@ impl Locked<'_> {
         assert(before.names@.contains(h2));
       }
     }
+    Tracked(unlisted.tracked_unwrap())
   }
 
   closed spec fn held_ok(self) -> bool {
@@ -1243,9 +1268,9 @@ impl Locked<'_> {
       let ghost id = list[i as int];
       assert(g0.entries.contains_key(id));
       let TaskPtr { ptr } = tasks[i];
-      let tracked Listed { header: _, shared, accepted: _, flags, cell: _, index: _, owned: _, own } =
+      let tracked Listed { header: _, shared, accepted: _, named: _, flags, cell: _, index: _, owned: _, own } =
         self.tokens.borrow_mut().entries.tracked_remove(id);
-      let tracked own = own.tracked_unwrap();
+      let tracked mut own = own.tracked_unwrap();
       {
         let header = ptr_ref(ptr, Tracked(own.header_perm()));
         open_atomic_invariant!(shared.word.borrow() => held => {
@@ -1253,7 +1278,7 @@ impl Locked<'_> {
           proof {
             shared.sm.flags_mean_live(flags.value(), &held.word, &flags);
             self.tokens.borrow_mut().names.delete_singleton(held.member.tracked_take());
-            shared.sm.end(&mut held.word, flags);
+            own.unlisted = Some(shared.sm.end(&mut held.word, flags));
           }
         });
       }

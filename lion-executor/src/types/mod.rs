@@ -24,6 +24,6 @@ pub(crate) use reactor::Reactor;
 pub use join_handle::JoinHandle;
 
 use vstd::prelude::nat;
-pub use lion_executor_spec::types::TID;
+pub use lion_executor_spec::types::{TID, WorkerId};
 pub type DurationView = nat;
 pub type InstantView = nat;

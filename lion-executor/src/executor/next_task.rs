@@ -31,12 +31,6 @@ proof fn inv_after_pop(pre: Executor, post: Executor, turn: Turn)
   let q = pre.queue();
   assert(q.drop_first() =~= drop_n(q, 1));
   lemma_first_removed(q);
-  assert forall |id| #[trigger] post.live(id) <==> spawned(post.log@, id) && !finished(post.log@, id) by {
-    assert(pre.live(id) <==> spawned(pre.log@, id) && !finished(pre.log@, id));
-  }
-  assert forall |id| #[trigger] spawned(post.log@, id) <==> post.ids@@.contains(id) by {
-    assert(spawned(pre.log@, id) <==> pre.ids@@.contains(id));
-  }
 }
 
 /// The log entry of a poll.
@@ -56,12 +50,17 @@ pub open spec fn with_ended(l: Log, ended: Option<Ended>) -> Log {
 proof fn inv_after_poll(pre: Executor, post: Executor, turn: Turn, result: PollResult<()>)
   requires
     pre.is_open(turn),
-    post == (Executor { seen: post.seen, log: post.log, ..pre }),
+    post == (Executor { seen: post.seen, ids: post.ids, log: post.log, ..pre }),
     post.seen@.instance_id() == pre.seen@.instance_id(),
     ({
       let live = pre.seen@.value().live;
       let live2 = if result == PollResult::<()>::Ready(()) { live.remove(turn.id()) } else { live };
       post.seen@.value() == (Seen { polling: None, live: live2, ..pre.seen@.value() })
+    }),
+    post.ids@.id() == pre.ids@.id() && post.ids@@ == pre.ids@@,
+    ({
+      let done = pre.ids@.finished();
+      post.ids@.finished() == if result == PollResult::<()>::Ready(()) { done.insert(turn.id()) } else { done }
     }),
     result == PollResult::<()>::Ready(()) || result == PollResult::<()>::Pending,
     post.log@ == pre.log@.push(poll_event(turn.id(), result)),
@@ -69,8 +68,9 @@ proof fn inv_after_poll(pre: Executor, post: Executor, turn: Turn, result: PollR
     post.inv(),
 {
   let e = poll_event(turn.id(), result);
-  assert forall |x: TID| #[trigger] post.live(x) <==> pre.live(x) && !finishes(e, x) by { }
   after_push(pre.log@, e);
+  live_was_spawned(pre.log@, turn.id());
+  assert(!pre.ids@.finished().contains(turn.id()));
   steps_ok_after_push(pre.log@, e);
 }
 
@@ -87,7 +87,8 @@ impl Executor {
     ensures
       final(self).event_interval == old(self).event_interval,
       final(self).wake_ctx.ids() == old(self).wake_ctx.ids(),
-      ended is None && wants_next && old(self).queue().len() > 0 ==> ret is Some,
+      ended is None && wants_next && old(self).queue().len() > 0 ==> ret is Some
+        || stolen_between(final(self).log@, old(self).log@.len() as int, final(self).log@.len() as int),
       ({
         let l = with_ended(old(self).log@, ended);
         match ret {
@@ -111,9 +112,9 @@ impl Executor {
       let ghost turn0 = turn;
       // First a task that was woken during the poll joins the queue, whose own log says so. Then the executor's log gets
       // the poll. Only the look below copies that the task joined, so the log names it after the poll: Verus refuses
-      // another order. What no proof shows is that the poll is logged during this hold, not later.
+      // another order. What no proof shows is that the poll, and `FoundEmpty`, are logged during this hold, not later.
       finished_turn = locked.end_poll(
-        turn, is_finished, polled, finished, Tracked(self.seen.borrow_mut()));
+        turn, is_finished, polled, finished, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()));
       self.log = Ghost(self.log@.push(poll_event(turn0.id(), result)));
       panic = payload;
       proof { inv_after_poll(*old(self), *self, turn0, result); }
@@ -130,6 +131,18 @@ impl Executor {
         mid = *self;
       }
       next = locked.pop_front(Tracked(self.seen.borrow_mut()));
+      if next.is_none() {
+        // Before the lock is free: what joins later is not what the worker looked for in vain.
+        self.log = Ghost(self.log@.push(ExecutorEvent::Queue(QueueEvent::FoundEmpty)));
+        proof {
+          inv_after_quiet_event(mid, *self, self.log@.last());
+          assert(self.log@.drop_last() =~= mid.log@);
+          if stolen_between(mid.log@, old(self).log@.len() as int, mid.log@.len() as int) {
+            let k = choose |k: int| old(self).log@.len() <= k < mid.log@.len() && #[trigger] is_stolen_at(mid.log@, k);
+            assert(is_stolen_at(self.log@, k));
+          }
+        }
+      }
     }
     locked.unlock();
     if let Some(turn) = finished_turn {
@@ -141,15 +154,7 @@ impl Executor {
     if !wants_next {
       return None;
     }
-    let Some(turn) = next else {
-      let ghost pre = *self;
-      self.found_empty_action();
-      proof {
-        inv_after_quiet_event(pre, *self, self.log@.last());
-        assert(self.log@.drop_last() =~= mid.log@);
-      }
-      return None;
-    };
+    let Some(turn) = next else { return None };
     proof { inv_after_pop(mid, *self, turn); }
     Some(turn)
   }

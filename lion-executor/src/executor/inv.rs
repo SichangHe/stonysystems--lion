@@ -2,7 +2,7 @@ use crate::proof::log_steps::*;
 use crate::spec::fifo_queue::*;
 use crate::spec::log::*;
 #[cfg(verus_keep_ghost)]
-use crate::types::queue_state::{lemma_live_after_news, spawned_in};
+use crate::types::queue_state::{lemma_spawned_in_both, spawned_in};
 #[cfg(verus_keep_ghost)]
 use crate::types::queues::{all_live, looked};
 use crate::types::{Turn, TID};
@@ -13,16 +13,11 @@ use vstd::tokens::ValueToken;
 verus! {
 
 impl Executor {
-  /// `id` names an unfinished task.
-  pub open spec fn live(self, id: TID) -> bool {
-    self.seen@.value().live.contains(id)
-  }
-
   /// The executor took this unfinished task out of the queue for a poll that it has not ended yet.
   pub open spec fn is_open(self, turn: Turn) -> bool {
     &&& turn.wf()
     &&& self.seen@.value().polling == Some(turn.header())
-    &&& self.live(turn.id())
+    &&& self.seen@.value().live.contains(turn.id())
     &&& !self.seen@.value().queue.contains(turn.id())
     // Its poll uses up the first entry of the queue.
     &&& self.inv_with(drop_n(self.queue(), 1))
@@ -49,8 +44,11 @@ impl Executor {
     &&& steps_ok(self.log@)
     // What the log says of the queue is the start of the queue's own log.
     &&& queue_log(self.log@) == self.seen@.value().log
-    &&& forall |id: TID| #[trigger] self.live(id) <==> spawned(self.log@, id) && !finished(self.log@, id)
-    &&& forall |id: TID| #[trigger] spawned(self.log@, id) <==> self.ids@@.contains(id)
+    &&& live_in(self.log@) == self.seen@.value().live
+    // No other log names these as spawned, and no worker has the finished ones.
+    &&& forall |id: TID| #[trigger] self.ids@@.contains(id) <==> spawned_in(self.seen@.value().log, id)
+    &&& forall |id: TID| #[trigger] self.ids@.finished().contains(id) <==> finished(self.log@, id)
+    &&& self.seen@.value().live.disjoint(self.ids@.finished())
     &&& all_live(self.seen@.value().queue, self.seen@.value().live)
     &&& self.seen@.value().queue == queue
   }
@@ -79,9 +77,9 @@ pub open spec fn grows_by(l1: Log, l2: Log, ok: spec_fn(ExecutorEvent) -> bool) 
   &&& forall |k: int| l1.len() <= k < l2.len() ==> ok(#[trigger] l2[k])
 }
 
-/// An event before a poll: what other code did to the queue. No code steals yet.
+/// An event before a poll: what other threads did to the queue.
 pub open spec fn is_prep() -> spec_fn(ExecutorEvent) -> bool {
-  |e: ExecutorEvent| is_news(e) && !is_stolen(e) && !is_theft(e)
+  |e: ExecutorEvent| is_news(e) && !is_theft(e)
 }
 
 /// An event of the polling loop.
@@ -108,13 +106,18 @@ pub proof fn grows_trans(a: Log, b: Log, c: Log, ok1: spec_fn(ExecutorEvent) -> 
   }
 }
 
-/// Without a poll and without a steal, the queue only grows and `n_polls` stays.
+/// This part of the log names a steal from this worker.
+pub open spec fn stolen_between(l: Log, start: int, end: int) -> bool {
+  exists |k: int| start <= k < end && #[trigger] is_stolen_at(l, k)
+}
+
+/// Without a poll, the queue only grows, but for what others steal, and `n_polls` stays.
 pub proof fn queue_grows(l1: Log, l2: Log, ok: spec_fn(ExecutorEvent) -> bool)
   requires
     grows_by(l1, l2, ok),
-    forall |e: ExecutorEvent| #[trigger] ok(e) ==> !is_poll_task(e) && !is_stolen(e) && !is_theft(e),
+    forall |e: ExecutorEvent| #[trigger] ok(e) ==> !is_poll_task(e) && !is_theft(e),
   ensures
-    log_queue(l1).len() <= log_queue(l2).len(),
+    log_queue(l1).len() <= log_queue(l2).len() || stolen_between(l2, l1.len() as int, l2.len() as int),
     n_polls(l1) == n_polls(l2),
   decreases l2.len(),
 {
@@ -127,6 +130,11 @@ pub proof fn queue_grows(l1: Log, l2: Log, ok: spec_fn(ExecutorEvent) -> bool)
     after_push(l, l2.last());
     assert(l.push(l2.last()) =~= l2);
     assert(ok(l2[l2.len() - 1]));
+    if stolen_between(l, l1.len() as int, l.len() as int) {
+      let k = choose |k: int| l1.len() <= k < l.len() && #[trigger] is_stolen_at(l, k);
+      assert(is_stolen_at(l2, k));
+    }
+    if is_stolen(l2.last()) { assert(is_stolen_at(l2, l2.len() - 1)); }
   }
 }
 
@@ -141,7 +149,7 @@ pub proof fn state_after_look(pre: Executor, post: Executor)
     post.log@ == with_news(pre.log@, post.seen@.value().news(pre.seen@.value())),
   ensures
     post.state_ok(post.queue()),
-    pre.queue().len() <= post.queue().len(),
+    pre.queue().len() <= post.queue().len() || stolen_between(post.log@, pre.log@.len() as int, post.log@.len() as int),
     n_parks(post.log@) == n_parks(pre.log@),
     grows_by(pre.log@, post.log@, is_prep()),
 {
@@ -149,14 +157,15 @@ pub proof fn state_after_look(pre: Executor, post: Executor)
   let news = now.news(old);
   after_news(pre.log@, news);
   steps_ok_after_news(pre.log@, news);
-  lemma_live_after_news(old.live, news);
-  assert forall |id: TID| #[trigger] post.live(id) <==> spawned(post.log@, id) && !finished(post.log@, id) by {
-    assert(pre.live(id) <==> spawned(pre.log@, id) && !finished(pre.log@, id));
-    if finished(pre.log@, id) { finished_was_spawned(pre.log@, id); }
-    if spawned_in(news, id) { assert(!pre.ids@@.contains(id)); }
+  assert(grows_by(pre.log@, post.log@, is_prep()));
+  queue_grows(pre.log@, post.log@, is_prep());
+  assert(queue_log(post.log@) =~= now.log);
+  assert forall |id: TID| #[trigger] post.ids@@.contains(id) <==> spawned_in(now.log, id) by {
+    lemma_spawned_in_both(old.log, news, id);
+    assert(pre.ids@@.contains(id) <==> spawned_in(old.log, id));
   }
-  assert forall |id: TID| #[trigger] spawned(post.log@, id) <==> post.ids@@.contains(id) by {
-    assert(spawned(pre.log@, id) <==> pre.ids@@.contains(id));
+  assert forall |id: TID| #[trigger] post.ids@.finished().contains(id) <==> finished(post.log@, id) by {
+    assert(pre.ids@.finished().contains(id) <==> finished(pre.log@, id));
   }
 }
 
@@ -170,7 +179,7 @@ pub proof fn inv_after_look(pre: Executor, post: Executor)
     post.log@ == with_news(pre.log@, post.seen@.value().news(pre.seen@.value())),
   ensures
     post.inv(),
-    pre.queue().len() <= post.queue().len(),
+    pre.queue().len() <= post.queue().len() || stolen_between(post.log@, pre.log@.len() as int, post.log@.len() as int),
     grows_by(pre.log@, post.log@, is_prep()),
 {
   state_after_look(pre, post);
@@ -193,11 +202,8 @@ pub proof fn state_after_quiet_event(pre: Executor, post: Executor, e: ExecutorE
 {
   after_push(pre.log@, e);
   steps_ok_after_push(pre.log@, e);
-  assert forall |id: TID| #[trigger] post.live(id) <==> spawned(post.log@, id) && !finished(post.log@, id) by {
-    assert(pre.live(id) <==> spawned(pre.log@, id) && !finished(pre.log@, id));
-  }
-  assert forall |id: TID| #[trigger] spawned(post.log@, id) <==> post.ids@@.contains(id) by {
-    assert(spawned(pre.log@, id) <==> pre.ids@@.contains(id));
+  assert forall |id: TID| #[trigger] post.ids@.finished().contains(id) <==> finished(post.log@, id) by {
+    assert(pre.ids@.finished().contains(id) <==> finished(pre.log@, id));
   }
 }
 

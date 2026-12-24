@@ -5,9 +5,8 @@
 //!   log is the order in the queue.
 //! - The executor copies what is new into its own log each time it looks, and it looks each time it
 //!   has the lock.
+//! - Another worker may take the first tasks at any time: `steal`. PLANNED: no code does it yet, but all proofs allow for it.
 
-#[cfg(verus_keep_ghost)]
-use lion_executor_spec::events::is_steal;
 use lion_executor_spec::events::{How, Joined, QueueEvent};
 #[cfg(verus_keep_ghost)]
 use lion_executor_spec::fifo_queue::queue_after;
@@ -16,7 +15,7 @@ use vstd::invariant::{AtomicInvariant, InvariantPredicate};
 use vstd::prelude::*;
 use vstd::tokens::{InstanceId, KeyValueToken, ValueToken};
 use super::task_state::{HeaderPerm, Shared};
-use super::TID;
+use super::{TID, WorkerId};
 
 verus! {
 
@@ -44,7 +43,11 @@ pub open spec fn queue_after_news(queue: Seq<TID>, news: Seq<QueueEvent>) -> Seq
 
 /// What the event does to the worker's live tasks.
 pub open spec fn live_after(live: Set<TID>, e: QueueEvent) -> Set<TID> {
-  if let QueueEvent::Joined(Joined { id, how: How::Spawned }) = e { live.insert(id) } else { live }
+  match e {
+    QueueEvent::Joined(Joined { id, how: How::Spawned }) => live.insert(id),
+    QueueEvent::StolenBy { ids, .. } => live.filter(|id: TID| !ids.contains(id)),
+    _ => live,
+  }
 }
 
 pub open spec fn live_after_news(live: Set<TID>, news: Seq<QueueEvent>) -> Set<TID>
@@ -53,28 +56,53 @@ pub open spec fn live_after_news(live: Set<TID>, news: Seq<QueueEvent>) -> Set<T
   if news.len() == 0 { live } else { live_after(live_after_news(live, news.drop_last()), news.last()) }
 }
 
-/// Other threads may do this to a queue. Nobody steals yet.
-pub open spec fn is_from_others(e: QueueEvent) -> bool {
-  !(e is FoundEmpty) && !is_steal(e)
+/// Other threads may do this to a queue: let a task join, or steal the first ones, at least one.
+pub open spec fn is_from_others(queue: Seq<TID>, e: QueueEvent) -> bool {
+  match e {
+    QueueEvent::Joined(_) => true,
+    QueueEvent::StolenBy { ids, .. } => 1 <= ids.len() <= queue.len() && ids == queue.subrange(0, ids.len() as int),
+    _ => false,
+  }
 }
 
-pub open spec fn all_from_others(news: Seq<QueueEvent>) -> bool {
-  forall |i: int| 0 <= i < news.len() ==> is_from_others(#[trigger] news[i])
+/// The same for some events, one after the other.
+pub open spec fn news_ok(queue: Seq<TID>, news: Seq<QueueEvent>) -> bool
+  decreases news.len(),
+{
+  news.len() > 0 ==> {
+    let rest = news.drop_last();
+    news_ok(queue, rest) && is_from_others(queue_after_news(queue, rest), news.last())
+  }
 }
 
-/// The live tasks are the old ones and the new.
-pub proof fn lemma_live_after_news(live: Set<TID>, news: Seq<QueueEvent>)
-  ensures
-    forall |id: TID| #[trigger] live_after_news(live, news).contains(id) <==> live.contains(id) || spawned_in(news, id),
+/// It makes no difference whether a task ends before others change the queue, or after that.
+pub proof fn lemma_live_without(live: Set<TID>, news: Seq<QueueEvent>, id: TID)
+  requires !spawned_in(news, id),
+  ensures live_after_news(live.remove(id), news) == live_after_news(live, news).remove(id),
   decreases news.len(),
 {
   if news.len() > 0 {
-    let (rest, e) = (news.drop_last(), news.last());
-    lemma_live_after_news(live, rest);
-    assert forall |id: TID| #[trigger] live_after_news(live, news).contains(id) <==> live.contains(id) || spawned_in(news, id) by {
-      spawned_one_more(news, e, id);
-      assert(live_after_news(live, rest).contains(id) <==> live.contains(id) || spawned_in(rest, id));
-    }
+    spawned_one_more(news, news.last(), id);
+    lemma_live_without(live, news.drop_last(), id);
+  }
+  assert(live_after_news(live.remove(id), news) =~= live_after_news(live, news).remove(id));
+}
+
+pub proof fn lemma_spawned_in_both(a: Seq<QueueEvent>, b: Seq<QueueEvent>, id: TID)
+  ensures spawned_in(a + b, id) <==> spawned_in(a, id) || spawned_in(b, id),
+{
+  let ab = a + b;
+  if spawned_in(a, id) {
+    let i = choose |i: int| 0 <= i < a.len() && spawns(#[trigger] a[i], id);
+    assert(ab[i] == a[i]);
+  }
+  if spawned_in(b, id) {
+    let i = choose |i: int| 0 <= i < b.len() && spawns(#[trigger] b[i], id);
+    assert(ab[a.len() + i] == b[i]);
+  }
+  if spawned_in(ab, id) {
+    let i = choose |i: int| 0 <= i < ab.len() && spawns(#[trigger] ab[i], id);
+    if i < a.len() { assert(a[i] == ab[i]); } else { assert(b[i - a.len()] == ab[i]); }
   }
 }
 
@@ -100,7 +128,7 @@ pub proof fn spawned_one_more(news: Seq<QueueEvent>, e: QueueEvent, id: TID)
   }
 }
 
-/// The queue and its log, as the executor last saw them. It took out some tasks since, always the first.
+/// The queue and its log, as the executor last saw them, but without what it took out itself since.
 pub ghost struct Seen {
   pub log: Seq<QueueEvent>,
   /// What waited, first to last.
@@ -128,7 +156,7 @@ impl Seen {
     &&& self.polling == old.polling
     &&& self.queue == queue_after_news(old.queue, news)
     &&& self.live == live_after_news(old.live, news)
-    &&& all_from_others(news)
+    &&& news_ok(old.queue, news)
   }
 }
 
@@ -186,14 +214,14 @@ QueueSm {
     &&& self.log == self.seen.log + self.news
     &&& self.queue == queue_after_news(self.seen.queue, self.news)
     &&& self.live == live_after_news(self.seen.live, self.news)
-    &&& all_from_others(self.news)
+    &&& news_ok(self.seen.queue, self.news)
   }
 
   #[invariant]
   pub fn polling_agrees(&self) -> bool {
     &&& self.polling == self.seen.polling
     // The executor took it out after a look.
-    &&& self.polling matches Some(h) ==> self.live.contains(id_of(h)) && !spawned_in(self.news, id_of(h))
+    &&& self.polling matches Some(h) ==> !spawned_in(self.news, id_of(h))
   }
 
   #[invariant]
@@ -223,13 +251,25 @@ QueueSm {
 
   transition! {
     join(j: Joined) {
-      require(j.how is Spawned ==> !pre.live.contains(j.id));
+      require(pre.polling matches Some(h) ==> j.id != id_of(h));
       let e = QueueEvent::Joined(j);
       update log = pre.log.push(e);
       update queue = pre.queue.push(j.id);
       update live = live_after(pre.live, e);
       update news = pre.news.push(e);
       add joined (union)= [pre.log.len() => j];
+    }
+  }
+
+  /// Another worker takes the first n tasks. The executor sees that when it next looks.
+  transition! {
+    steal(n: nat, thief: WorkerId) {
+      require(1 <= n <= pre.queue.len());
+      let e = QueueEvent::StolenBy { ids: pre.queue.subrange(0, n as int), thief };
+      update log = pre.log.push(e);
+      update queue = queue_after(pre.queue, e);
+      update live = live_after(pre.live, e);
+      update news = pre.news.push(e);
     }
   }
 
@@ -305,7 +345,7 @@ QueueSm {
   transition! {
     take_first(h: HeaderPerm) {
       require(pre.news.len() == 0 && pre.polling is None);
-      require(pre.queue.len() > 0 && pre.queue[0] == id_of(h) && pre.live.contains(id_of(h)));
+      require(pre.queue.len() > 0 && pre.queue[0] == id_of(h));
       update polling = Some(h);
       update queue = pre.queue.drop_first();
       update seen = Seen { queue: pre.queue.drop_first(), polling: Some(h), ..pre.seen };
@@ -379,6 +419,13 @@ QueueSm {
     assert(post.log =~= post.seen.log + post.news);
     if let Some(h) = pre.polling { spawned_one_more(pre.news, QueueEvent::Joined(j), id_of(h)); }
   }
+  #[inductive(steal)] fn steal_inductive(pre: Self, post: Self, n: nat, thief: WorkerId) {
+    assert(post.news.drop_last() =~= pre.news);
+    assert(post.log =~= post.seen.log + post.news);
+    let e = post.news.last();
+    assert(post.news =~= pre.news.push(e) && e is StolenBy);
+    if let Some(h) = pre.polling { spawned_one_more(pre.news, e, id_of(h)); }
+  }
   #[inductive(note_log)] fn note_log_inductive(pre: Self, post: Self) { }
   #[inductive(look)] fn look_inductive(pre: Self, post: Self) { assert(post.log =~= post.seen.log + post.news); }
   #[inductive(say_asleep)] fn say_asleep_inductive(pre: Self, post: Self) { }
@@ -389,9 +436,7 @@ QueueSm {
   #[inductive(look_after_sleep)] fn look_after_sleep_inductive(pre: Self, post: Self) { assert(post.log =~= post.seen.log + post.news); }
   #[inductive(take_first)] fn take_first_inductive(pre: Self, post: Self, h: HeaderPerm) { }
   #[inductive(finish)] fn finish_inductive(pre: Self, post: Self) {
-    lemma_live_after_news(pre.seen.live, pre.news);
-    lemma_live_after_news(post.seen.live, pre.news);
-    assert(post.live =~= live_after_news(post.seen.live, post.news));
+    lemma_live_without(pre.seen.live, pre.news, id_of(pre.polling->0));
   }
   #[inductive(end_poll)] fn end_poll_inductive(pre: Self, post: Self) { }
   #[inductive(take_all)] fn take_all_inductive(pre: Self, post: Self) { assert(post.log =~= post.seen.log + post.news); }
