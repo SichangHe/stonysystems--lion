@@ -3,7 +3,7 @@
 
 use lion_executor::Runtime;
 use lion_utility::net::TcpStream;
-use lion_utility::sync::{mpsc, oneshot, Notify, Semaphore};
+use lion_utility::sync::{broadcast, mpsc, oneshot, Notify, Semaphore};
 use lion_utility::time::{sleep, timeout};
 use std::future::Future;
 use std::io::Write;
@@ -208,4 +208,39 @@ fn a_queued_senders_waker_that_panics() {
     assert_eq!(waker.0.load(SeqCst), 1);
     assert!(reserve.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
   }
+}
+
+#[derive(Clone)]
+struct PanickingValue;
+
+impl Drop for PanickingValue {
+  fn drop(&mut self) {
+    panic!("a value");
+  }
+}
+
+/// Two panics at once would abort the process.
+#[test]
+fn a_waker_and_then_a_value_of_a_broadcast_panic() {
+  let waker = Waker::from(Arc::new(Panicking::default()));
+  let mut cx = Context::from_waker(&waker);
+
+  // `send` into a full channel wakes a receiver, and drops the oldest value.
+  let (tx, seen_none) = broadcast::channel(1);
+  assert!(tx.send(PanickingValue).is_ok());
+  let mut waits = tx.subscribe();
+  let mut recv = Box::pin(waits.recv());
+  assert!(recv.as_mut().poll(&mut cx).is_pending());
+  assert_eq!(message(catch_unwind(AssertUnwindSafe(|| drop(tx.send(PanickingValue))))), "a user's waker");
+  // The second value is still in there, and would panic here.
+  std::mem::forget(recv);
+  std::mem::forget((waits, seen_none));
+  std::mem::forget(tx);
+
+  // The last receiver wakes who waits in `closed`, and drops what it has not seen.
+  let (tx, rx) = broadcast::channel(1);
+  let mut closed = pin!(tx.closed());
+  assert!(closed.as_mut().poll(&mut cx).is_pending());
+  assert!(tx.send(PanickingValue).is_ok());
+  assert_eq!(message(catch_unwind(AssertUnwindSafe(|| drop(rx)))), "a user's waker");
 }
