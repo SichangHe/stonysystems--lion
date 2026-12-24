@@ -8,7 +8,8 @@ use crate::sync::guarded::{Invariant, Lock};
 use crate::sync::owner::HasSemaphore;
 use crate::sync::permit_kernel::{Grant, PermitKernel, PermitsId};
 #[cfg(verus_keep_ghost)]
-use crate::sync::queue::{all_of, called_by, is_at, is_in, none_missed, woken, Turn, Waiter};
+use crate::sync::queue::{all_of, called_by, is_at, is_in, lemma_unseen_positive, lemma_unseen_push, lemma_unseen_remove, lemma_unseen_update,
+  n_unseen, none_missed, woken, Turn, Waiter};
 use crate::sync::queue::{clone_waker, Called, Gives, Look, Queue, Wakers, USED_UP};
 use lion_executor::coop;
 use std::future::Future;
@@ -86,6 +87,10 @@ impl Gives<Grant> for PermitKernel {
     grants_of(self.id())
   }
 
+  open spec fn n_left(self) -> Option<int> {
+    Some(self.free() as int)
+  }
+
   open spec fn gave(self, after: Self, n: u64, is_given: bool) -> bool {
     &&& is_given == (n <= self.free() && n <= u32::MAX)
     &&& after.free() == self.free() - if is_given { n as int } else { 0 }
@@ -109,15 +114,28 @@ enum Step {
   UsedUp,
 }
 
-/// Some who waited were served, with their wakers in `wakers`. Nobody left.
-spec fn served(before: State, after: State, wakers: Seq<Waker>) -> bool {
-  after.is_closed == before.is_closed && woken(before.queue.line(), after.queue.line(), wakers)
+impl State {
+  /// The permits that nobody has who asked for them and looked.
+  spec fn stock(self) -> int {
+    self.permits.free() + n_unseen(self.queue.line())
+  }
 }
 
-/// The waiter `id` left, if it was there, and nobody else. Then some were served, with their wakers in `wakers`.
+/// `n` permits came to the stock, and none was lost. Not promised beyond 2^64 permits, see `PermitKernel::give_back`.
+spec fn stocked(before: State, after: State, n: int) -> bool {
+  before.stock() + n <= u64::MAX ==> after.stock() == before.stock() + n
+}
+
+/// `n` permits came. Some who waited were served, with their wakers in `wakers`. Nobody left.
+spec fn served(before: State, after: State, n: int, wakers: Seq<Waker>) -> bool {
+  &&& stocked(before, after, n)
+  &&& after.is_closed == before.is_closed && woken(before.queue.line(), after.queue.line(), wakers)
+}
+
+/// The waiter `id` left, if it was there, and nobody else. What it got but did not see is given back. Then some were served, with their wakers in `wakers`.
 spec fn left(before: State, after: State, id: u64, wakers: Seq<Waker>) -> bool {
   let (line, line_after) = (before.queue.line(), after.queue.line());
-  &&& after.is_closed == before.is_closed
+  &&& after.is_closed == before.is_closed && stocked(before, after, 0)
   &&& is_in(line, id) ==> exists |i: int| #[trigger] is_at(line, i, id) && woken(line.remove(i), line_after, wakers)
   &&& !is_in(line, id) ==> woken(line, line_after, wakers)
 }
@@ -125,7 +143,7 @@ spec fn left(before: State, after: State, id: u64, wakers: Seq<Waker>) -> bool {
 /// All who waited were sent away, with their wakers in `wakers`. Who was served, but did not look, stays.
 spec fn closed(before: State, after: State, wakers: Seq<Waker>) -> bool {
   let (line, line_after) = (before.queue.line(), after.queue.line());
-  &&& after.is_closed
+  &&& after.is_closed && after.stock() == before.stock()
   &&& forall |i: int| 0 <= i < line_after.len() ==> (#[trigger] line_after[i]).turn is Served && line.contains(line_after[i])
   &&& forall |i: int| 0 <= i < line.len() ==> match #[trigger] line[i].turn {
     Turn::Waits(waker) => wakers.contains(waker),
@@ -141,6 +159,7 @@ spec fn waiting(id: u64, n: u64, waker: Waker) -> Waiter<Grant> {
 spec fn polled(before: State, after: State, waits: Option<u64>, n: u32, step: Step) -> bool {
   let (line, line_after) = (before.queue.line(), after.queue.line());
   &&& after.is_closed == before.is_closed
+  &&& after.stock() == before.stock() - if let Step::Has(grant) = step { grant.n() as int } else { 0 }
   &&& match (waits, step) {
     (Some(id), Step::Has(grant)) => exists |i: int| #[trigger] is_at(line, i, id)
       && line[i].turn == Turn::Served(grant) && line_after == line.remove(i),
@@ -198,10 +217,21 @@ impl State {
               && (self.queue.line() == line || *old(own) is Some
                 && self.queue.line() == line.update(i, waiting(id, line[i].n, (*old(own)).unwrap())));
             assert(is_at(line, i, id));
+            if self.queue.line() != line {
+              lemma_unseen_update(line, i, waiting(id, line[i].n, (*old(own)).unwrap()));
+            }
           }
           Step::Waits(id)
         }
-        Look::Ready(Some(grant)) => Step::Has(grant),
+        Look::Ready(Some(grant)) => {
+          proof {
+            let line = old(self).queue.line();
+            let i = choose |i: int| #[trigger] is_at(line, i, id) && line[i].turn == Turn::Served(grant)
+              && grants_of(old(self).permits.id())(line[i].n, grant) && self.queue.line() == line.remove(i);
+            lemma_unseen_remove(line, i);
+          }
+          Step::Has(grant)
+        }
         Look::Ready(None) => Step::Closed,
         Look::NeedsWaker => Step::NeedsWaker,
       },
@@ -212,6 +242,7 @@ impl State {
           Some(waker) => match self.queue.park(n as u64, waker) {
             Ok(id) => {
               assert(self.queue.line() == old(self).queue.line().push(waiting(id, n as u64, (*old(own)).unwrap())));
+              proof { lemma_unseen_push(old(self).queue.line(), waiting(id, n as u64, (*old(own)).unwrap())); }
               Step::Waits(id)
             }
             Err(waker) => {
@@ -228,8 +259,9 @@ impl State {
   #[inline(always)]
   fn give_back(&mut self, grant: Grant) -> (r: Option<Wakers>)
     requires old(self).inv(grant.id()),
-    ensures final(self).inv(grant.id()) && served(*old(self), *final(self), all_of(r)),
+    ensures final(self).inv(grant.id()) && served(*old(self), *final(self), grant.n() as int, all_of(r)),
   {
+    proof { lemma_unseen_positive(self.queue.line()); }
     self.permits.give_back(grant);
     self.queue.serve_all(&mut self.permits)
   }
@@ -239,7 +271,17 @@ impl State {
     requires old(self).inv(old(self).permits.id()),
     ensures final(self).inv(old(self).permits.id()) && left(*old(self), *final(self), id, all_of(r.0)),
   {
+    let ghost line = self.queue.line();
     let (unseen, waker) = self.queue.leave(id);
+    proof {
+      if is_in(line, id) {
+        let i = choose |i: int| #[trigger] is_at(line, i, id) && self.queue.line() == line.remove(i)
+          && (unseen is Some == line[i].turn is Served)
+          && (unseen matches Some(grant) ==> grants_of(self.permits.id())(line[i].n, grant));
+        lemma_unseen_remove(line, i);
+      }
+      lemma_unseen_positive(self.queue.line());
+    }
     if let Some(unseen) = unseen {
       self.permits.give_back(unseen);
     }
@@ -252,7 +294,7 @@ impl State {
     requires old(self).inv(old(self).permits.id()) && old(self).permits.id().limit is None,
     ensures
       final(self).inv(old(self).permits.id()),
-      r matches Ok(wakers) ==> served(*old(self), *final(self), all_of(wakers)),
+      r matches Ok(wakers) ==> served(*old(self), *final(self), n as int, all_of(wakers)),
       r is Err ==> *final(self) == *old(self),
   {
     if self.permits.free() > MAX_PERMITS as u64 || n as u64 > MAX_PERMITS as u64 - self.permits.free() {
@@ -410,12 +452,12 @@ impl Semaphore {
   fn give_back(&self, grant: Grant) -> (r: Tracked<Option<Called>>)
     requires grant.id() == self.id(),
     ensures exists |before: State, after: State|
-        #[trigger] self.state.has_changed(before, after) && served(before, after, called_by(r@)),
+        #[trigger] self.state.has_changed(before, after) && served(before, after, grant.n() as int, called_by(r@)),
   {
     let ghost id = self.id();
     wake(self.state.with(|state: &mut State| -> (r: Option<Wakers>)
       requires old(state).inv(id),
-      ensures final(state).inv(id) && served(*old(state), *final(state), all_of(r)),
+      ensures final(state).inv(id) && served(*old(state), *final(state), grant.n() as int, all_of(r)),
       { state.give_back(grant) }))
   }
 
@@ -446,14 +488,14 @@ impl Semaphore {
     requires self.id().limit is None,
     ensures r matches Ok(called) ==>
       exists |before: State, after: State|
-        #[trigger] self.state.has_changed(before, after) && served(before, after, called_by(called@)),
+        #[trigger] self.state.has_changed(before, after) && served(before, after, n as int, called_by(called@)),
   {
     let ghost id = self.id();
     let wakers = self.state.with(|state: &mut State| -> (r: Result<Option<Wakers>, ()>)
       requires old(state).inv(id),
       ensures
         final(state).inv(id),
-        r matches Ok(wakers) ==> served(*old(state), *final(state), all_of(wakers)),
+        r matches Ok(wakers) ==> served(*old(state), *final(state), n as int, all_of(wakers)),
       { state.add(n) })?;
     Ok(wake(wakers))
   }

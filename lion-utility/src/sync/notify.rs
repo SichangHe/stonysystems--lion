@@ -45,6 +45,10 @@ impl Gives<End> for Always {
     |n: u64, end: End| true
   }
 
+  open spec fn n_left(self) -> Option<int> {
+    None
+  }
+
   open spec fn gave(self, after: Self, n: u64, is_given: bool) -> bool {
     is_given
   }

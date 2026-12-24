@@ -27,6 +27,9 @@ pub(crate) trait Gives<G>: Sized {
   /// What it can give for `n` permits.
   spec fn gives(self) -> spec_fn(u64, G) -> bool;
 
+  /// How many permits it has left, if it counts them.
+  spec fn n_left(self) -> Option<int>;
+
   /// What `give` does to it: takes exactly `n` permits, or changes nothing if there are fewer.
   spec fn gave(self, after: Self, n: u64, is_given: bool) -> bool;
 
@@ -37,9 +40,14 @@ pub(crate) trait Gives<G>: Sized {
       final(self).is_whole(),
       final(self).source() == old(self).source() && final(self).gives() == old(self).gives(),
       r matches Some(given) ==> old(self).gives()(n, given),
+      final(self).n_left() == if r is Some { less(old(self).n_left(), n) } else { old(self).n_left() },
       old(self).gave(*final(self), n, r is Some),
       r is None ==> *final(self) == *old(self),
   ;
+}
+
+pub(crate) open spec fn less(n_left: Option<int>, n: u64) -> Option<int> {
+  match n_left { Some(n_left) => Some(n_left - n), None => None }
 }
 
 /// For a queue without data.
@@ -63,6 +71,10 @@ impl Gives<()> for ChannelKernel {
 
   open spec fn gives(self) -> spec_fn(u64, ()) -> bool {
     |n: u64, unit: ()| true
+  }
+
+  open spec fn n_left(self) -> Option<int> {
+    Some(self.capacity - self.buffered - self.reserved)
   }
 
   open spec fn gave(self, after: Self, n: u64, is_given: bool) -> bool {
@@ -126,6 +138,63 @@ pub(crate) open spec fn woken<G>(before: Seq<Waiter<G>>, after: Seq<Waiter<G>>, 
     &&& new.id == old.id && new.n == old.n
     &&& new.turn == old.turn || new.turn is Served && old.turn is Waits && wakers.contains(old.turn->Waits_0)
   }
+}
+
+/// How many permits those have who were served, but did not look.
+pub(crate) open spec fn n_unseen<G>(line: Seq<Waiter<G>>) -> int
+  decreases line.len(),
+{
+  if line.len() == 0 { 0 } else { n_unseen(line.drop_last()) + n_unseen_of(line.last()) }
+}
+
+pub(crate) open spec fn n_unseen_of<G>(waiter: Waiter<G>) -> int {
+  if waiter.turn is Served { waiter.n as int } else { 0 }
+}
+
+/// The permits that nobody has who looked: those left, and those of `n_unseen`.
+pub(crate) open spec fn stock<G>(n_left: Option<int>, line: Seq<Waiter<G>>) -> Option<int> {
+  match n_left { Some(n_left) => Some(n_left + n_unseen(line)), None => None }
+}
+
+pub(crate) proof fn lemma_unseen_update<G>(line: Seq<Waiter<G>>, i: int, waiter: Waiter<G>)
+  requires 0 <= i < line.len(),
+  ensures n_unseen(line.update(i, waiter)) == n_unseen(line) - n_unseen_of(line[i]) + n_unseen_of(waiter),
+  decreases line.len(),
+{
+  let after = line.update(i, waiter);
+  if i == line.len() - 1 {
+    assert(after.drop_last() =~= line.drop_last());
+  } else {
+    lemma_unseen_update(line.drop_last(), i, waiter);
+    assert(after.drop_last() =~= line.drop_last().update(i, waiter));
+  }
+}
+
+pub(crate) proof fn lemma_unseen_remove<G>(line: Seq<Waiter<G>>, i: int)
+  requires 0 <= i < line.len(),
+  ensures n_unseen(line.remove(i)) == n_unseen(line) - n_unseen_of(line[i]) && n_unseen(line) >= n_unseen_of(line[i]) >= 0,
+  decreases line.len(),
+{
+  lemma_unseen_positive(line.drop_last());
+  if i == line.len() - 1 {
+    assert(line.remove(i) =~= line.drop_last());
+  } else {
+    lemma_unseen_remove(line.drop_last(), i);
+    assert(line.remove(i).drop_last() =~= line.drop_last().remove(i));
+  }
+}
+
+pub(crate) proof fn lemma_unseen_positive<G>(line: Seq<Waiter<G>>)
+  ensures n_unseen(line) >= 0,
+  decreases line.len(),
+{
+  if line.len() > 0 { lemma_unseen_positive(line.drop_last()); }
+}
+
+pub(crate) proof fn lemma_unseen_push<G>(line: Seq<Waiter<G>>, waiter: Waiter<G>)
+  ensures n_unseen(line.push(waiter)) == n_unseen(line) + n_unseen_of(waiter),
+{
+  assert(line.push(waiter).drop_last() =~= line);
 }
 
 proof fn lemma_woken<G>(before: Seq<Waiter<G>>, line: Seq<Waiter<G>>, wakers: Seq<Waker>, i: int, served: Waiter<G>)
@@ -411,6 +480,7 @@ impl<G> Queue<G> {
       final(self).has_permit() == old(self).has_permit(),
       final(source).is_whole() && final(source).gives() == old(source).gives(),
       final(source).source() == old(source).source(),
+      stock(final(source).n_left(), final(self).line()) == stock(old(source).n_left(), old(self).line()),
       r is None ==> *final(self) == *old(self) && none_missed(old(self).next(), *final(source)),
       r matches Some(waker) ==> {
         &&& final(self).n_unserved() < old(self).n_unserved()
@@ -429,6 +499,10 @@ impl<G> Queue<G> {
     assert(is_first(self.line(), self.first as int));
     let given = source.give(self.waiters[self.first].n)?;
     assert(old(self).gives()(old(self).line()[self.first as int].n, given));
+    proof {
+      let first = self.line()[self.first as int];
+      lemma_unseen_update(self.line(), self.first as int, Waiter { turn: Turn::Served(given), ..first });
+    }
     self.served(self.first, given)
   }
 
@@ -442,6 +516,7 @@ impl<G> Queue<G> {
       final(source).is_whole() && final(source).gives() == old(source).gives(),
       final(source).source() == old(source).source(),
       none_missed(final(self).next(), *final(source)),
+      stock(final(source).n_left(), final(self).line()) == stock(old(source).n_left(), old(self).line()),
       woken(old(self).line(), final(self).line(), if r is Some { r.unwrap().all() } else { Seq::empty() }),
   {
     if self.is_empty() { None } else { self.serve_waiting(source) }
@@ -456,6 +531,7 @@ impl<G> Queue<G> {
       final(source).is_whole() && final(source).gives() == old(source).gives(),
       final(source).source() == old(source).source(),
       none_missed(final(self).next(), *final(source)),
+      stock(final(source).n_left(), final(self).line()) == stock(old(source).n_left(), old(self).line()),
       woken(old(self).line(), final(self).line(), if r is Some { r.unwrap().all() } else { Seq::empty() }),
   {
     let first = self.serve(source)?;
@@ -474,6 +550,7 @@ impl<G> Queue<G> {
         source.is_whole() && source.gives() == old(source).gives(),
         source.gives() == self.gives() && source.source() == old(source).source(),
         woken(old(self).line(), self.line(), seq![first] + rest@),
+        stock(source.n_left(), self.line()) == stock(old(source).n_left(), old(self).line()),
       decreases self.n_unserved(),
     {
       let ghost (line, wakers) = (self.line(), seq![first] + rest@);
@@ -529,6 +606,7 @@ impl<G> Queue<G> {
       final(self).wf() && final(self).gives() == old(self).gives(),
       final(self).has_permit() == old(self).has_permit(),
       final(self).next() is None,
+      n_unseen(final(self).line()) == n_unseen(old(self).line()),
       forall |i: int| 0 <= i < final(self).line().len() ==>
         (#[trigger] final(self).line()[i]).turn is Served && old(self).line().contains(final(self).line()[i]),
       forall |i: int| 0 <= i < old(self).line().len() ==> match #[trigger] old(self).line()[i].turn {
@@ -540,6 +618,7 @@ impl<G> Queue<G> {
     while !self.is_empty()
       invariant
         wakers.first is None ==> wakers.rest@.len() == 0,
+        n_unseen(self.line()) == n_unseen(old(self).line()),
         self.wf() && self.gives() == old(self).gives() && self.has_permit() == old(self).has_permit(),
         forall |i: int| 0 <= i < old(self).line().len() ==> self.line().contains(#[trigger] old(self).line()[i])
           || old(self).line()[i].turn is Waits && wakers.all().contains(old(self).line()[i].turn->Waits_0),
@@ -547,6 +626,7 @@ impl<G> Queue<G> {
       decreases self.n_unserved(),
     {
       let ghost (line, first, before) = (self.waiters@, self.first as int, wakers.all());
+      proof { lemma_unseen_remove(line, first); }
       if let Some(Waiter { turn: Turn::Waits(waker), .. }) = self.waiters.remove(self.first) {
         wakers.push(waker);
       }
