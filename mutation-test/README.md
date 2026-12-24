@@ -51,6 +51,8 @@ the proof, pass.
 
 M13 is new too. A review found that Verus accepted it; since `OneWake`, Verus rejects it. The test `queue_from_threads` in lion-utility hangs on it.
 
+M14 came with the flag that says that the worker sleeps. Verus rejects it.
+
 ## Expected output
 
 Traceability matrix:

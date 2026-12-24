@@ -9,8 +9,10 @@
 //!
 //! TODO: slow: each turn takes the lock once, and so does each task that joins, two atomic
 //! changes each time, also if the worker is alone. A thread that is stopped while it has the lock
-//! holds up all others. Better: a slot for the next task that only the worker uses, or the
-//! worker takes all entries at once. For a lock that is proven instead of trusted, see branch
+//! holds up all others. The worst case measured: beside one thread that wakes tasks without pause, 10 busy
+//! tasks get 4.8 instead of 21.9 million polls per second. Better: a slot for the next task that
+//! only the worker uses, or the worker takes all entries at once, but then other workers could not
+//! easily steal them. For a lock that is proven instead of trusted, see branch
 //! `own-lock`.
 
 use vstd::cell::pcell::{self, PCell};
@@ -962,6 +964,29 @@ impl Locked<'_> {
         woken.name_seen(live, k, ids, before);
       }
     });
+  }
+
+  /// `len` for the look before a sleep, once the worker has said that it will sleep. A task that joins
+  /// after it ends the sleep.
+  #[inline(always)]
+  pub fn len_before_sleep(&self, Tracked(sleep): Tracked<&mut SleepToken>) -> (r: usize)
+    requires
+      self.wf(),
+      old(sleep).id() == self.key().queue.sm,
+      old(sleep)@.stage is AboutToSleep,
+    ensures
+      r == self.contents().len(),
+      final(sleep).id() == old(sleep).id(),
+      final(sleep)@ == (Sleep {
+        stage: SleepStage::AboutToSleep { queue_empty: r == 0, block_on_quiet: old(sleep)@.stage->block_on_quiet },
+        ..old(sleep)@
+      }),
+  {
+    proof {
+      use_type_invariant(self.queue);
+      sleep.look(&self.tokens.borrow().queue);
+    }
+    self.len()
   }
 
   /// `look` at the end of a sleep: sees all that came until now, so also what was in the log earlier.

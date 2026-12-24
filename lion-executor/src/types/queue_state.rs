@@ -95,8 +95,19 @@ impl Seen {
 pub ghost enum SleepStage {
   /// It does not sleep, and it has looked at the queue since its last sleep.
   Awake,
-  /// It may sleep, or did so and has done nothing about it yet.
-  Asleep,
+  /// It said that it will sleep, so whoever has work for it now ends the sleep. What it has found
+  /// since then: nothing in the queue, and no wake of `block_on`'s own future.
+  AboutToSleep { queue_empty: bool, block_on_quiet: bool },
+  /// In the reactor, or back from there without a look at the queue. `may_wait`: it may wait there
+  /// until something happens, once.
+  Asleep { may_wait: bool },
+}
+
+impl SleepStage {
+  /// It may wait if it falls asleep now.
+  pub open spec fn found_nothing(self) -> bool {
+    self matches SleepStage::AboutToSleep { queue_empty, block_on_quiet } && queue_empty && block_on_quiet
+  }
 }
 
 pub ghost struct Sleep {
@@ -123,8 +134,8 @@ QueueSm {
     #[sharding(persistent_map)] pub joined: Map<nat, Joined>,
     /// What the log was at some times before.
     #[sharding(persistent_set)] pub logged: Set<Seq<QueueEvent>>,
-    /// Held by the executor. Each `Executor::park_action` goes through `fall_asleep`. The next one,
-    /// and `Executor::inv`, need `look_after_sleep` first.
+    /// Held by the executor. It must go through all the stages for each sleep. It may wait only if it
+    /// found nothing to do after it said that it will sleep.
     #[sharding(variable)] pub sleep: Sleep,
   }
 
@@ -203,10 +214,48 @@ QueueSm {
     }
   }
 
+  /// `WakeCtx::will_sleep`.
   transition! {
-    fall_asleep() {
+    say_asleep() {
       require(pre.sleep.stage is Awake);
-      update sleep = Sleep { stage: SleepStage::Asleep, ..pre.sleep };
+      update sleep = Sleep {
+        stage: SleepStage::AboutToSleep { queue_empty: false, block_on_quiet: false }, ..pre.sleep
+      };
+    }
+  }
+
+  transition! {
+    look_before_sleep() {
+      require let SleepStage::AboutToSleep { queue_empty: _, block_on_quiet } = pre.sleep.stage;
+      update sleep = Sleep {
+        stage: SleepStage::AboutToSleep { queue_empty: pre.queue.len() == 0, block_on_quiet }, ..pre.sleep
+      };
+    }
+  }
+
+  /// `WakeCtx::block_on_woken_before_sleep`.
+  transition! {
+    look_at_block_on(woken: bool) {
+      require let SleepStage::AboutToSleep { queue_empty, block_on_quiet: _ } = pre.sleep.stage;
+      update sleep = Sleep {
+        stage: SleepStage::AboutToSleep { queue_empty, block_on_quiet: !woken }, ..pre.sleep
+      };
+    }
+  }
+
+  transition! {
+    fall_asleep(wait: bool) {
+      require(pre.sleep.stage is AboutToSleep);
+      require(wait ==> pre.sleep.stage.found_nothing());
+      update sleep = Sleep { stage: SleepStage::Asleep { may_wait: wait }, ..pre.sleep };
+    }
+  }
+
+  /// `Executor::park_raw` is over.
+  transition! {
+    back_from_reactor() {
+      require(pre.sleep.stage is Asleep);
+      update sleep = Sleep { stage: SleepStage::Asleep { may_wait: false }, ..pre.sleep };
     }
   }
 
@@ -281,7 +330,11 @@ QueueSm {
   #[inductive(join_woken)] fn join_woken_inductive(pre: Self, post: Self, e: Entry, i: nat) { Self::joined_one(pre, post, e); }
   #[inductive(note_log)] fn note_log_inductive(pre: Self, post: Self) { }
   #[inductive(look)] fn look_inductive(pre: Self, post: Self) { Self::all_seen(post); }
-  #[inductive(fall_asleep)] fn fall_asleep_inductive(pre: Self, post: Self) { }
+  #[inductive(say_asleep)] fn say_asleep_inductive(pre: Self, post: Self) { }
+  #[inductive(look_before_sleep)] fn look_before_sleep_inductive(pre: Self, post: Self) { }
+  #[inductive(look_at_block_on)] fn look_at_block_on_inductive(pre: Self, post: Self, woken: bool) { }
+  #[inductive(fall_asleep)] fn fall_asleep_inductive(pre: Self, post: Self, wait: bool) { }
+  #[inductive(back_from_reactor)] fn back_from_reactor_inductive(pre: Self, post: Self) { }
   #[inductive(look_after_sleep)] fn look_after_sleep_inductive(pre: Self, post: Self) { Self::all_seen(post); }
   #[inductive(take_first)] fn take_first_inductive(pre: Self, post: Self) {
     assert(post.seen.queue =~= post.queue.take(post.n_seen as int));
@@ -349,15 +402,35 @@ impl SleepToken {
     SleepToken { sm, state }
   }
 
-  pub proof fn fall_asleep(tracked &mut self)
+  /// See `Locked::len_before_sleep`. `say_asleep`, `look_at_block_on` and `back_from_reactor` have no
+  /// method here: trusted functions claim that they change the token so.
+  pub(super) proof fn look(tracked &mut self, tracked queue: &QueueSm::queue)
     requires
-      old(self)@.stage is Awake,
+      queue.instance_id() == old(self).id(),
+      old(self)@.stage is AboutToSleep,
     ensures
       final(self).id() == old(self).id(),
-      final(self)@ == (Sleep { stage: SleepStage::Asleep, ..old(self)@ }),
+      final(self)@ == (Sleep {
+        stage: SleepStage::AboutToSleep {
+          queue_empty: queue.value().len() == 0, block_on_quiet: old(self)@.stage->block_on_quiet,
+        },
+        ..old(self)@
+      }),
   {
     use_type_invariant(&*self);
-    self.sm.fall_asleep(&mut self.state);
+    self.sm.look_before_sleep(queue, &mut self.state);
+  }
+
+  pub proof fn fall_asleep(tracked &mut self, wait: bool)
+    requires
+      old(self)@.stage is AboutToSleep,
+      wait ==> old(self)@.stage.found_nothing(),
+    ensures
+      final(self).id() == old(self).id(),
+      final(self)@ == (Sleep { stage: SleepStage::Asleep { may_wait: wait }, ..old(self)@ }),
+  {
+    use_type_invariant(&*self);
+    self.sm.fall_asleep(wait, &mut self.state);
   }
 
   /// See `Locked::look_after_sleep`.

@@ -13,7 +13,7 @@ use super::queues::{ExecutorTokens, QueueIds, QueueParts, WokenQueue};
 use super::task::TaskRef;
 use vstd::tokens::{InstanceId, KeyValueToken, ValueToken};
 use super::ids::IdSource;
-use super::queue_state::QueueSm;
+use super::queue_state::{QueueSm, Sleep, SleepStage, SleepToken};
 use super::task_state::TaskSet;
 use lion_executor_spec::events::Joined;
 use crate::tls;
@@ -134,7 +134,53 @@ impl WakeCtx {
     self.block_on_woken.swap(false, Ordering::AcqRel)
   }
 
-  /// Tells the worker that a task joined: interrupts its park, unless this is its thread.
+  /// The worker says that it will sleep. From now on `tell` and `wake_block_on` end the sleep. It must look for
+  /// work after this: nothing ends the sleep for what came before.
+  #[verifier::external_body]
+  #[inline(always)]
+  pub fn will_sleep(&self, Tracked(sleep): Tracked<&mut SleepToken>)
+    requires
+      old(sleep).id() == self.ids().queue.sm,
+      old(sleep)@.stage is Awake,
+    ensures
+      final(sleep).id() == old(sleep).id(),
+      final(sleep)@ == (Sleep {
+        stage: SleepStage::AboutToSleep { queue_empty: false, block_on_quiet: false }, ..old(sleep)@
+      }),
+  {
+    self.interrupt.will_sleep();
+  }
+
+  /// `take_block_on_woken` for the look before a sleep.
+  #[verifier::external_body]
+  #[inline(always)]
+  pub fn block_on_woken_before_sleep(&self, Tracked(sleep): Tracked<&mut SleepToken>) -> (r: bool)
+    requires
+      old(sleep).id() == self.ids().queue.sm,
+      old(sleep)@.stage is AboutToSleep,
+    ensures
+      final(sleep).id() == old(sleep).id(),
+      final(sleep)@ == (Sleep {
+        stage: SleepStage::AboutToSleep { queue_empty: old(sleep)@.stage->queue_empty, block_on_quiet: !r },
+        ..old(sleep)@
+      }),
+  {
+    self.take_block_on_woken()
+  }
+
+  /// Nobody needs to end a sleep now. Only saves system calls.
+  #[verifier::external_body]
+  #[inline(always)]
+  pub fn awake(&self, sleep: Tracked<&SleepToken>)
+    requires
+      sleep@.id() == self.ids().queue.sm,
+      // Otherwise a wake would be lost.
+      sleep@@.stage == (SleepStage::Asleep { may_wait: false }),
+  {
+    self.interrupt.awake();
+  }
+
+  /// Tells the worker that a task joined: ends its sleep, unless this is its thread.
   #[verifier::external_body]
   pub fn tell(&self, joined: Tracked<QueueSm::joined>) -> (r: Tracked<Told>)
     requires
