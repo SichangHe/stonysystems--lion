@@ -8,6 +8,11 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
+**Only tested: that the wake of a socket reaches its task.** The reactor knows one waker for all tasks that wait for one
+direction of a socket. Behind it, `Waiters` (`lion-utility/src/net/waiters.rs`, plain Rust) keeps a list of the tasks' own
+wakers and calls each. So the reactor's log shows that the socket's waker was called, not that the task was. This is so for
+every task that waits for a socket, also on the socket's own worker.
+
 **Not covered: a task that waits for a socket of another worker.** A socket stays with the reactor of the
 runtime or worker in which it was made. A task elsewhere may use it and wait for it. But the reactor's log shows neither
 that task's waker nor that it was called, so the theorem says nothing of such a task. Only tests check that it is woken
@@ -212,6 +217,11 @@ theorems:
   - Any number of tasks may wait for one direction of a socket. The reactor knows one waker for all of them, `Waiters`,
     which keeps a list of theirs and wakes each. So the reactor's log says that the waker of the socket was
     called, not which task was woken. That no waiter is missing in the list is only tested.
+  - `ReactorHandle::set_waker` and `Registration::deregister` compare the socket's reactor with the current one, and leave the log
+    alone if they differ. `Reactor::set_waker` is public, so a program that uses lion-reactor alone can break its requirement.
+  - The place for wakers from elsewhere is also used on the socket's own thread while its reactor is in use, as when a waker
+    polls the socket inside `park`. `wake_if_event_since` and `abandon` call wakers from both places without a log entry.
+    That breaks no rule: each event must be followed by a logged wake, but not each wake must be logged.
   - `Io::poll` looks at the readiness before it asks the OS, and gives this same look to `set_waker` and `clear`. An older
     or newer one could lose an event.
   - `Io::try_io` clears the readiness without `IoKernel`, and so does a read or write that moved less than it could: we
