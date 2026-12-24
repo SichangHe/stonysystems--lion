@@ -205,7 +205,8 @@ theorems:
     bit only after the OS had no more. After a read that gave less than asked they clear it at once, unless `Seen::may_stop_early`: Linux
     ends a read at urgent data, with more behind it. **`IoResource::has_urgent`, which says whether urgent data ever came, is
     plain Rust that decides whether a bit is cleared: tested (`lion-utility/tests/short_reads.rs`), not proven.** A read or write that ends at the
-    OS's cap of one call, just below 2 GiB, clears nothing. `Marked` shows that the event was counted and that exactly its bits were set, but another thread may
+    OS's cap of one call, just below 2 GiB, clears nothing. That is tested only by
+    its rule (`is_short` in `net/stream.rs`), not with a call of that size. `Marked` shows that the event was counted and that exactly its bits were set, but another thread may
     have cleared them since. A second call of `set` could set more bits. That loses no wake, but tasks may ask the OS in vain.
   - *Not covered*: that `park` reads the clock (the time in the log is only not before the last one), that a kept panic
     goes on at all, and that the poll waits as long as it may: a park that never waits verifies, and burns a core.
