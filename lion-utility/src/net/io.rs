@@ -178,9 +178,14 @@ impl<S: OsSource> Io<S> {
   /// Whether the current task will be polled again, perhaps by a worker with fewer sockets than this one.
   /// Only a few times: until the move, the socket works only while `block_on` polls its reactor.
   fn finds_other_worker(&self, cx: &Context<'_>) -> bool {
-    ReactorHandle::new().has_many_sockets()
-      && self.n_searches.fetch_add(1, Relaxed) < MAX_SEARCHES
-      && lion_executor::yield_to_all(cx)
+    // Tasks on several threads can each pass this at the same time, which adds few searches.
+    let finds = self.n_searches.load(Relaxed) < MAX_SEARCHES
+      && ReactorHandle::new().has_many_sockets()
+      && lion_executor::yield_to_all(cx);
+    if finds {
+      self.n_searches.fetch_add(1, Relaxed);
+    }
+    finds
   }
 
   fn waiters(&self, method: IoMethod) -> &Arc<Waiters> {

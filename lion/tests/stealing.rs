@@ -828,6 +828,31 @@ fn new_sockets_spread_over_the_workers() {
   assert!(cfg!(miri) || most[0][n_tries / 2] <= 14, "most sockets of one worker: {most:?}");
 }
 
+/// The runtime ends while tasks still go from one worker to the next. Each is dropped once.
+#[test]
+fn a_shutdown_finds_tasks_that_are_handed_over() {
+  for round in 0..if cfg!(miri) { 4 } else { 200 } {
+    let rt = runtime(4);
+    let task = Arc::new(());
+    let mut clients = Vec::new();
+    rt.block_on(async {
+      let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+      for _ in 0..12 {
+        clients.push(std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let task = task.clone();
+        drop(spawn(async move {
+          let _task = task;
+          let _ = stream.read(&mut [0; 1]).await;
+        }));
+      }
+    });
+    spin(std::time::Duration::from_micros(round));
+    drop(rt);
+    assert_eq!(Arc::strong_count(&task), 1);
+  }
+}
+
 /// A task whose socket has another waker cannot go to the shared queue, so that socket moves at once.
 #[test]
 fn new_sockets_work_with_foreign_wakers_and_with_a_single_worker() {

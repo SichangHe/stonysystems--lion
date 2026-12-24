@@ -201,7 +201,8 @@ pub(crate) fn yield_current(cx: &Context<'_>) -> bool {
 }
 
 /// Has the current task queued behind those in the shared queue, so that another worker may take it. Returns
-/// false if `cx` is not its own. If any worker sleeps, another one than this looks at the task next.
+/// false if `cx` is not its own. If any worker sleeps, one is woken to take the task, and this one leaves the
+/// shared queue alone at its next look for work. This is no yield, for which it would look there first.
 pub fn yield_to_all(cx: &Context<'_>) -> bool {
   yield_as(cx, Yielded::ToAll)
 }

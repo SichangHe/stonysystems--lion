@@ -298,7 +298,8 @@ impl Shared {
   /// `SeqCst`, so in their one order either the caller's read comes after the update, or the
   /// worker's look comes after the store. In the first case the caller wakes a worker, unless
   /// another one searches: that one will stop in one of these two ways, and look. In the second
-  /// case the worker sees the task: it does not sleep, or wakes another worker.
+  /// case the worker sees the task: it does not sleep, or wakes another worker. There is one exception, where
+  /// another worker searches: see `Worker::sleep`.
   ///
   /// An interrupt that comes before the sleep keeps the reactor from sleeping, since the event
   /// stays there. `sleep` resets the interrupt before the worker is listed as sleeping.
@@ -560,8 +561,8 @@ impl Worker {
   /// searching now. See `Shared::wake_a_worker`.
   ///
   /// After it handed a task over, this one sleeps although that is still queued, if another worker searches
-  /// once this one is listed: that will stop in one of the two ways, and look. This is then the last one to
-  /// be woken, so a task that goes on to be handed over gets to all workers.
+  /// once this one is listed: that will stop in one of the two ways, and look. This is then listed first, so
+  /// woken after most others, and a task that goes on to be handed over mostly gets to one that had it not yet.
   fn sleep(&mut self, is_searching: bool, has_handed_over: bool) -> bool {
     let (shared, idx) = (&self.shared, self.idx);
     self.driver.interrupt.reset();
