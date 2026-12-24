@@ -4,8 +4,17 @@
 //! cheap operations use less: the end of a turn takes about as long as 40 of them.
 //!
 //! Another executor inside a task, such as `futures::executor::block_on`, polls until its future ends, all in one turn. So that it
-//! ends, operations with a waker that is not the task's own go on after `MAX_REFUSALS`. In Tokio, they never do.
-//! Its worker serves nobody meanwhile. The task's own operations are refused until its next turn.
+//! ends, operations go on after `MAX_REFUSALS`. In Tokio, they never do. Its worker serves nobody meanwhile.
+//!
+//! So does a loop around `tokio::select!` with a branch that is always ready and not counted: a refused branch never makes it end.
+//! Tokio's `select!` looks at Tokio's budget, not at this one.
+//!
+//! Operations with the task's own waker and those with others are counted apart, so that a task that uses `now_or_never` many times
+//! between two `.await`s gives way.
+//!
+//! TODO: such a mix still keeps the others waiting for ever if both have the same kind of waker, for example inside `FuturesUnordered`, and
+//! if there are exactly 2047 tries, or 4095 and so on, for each `.await`: then each `.await` comes while operations go on. No rule that only
+//! counts can tell it from another executor.
 //!
 //! TODO: slow: about 1 ns for each operation that is ready, so up to a tenth where a task handles many messages in a row.
 
@@ -13,11 +22,14 @@ use crate::tls::is_own_waker;
 use std::cell::Cell;
 use std::task::{Context, Poll};
 
-/// So a turn has at most 128 reads and writes, as many as Tokio's.
+/// So a turn has at most 128 reads and writes, as many as Tokio's, before the first refusal.
 const BUDGET: i32 = 1024;
 
-/// More than most tasks have parts with wakers of their own that are refused in one turn. With more, a turn is longer.
+/// More than most tasks have parts that are refused in one turn. With more, a turn is longer.
 const MAX_REFUSALS: i32 = 1024;
+
+/// So many operations are refused, the next `BUDGET` are not, and so on.
+const PERIOD: i32 = MAX_REFUSALS + BUDGET;
 
 /// What an operation costs.
 pub const CHEAP: i32 = 1;
@@ -27,8 +39,8 @@ pub const SYSTEM_CALL: i32 = 8;
 const NO_LIMIT: i32 = i32::MAX;
 
 thread_local! {
-  /// From 0 down, the budget is used up, and only operations with other wakers than the task's are counted: `MAX_REFUSALS` are
-  /// refused, `BUDGET` are not, and so on.
+  /// From 0 down, the budget is used up. Then it is `-(own * PERIOD + others)`: how many operations came since in this
+  /// `PERIOD`, with the task's own waker and with others.
   static N_LEFT: Cell<i32> = const { Cell::new(NO_LIMIT) };
 }
 
@@ -73,16 +85,17 @@ pub fn limited<T>(
 /// a part of the task, as in `FuturesUnordered`.
 #[cold]
 fn gives_way(cx: &Context<'_>) -> bool {
-  if !is_own_waker(cx.waker()) {
-    let n_before = -N_LEFT.get();
-    // Before the wake, which may run any code.
-    N_LEFT.set(-((n_before + 1) % (MAX_REFUSALS + BUDGET)));
-    if n_before >= MAX_REFUSALS {
-      return false;
-    }
+  let n = -N_LEFT.get();
+  let (mut own, mut others) = (n / PERIOD, n % PERIOD);
+  let count = if is_own_waker(cx.waker()) { &mut own } else { &mut others };
+  let is_refused = *count < MAX_REFUSALS;
+  *count = (*count + 1) % PERIOD;
+  // Before the wake, which may run any code.
+  N_LEFT.set(-(own * PERIOD + others));
+  if is_refused {
+    cx.waker().wake_by_ref();
   }
-  cx.waker().wake_by_ref();
-  true
+  is_refused
 }
 
 /// Runs `f` without a limit.

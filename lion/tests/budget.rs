@@ -266,6 +266,30 @@ fn another_executor_inside_a_task_ends() {
   });
 }
 
+/// Beside a branch that is always ready, as in `select!`. What is refused does not end the loop.
+#[test]
+fn a_loop_that_never_gives_pending_back_ends() {
+  Runtime::new().unwrap().block_on(async {
+    let n = spawn(async {
+      let (tx, mut rx) = mpsc::unbounded_channel();
+      (0..5000).for_each(|_| tx.send(1).unwrap());
+      drop(tx);
+      let mut n = 0;
+      std::future::poll_fn(|cx| loop {
+        let mut recv = std::pin::pin!(rx.recv());
+        match recv.as_mut().poll(cx) {
+          Poll::Ready(Some(_)) => n += 1,
+          Poll::Ready(None) => return Poll::Ready(n),
+          // The other branch wins.
+          Poll::Pending => {}
+        }
+      })
+      .await
+    });
+    assert_eq!(n.await.unwrap(), 5000);
+  });
+}
+
 /// Polls all parts each time, also those that nobody woke.
 struct PollsAll<F>(Vec<std::pin::Pin<Box<F>>>);
 
@@ -340,10 +364,11 @@ enum Join {
 fn a_task_of_many_parts_still_gives_way() {
   for (n_parts, join, n_budgets) in [
     (1000, Join::PollsAll, 1),
-    (3000, Join::PollsAll, 1),
+    // Of its 3000 parts that are refused in one turn, each 1024 bring one more budget. So it is longer, but it ends.
+    (3000, Join::PollsAll, 3),
     (1000, Join::PollsWoken, 1),
     (3000, Join::PollsWoken, 1),
-    // Here 3000 wakers that are not the task's own are refused in one turn, and each 1024 bring one more budget.
+    // Two of each pair are refused.
     (3000, Join::Pairs, 3),
   ] {
     let most = most_operations_in_a_turn(n_parts, join);
@@ -351,8 +376,8 @@ fn a_task_of_many_parts_still_gives_way() {
   }
 }
 
-/// Each round has as many operations as the units and the refusals together. So if many refusals brought new units for the
-/// task's own waker, too, `lock().await` would be ready each time.
+/// Each round has as many operations as the units and the refusals together. So if those of `now_or_never` were counted together with
+/// those of the task's own waker, `lock().await` would be ready each time.
 #[test]
 fn a_task_that_also_tries_still_gives_way() {
   let had_turn = Arc::new(AtomicBool::new(false));

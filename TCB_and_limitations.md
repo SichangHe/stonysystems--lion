@@ -271,15 +271,23 @@ theorems:
   the poll that says `Pending`. Tests: `lion/tests/budget.rs`. Each pause costs one more poll of the task, for which the
   theorem's `max_polls` must have room. Missing, though `everything` has them: `consume_budget`, `unconstrained` and the
   like. The timer in a `timeout` has no limit, so a task that is busy with counted operations cannot outrun it.
-  Looking for a change in a `watch` or `broadcast` costs 1 even if there is none. *Another executor inside a task*,
-  such as `futures::executor::block_on`, polls until its future ends, all in one turn. So that it ends, operations with a waker that is not the
-  task's own (`is_own_waker`) go on after 1024 refusals; in Tokio they never do. Its worker serves nobody else meanwhile, as before there was a budget.
-  The task's own operations stay refused until its next turn. A task with more than 1024 parts that have wakers of their own and are refused in one
-  turn has a longer turn, but it ends.
+  Looking for a change in a `watch` or `broadcast` costs 1 even if there is none. After 1024 refusals in one turn, 1024
+  operations go on, then 1024 are refused, and so on; those with the task's own waker (`is_own_waker`) are counted apart from the others. So code that polls
+  until it is done, all in one turn, still ends: another executor such as `futures::executor::block_on`, or a loop around `tokio::select!` with a
+  branch that is always ready and not counted. Most tasks never get there: the refusal makes them give `Pending` back.
   What must hold: if the poll ends `Pending` because of a refusal, the wake of that refusal has reached the task.
-  *Programs that worked without a budget and no longer do*, as in Tokio: a hand-written future that starts over at each poll and needs more than 1024 units
-  never ends; code that takes `Pending` for "nothing there", such as `while rx.recv().now_or_never().is_some()`, may stop early, though `try_recv` does not;
-  and a loop that polls again and again with the waker of the task, without giving `Pending` back, never ends.
+- **Which tasks can still keep the others of their worker waiting**, in spite of the budget:
+  - for as long as it lasts: computing without an `await`; operations that are not counted; another executor inside the task, and the `select!` loop above.
+    Their turn does not end before they do, as without a budget
+  - for longer, but not for ever: a task of more than 1024 parts that are all refused in one turn. Each 1024 bring one more budget. With 5000 parts the others
+    waited 0.2 ms
+  - for ever, and only if the numbers fall just so: a loop of one `.await` and exactly 2047 tries (or 4095, and so on) of the same kind of waker, such as
+    `now_or_never` inside a `FuturesUnordered`
+- **Which programs can hang or stop early because of the budget**, though they worked without one. Tokio has these, too:
+  - never ends: a hand-written future that starts over at each poll and needs more than 1024 units
+  - stops early: code that takes `Pending` for "nothing there", such as `while rx.recv().now_or_never().is_some()`. `try_recv` is not refused.
+    If the program then waits for something else, it may hang
+  - never ends, only if the numbers fall just so: a loop that tries many things in a turn and needs one of them, which is refused each time
 - **Memory errors in safe code, fixed** in cd9b122, c3e5a74, 849a2b4 and 0971dfe: a mutex guard that
   threads shared though its data is not `Sync`, the counter of the blocking pool, sockets that two
   threads use at once, and a second guard from a `lock()` that is polled again. The branch
