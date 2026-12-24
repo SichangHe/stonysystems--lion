@@ -23,7 +23,16 @@ impl Default for RuntimeConfig {
   fn default() -> Self {
   Self {
     event_interval: 128,
-    steal_limit: 128,
+    steal_limit: limit_from_env(),
   }
   }
+}
+
+/// Only for measurements: `LION_STEAL_LIMIT`, where 0 switches stealing off. `RuntimeBuilder::steal_limit` and `never_steal` go before it.
+fn limit_from_env() -> usize {
+  static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+  *LIMIT.get_or_init(|| match std::env::var("LION_STEAL_LIMIT") {
+    Ok(n) => n.parse().expect("LION_STEAL_LIMIT is no number"),
+    Err(_) => 128,
+  })
 }

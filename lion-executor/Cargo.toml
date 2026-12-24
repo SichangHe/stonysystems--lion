@@ -19,6 +19,10 @@ verus_state_machines_macros = "=0.0.0-2026-12-06-0432"
 lion-framework-spec = { path = "../lion-framework-spec", package = "lion-framework-spec" }
 lion-executor-spec = { path = "../lion-executor-spec", package = "lion-executor-spec" }
 
+[features]
+# Only for measurements: see `src/steal_stats.rs`.
+steal-stats = []
+
 [lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ["cfg(verus_keep_ghost)"] }
 
