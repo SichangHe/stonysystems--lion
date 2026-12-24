@@ -1,5 +1,5 @@
 use crate::reactor::Reactor;
-use crate::io_resource::IoResource;
+use crate::io_resource::{IoResource, Marked};
 use crate::spec::log::*;
 use crate::spec::types::ResourceIdView;
 use std::sync::Arc;
@@ -198,7 +198,9 @@ impl Reactor {
   #[verifier::external_body]
   pub(crate) fn poll_events_action(&mut self, timeout: Option<Duration>)
     -> (result: IoResult<Vec<IoEvent>>)
+    requires old(self).registrations.has_freed(),
     ensures
+      final(self).registrations.polled() == match result { IoResult::Ok(events) => events@, IoResult::Err(_) => Seq::empty() },
       result matches IoResult::Ok(events) ==> forall |i: int| 0 <= i < events@.len() ==>
         final(self).registrations.has((#[trigger] events@[i]).resource),
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::PollEvents {
@@ -225,8 +227,12 @@ impl Reactor {
     self.registrations.poll(timeout)
   }
 
+  /// Logs that a polled event was handled, once its resource is marked ready.
   #[verifier::external_body]
-  pub fn io_event_ready_action(&mut self, event: &IoEvent)
+  pub(crate) fn io_event_ready_action(&mut self, event: &IoEvent, marked: Tracked<Marked>)
+    requires
+      marked@.event() == *event,
+      old(self).registrations.polled().contains(*event),
     ensures
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::IoEventReady {
         event: event@,

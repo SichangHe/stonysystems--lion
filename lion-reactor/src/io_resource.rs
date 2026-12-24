@@ -4,9 +4,12 @@
 use crate::io_driver::IoDriver;
 use crate::lock::{Invariant, Lock};
 use crate::spec::types::{ResourceIdView, WakerView};
-use crate::types::{Interest, IoMode, ResourceId, Waker};
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use crate::types::{Interest, IoEvent, IoMode, ResourceId, Waker};
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
+use vstd::atomic::{AtomicCellId, PAtomicU8, PermissionU8};
+use vstd::invariant::{AtomicInvariant, InvariantPredicate};
+use vstd::open_atomic_invariant;
 use vstd::prelude::*;
 use vstd::resource::ghost_var::{GhostVar, GhostVarAuth};
 use vstd::resource::Loc;
@@ -54,9 +57,49 @@ impl Invariant for Held {
   }
 }
 
+struct BitsInv;
+
+impl InvariantPredicate<AtomicCellId, PermissionU8> for BitsInv {
+  closed spec fn inv(readiness: AtomicCellId, bits: PermissionU8) -> bool {
+    bits@.patomic == readiness
+  }
+}
+
+/// The bits that an event sets.
+spec fn bits_of(event: IoEvent) -> u8 {
+  match (event.mode, event.closed()) {
+    (IoMode::Readable, false) => READABLE,
+    (IoMode::Readable, true) => READABLE | READ_CLOSED,
+    (IoMode::Writable, false) => WRITABLE,
+    (IoMode::Writable, true) => WRITABLE | WRITE_CLOSED,
+  }
+}
+
+/// Shows that the event's resource had the bits of the event set, at some moment after the event came.
+pub tracked struct Marked {
+  ghost event: IoEvent,
+}
+
+impl Marked {
+  pub closed spec fn event(self) -> IoEvent {
+    self.event
+  }
+
+  proof fn new(event: IoEvent, tracked bits: &PermissionU8) -> (tracked r: Self)
+    requires
+      bits@.patomic == event.resource.resource().readiness.id(),
+      bits@.value & bits_of(event) == bits_of(event),
+    ensures r.event() == event,
+  {
+    Marked { event }
+  }
+}
+
 pub struct IoResource {
   id: ResourceId,
-  readiness: AtomicU8,
+  readiness: PAtomicU8,
+  /// Any thread may change the bits at any time.
+  bits: Tracked<AtomicInvariant<AtomicCellId, PermissionU8, BitsInv>>,
   /// Locked because the socket can be dropped or used on another thread.
   wakers: Lock<Held>,
   driver: Arc<IoDriver>,
@@ -73,6 +116,11 @@ impl View for IoResource {
 }
 
 impl IoResource {
+  #[verifier::type_invariant]
+  spec fn wf(self) -> bool {
+    self.bits@.constant() == self.readiness.id()
+  }
+
   pub closed spec fn wakers_id(&self) -> Loc {
     self.wakers.constant()
   }
@@ -86,10 +134,12 @@ impl IoResource {
   {
     let tracked (auth, half) = GhostVarAuth::new(WakersView { read: None, write: None });
     let held = Held { wakers: Wakers { read: None, write: None }, half: Tracked(half) };
+    // Assume ready: the first attempt finds out.
+    let (readiness, Tracked(bits)) = PAtomicU8::new(READABLE | WRITABLE);
     let resource = IoResource {
       id,
-      // Assume ready: the first attempt finds out.
-      readiness: AtomicU8::new(READABLE | WRITABLE),
+      bits: Tracked(AtomicInvariant::new(readiness.id(), bits, 0)),
+      readiness,
       wakers: Lock::new(held, Ghost(auth.id())),
       driver,
       key: AtomicUsize::new(0),
@@ -109,28 +159,45 @@ impl IoResource {
   }
 
   /// Notes that the resource is ready, for good if this side is closed, and returns whom to wake.
-  pub(crate) fn mark_ready(&self, mode: IoMode, closed: bool, Tracked(auth): Tracked<&GhostVarAuth<WakersView>>)
-    -> (r: Option<Waker>)
-    requires auth.id() == self.wakers_id(),
+  pub(crate) fn mark_ready(&self, event: &IoEvent, Tracked(auth): Tracked<&GhostVarAuth<WakersView>>)
+    -> (r: (Option<Waker>, Tracked<Marked>))
+    requires
+      event.resource.resource() == *self,
+      auth.id() == self.wakers_id(),
     ensures
-      match mode { IoMode::Readable => auth@.read, IoMode::Writable => auth@.write }
-        == match r { Some(w) => Some(w@), None => None },
+      match event.mode { IoMode::Readable => auth@.read, IoMode::Writable => auth@.write }
+        == match r.0 { Some(w) => Some(w@), None => None },
+      r.1@.event() == *event,
   {
-    let bits = match (mode, closed) {
+    proof { use_type_invariant(self); }
+    let mode = event.mode;
+    let closed = match mode {
+      IoMode::Readable => event.read_closed,
+      IoMode::Writable => event.write_closed,
+    };
+    let set = match (mode, closed) {
       (IoMode::Readable, false) => READABLE,
       (IoMode::Readable, true) => READABLE | READ_CLOSED,
       (IoMode::Writable, false) => WRITABLE,
       (IoMode::Writable, true) => WRITABLE | WRITE_CLOSED,
     };
-    self.readiness.fetch_or(bits, Ordering::AcqRel);
+    let tracked mut marked = None;
+    open_atomic_invariant!(self.bits.borrow() => bits => {
+      let before = self.readiness.fetch_or(Tracked(&mut bits), set);
+      proof {
+        assert((before | set) & set == set) by (bit_vector);
+        marked = Some(Marked::new(*event, &bits));
+      }
+    });
     let locked = self.wakers.lock();
     let held = locked.get();
     proof { auth.agree(held.half.borrow()); }
     let waker = match mode { IoMode::Readable => &held.wakers.read, IoMode::Writable => &held.wakers.write };
-    match waker {
+    let waker = match waker {
       Some(w) => Some(w.clone()),
       None => None,
-    }
+    };
+    (waker, Tracked(marked.tracked_unwrap()))
   }
 
   /// Returns the wakers that this one replaces.
@@ -177,23 +244,37 @@ impl IoResource {
   }
 
   #[inline]
+  fn readiness(&self) -> u8 {
+    proof { use_type_invariant(self); }
+    let r;
+    open_atomic_invariant!(self.bits.borrow() => bits => { r = self.readiness.load(Tracked(&bits)); });
+    r
+  }
+
+  #[inline]
+  fn clear(&self, bit: u8) {
+    proof { use_type_invariant(self); }
+    open_atomic_invariant!(self.bits.borrow() => bits => { self.readiness.fetch_and(Tracked(&mut bits), !bit); });
+  }
+
+  #[inline]
   pub fn is_readable(&self) -> bool {
-    self.readiness.load(Ordering::Acquire) & (READABLE | READ_CLOSED) != 0
+    self.readiness() & (READABLE | READ_CLOSED) != 0
   }
 
   #[inline]
   pub fn is_writable(&self) -> bool {
-    self.readiness.load(Ordering::Acquire) & (WRITABLE | WRITE_CLOSED) != 0
+    self.readiness() & (WRITABLE | WRITE_CLOSED) != 0
   }
 
   #[inline]
   pub fn clear_readable(&self) {
-    self.readiness.fetch_and(!READABLE, Ordering::AcqRel);
+    self.clear(READABLE)
   }
 
   #[inline]
   pub fn clear_writable(&self) {
-    self.readiness.fetch_and(!WRITABLE, Ordering::AcqRel);
+    self.clear(WRITABLE)
   }
 }
 

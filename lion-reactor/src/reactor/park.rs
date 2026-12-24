@@ -16,6 +16,7 @@ use crate::invariants::park_poll_once::*;
 use crate::invariants::io_ready_in_park::*;
 use crate::resource_slab::ResourceSlab;
 use lion_timer_wheel::Entry;
+use crate::proof::park_events::*;
 use vstd::prelude::*;
 
 verus! {
@@ -368,9 +369,29 @@ impl Reactor {
     }
   }
 
+  /// How long to wait for events.
+  fn time_to_wait(&self, now: Instant, asked: Option<Duration>) -> (wait: Option<Duration>)
+    requires
+      self.wheel.full_wf(),
+      wheel_slab_consistent(self.wheel@, self.resources.timer_map_view()),
+    ensures
+      waits_no_longer(wait.deep_view(), asked.deep_view(), now@, self.resources.timer_map_view()),
+  {
+    let due = match self.next_deadline() {
+      Some(deadline) if deadline.inner > now.inner => Duration::from_millis(deadline.inner - now.inner),
+      Some(_) => Duration::from_millis(0),
+      None => return asked,
+    };
+    match asked {
+      Some(t) if t.as_millis() <= due.as_millis() => Some(t),
+      _ => Some(due),
+    }
+  }
+
   #[verifier::rlimit(200)]
   fn process_io_events(&mut self, io_events: &Vec<IoEvent>)
     requires
+      io_events@ == old(self).registrations.polled(),
       old(self).wheel.full_wf(),
       old(self).resources.slab_wf(),
       reactor_safety_inv(old(self).log@),
@@ -389,6 +410,8 @@ impl Reactor {
       old(self).wakers_held(),
       forall |i: int| 0 <= i < io_events@.len() ==> old(self).registrations.has((#[trigger] io_events@[i]).resource),
     ensures
+      handled(final(self).log@) == handled(old(self).log@) + views(io_events@),
+      final(self).registrations == old(self).registrations,
       final(self).wheel.full_wf(),
       final(self).wheel == old(self).wheel,
       final(self).resources.slab_wf(),
@@ -459,6 +482,8 @@ impl Reactor {
       invariant
         0 <= i <= num_events,
         num_events == io_events@.len(),
+        io_events@ == self.registrations.polled(),
+        handled(self.log@) == handled(old_log) + views(io_events@.take(i as int)),
         self.wheel.full_wf(),
         self.resources.slab_wf(),
         reactor_safety_inv(self.log@),
@@ -522,15 +547,20 @@ impl Reactor {
       let event = &io_events[i];
       let ghost pre_log = self.log@;
 
-      self.io_event_ready_action(event);
-      let ghost log_ier = self.log@;
       let rid: Ghost<ResourceIdView> = Ghost(event.resource.resource()@);
+      let resource = self.registrations.get(&event.resource);
+      let (waker_opt, marked) = resource.mark_ready(event, Tracked(self.io_wakers.borrow().tracked_borrow(rid@)));
+      self.io_event_ready_action(event, marked);
+      let ghost log_ier = self.log@;
 
       proof {
         let e1 = log_ier[pre_log.len() as int];
         assert(log_ier == pre_log.push(e1));
         io_event_ready_step_inv(pre_log, e1, old_ts, old_tm, old_tw, old_rw, old_ww, old_next_rid);
         free_rids_wf_preserved_by_append(self.free_rids@, pre_log, e1, self.resources@, old_next_rid);
+        handled_push(pre_log, e1);
+        assert(views(io_events@.take(i + 1)) =~= views(io_events@.take(i as int)).push(event@));
+        assert(handled(log_ier) =~= handled(old_log) + views(io_events@.take(i + 1)));
         let ier_pos = pre_log.len() as int;
         assert(!is_succ_register_timer_at(log_ier, ier_pos));
         assert(!io_api_registered_at(log_ier, ier_pos));
@@ -543,12 +573,6 @@ impl Reactor {
         assert(!is_poll_events_at(log_ier, ier_pos));
       }
 
-      let resource = self.registrations.get(&event.resource);
-      let closed = match event.mode {
-        IoMode::Readable => event.read_closed,
-        IoMode::Writable => event.write_closed,
-      };
-      let waker_opt = resource.mark_ready(event.mode, closed, Tracked(self.io_wakers.borrow().tracked_borrow(rid@)));
       match event.mode {
         IoMode::Readable => {
           match waker_opt {
@@ -559,6 +583,7 @@ impl Reactor {
               proof {
                 let e2 = log_wake[log_ier.len() as int];
                 assert(log_wake == log_ier.push(e2));
+                handled_push(log_ier, e2);
                 free_rids_wf_preserved_by_append(self.free_rids@, log_ier, e2, self.resources@, old_next_rid);
 
                 let ghost ev_rid: ResourceIdView = rid@;
@@ -750,6 +775,7 @@ impl Reactor {
               proof {
                 let e2 = log_wake[log_ier.len() as int];
                 assert(log_wake == log_ier.push(e2));
+                handled_push(log_ier, e2);
                 free_rids_wf_preserved_by_append(self.free_rids@, log_ier, e2, self.resources@, old_next_rid);
 
                 let ghost ev_rid: ResourceIdView = rid@;
@@ -935,6 +961,7 @@ impl Reactor {
       }
       i += 1;
     }
+    assert(io_events@.take(io_events@.len() as int) =~= io_events@);
   }
 
   #[verifier::rlimit(80)]
@@ -971,6 +998,10 @@ impl Reactor {
       ),
       final(self).timers_held(),
       final(self).io_wakers_held(),
+      is_one_park(
+        old(self).log@, final(self).log@, timeout.deep_view(), old(self).resources.timer_map_view(),
+        final(self).registrations.polled(), result@,
+      ),
   {
     let ghost l0 = self.log@;
     let ghost old_ts = self.resources.timer_set_view();
@@ -1011,31 +1042,7 @@ impl Reactor {
       free_rids_wf_preserved_by_append(self.free_rids@, log1, e, self.resources@, old_next_rid);
     }
 
-    // compute effective timeout
-    let effective_timeout = match (timeout, self.next_deadline()) {
-      (Some(t), Some(deadline)) => {
-        if deadline.inner <= now.inner {
-          Some(Duration::from_millis(0))
-        } else {
-          let timer_ms = (deadline.inner - now.inner) as u64;
-          let timer_dur = Duration::from_millis(timer_ms);
-          if timer_dur.as_millis() < t.as_millis() {
-            Some(timer_dur)
-          } else {
-            Some(t)
-          }
-        }
-      }
-      (None, Some(deadline)) => {
-        if deadline.inner <= now.inner {
-          Some(Duration::from_millis(0))
-        } else {
-          let timer_ms = (deadline.inner - now.inner) as u64;
-          Some(Duration::from_millis(timer_ms))
-        }
-      }
-      (t, None) => t,
-    };
+    let wait = self.time_to_wait(now, timeout);
 
     // The events of the last poll are done with.
     let ghost before = *self;
@@ -1048,7 +1055,7 @@ impl Reactor {
     };
 
     // poll_events
-    let poll_result = self.poll_events_action(effective_timeout);
+    let poll_result = self.poll_events_action(wait);
     let ghost log3 = self.log@;
     proof {
       let e = log3[log2.len() as int];
@@ -1074,6 +1081,8 @@ impl Reactor {
         proof {
           let end_e = log_final[log_after_wet.len() as int];
           assert(log_final == log_after_wet.push(end_e));
+          one_park(l0, log1, log2, log3, log_after_wet, log_after_wet, log_final);
+          assert(views(Seq::empty()) =~= Seq::empty());
           let ts = self.resources.timer_set_view();
           let tm = self.resources.timer_map_view();
           let tw = self.resources.timer_wakers_view();
@@ -1195,6 +1204,7 @@ impl Reactor {
     proof {
       let end_e = log_final[log_pre_end.len() as int];
       assert(log_final == log_pre_end.push(end_e));
+      one_park(l0, log1, log2, log3, log_after_wet, log_pre_end, log_final);
       let ts = self.resources.timer_set_view();
       let tm = self.resources.timer_map_view();
       let tw = self.resources.timer_wakers_view();
