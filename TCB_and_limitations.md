@@ -307,8 +307,9 @@ theorems:
   and spawns a task for each), the wait in the queue, from the log of the queue on: a task that is in the queue, or on its way there after a
   `Waking`, is polled in time (`composed/proof/queue_place.rs`, `queue_wait.rs`), and that a
   task that waits for a timer or a socket has its waker called in time (`composed/proof/reactor_wakes.rs`). Also proven, of the
-  code: each `Executor::tick` appends one whole tick to the log, so it polls the tasks that wait until its turns are used up
-  or the queue is empty. Not proven: that `block_on`, in plain Rust, calls `tick` again and again, that a park runs the reactor
+  code: each `Executor::tick` appends one whole tick to the log, which has a poll for each task that waits until the turns are used
+  up or the queue is empty. Not proven: that each `PollTask` in the log was a real poll (a `TaskSlab::poll` that never polls the
+  future and reports `Pending` passes), that `block_on`, in plain Rust, calls `tick` again and again, that a park runs the reactor
   (a park that skips it and still logs `Park` passes), that a spawned task joins the queue if `spawn` in
   `lion-executor/src/handle.rs` reports success (one that drops the task and reports success passes; it may refuse a task
   only if the executor is gone), that the called waker puts the task into its queue (assumed), and the induction over the polls. The theorem

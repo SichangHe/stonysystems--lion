@@ -34,7 +34,7 @@ pub open spec fn executor_inv(l: Log, per_tick: nat) -> bool {
 }
 
 /// One step of the executor: the log grows by one whole tick, and still follows all rules. So if tasks wait when the
-/// tick begins, it polls them until its turns are used up or the queue is empty.
+/// tick begins, the log has polls of them until the turns are used up or the queue is empty.
 ///
 /// Paper reference: §4's `step` (lst:liveness-framework). It carries the module invariant, so the framework's
 /// `progress_preserves_wf` holds by construction. That each real tick is such a step is the postcondition of `Executor::tick`
