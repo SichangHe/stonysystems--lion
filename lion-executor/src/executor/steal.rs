@@ -185,6 +185,8 @@ impl Executor {
       }
       victim = if victim + 1 < n { victim + 1 } else { 0 };
     }
+    #[cfg(feature = "steal-stats")]
+    crate::steal_stats::searched_in_vain(self.me.worker());
     None
   }
 

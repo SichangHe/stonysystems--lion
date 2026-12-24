@@ -123,7 +123,11 @@ impl Crew {
         one
       }, |_, left| left || has_own.get());
       // Else somebody was faster.
-      if let Some(one) = one { return self.workers[one as usize].interrupt.wake(); }
+      if let Some(one) = one {
+        #[cfg(feature = "steal-stats")]
+        crate::steal_stats::woke_a_sleeper();
+        return self.workers[one as usize].interrupt.wake();
+      }
     }
   }
 }

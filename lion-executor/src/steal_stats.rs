@@ -14,7 +14,12 @@ struct Stats {
   robberies: Holds,
   /// The looks before a sleep, which take nothing.
   looks: Holds,
+  /// It asked all others, and none had a task.
+  searches_in_vain: AtomicU64,
 }
+
+/// By all threads: a sleeper was woken to steal.
+static WAKES_OF_SLEEPERS: AtomicU64 = AtomicU64::new(0);
 
 struct Holds {
   n: AtomicU64,
@@ -70,7 +75,7 @@ impl Holds {
 
 fn mine(worker: u16) -> &'static Stats {
   if let Some(stats) = MINE.get() { return stats; }
-  let stats: &'static Stats = Box::leak(Box::new(Stats { worker, robberies: Holds::new(), looks: Holds::new() }));
+  let stats: &'static Stats = Box::leak(Box::new(Stats { worker, robberies: Holds::new(), looks: Holds::new(), searches_in_vain: AtomicU64::new(0) }));
   let mut all = ALL.lock().unwrap();
   // SAFETY: `print` takes nothing and does not unwind.
   if all.is_empty() { unsafe { atexit(print); } }
@@ -91,9 +96,20 @@ pub(crate) fn looked(worker: u16, start: Instant, has_task: bool) {
   mine(worker).looks.note(ns, u64::from(has_task));
 }
 
+pub(crate) fn woke_a_sleeper() {
+  WAKES_OF_SLEEPERS.fetch_add(1, Relaxed);
+}
+
+pub(crate) fn searched_in_vain(worker: u16) {
+  add(&mine(worker).searches_in_vain, 1);
+}
+
 extern "C" fn print() {
   let Ok(all) = ALL.lock() else { return };
   let mut err = std::io::stderr();
+  let sum = |f: fn(&Stats) -> &AtomicU64| all.iter().map(|stats| f(stats).load(Relaxed)).sum::<u64>();
+  let _ = writeln!(err, "steal-stats all: wakes_of_sleepers={} steals={} stolen_tasks={} searches_in_vain={}", WAKES_OF_SLEEPERS.load(Relaxed),
+    sum(|s| &s.robberies.n) - sum(|s| &s.robberies.n_empty), sum(|s| &s.robberies.n_tasks), sum(|s| &s.searches_in_vain));
   for stats in all.iter() {
     let _ = writeln!(err, "steal-stats worker={} robberies: {} | looks: {}", stats.worker, stats.robberies.text(), stats.looks.text());
   }
