@@ -51,6 +51,7 @@ mod test {
   use super::{spawn, NewTask};
   use crate::Runtime;
   use std::future::{poll_fn, Future};
+  use std::panic::{catch_unwind, AssertUnwindSafe};
   use std::pin::Pin;
   use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
   use std::sync::{mpsc, Arc, Mutex};
@@ -108,5 +109,62 @@ mod test {
       send.send(()).unwrap();
     });
     receive.recv_timeout(Duration::from_secs(if cfg!(miri) { 60 } else { 10 })).expect("the executor hangs");
+  }
+
+  /// Panics in its poll if it is told to, and else in its destructor.
+  struct Panics {
+    in_poll: bool,
+  }
+
+  impl Future for Panics {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+      if self.in_poll {
+        panic!("poll");
+      }
+      Poll::Ready(())
+    }
+  }
+
+  impl Drop for Panics {
+    fn drop(&mut self) {
+      panic!("destructor");
+    }
+  }
+
+  /// The panic of a bare task comes out of `block_on`, also that of a destructor, and at any place in a tick of 128 turns.
+  /// If poll and destructor panic, it is the poll's. All other tasks run at the next `block_on`.
+  #[test]
+  fn a_panic_of_a_bare_task_comes_out_and_no_other_task_is_lost() {
+    for (in_poll, n_before) in [(false, 0), (true, 0), (false, 126), (false, 127), (true, 127), (true, 128)] {
+      let runtime = Runtime::new().unwrap();
+      let ctx = &runtime.handle.inner.ctx;
+      let n_run = Arc::new(AtomicUsize::new(0));
+      let spawn_counting = |n| for _ in 0..n {
+        let n_run = n_run.clone();
+        let counts = async move { n_run.fetch_add(1, SeqCst); };
+        assert!(spawn(ctx, NewTask::new(counts, ctx.clone())).is_none());
+      };
+      spawn_counting(n_before);
+      assert!(spawn(ctx, NewTask::new(Panics { in_poll }, ctx.clone())).is_none());
+      spawn_counting(200);
+      // Enough ticks for all tasks.
+      let run = || {
+        let mut n_left = 20;
+        runtime.block_on(poll_fn(move |cx| {
+          if n_left == 0 {
+            return Poll::Ready(());
+          }
+          n_left -= 1;
+          cx.waker().wake_by_ref();
+          Poll::Pending
+        }))
+      };
+      let payload = catch_unwind(AssertUnwindSafe(run)).unwrap_err();
+      assert_eq!(*payload.downcast_ref::<&str>().unwrap(), if in_poll { "poll" } else { "destructor" });
+      run();
+      assert_eq!(n_run.load(SeqCst), n_before + 200);
+    }
   }
 }
