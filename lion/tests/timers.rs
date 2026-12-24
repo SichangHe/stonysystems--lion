@@ -67,6 +67,10 @@ async fn is_gone_after_sleeps<T>(waker: &Weak<T>) {
   }
 }
 
+fn that_never_steals() -> MultiRuntime {
+  MultiRuntime::with_workers(2, lion::RuntimeBuilder::new().never_steal()).unwrap()
+}
+
 /// Runs `make` on one of two workers, which do not steal, as `make` could wait for a timer of a worker that then takes the blocking task.
 /// Meanwhile the other drops what it is sent, after the time that comes with it, and then tells.
 fn with_two<T, F>(make: impl FnOnce(Sender<(Timer, Duration, Sender<()>)>) -> F) -> T
@@ -74,7 +78,7 @@ where
   T: Send + 'static,
   F: Future<Output = T> + Send + 'static,
 {
-  let rt = MultiRuntime::with_workers(2, lion::RuntimeBuilder::new().never_steal()).unwrap();
+  let rt = that_never_steals();
   let (send, timers) = channel::<(Timer, Duration, Sender<()>)>();
   let dropper = rt.handle().spawn(async move {
     for (timer, wait, done) in timers {
@@ -195,8 +199,8 @@ fn the_worker_of_a_timer_may_have_ended() {
     is_done.recv().unwrap();
   });
 
-  // A panic of a waker ends its worker, but not the runtime.
-  let rt = MultiRuntime::new(2).unwrap();
+  // A panic of a waker ends its worker, but not the runtime. Without steals the next task goes to the other worker.
+  let rt = that_never_steals();
   let make = async { (timer(HOUR, || (), || ()), timer(SOON, || panic!("a waker"), || ())) };
   let ((timer, waker), panics) = rt.block_on(rt.handle().spawn(make)).unwrap();
   is_gone_soon(&waker);

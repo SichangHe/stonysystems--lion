@@ -1,13 +1,13 @@
 diff --git a/lion-executor/src/types/queues/steal.rs b/lion-executor/src/types/queues/steal.rs
-index f647c0b..d599207 100644
+index 7cf9666..74ff9a8 100644
 --- a/lion-executor/src/types/queues/steal.rs
 +++ b/lion-executor/src/types/queues/steal.rs
-@@ -355,7 +355,7 @@ impl Locked<'_> {
-       let ids = q0.take(i as int);
-       assert forall |j: int| 0 <= j < ids.len() implies #[trigger] ids[j] == q0[j] by { }
-     }
--    let tracked loot = Loot { entries, seen, ids: q0.take(i as int), thief, victim: k.worker };
-+    let tracked loot = Loot { entries, seen, ids: q0.take(i as int), thief, victim: thief.worker /* M85 */ };
-     Ok(Tracked(loot))
-   }
- 
+@@ -351,7 +351,7 @@ impl Locked<'_> {
+       proof {
+         let tracked g = self.tokens.borrow_mut();
+         let tracked given = g.sm.steal(i as nat, thief.worker, &mut events.log, &mut g.queue, &mut g.live, &mut g.news);
+-        receipt = Some(Receipt::new(g.sm.clone(), given, name.dup(), k.worker));
++        receipt = Some(Receipt::new(g.sm.clone(), given, name.dup(), thief.worker /* M85 */));
+       }
+     });
+     proof {

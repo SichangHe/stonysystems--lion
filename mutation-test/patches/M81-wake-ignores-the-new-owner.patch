@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
-index 6b02dba..b425b73 100644
+index 3d91964..bf9c388 100644
 --- a/lion-executor/src/types/queues.rs
 +++ b/lion-executor/src/types/queues.rs
-@@ -587,7 +587,7 @@ impl WokenQueue {
+@@ -593,7 +593,7 @@ impl WokenQueue {
        locked.unlock();
        return Woken::Already(Tracked(noted.tracked_unwrap()));
      }
