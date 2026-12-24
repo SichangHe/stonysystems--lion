@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/executor/park.rs b/lion-executor/src/executor/park.rs
-index 70fd33f..87eb4a5 100644
+index 93d6b3f..6fbda28 100644
 --- a/lion-executor/src/executor/park.rs
 +++ b/lion-executor/src/executor/park.rs
-@@ -41,8 +41,7 @@ impl Executor {
+@@ -42,8 +42,7 @@ impl Executor {
      let ghost mid = *self;
      proof { state_after_quiet_event(*old(self), mid, mid.log@.last()); }
      let mut locked = self.wake_ctx.queue().lock();

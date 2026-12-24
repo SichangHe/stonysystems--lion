@@ -1,0 +1,13 @@
+diff --git a/lion-executor/src/crew.rs b/lion-executor/src/crew.rs
+index d7a9d49..f4bbde0 100644
+--- a/lion-executor/src/crew.rs
++++ b/lion-executor/src/crew.rs
+@@ -164,7 +164,7 @@ impl Member {
+   fn end_search(&self) {
+     if SEARCHES.replace(false) {
+       let (is_last, left) = self.crew.change(|idle| { idle.n_searching -= 1; idle.n_searching == 0 }, |_, left| left);
+-      if is_last && left { self.crew.wake_one(); }
++      let _ = is_last && left; // M94
+     }
+   }
+ 

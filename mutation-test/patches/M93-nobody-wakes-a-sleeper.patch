@@ -1,0 +1,13 @@
+diff --git a/lion-executor/src/types/waker.rs b/lion-executor/src/types/waker.rs
+index ce6de75..24fa7b5 100644
+--- a/lion-executor/src/types/waker.rs
++++ b/lion-executor/src/types/waker.rs
+@@ -174,7 +174,7 @@ impl WakeCtx {
+     if !on_own_thread {
+       self.interrupt.wake();
+     }
+-    if let Some(worker) = self.crew.get() { worker.has_task(on_own_thread); }
++    // M93: nobody
+     Tracked::assume_new()
+   }
+ }
