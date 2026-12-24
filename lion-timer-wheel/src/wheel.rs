@@ -33,6 +33,10 @@ pub const NOWHERE: WheelPos = WheelPos { level: 5, slot: 0, idx: 0 };
 pub struct ExWaker(Waker);
 
 /// What the wheel holds for a timer.
+// TODO: slow: each move and each end of a timer writes its new place into the timer, which has an
+// allocation of its own. With many timers that is probably a cache miss each time, and why tasks
+// that sleep once take more CPU than with one dense array of places; not measured. Better: keep the
+// places of all timers together again, without a table that never shrinks.
 pub struct Entry {
   pub deadline: u64,
   pub timer: Arc<Timer>,
