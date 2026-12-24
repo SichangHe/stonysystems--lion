@@ -22,13 +22,13 @@ impl Executor {
       // One sleep: nothing else ends a sleep.
       final(self).sleep@@.n_over == old(self).sleep@@.n_over + 1,
   {
-    let was_interrupted = self.reset_interrupt_action();
-    // A task that joins after this look interrupts the sleep.
+    // First say it, then look: whoever has work for this thread after the look ends the sleep.
+    self.wake_ctx.will_sleep(Tracked(self.sleep.borrow_mut()));
     let locked = self.wake_ctx.queue().lock();
-    let has_task = locked.len() > 0;
+    let has_task = locked.len_before_sleep(Tracked(self.sleep.borrow_mut())) > 0;
     locked.unlock();
-    let block_on_woken = self.wake_ctx.take_block_on_woken();
-    self.park_action(!was_interrupted && !has_task && !block_on_woken);
+    let block_on_woken = self.wake_ctx.block_on_woken_before_sleep(Tracked(self.sleep.borrow_mut()));
+    self.park_action(!has_task && !block_on_woken);
     self.log_park_action();
     let ghost mid = *self;
     proof { state_after_quiet_event(*old(self), mid, mid.log@.last()); }

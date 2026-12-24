@@ -951,6 +951,29 @@ impl Locked<'_> {
     });
   }
 
+  /// `len` for the look before a sleep, once the worker has said that it will sleep. A task that joins
+  /// after it ends the sleep.
+  #[inline(always)]
+  pub fn len_before_sleep(&self, Tracked(sleep): Tracked<&mut SleepToken>) -> (r: usize)
+    requires
+      self.wf(),
+      old(sleep).id() == self.key().queue.sm,
+      old(sleep)@.stage is AboutToSleep,
+    ensures
+      r == self.contents().len(),
+      final(sleep).id() == old(sleep).id(),
+      final(sleep)@ == (Sleep {
+        stage: SleepStage::AboutToSleep { queue_empty: r == 0, block_on_quiet: old(sleep)@.stage->block_on_quiet },
+        ..old(sleep)@
+      }),
+  {
+    proof {
+      use_type_invariant(self.queue);
+      sleep.look(&self.tokens.borrow().queue);
+    }
+    self.len()
+  }
+
   /// `look` at the end of a sleep: sees all that came until now.
   #[inline(always)]
   pub fn look_after_sleep(

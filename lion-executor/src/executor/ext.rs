@@ -73,38 +73,39 @@ impl Executor {
   }
 
   /// Raw sleep in the reactor, which wakes tasks meanwhile. Takes only the reactor, no claims.
-  /// Only for `park_action`.
+  /// `wait`: until something happens, or 100 ms pass. Only for `park_action`.
   #[verifier::external_body]
-  fn park_raw(reactor: &mut Reactor, timeout: Option<Duration>, sleep: Tracked<&SleepToken>)
+  fn park_raw(reactor: &mut Reactor, wait: bool, Tracked(sleep): Tracked<&mut SleepToken>)
     requires
-      sleep@@.stage is Asleep,
+      old(sleep)@.stage matches SleepStage::Asleep { may_wait } && may_wait == wait,
+    ensures
+      final(sleep).id() == old(sleep).id(),
+      final(sleep)@ == (Sleep { stage: SleepStage::Asleep { may_wait: false }, ..old(sleep)@ }),
   {
+    let timeout = if wait { Duration::from_millis(100) } else { Duration::zero() };
     reactor.flush_pending_deregister();
-    reactor.park(timeout);
+    reactor.park(Some(timeout));
   }
 
   /// One sleep. The caller must log it, once it has seen who woke up.
-  pub fn park_action(&mut self, require_timeout: bool)
+  pub fn park_action(&mut self, wait: bool)
     requires
-      old(self).sleep@@.stage is Awake,
+      old(self).sleep@.id() == old(self).wake_ctx.ids().queue.sm,
+      old(self).sleep@@.stage is AboutToSleep,
+      wait ==> old(self).sleep@@.stage.found_nothing(),
     ensures
       *final(self) == (Executor { sleep: final(self).sleep, reactor: final(self).reactor, ..*old(self) }),
       final(self).sleep@.id() == old(self).sleep@.id(),
-      final(self).sleep@@ == (Sleep { stage: SleepStage::Asleep, ..old(self).sleep@@ }),
+      final(self).sleep@@ == (Sleep { stage: SleepStage::Asleep { may_wait: false }, ..old(self).sleep@@ }),
   {
-    let timeout = if require_timeout {
-      Some(Duration::from_millis(100))
+    proof { self.sleep.borrow_mut().fall_asleep(wait); }
+    if wait {
+      Self::park_raw(&mut self.reactor, true, Tracked(self.sleep.borrow_mut()));
+      self.wake_ctx.awake(Tracked(self.sleep.borrow()));
     } else {
-      Some(Duration::zero())
-    };
-    proof { self.sleep.borrow_mut().fall_asleep(); }
-    Self::park_raw(&mut self.reactor, timeout, Tracked(self.sleep.borrow()));
-  }
-
-  #[verifier::external_body]
-  pub fn reset_interrupt_action(&self) -> (was_interrupted: bool)
-  {
-    self.wake_ctx.interrupt.reset()
+      self.wake_ctx.awake(Tracked(self.sleep.borrow()));
+      Self::park_raw(&mut self.reactor, false, Tracked(self.sleep.borrow_mut()));
+    }
   }
 
   /// Before the executor goes away: drops the tasks, and empties the queue, which
