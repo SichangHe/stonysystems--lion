@@ -3,7 +3,7 @@
 
 use crate::sync::block_on;
 use crate::sync::oneshot_kernel::{OState, OneshotKernel, RecvDecision};
-use crate::sync::queue::Single;
+use crate::sync::queue::{both, Single};
 use lion_executor::coop;
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
@@ -71,9 +71,9 @@ impl<T> Channel<T> {
   fn close(&self) {
     let mut state = self.lock();
     state.kernel.close_step();
-    let wakers = [state.receiver.unpark(), state.sender.unpark()];
+    let (receiver, sender) = (state.receiver.unpark(), state.sender.unpark());
     drop(state);
-    wakers.into_iter().flatten().for_each(Waker::wake);
+    both(|| drop(receiver.map(Waker::wake)), || drop(sender.map(Waker::wake)));
   }
 
   fn try_recv(&self) -> Result<T, TryRecvError> {

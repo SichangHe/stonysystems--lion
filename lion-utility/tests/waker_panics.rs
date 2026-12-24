@@ -3,7 +3,7 @@
 
 use lion_executor::Runtime;
 use lion_utility::net::TcpStream;
-use lion_utility::sync::{Notify, Semaphore};
+use lion_utility::sync::{oneshot, Notify, Semaphore};
 use lion_utility::time::{sleep, timeout};
 use std::future::Future;
 use std::io::Write;
@@ -142,4 +142,27 @@ fn a_waker_that_panics() {
   a_panic_keeps_no_other_from_its_wake(|| semaphore.acquire_many(9), || semaphore.close());
   let notify = Notify::new();
   a_panic_keeps_no_other_from_its_wake(|| notify.notified(), || notify.notify_waiters());
+}
+
+/// Whether `waits` still waits after `serve` woke a waker that panics, and how often its own was woken.
+#[track_caller]
+fn wakes_after_a_panic(panics: impl Future, waits: impl Future, serve: impl FnOnce()) -> usize {
+  let (panicking, n_wakes) = (Arc::new(Panicking::default()), Arc::new(AtomicUsize::new(0)));
+  let counts = n_wakes.clone();
+  let counting = Arc::new(Calls(move || { counts.fetch_add(1, SeqCst); })).into();
+  let (mut panics, mut waits) = (Box::pin(panics), Box::pin(waits));
+  assert!(panics.as_mut().poll(&mut Context::from_waker(&panicking.clone().into())).is_pending());
+  assert!(waits.as_mut().poll(&mut Context::from_waker(&counting)).is_pending());
+  assert_eq!(message(catch_unwind(AssertUnwindSafe(serve))), "a user's waker");
+  assert_eq!(panicking.0.load(SeqCst), 1);
+  assert!(waits.as_mut().poll(&mut Context::from_waker(&counting)).is_ready());
+  n_wakes.load(SeqCst)
+}
+
+#[test]
+fn a_oneshot_receivers_waker_that_panics_keeps_no_sender_asleep() {
+  let (mut tx, rx) = oneshot::channel::<u8>();
+  let rx = Arc::new(Mutex::new(rx));
+  let recv = std::future::poll_fn(|cx| pin!(&mut *rx.lock().unwrap()).poll(cx));
+  assert_eq!(wakes_after_a_panic(recv, tx.closed(), || rx.lock().unwrap_or_else(|e| e.into_inner()).close()), 1);
 }

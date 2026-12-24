@@ -661,6 +661,27 @@ impl<I: Iterator<Item = Waker>> Drop for WakeAll<I> {
   }
 }
 
+/// Runs `then` also if `first` panics, before that panic goes on.
+#[inline(always)]
+pub(crate) fn both(first: impl FnOnce(), then: impl FnOnce()) {
+  struct Then<F: FnOnce()>(Option<F>);
+
+  impl<F: FnOnce()> Drop for Then<F> {
+    #[inline(always)]
+    fn drop(&mut self) {
+      if let Some(then) = self.0.take() {
+        contain(then);
+      }
+    }
+  }
+
+  let mut then = Then(Some(then));
+  first();
+  if let Some(then) = then.0.take() {
+    then();
+  }
+}
+
 /// For the only receiver or sender of a channel.
 pub(crate) struct Single {
   kernel: WaiterKernel,
