@@ -652,6 +652,23 @@ mod tests {
     });
   }
 
+  /// The other task runs on this thread, but in another runtime, so its waker goes into the list.
+  #[test]
+  fn a_poll_of_another_task_elsewhere_does_not_end_the_hold() {
+    with_socket(async |io, event| {
+      let holder = Task::poller(io).await;
+      Runtime::new().unwrap().block_on(poll_fn(|cx| {
+        wait(io, POLLER, IoMethod::Read, cx);
+        Poll::Ready(())
+      }));
+      assert!(io.readers.is_holder(POLLER));
+      let second = Task::reader(io).await;
+      event();
+      parks().await;
+      assert_eq!((holder.n_polls(), second.n_polls()), (2, 2));
+    });
+  }
+
   /// Its waker must not go to the reactor of the runtime that runs: that one does not know the socket.
   #[test]
   fn a_task_of_another_runtime_goes_into_the_list() {
