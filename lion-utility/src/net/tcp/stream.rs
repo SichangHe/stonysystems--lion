@@ -129,7 +129,7 @@ impl TcpStream {
     match action {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(&self.resource, Interest::READABLE, waker);
+        handle.set_waker(&self.resource, Interest::READABLE, waker)?;
         Poll::Pending
       }
       IoAction::Complete => completed,
@@ -161,7 +161,7 @@ impl TcpStream {
     match action {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(&self.resource, Interest::WRITABLE, waker);
+        handle.set_waker(&self.resource, Interest::WRITABLE, waker)?;
         Poll::Pending
       }
       IoAction::Complete => completed,
@@ -290,7 +290,7 @@ impl Future for Connect {
     }
 
     let waker = Waker::from_std(cx.waker().clone());
-    handle.set_waker(&stream.resource, Interest::WRITABLE, waker);
+    handle.set_waker(&stream.resource, Interest::WRITABLE, waker)?;
     Poll::Pending
   }
 }

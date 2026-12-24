@@ -97,7 +97,7 @@ impl<'a> Future for Accept<'a> {
     match action {
       IoAction::Arm => {
         let waker = Waker::from_std(cx.waker().clone());
-        handle.set_waker(&l.resource, Interest::READABLE, waker);
+        handle.set_waker(&l.resource, Interest::READABLE, waker)?;
         Poll::Pending
       }
       IoAction::Complete => completed.expect("Complete decision implies an accept result"),
