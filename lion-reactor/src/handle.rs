@@ -52,17 +52,37 @@ impl StandStill {
 
 /// Names a reactor, also of another thread or after its end. Does not keep it.
 #[derive(Clone)]
-pub struct ReactorId(Weak<IoDriver>);
+pub struct ReactorId {
+  driver: Weak<IoDriver>,
+  /// `TimerWheel::number`.
+  wheel: u64,
+}
 
 impl ReactorId {
   /// Of the current reactor.
   pub fn here() -> Self {
-    ReactorId(Arc::downgrade(&with_current_reactor(|reactor| reactor.registrations.driver().clone()).expect(NO_REACTOR)))
+    with_current_reactor(|reactor| ReactorId {
+      driver: Arc::downgrade(reactor.registrations.driver()),
+      wheel: reactor.wheel.number(),
+    }).expect(NO_REACTOR)
   }
 
   /// Whether this thread would wait for itself if it waited for that reactor.
   pub fn stands_still(&self) -> bool {
-    waits_for_us(self.0.as_ptr())
+    waits_for_us(self.driver.as_ptr())
+  }
+
+  /// Whether that reactor registered the timer.
+  pub fn has_made(&self, timer: &Timer) -> bool {
+    timer.wheel() == self.wheel
+  }
+
+  /// Has that reactor deregister a timer before its next sleep, which it must have made (`has_made`). If it is gone, the timer is
+  /// too. `id` and `timer` must be what `register_timer` returned together, and `deregister_timer` gave back.
+  pub fn give_back(&self, id: ResourceId, timer: Arc<Timer>) {
+    if let Some(driver) = self.driver.upgrade() {
+      driver.give_back(id, timer);
+    }
   }
 }
 
@@ -205,14 +225,25 @@ impl ReactorHandle {
     result
   }
 
-  /// A timer of another reactor stays there until its time.
+  /// Gives the timer back if its reactor is not at hand: not the current one, or in use, as in a waker that a park calls. It stays
+  /// there until its time, or until `ReactorId::give_back`.
   #[inline]
-  pub fn deregister_timer(&self, id: ResourceId, timer: Arc<Timer>) {
+  pub fn deregister_timer(&self, id: ResourceId, timer: Arc<Timer>) -> Option<(ResourceId, Arc<Timer>)> {
+    let mut timer = Some((id, timer));
     // What this returns is dropped when nothing borrows the reactor: it may hold the last
     // reference to a waker.
     let _old = with_current_reactor(|reactor| {
-      if reactor.wheel.owns(&timer) { reactor.deregister_timer(id, timer) } else { None }
+      let (id, timer) = timer.take_if(|(_, timer)| reactor.wheel.owns(timer))?;
+      reactor.deregister_timer(id, timer)
     });
+    timer
+  }
+}
+
+impl Reactor {
+  /// Those that `ReactorId::give_back` brought. The caller must deregister them.
+  pub fn take_timers(&self) -> Vec<(ResourceId, Arc<Timer>)> {
+    self.registrations.driver().take_timers()
   }
 }
 
@@ -349,5 +380,64 @@ mod tests {
     }
     assert_eq!(*uses.1.lock().unwrap(), [true]);
     assert_eq!(Arc::strong_count(&waker), 2);
+  }
+
+  /// As the executor does before a sleep.
+  fn deregister_returned(reactor: &RefCell<Reactor>) {
+    let timers = reactor.borrow().take_timers();
+    for (id, timer) in timers {
+      let _old = reactor.borrow_mut().deregister_timer(id, timer);
+    }
+    let _old = reactor.borrow_mut().flush_pending_deregister();
+  }
+
+  #[test]
+  fn a_returned_timer_leaves_before_or_after_its_time() {
+    let (ours, other) = (reactor(), reactor());
+    for is_due_first in [false, true] {
+      ours.borrow_mut().park(Some(Duration::from_millis(5)));
+      let waker = count(false);
+      let guard = ReactorGuard::new(&ours);
+      let made_by = ReactorId::here();
+      let deadline = Instant { inner: ours.borrow().wheel.elapsed + 2 };
+      let (id, timer) = register(deadline, &waker);
+      let guard_other = ReactorGuard::new(&other);
+      let (id, timer) = ReactorHandle::new().deregister_timer(id, timer).unwrap();
+      assert!(made_by.has_made(&timer) && !ReactorId::here().has_made(&timer));
+      made_by.give_back(id, timer);
+      drop(guard_other);
+      let park = || while ours.borrow().wheel.elapsed <= deadline.inner {
+        ours.borrow_mut().park(Some(Duration::from_millis(5)));
+      };
+      if is_due_first {
+        park();
+      }
+      deregister_returned(&ours);
+      assert_eq!(Arc::strong_count(&waker), 1);
+      park();
+      assert_eq!(waker.wakes.load(SeqCst), usize::from(is_due_first));
+      drop(guard);
+    }
+  }
+
+  /// Also while a socket keeps the driver.
+  #[test]
+  fn a_reactor_that_is_gone_takes_no_timer() {
+    for keeps_driver in [false, true] {
+      let ours = reactor();
+      let driver = ours.borrow().registrations.driver().clone();
+      let kept = keeps_driver.then_some(driver);
+      let guard = ReactorGuard::new(&ours);
+      let made_by = ReactorId::here();
+      let far = Instant { inner: u64::MAX / 2 };
+      let ((id, early), (late_id, late)) = (register(far, &count(false)), register(far, &count(false)));
+      drop(guard);
+      let weak = [&early, &late].map(Arc::downgrade);
+      made_by.give_back(id, early);
+      drop(ours);
+      made_by.give_back(late_id, late);
+      assert!(weak.iter().all(|timer| timer.strong_count() == 0));
+      drop(kept);
+    }
   }
 }

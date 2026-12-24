@@ -32,7 +32,7 @@ use config::RuntimeConfig;
 use current::{Built, Entry};
 use handle::InnerHandle;
 pub use local_set::{BlockOn, LocalEnterGuard, LocalSet};
-pub use workers::{ExecutorHandle, Home, Worker, Workers};
+pub use workers::{give_back_timer, ExecutorHandle, Home, Worker, Workers};
 use types::{NewTask, WakeCtx};
 use executor::Executor;
 
