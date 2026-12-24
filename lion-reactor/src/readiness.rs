@@ -11,7 +11,8 @@ use vstd::invariant::{AtomicInvariant, InvariantPredicate};
 use vstd::open_atomic_invariant;
 use vstd::prelude::*;
 use vstd::resource::Loc;
-use word::Word;
+use word::{Counted, Word};
+pub use word::BitsSet;
 
 verus! {
 
@@ -45,23 +46,6 @@ pub struct Readiness {
   held: Tracked<AtomicInvariant<(AtomicCellId, Loc), (PermissionU32, Word), Follows>>,
 }
 
-/// Shows that an event was counted, and then these bits, and no others with them, were set. Any thread
-/// may have cleared them since.
-pub tracked struct BitsSet {
-  ghost of: AtomicCellId,
-  ghost bits: u32,
-}
-
-impl BitsSet {
-  pub closed spec fn of(self) -> AtomicCellId {
-    self.of
-  }
-
-  pub closed spec fn bits(self) -> u32 {
-    self.bits
-  }
-}
-
 impl Readiness {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
@@ -70,6 +54,11 @@ impl Readiness {
 
   pub closed spec fn id(&self) -> AtomicCellId {
     self.bits.id()
+  }
+
+  /// Which `Word` it follows.
+  pub closed spec fn word_id(&self) -> Loc {
+    self.held@.constant().1
   }
 
   pub fn new(bits: u32) -> Self {
@@ -93,23 +82,33 @@ impl Readiness {
   pub fn note_event(&self, bits: u32) -> (set: Tracked<BitsSet>)
     requires bits < ONE_EVENT,
     ensures
-      set@.of() == self.id(),
+      set@.of() == self.word_id(),
       set@.bits() == bits,
   {
-    self.count();
-    self.set(bits);
-    Tracked(BitsSet { of: self.id(), bits })
+    let Tracked(counted) = self.count();
+    proof { use_type_invariant(self); }
+    let tracked set;
+    open_atomic_invariant!(self.held.borrow() => held => {
+      self.bits.fetch_or(Tracked(&mut held.0), bits);
+      proof { set = held.1.set_of_event(bits, &counted); }
+    });
+    Tracked(set)
   }
 
   /// After 2^27 events it begins again, and leaves the bits as they are.
-  pub fn count(&self) {
+  pub fn count(&self) -> (counted: Tracked<Counted>)
+    ensures counted@.of() == self.word_id(),
+  {
     proof { use_type_invariant(self); }
+    let tracked counted;
     open_atomic_invariant!(self.held.borrow() => held => {
       self.bits.fetch_add_wrapping(Tracked(&mut held.0), ONE_EVENT);
-      proof { held.1.count(held.0@.value); }
+      proof { counted = held.1.count(held.0@.value); }
     });
+    Tracked(counted)
   }
 
+  /// For bits that no event brings.
   pub fn set(&self, bits: u32)
     requires bits < ONE_EVENT,
   {

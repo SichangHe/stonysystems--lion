@@ -38,6 +38,13 @@ pub open spec fn waits_no_longer(
         (wait matches Some(w) && (w <= 0 || w <= timers[id].0 - now))
 }
 
+/// `log` goes on from `before` without a poll, which would take events that nobody handles.
+pub open spec fn polls_nothing(before: Log, log: Log) -> bool {
+  &&& before.len() <= log.len()
+  &&& forall |k: int| 0 <= k < before.len() ==> log[k] == before[k]
+  &&& forall |k: int| before.len() <= k < log.len() ==> !#[trigger] is_poll_events_at(log, k)
+}
+
 /// The last look at the clock in `log` gave `now`.
 pub open spec fn is_last_time(log: Log, now: InstantView) -> bool {
   exists |k: int| #[trigger] is_last_time_at(log, now, k)
@@ -59,8 +66,9 @@ pub open spec fn due_are_gone(
 }
 
 /// The log of one `park` that began with the log `before` and with `timers` registered: it
-/// looked at the clock, polled for no longer than allowed, removed the timers that were due when it looked, and
-/// handled each event it polled, once and in order. If the poll failed, `park` returns that error.
+/// looked at the clock, polled for no longer than allowed, removed the timers that were due when it looked (and
+/// deregistered none and set no waker, so the log has a wake of each), and handled each event it polled, once
+/// and in order. If the poll failed, `park` returns that error.
 pub open spec fn is_one_park(
   before: Log,
   after: Log,
@@ -83,6 +91,8 @@ pub open spec fn is_one_park(
         IoResultView::Err(e) => IoResultView::Err(e),
       }
   &&& handled(after) == handled(before) + views(polled)
+  &&& forall |k: int| n <= k < after.len() ==>
+        !(#[trigger] is_deregister_timer_at(after, k)) && !is_succ_set_waker_at(after, k)
   &&& after.last() == ReactorEvent::Inbound(InboundCall::Park { timeout: asked, result: Some(result) })
 }
 

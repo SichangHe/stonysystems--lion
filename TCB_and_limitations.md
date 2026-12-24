@@ -161,11 +161,13 @@ theorems:
 - **What the reactor proves about its storage**, function by function. Treat all else as at most tested.
   - `Reactor::park`: of the timers that were registered before it, exactly those are gone after it that were due at the time
     that it logged when it looked at the clock (`due_are_gone`). None is gone without a logged wake
-    (`active_timers_in_heap`), which has the waker that the timer was registered with (`timer_waker_validity`).
+    (`active_timers_in_heap`, and `is_one_park` says that it logs no deregistration), which has the waker that the timer was registered with
+    (`timer_waker_validity`).
     *Not proven*: that the logged time is the time. `get_current_time_action` could log a later one, and all timers would fire
     early. Tests catch that.
   - `Reactor::set_waker`: the log got the call and its return, with this socket, interest and waker, and nothing else.
     The socket's place for the reactor's waker then holds this waker (`io_wakers_held`, `data_inv`).
+    *Not proven*: that it returns the wakers that this one replaces. It may drop them itself, which can run any code while the reactor is borrowed.
   - `Reactor::park`: for an event, it logs a wake of the waker that `Reactor::set_waker` set last for the event's socket and direction,
     if there is one. `IoResource::set_waker_elsewhere` has no contract: one that does nothing verifies.
   - Its trusted calls take a socket only while it is registered, so its memory is not used after the reactor may have freed it.
@@ -217,10 +219,12 @@ theorems:
     wakes, and that `free_released` frees all that was released before the call.
   - It cannot clear a readiness bit, of any direction: `Readiness::clear` (`readiness.rs`) requires `os_has_no_more`, an
     uninterpreted claim that no verified code can show. The sockets are plain Rust, where nothing checks it: they must clear a
-    bit only if the OS had no more when it was asked after the look (`Seen`) that they clear with. **`clear` takes away only that one bit, and only while
+    bit only if the OS had no more when it was asked after the look (`Seen`) that they clear with. **They do not always keep to that**: after a short read or write
+    (`poll_read_in`, `poll_write_with` in `net/stream.rs`) they take it that the OS had no more. But Linux also ends a read at TCP urgent data, so **a peer that sends one urgent byte
+    can stall a read**: what came after it is not read before more comes (measured). The OS also caps each call at about 2 GiB. And `try_io` and `async_io` believe the closure that says `WouldBlock`. **`clear` takes away only that one bit, and only while
     the word has the count of that look**, so not the bit of an event that was counted since. Each change of the word is one of the three steps in
-    `readiness/word.rs`: an event is counted, bits are set, or a bit is cleared so. An event is whatever the code counts as one. The count begins again after 2^27 events: if exactly so many come in between,
-    `clear` does not notice. *Not proven*: that `clear` clears anything; one that does nothing verifies, and costs a core. `Marked` shows that the event was counted and that exactly its bits were set, but another thread may
+    `readiness/word.rs`: an event is counted, bits are set, or a bit is cleared so. An event is whatever the code counts as one. The count begins again after 2^27 events: if exactly so many come in between, or a multiple,
+    `clear` does not notice. *Not proven*: that `clear` clears anything; one that does nothing verifies, and costs a core. `Marked` shows that the event was counted and that exactly its bits were set after that (`BitsSet`, which only `readiness/word.rs` makes), but another thread may
     have cleared them since. A second call of `set` could set more bits. That loses no wake, but tasks may ask the OS in vain.
   - *Not covered*: that `park` reads the clock (the time in the log is only not before the last one), that a kept panic
     goes on at all, and that the poll waits as long as it may: a park that never waits verifies, and burns a core.
@@ -387,10 +391,11 @@ theorems:
   the last event sets its bits once, the end of the reactor sets one, and each of the two bits that are ever cleared can
   only be cleared as often as it was set. On some processors, not on x86, the exchange may also fail without a reason, which the hardware does not keep up.
   What it takes away is proven: see "It cannot clear a readiness bit" above.
-  `tools/check_source.py` refuses any other loop with this mark.
+  `tools/check_source.py` refuses any other loop or recursion with this mark or with `assume_termination`. Verus has no other mark that switches this check off.
 - **The compiler may read other code than Verus** where a `cfg` mark stands, and Verus does not notice. `tools/check_source.py`, which `ci.sh` runs first,
-  lists all these marks and refuses each that is not a `use` line for Verus only, test code, or on its short list. *Not covered*: a `use` line for
-  Verus only that gives a name another meaning than the compiler sees, and marks that a macro of another crate brings.
+  lists all these marks and refuses each that is not a `use` line for Verus only, test code, or on its short list. It also refuses
+  `include!`, a `#[path]` out of the folder, and `cfg` under another name. It reads text and knows no macros. *Not covered*: a `use` line for
+  Verus only that gives a name another meaning than the compiler sees, marks that a macro of another crate brings, and what else misleads a reader of text.
 - **Two loops whose end needs a word.** A tick has a
   fixed number of turns, however many tasks other threads add. The loop that picks a wheel's
   number (`lion-timer-wheel/src/timer.rs::TimerPlaces::new`) tries again only if another wheel
@@ -453,11 +458,18 @@ Each item carries one of four categories:
 
 Tally: 133 items = 50 semantic + 17 ghost-log + 39 raw + 27 view.
 
-A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
-the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
-`u64::MAX`/`usize::MAX` boundary the trusted postcondition is unsatisfiable while
-the real body would wrap or panic. Reaching that state needs ~2^64 live
-registrations, so it is physically unreachable; noted here for completeness.
+**Five trusted functions promise the impossible if they are called at the wrong moment**, and after that Verus accepts anything, even `assert(false)`.
+Nothing asks the caller for the right moment. A program needs about 2^64 timers to get there, but *wrong verified code* needs one line, and Lion's tests
+`time.rs` and `sockets.rs` did not notice the two versions that were tried (`slot_push` with a full count, `ensure_slot(u64::MAX)`). What they, and a sixth function, should require:
+- Timer wheel, `slot_push`, `slot_swap_remove`, `slot_drain`: their exact effect on `level_counts` cannot be if the count was set to `u64::MAX`, or to 0 while
+  the slot is not empty. The field can be written by any code in `wheel.rs`. They should require `level_counts_wf()`, and `slot_push` also a count below `u64::MAX`. The last
+  is new work: `insert` does not know today that there are fewer than 2^64 timers.
+- lion-slab, `ensure_slot(rel)`: no vector has more than `usize::MAX` places, so it should require `rel < usize::MAX`. With `u64::MAX`, a release build drops
+  all entries. `grow_front(key)`: `inner.len() + (offset - key) <= usize::MAX`. `Slab::insert` takes any `key`, so it would have to pass a condition on to its caller.
+- lion-executor, `park_raw`: here nothing is impossible, but it does not ask *whose* `SleepToken` it gets. So a worker may sleep up to 100 ms with work waiting, on the look at another,
+  empty queue. It should take the ID of this worker's queue as a ghost value, and require `sleep.id()` to be that; what ties a reactor to a queue is not said anywhere yet.
+
+Each would ask more of the callers and promise nothing new.
 
 ### lion-reactor (52 items)
 

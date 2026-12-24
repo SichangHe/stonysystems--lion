@@ -14,6 +14,7 @@ use crate::proof::safety_preservation::*;
 use crate::proof::preservation_ext::*;
 use crate::proof::park_safety::*;
 use crate::resource_slab::ResourceSlab;
+use crate::proof::park_events::*;
 use vstd::prelude::*;
 
 verus! {
@@ -34,6 +35,7 @@ impl Reactor {
       ),
       deadline@ > max_timestamp_up_to(old(self).log@, old(self).log@.len() as int),
     ensures
+      polls_nothing(old(self).log@, final(self).log@),
       final(self).resources.slab_wf(),
       reactor_wf(final(self).log@, final(self).next_resource_id as nat),
       timer_impl_inv(final(self).resources.timer_set_view(), final(self).resources.timer_map_view(), final(self).next_resource_id as nat),
@@ -285,6 +287,7 @@ impl Reactor {
       deadline@ > max_timestamp_up_to(old(self).log@, old(self).log@.len() as int),
       deadline.inner > old(self).wheel.elapsed,
     ensures
+      polls_nothing(old(self).log@, final(self).log@),
       final(self).wheel.full_wf(),
       final(self).wheel.pending@.len() == 0,
       final(self).resources.slab_wf(),
@@ -356,6 +359,7 @@ impl Reactor {
         old(self).log@,
       ),
     ensures
+      polls_nothing(old(self).log@, final(self).log@),
       final(self).log@ == old(self).log@.push(ReactorEvent::Inbound(InboundCall::DeregisterTimer {
         resource_id: resource_id@,
         result: old(self).resources.timer_map_view().contains_key(resource_id@),
@@ -520,6 +524,7 @@ impl Reactor {
       old(self).io_wakers_held(),
       old(self).wheel.is_pair(*timer, resource_id.0),
     ensures
+      polls_nothing(old(self).log@, final(self).log@),
       final(self).wheel.full_wf(),
       final(self).wheel.pending@.len() == 0,
       final(self).resources.slab_wf(),
@@ -585,6 +590,7 @@ impl Reactor {
       old(self).timers_held(),
       old(self).io_wakers_held(),
     ensures
+      polls_nothing(old(self).log@, final(self).log@),
       final(self).wheel.full_wf(),
       final(self).wheel.pending@.len() == 0,
       final(self).resources.slab_wf(),

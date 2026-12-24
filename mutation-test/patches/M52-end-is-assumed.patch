@@ -1,0 +1,26 @@
+--- a/lion-reactor/src/reactor/park.rs
++++ b/lion-reactor/src/reactor/park.rs
+@@ -113,6 +113,7 @@
+     }
+   }
+ 
++  #[verifier::assume_termination] // M52
+   fn wake_expired_timers(&mut self, now: Instant)
+     requires
+       old(self).wheel.full_wf(),
+@@ -232,7 +233,6 @@
+         old_log =~= old(self).log@,
+         old_rw == old(self).resources.read_wakers_view(),
+         old_ww == old(self).resources.write_wakers_view(),
+-      decreases self.resources.timer_set_view().len(),
+     {
+       let ghost pre_ts = self.resources.timer_set_view();
+       let ghost pre_tm = self.resources.timer_map_view();
+@@ -248,7 +248,6 @@
+             let (due, rid, at) = pre_tm[id];
+             assert(pre_ts.contains((due, rid, at)));
+           };
+-          return;
+         }
+         Some((popped, log_idx_ghost, deadline_ghost)) => {
+           let rid: Ghost<nat> = Ghost(popped.id@ as nat);

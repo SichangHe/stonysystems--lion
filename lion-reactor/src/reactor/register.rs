@@ -14,6 +14,7 @@ use crate::invariants::register_io_in_cycle::*;
 use crate::invariants::deregister_io_in_cycle::*;
 use crate::invariants::inbound_register_io_result::*;
 use crate::invariants::inbound_deregister_io_result::*;
+use crate::proof::park_events::*;
 use vstd::prelude::*;
 
 verus! {
@@ -38,6 +39,7 @@ impl Reactor {
       old(self).timers_held(),
       old(self).io_wakers_held(),
     ensures
+      polls_nothing(old(self).log@, final(self).log@),
       final(self).resources.slab_wf(),
       reactor_wf(final(self).log@, final(self).next_resource_id as nat),
       timer_impl_inv(final(self).resources.timer_set_view(), final(self).resources.timer_map_view(), final(self).next_resource_id as nat),
@@ -251,6 +253,13 @@ impl Reactor {
       ),
       final(self).timers_held(),
       final(self).io_wakers_held(),
+      !final(self).registrations.sources().contains_key(resource@),
+      final(self).log@ == old(self).log@
+        .push(ReactorEvent::Inbound(InboundCall::DeregisterIoResource { resource_id: resource@, result: None }))
+        .push(ReactorEvent::Outbound(OutboundCall::DeregisterIoResource {
+          source: old(source)@, resource_id: resource@, result: r.0@,
+        }))
+        .push(ReactorEvent::Inbound(InboundCall::DeregisterIoResource { resource_id: resource@, result: Some(r.0@) })),
   {
     let ghost old_log = self.log@;
     let ghost old_ts = self.resources.timer_set_view();
