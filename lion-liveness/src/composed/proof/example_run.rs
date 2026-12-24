@@ -177,7 +177,7 @@ pub open spec fn enough_for_the_run(limits: Limits) -> bool {
 
 // === The worker's log keeps to the rules of the executor ===
 
-proof fn last_begin_is(l: ExecutorLog, begin: int, i: int)
+pub proof fn last_begin_is(l: ExecutorLog, begin: int, i: int)
   requires
     0 <= begin <= i < l.len(),
     is_tick_begin_at(l, begin),
@@ -192,7 +192,7 @@ proof fn last_begin_is(l: ExecutorLog, begin: int, i: int)
   }
 }
 
-proof fn last_begin_prefix(a: ExecutorLog, b: ExecutorLog, i: int)
+pub proof fn last_begin_prefix(a: ExecutorLog, b: ExecutorLog, i: int)
   requires
     is_prefix_of(a, b),
     -1 <= i < a.len(),
@@ -209,7 +209,7 @@ proof fn last_begin_prefix(a: ExecutorLog, b: ExecutorLog, i: int)
 
 /// One more tick, which begins with an empty queue, sleeps at `park`, and finds nothing at `empty`.
 #[verifier::rlimit(60)]
-proof fn one_more_tick(l: ExecutorLog, l2: ExecutorLog, per_tick: nat, park: int, empty: int)
+pub proof fn one_more_tick(l: ExecutorLog, l2: ExecutorLog, per_tick: nat, park: int, empty: int)
   requires
     executor_inv(l, per_tick),
     is_prefix_of(l, l2),
@@ -420,7 +420,7 @@ proof fn worker_log_rules(tid: TaskId, n: nat, per_tick: nat)
 
 // What the logs count.
 
-proof fn copied_of_both(a: ExecutorLog, b: ExecutorLog)
+pub proof fn copied_of_both(a: ExecutorLog, b: ExecutorLog)
   ensures
     copied(a + b) == copied(a) + copied(b),
     n_taken(a + b) == n_taken(a) + n_taken(b),
@@ -436,7 +436,7 @@ proof fn copied_of_both(a: ExecutorLog, b: ExecutorLog)
   }
 }
 
-proof fn polls_of_both(a: ExecutorLog, b: ExecutorLog, tid: TaskId)
+pub proof fn polls_of_both(a: ExecutorLog, b: ExecutorLog, tid: TaskId)
   ensures
     count_polls_for_tid(a + b, tid) == count_polls_for_tid(a, tid) + count_polls_for_tid(b, tid),
   decreases b.len(),
@@ -488,7 +488,7 @@ proof fn tick_counts(tid: TaskId, n: nat)
   });
 }
 
-proof fn counts_step(t: ExecutorLog, tid: TaskId, i: int)
+pub proof fn counts_step(t: ExecutorLog, tid: TaskId, i: int)
   requires
     0 <= i < t.len(),
   ensures
@@ -532,11 +532,11 @@ spec fn plain_log(l: rl::Log) -> bool {
   &&& forall |i: int| 1 <= i < l.len() ==> is_plain(#[trigger] l[i])
 }
 
-spec fn park_rules(l: rl::Log) -> bool {
+pub open spec fn park_rules(l: rl::Log) -> bool {
   action_safety_satisfied(park_has_timestamp::park_has_timestamp(), l) && action_safety_satisfied(park_poll_once::park_poll_once(), l)
 }
 
-proof fn park_start_prefix(a: rl::Log, b: rl::Log, i: int)
+pub proof fn park_start_prefix(a: rl::Log, b: rl::Log, i: int)
   requires
     rl::is_prefix_of(a, b),
     0 <= i <= a.len(),
@@ -551,7 +551,7 @@ proof fn park_start_prefix(a: rl::Log, b: rl::Log, i: int)
   }
 }
 
-proof fn poll_events_prefix(a: rl::Log, b: rl::Log, start: int, end: int)
+pub proof fn poll_events_prefix(a: rl::Log, b: rl::Log, start: int, end: int)
   requires
     rl::is_prefix_of(a, b),
     0 <= start,
@@ -566,31 +566,59 @@ proof fn poll_events_prefix(a: rl::Log, b: rl::Log, start: int, end: int)
   }
 }
 
-/// One more round, from `start` to the end of l2.
+pub proof fn in_round_from(l: rl::Log, start: int, i: int)
+  requires
+    rl::is_park_begin_at(l, start),
+    start < i <= l.len(),
+    forall |k: int| start < k < i ==> !re::is_park_begin(#[trigger] l[k]) && !re::is_park_end(l[k]),
+  ensures
+    rl::current_park_start(l, i) == start,
+  decreases i,
+{
+  if i > start + 1 {
+    assert(!re::is_park_begin(l[i - 1]));
+    in_round_from(l, start, i - 1);
+  }
+}
+
+proof fn no_poll_events_counted(l: rl::Log, start: int, end: int)
+  requires
+    0 <= start,
+    end <= l.len(),
+    forall |k: int| start <= k < end ==> !re::is_poll_events(#[trigger] l[k]),
+  ensures
+    park_poll_once::count_poll_events_in_range(l, start, end) == 0,
+  decreases end - start,
+{
+  if start < end {
+    assert(!re::is_poll_events(l[start]));
+    no_poll_events_counted(l, start + 1, end);
+  }
+}
+
+/// One more round, from `start` to `end`. It looks at the clock, then asks for events, then may wake tasks.
 #[verifier::rlimit(60)]
-proof fn one_more_round(l: rl::Log, l2: rl::Log, start: int)
+pub proof fn one_more_round(l: rl::Log, l2: rl::Log, start: int, end: int)
   requires
     park_rules(l),
     rl::is_prefix_of(l, l2),
     l.len() <= start,
     forall |i: int| l.len() <= i < start ==> !re::is_park_end(#[trigger] l2[i]),
-    start + 4 <= l2.len() <= start + 5,
-    l2[start] == round_begins() && l2[start + 1] == clock_shows(1) || l2[start] == round_begins() && l2[start + 1] == clock_shows(2),
-    l2[start + 2] == no_events(),
-    l2.len() == start + 5 ==> l2[start + 3] == timer_wake(),
-    l2[l2.len() - 1] == round_ends(),
+    start + 3 <= end < l2.len(),
+    l2[start] == round_begins(),
+    re::is_get_current_time(l2[start + 1]),
+    re::is_poll_events(l2[start + 2]),
+    forall |i: int| start + 2 < i < end ==>
+      !re::is_park_begin(#[trigger] l2[i]) && !re::is_park_end(l2[i]) && !re::is_poll_events(l2[i]),
+    l2[end] == round_ends(),
+    forall |i: int| end < i < l2.len() ==> !re::is_park_end(#[trigger] l2[i]),
   ensures
     park_rules(l2),
-    is_complete_park_cycle(l2, start, l2.len() as int),
+    is_complete_park_cycle(l2, start, end + 1),
 {
-  let end = l2.len() - 1;
   assert forall |i: int| 0 <= i < l.len() implies l[i] == #[trigger] l2[i] by { }
-  assert(rl::current_park_start(l2, start + 1) == start);
-  assert(rl::current_park_start(l2, start + 2) == start);
-  assert(rl::current_park_start(l2, start + 3) == start);
-  assert(rl::current_park_start(l2, end) == start);
-  assert(park_poll_once::count_poll_events_in_range(l2, end, end) == 0);
-  assert(park_poll_once::count_poll_events_in_range(l2, start + 3, end) == 0);
+  in_round_from(l2, start, end);
+  no_poll_events_counted(l2, start + 3, end);
   assert(park_poll_once::count_poll_events_in_range(l2, start + 2, end) == 1);
   assert(park_poll_once::count_poll_events_in_range(l2, start + 1, end) == 1);
   assert(park_poll_once::count_poll_events_in_range(l2, start, end) == 1);
@@ -761,7 +789,7 @@ proof fn reactor_log_grows(n: nat)
   assert(l2[start + 2] == no_events());
   assert(n == 3 ==> l2[start + 3] == timer_wake());
   assert(l2[l2.len() - 1] == r[r.len() - 1]);
-  one_more_round(l, l2, start);
+  one_more_round(l, l2, start, l2.len() - 1);
   assert(plain_log(l2)) by {
     assert forall |i: int| 1 <= i < l2.len() implies is_plain(#[trigger] l2[i]) by {
       if i < m { assert(is_plain(l[i])); } else { assert(l2[i] == r[i - m]); }
@@ -782,7 +810,7 @@ proof fn reactor_log_rules(n: nat)
   }
 }
 
-proof fn looks_counted(l: rl::Log, start: int)
+pub proof fn looks_counted(l: rl::Log, start: int)
   requires
     0 <= start <= l.len(),
   ensures

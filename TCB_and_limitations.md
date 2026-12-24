@@ -193,8 +193,9 @@ theorems:
   followed by its `Joined` in time.
 - **The top theorem is stated but not proven.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
   of workers (`every_task_finishes`). Nothing may rely on it yet. Proven so far: that its assumptions
-  do not contradict each other (`the_assumptions_can_hold`: a whole run with one timer, but without sockets and without
-  wakes from other workers), the wait in the queue (`waiting_task_is_polled`), and what the reactor does. The theorem
+  do not contradict each other (two whole runs: `the_assumptions_can_hold` with one timer, and
+  `the_assumptions_can_hold_with_a_socket` with a socket, a timeout dropped early, and a wake by another thread that is held
+  up before the task joins), the wait in the queue (`waiting_task_is_polled`), and what the reactor does. The theorem
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
   below about the theorem, its assumptions and its environment is about the version before. What the new statement assumes
   is marked ASSUMED in that file. Known limits:
