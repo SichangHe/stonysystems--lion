@@ -107,7 +107,7 @@ theorems:
   of the waker makes one `OneWake` per call; a task woken during its poll cannot go idle. This holds for wakes from any
   thread. In the step in which a thread wins a wake, the log of the queue gets the entry `Waking`,
   and the ticket then goes into the queue. A turn that ends with the task unfinished takes a
-  proof (`Polled`) that `poll_future` ran in this very turn. A task leaves the live set only after
+  proof (`Polled`) that `poll_future` ran in this very turn. A task leaves the live task list only after
   its future returned `Ready` or panicked. Not covered:
   - A wake that nobody sends.
   - The delay when a thread is paused while it tells the worker: `InterruptHandle::wake` lowers a flag and then makes
@@ -717,7 +717,7 @@ use of the freed-or-not memory of sockets, is verified (`src/io_resource.rs`).
 a task and its `Drop` and waker glue, and a semantic `VecDeque` FIFO model that the
 order of the queue rides on. TID freshness, both logs and their
 match with the real queue are verified, not trusted. So are the task's word with its flags and the reference
-count, the ticket rule and the live set (`src/types/{task,task_state,task_word,queue_state,queues}.rs`).
+count, the ticket rule and the live task list (`src/types/{task,task_state,task_word,queue_state,queues}.rs`).
 
 **lion-timer-wheel (6).** A trusted framing layer over `Vec` slot mutations —
 each ensures pins the exact single-slot effect plus the exact `level_counts`

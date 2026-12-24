@@ -423,7 +423,7 @@ impl Turn {
   }
 }
 
-/// The live set's reference: counted like any other, and the only one that reaches the future.
+/// The live task list's reference: counted like any other, and the only one that reaches the future.
 pub tracked struct OwnerToken {
   pub tracked shared: TaskShared,
   pub tracked owner: TaskSm::owner,
@@ -459,7 +459,7 @@ impl OwnerToken {
   }
 }
 
-/// Gives the live set's reference back, dropping the future at once even if other references
+/// Gives the live task list's reference back, dropping the future at once even if other references
 /// remain: a future that stores its own waker would otherwise keep itself alive.
 /// If the future's destructor panicked, the caller must continue the panic.
 pub(super) fn drop_owner(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToken>) -> Option<PanicPayload>
@@ -474,7 +474,7 @@ pub(super) fn drop_owner(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToke
   panic
 }
 
-/// A task on its way into a live set.
+/// A task on its way into a live task list.
 pub struct LiveTask {
   pub(super) ptr: *mut TaskHeader,
   pub(super) token: Tracked<OwnerToken>,

@@ -17,12 +17,12 @@ verus! {
 impl Executor {
   /// `id` names an unfinished task.
   pub open spec fn live(self, id: TID) -> bool {
-    self.task_slab.has_id(id) || spawned_in(self.seen@.value().queue, id)
+    self.live_tasks.has_id(id) || spawned_in(self.seen@.value().queue, id)
   }
 
   /// `p` names a live task, whose ticket is out. So it is not in the queue.
   pub open spec fn is_live(self, p: IdPair) -> bool {
-    &&& self.task_slab@.contains(p.exec_id@) && self.task_slab.id(p.exec_id@) == p.ghost_id@
+    &&& self.live_tasks@.contains(p.exec_id@) && self.live_tasks.id(p.exec_id@) == p.ghost_id@
     &&& self.turn@@ == Set::<nat>::empty().insert(p.exec_id@) && p.exec_id.holder() == Some(Place::Listed(self.turn@.id()))
     &&& forall |i: int| 0 <= i < self.seen@.value().queue.len() ==>
           (#[trigger] self.seen@.value().queue[i]).addr != p.exec_id@
@@ -35,8 +35,8 @@ impl Executor {
 
   /// The parts belong together.
   pub open spec fn parts_ok(self) -> bool {
-    &&& self.task_slab.wf()
-    &&& self.task_slab.ids() == self.wake_ctx.ids()
+    &&& self.live_tasks.wf()
+    &&& self.live_tasks.ids() == self.wake_ctx.ids()
     &&& self.turn@.id() == self.wake_ctx.ids().turn
     &&& self.seen@.instance_id() == self.wake_ctx.ids().queue.sm
     &&& self.ids@.id() == self.wake_ctx.ids().tasks
@@ -53,7 +53,7 @@ impl Executor {
     &&& queue_log(self.log@) == self.seen@.value().log
     &&& forall |id: TID| #[trigger] self.live(id) <==> spawned(self.log@, id) && !finished(self.log@, id)
     &&& forall |id: TID| #[trigger] spawned(self.log@, id) <==> self.ids@@.contains(id)
-    &&& self.task_slab.names(self.seen@.value().queue)
+    &&& self.live_tasks.names(self.seen@.value().queue)
     &&& ids(joined_of(self.seen@.value().queue)) == queue
   }
 
@@ -136,7 +136,7 @@ pub proof fn queue_grows(l1: Log, l2: Log, ok: spec_fn(ExecutorEvent) -> bool)
 pub proof fn state_after_look(pre: Executor, post: Executor)
   requires
     pre.state_ok(pre.queue()),
-    looked(&pre.task_slab, pre.seen@.value(), pre.ids@, post.seen@.value(), post.ids@),
+    looked(&pre.live_tasks, pre.seen@.value(), pre.ids@, post.seen@.value(), post.ids@),
     post == (Executor { seen: post.seen, ids: post.ids, sleep: post.sleep, log: post.log, ..pre }),
     post.seen@.instance_id() == pre.seen@.instance_id(),
     post.sleep@.id() == pre.sleep@.id(),
@@ -183,7 +183,7 @@ pub proof fn state_after_look(pre: Executor, post: Executor)
 pub proof fn inv_after_look(pre: Executor, post: Executor)
   requires
     pre.inv(),
-    looked(&pre.task_slab, pre.seen@.value(), pre.ids@, post.seen@.value(), post.ids@),
+    looked(&pre.live_tasks, pre.seen@.value(), pre.ids@, post.seen@.value(), post.ids@),
     post == (Executor { seen: post.seen, ids: post.ids, log: post.log, ..pre }),
     post.seen@.instance_id() == pre.seen@.instance_id(),
     post.log@ == with_news(pre.log@, post.seen@.value().news(pre.seen@.value())),
