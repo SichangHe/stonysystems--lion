@@ -176,14 +176,20 @@ theorems:
     reactor's. For each event, `park` calls exactly the one that it finds there after it set the bits. *Trusted*:
     `call_waker_set_elsewhere` really calls it. **The log does not show these wakers, so the theorem says
     nothing of a task that waits for a socket of another thread's reactor.** A second log per reactor could change that.
-    Also unproven: that `mark_ready` counts the event, and that `Seen::wake_if_event_since` finds an event that came
-    before the waker was stored. Tests in `io_resource.rs` check both.
+    Also unproven: that `Seen::wake_if_event_since` finds an event that came before the waker was stored. Tests in
+    `io_resource.rs` check it.
   - *Trusted*: the list of `poll_events_action` is all that the OS reported. `collect_io_events` makes it from
     mio's events, in plain Rust, and leaves out the interrupt and sockets that were deregistered; if it lost an event,
     no proof would see it. Also that the poll keeps to its limit, that a logged wake
     wakes, and that `free_released` frees all that was released before the call.
-  - *Not covered*: that the readiness bits of an event stay. `Marked` shows that they were set at some moment, but any
-    thread may clear them, so a `park` that sets and then clears them verifies.
+  - It cannot clear a readiness bit, of any direction: `Readiness::clear` (`readiness.rs`) requires `os_has_no_more`, an
+    uninterpreted claim that no verified code can show. The sockets are plain Rust, where nothing checks it: they must clear a
+    bit only after the OS had no more. `Marked` shows that the event was counted and that exactly its bits were set, but another thread may
+    have cleared them since.
+  - *Not covered*: that `park` reads the clock (the time in the log is only not before the last one), that a kept panic
+    goes on at all, and that the poll waits as long as it may: a park that never waits verifies, and burns a core.
+    Tests catch all three: those of lion-reactor hang without a clock; `lion-utility/tests/waker_panics.rs`, and
+    `a_park_without_events_waits` in lion-reactor.
   - *Only a convention*: the log changes by the trusted `*_action` functions alone. `Reactor::log` is a public ghost
     field, so verified code of the reactor that writes an event into it by itself needs no `Marked`.
   - *Not covered*: a `park` that a waker's `clone` or destructor ends by a panic (next item). lion-executor's
@@ -421,7 +427,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/lock.rs:83 | `Taken::put` | semantic | requires the invariant; unlocks |
 | src/types/waker.rs:30 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
 | src/types/waker.rs:100 | `call_waker_set_elsewhere` | semantic | returns a `Called` for the waker that it was given, which `io_event_ready_action` requires. Trusted: it really calls the waker. The log does not show the call. It does nothing else |
-| src/types/waker.rs:110 | `resume_waker_panic` | raw | no ensures, requires `is_one_park` — at the end of a park, continues the first panic of a waker in it |
+| src/types/waker.rs:110 | `resume_waker_panic` | raw | no ensures, requires `is_one_park` and that no registration was lost — at the end of a park, continues the first panic of a waker in it |
 | src/types/source.rs:8 | `struct Source` | view | opaque: the number of a descriptor |
 | src/types/source.rs:17 | `Source::view` | view | uninterpreted spec view onto `SourceView` |
 | src/types/interrupt_handle.rs:57 | `struct InterruptHandle` | view | opaque wrapper (Arc + AtomicBool + mio::Waker) |

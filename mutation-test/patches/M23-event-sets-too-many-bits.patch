@@ -1,0 +1,12 @@
+diff --git a/lion-reactor/src/io_resource.rs b/lion-reactor/src/io_resource.rs
+--- a/lion-reactor/src/io_resource.rs
++++ b/lion-reactor/src/io_resource.rs
+@@ -219,6 +219,8 @@
+       (IoMode::Writable, false) => WRITABLE,
+       (IoMode::Writable, true) => WRITABLE | WRITE_CLOSED,
+     };
++    // M23: ready for all, for good
++    let set = set | READ_CLOSED | WRITE_CLOSED;
+     let Tracked(set) = self.readiness.note_event(set);
+     let locked = self.wakers.lock();
+     let held = locked.get();

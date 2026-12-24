@@ -3,28 +3,16 @@
 
 use crate::io_driver::IoDriver;
 use crate::lock::{Invariant, Lock};
+use crate::readiness::*;
 use crate::spec::types::{ResourceIdView, WakerView};
 use crate::types::{Interest, IoEvent, IoMode, ResourceId, Waker};
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
-use vstd::atomic::{AtomicCellId, PAtomicU32, PermissionU32};
-use vstd::invariant::{AtomicInvariant, InvariantPredicate};
-use vstd::open_atomic_invariant;
 use vstd::prelude::*;
 use vstd::resource::ghost_var::{GhostVar, GhostVarAuth};
 use vstd::resource::Loc;
 
 verus! {
-
-const READABLE: u32 = 1;
-const WRITABLE: u32 = 2;
-/// The other side sends no more, or takes no more. Then no event comes again, so these stay.
-const READ_CLOSED: u32 = 4;
-const WRITE_CLOSED: u32 = 8;
-/// The reactor is gone, so no event comes any more.
-const ABANDONED: u32 = 16;
-/// The rest of the word counts events.
-const ONE_EVENT: u32 = 32;
 
 /// What was known of a resource at one time.
 #[derive(Clone, Copy)]
@@ -113,14 +101,6 @@ impl Invariant for Held {
   }
 }
 
-struct BitsInv;
-
-impl InvariantPredicate<AtomicCellId, PermissionU32> for BitsInv {
-  closed spec fn inv(readiness: AtomicCellId, bits: PermissionU32) -> bool {
-    bits@.patomic == readiness
-  }
-}
-
 /// The bits that an event sets.
 spec fn bits_of(event: IoEvent) -> u32 {
   match (event.mode, event.closed()) {
@@ -131,34 +111,8 @@ spec fn bits_of(event: IoEvent) -> u32 {
   }
 }
 
-/// Shows that the event's resource had the bits of the event set at some moment. Any thread may
-/// have cleared them since.
-tracked struct BitsSet {
-  ghost event: IoEvent,
-}
-
-impl BitsSet {
-  proof fn new(event: IoEvent, tracked bits: &PermissionU32) -> (tracked r: Self)
-    requires
-      bits@.patomic == event.resource.resource().readiness.id(),
-      bits@.value & bits_of(event) == bits_of(event),
-    ensures r.event == event,
-  {
-    BitsSet { event }
-  }
-
-  /// `held` is what the lock of this resource had after that moment.
-  proof fn found(tracked self, held: Held) -> (tracked r: Marked)
-    requires held.inv(self.event.resource.resource().wakers_id()),
-    ensures
-      r.event() == self.event,
-      r.elsewhere() == held.elsewhere@.of(self.event.mode),
-  {
-    Marked { event: self.event, elsewhere: held.elsewhere@.of(self.event.mode) }
-  }
-}
-
-/// Shows that the event's bits were set, and who was found waiting for it afterwards.
+/// Shows that the event was counted, that its bits, and no others with them, were then set in its
+/// resource, and who was found waiting for it afterwards. Any thread may have cleared the bits since.
 pub tracked struct Marked {
   ghost event: IoEvent,
   ghost elsewhere: Option<WakerView>,
@@ -173,13 +127,24 @@ impl Marked {
   pub closed spec fn elsewhere(self) -> Option<WakerView> {
     self.elsewhere
   }
+
+  /// `held` is what the lock of this resource had after the bits were set.
+  proof fn new(event: IoEvent, tracked set: BitsSet, held: Held) -> (tracked r: Self)
+    requires
+      set.of() == event.resource.resource().readiness.id(),
+      set.bits() == bits_of(event),
+      held.inv(event.resource.resource().wakers_id()),
+    ensures
+      r.event() == event,
+      r.elsewhere() == held.elsewhere@.of(event.mode),
+  {
+    Marked { event, elsewhere: held.elsewhere@.of(event.mode) }
+  }
 }
 
 pub struct IoResource {
   id: ResourceId,
-  readiness: PAtomicU32,
-  /// Any thread may change the bits at any time.
-  bits: Tracked<AtomicInvariant<AtomicCellId, PermissionU32, BitsInv>>,
+  readiness: Readiness,
   /// Locked because the socket can be dropped or used on another thread.
   wakers: Lock<Held>,
   driver: Arc<IoDriver>,
@@ -196,11 +161,6 @@ impl View for IoResource {
 }
 
 impl IoResource {
-  #[verifier::type_invariant]
-  spec fn wf(self) -> bool {
-    self.bits@.constant() == self.readiness.id()
-  }
-
   pub closed spec fn wakers_id(&self) -> Loc {
     self.wakers.constant()
   }
@@ -214,12 +174,10 @@ impl IoResource {
   {
     let tracked (auth, half) = GhostVarAuth::new(WakersView { read: None, write: None });
     let held = Held { wakers: Wakers { read: None, write: None }, half: Tracked(half), elsewhere: Wakers { read: None, write: None } };
-    // Assume ready: the first attempt finds out.
-    let (readiness, Tracked(bits)) = PAtomicU32::new(READABLE | WRITABLE);
     let resource = IoResource {
       id,
-      bits: Tracked(AtomicInvariant::new(readiness.id(), bits, 0)),
-      readiness,
+      // Assume ready: the first attempt finds out.
+      readiness: Readiness::new(READABLE | WRITABLE),
       wakers: Lock::new(held, Ghost(auth.id())),
       driver,
       key: AtomicUsize::new(0),
@@ -250,7 +208,6 @@ impl IoResource {
       waker_view(r.1) == r.2@.elsewhere(),
       r.2@.event() == *event,
   {
-    proof { use_type_invariant(self); }
     let mode = event.mode;
     let closed = match mode {
       IoMode::Readable => event.read_closed,
@@ -262,22 +219,11 @@ impl IoResource {
       (IoMode::Writable, false) => WRITABLE,
       (IoMode::Writable, true) => WRITABLE | WRITE_CLOSED,
     };
-    // In this order: whoever sees the new count, but not yet the bits, asks the OS after the event
-    // came, so it may clear what it saw. The other way round, a `clear` between the two could take
-    // the new bits away.
-    self.count_event();
-    let tracked mut bits_set = None;
-    open_atomic_invariant!(self.bits.borrow() => bits => {
-      let before = self.readiness.fetch_or(Tracked(&mut bits), set);
-      proof {
-        assert((before | set) & set == set) by (bit_vector);
-        bits_set = Some(BitsSet::new(*event, &bits));
-      }
-    });
+    let Tracked(set) = self.readiness.note_event(set);
     let locked = self.wakers.lock();
     let held = locked.get();
     proof { auth.agree(held.half.borrow()); }
-    let tracked marked = bits_set.tracked_unwrap().found(*held);
+    let tracked marked = Marked::new(*event, set, *held);
     (held.wakers.of(mode), held.elsewhere.of(mode), Tracked(marked))
   }
 
@@ -343,62 +289,35 @@ impl IoResource {
   /// What is known now.
   #[inline]
   pub fn look(&self) -> Seen<'_> {
-    proof { use_type_invariant(self); }
-    let word;
-    open_atomic_invariant!(self.bits.borrow() => bits => { word = self.readiness.load(Tracked(&bits)); });
-    Seen { resource: self, word }
-  }
-
-  /// After 2^27 events it begins again, and leaves the bits as they are.
-  fn count_event(&self) {
-    proof { use_type_invariant(self); }
-    open_atomic_invariant!(self.bits.borrow() => bits => {
-      self.readiness.fetch_add_wrapping(Tracked(&mut bits), ONE_EVENT);
-    });
-  }
-
-  fn set(&self, new: u32) {
-    proof { use_type_invariant(self); }
-    open_atomic_invariant!(self.bits.borrow() => bits => { self.readiness.fetch_or(Tracked(&mut bits), new); });
+    Seen { resource: self, word: self.readiness.load() }
   }
 }
 
 // A socket may be used on another thread than its reactor's, which marks it ready meanwhile.
 impl Seen<'_> {
+  /// The OS was asked after this look, and had no more to read, or takes no more.
+  pub closed spec fn has_no_more(self, mode: IoMode) -> bool {
+    os_has_no_more(
+      self.resource.readiness.id(),
+      match mode { IoMode::Readable => READABLE, IoMode::Writable => WRITABLE },
+    )
+  }
+
   /// Notes that the OS had no more to read when it was asked after this look. If there was an event
   /// since the look, that may be news, for which no other event comes, and this does nothing.
   #[inline]
-  pub fn clear_readable(self) {
-    self.clear(READABLE);
+  pub fn clear_readable(self)
+    requires self.has_no_more(IoMode::Readable),
+  {
+    self.resource.readiness.clear(self.word, READABLE);
   }
 
   /// As `clear_readable`.
   #[inline]
-  pub fn clear_writable(self) {
-    self.clear(WRITABLE);
-  }
-
-  // It ends unless others change the word again and again.
-  #[verifier::exec_allows_no_decreases_clause]
-  #[inline]
-  fn clear(self, bit: u32) {
-    let resource = self.resource;
-    proof { use_type_invariant(resource); }
-    let mut word = self.word;
-    loop
-      invariant resource.wf(),
-    {
-      let result;
-      open_atomic_invariant!(resource.bits.borrow() => bits => {
-        result = resource.readiness.compare_exchange_weak(Tracked(&mut bits), word, word & !bit);
-      });
-      // Fails also if another task just cleared the other bit.
-      match result {
-        Ok(_) => return,
-        Err(now) if now / ONE_EVENT != self.word / ONE_EVENT => return,
-        Err(now) => word = now,
-      }
-    }
+  pub fn clear_writable(self)
+    requires self.has_no_more(IoMode::Writable),
+  {
+    self.resource.readiness.clear(self.word, WRITABLE);
   }
 }
 
@@ -442,7 +361,7 @@ impl IoResource {
   /// The reactor is gone: wakes who waits, for good.
   pub(crate) fn abandon(&self) {
     // In this order: whoever stores a waker later sees the bit after that.
-    self.set(ABANDONED);
+    self.readiness.set(ABANDONED);
     let locked = self.wakers.lock();
     let wakers = locked.get().wakers(true, true);
     drop(locked);
@@ -540,10 +459,10 @@ mod tests {
     let (a, _b) = UnixStream::pair().unwrap();
     let resource = register(&a);
     resource.look().clear_readable();
-    resource.count_event();
+    resource.readiness.count();
     let seen = resource.look();
     assert!(!seen.is_readable());
-    resource.set(READABLE);
+    resource.readiness.set(READABLE);
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     ReactorHandle::new().set_waker(seen, Interest::READABLE, Waker::from_std(wakes.clone().into()));
     assert_eq!(wakes.0.load(SeqCst), 1);
