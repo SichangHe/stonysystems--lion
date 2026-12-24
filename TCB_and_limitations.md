@@ -187,10 +187,12 @@ theorems:
   waker in a place of its own, without a log entry (see "What is proven about a `park`").
   A sleep that is polled in another runtime moves there; the old timer stays in the
   first until its time. **If another worker of the same runtime polls or drops it, the old timer goes back to its reactor**, by a
-  locked list beside it (`IoDriver::give_back`, plain Rust). That deregisters it before its next sleep, so the log
-  has this later than the task dropped the sleep, or with `result: false` if it had fired. No proof covers that the timer in the list is the
+  locked list beside it (`IoDriver::give_back`, plain Rust). That deregisters it before its next sleep: after up to 100 ms if its
+  worker sleeps, and later if that is in a long poll or in `block_in_place`. So the log has this later than the task dropped the sleep, or with `result: false` if it had fired. No proof covers that the timer in the list is the
   reactor's own: `ReactorId::has_made` compares the numbers of their wheels. `lion/tests/timers.rs` tests it. **Known limit**: a timer that
-  is dropped outside of the runtime, as in `spawn_blocking`, or that no worker made, still stays until its time, with its waker. A sleep that is reset or dropped in its own runtime is deregistered in the
+  is dropped outside of the runtime, as in `spawn_blocking`, or in another one, still stays until its time, with its waker. One that a thread in
+  `block_on` made, and that is dropped elsewhere, stays until its time has come and that thread is in `block_on` again, or until the thread ends.
+  A sleep that is reset or dropped in its own runtime is deregistered in the
   log at that point, with `result: true`, or `false` if its timer had fired. In the wheel it may
   stay until just before the next `park` (`pending_deregister`), and the proofs allow for that. The
   log has no deregistration if the sleep is dropped in another runtime or outside of all, or by a

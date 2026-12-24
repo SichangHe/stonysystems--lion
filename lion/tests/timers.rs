@@ -130,6 +130,31 @@ fn the_destructor_of_its_waker_can_wake_a_task() {
   assert!(cfg!(miri) || times[4] < LIMIT, "{times:?}");
 }
 
+/// Several at once: the reactor keeps the last one for the next timer, and returns its waker only later.
+#[test]
+fn the_destructors_of_their_wakers_can_set_timers() {
+  with_two(|send| async move {
+    let n_dropped = Arc::new(AtomicUsize::new(0));
+    let (done, is_done) = channel();
+    let wakers: Vec<_> = (0..3).map(|_| {
+      let n_dropped = n_dropped.clone();
+      let (timer, waker) = timer(HOUR, || (), move || {
+        // Panics if the reactor is in use.
+        drop(self::timer(HOUR, || (), || ()));
+        n_dropped.fetch_add(1, SeqCst);
+      });
+      send.send((timer, Duration::ZERO, done.clone())).unwrap();
+      waker
+    }).collect();
+    // This worker does not sleep before all three are in its list.
+    (0..3).for_each(|_| is_done.recv().unwrap());
+    for waker in wakers {
+      is_gone_after_sleeps(&waker).await;
+    }
+    assert_eq!(n_dropped.load(SeqCst), 3);
+  });
+}
+
 #[test]
 fn a_timer_may_be_due_as_it_is_dropped() {
   let n_woken = with_two(|send| async move {
