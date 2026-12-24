@@ -354,7 +354,7 @@ theorems:
     under the same lock. `Registration` cannot be copied and `deregister` uses it up, so this happens at most once.
   - `read_into` gives memory that is not initialized to a read of the OS (2 `unsafe` lines).
   - Missing, though `everything` has them: Unix sockets, pipes, `AsyncFd`, and moving a socket to the worker that uses it.
-- **`lion::spawn` in a task keeps the new task on the same worker**, also if others have nothing to do. In
+- **`lion::spawn` in a task gives the new task to the same worker.** It starts there, unless a worker without tasks steals it. In
   `MultiRuntime::block_on` it gives tasks to the workers in turn, as the runtime's handles do everywhere.
 - **The thread that calls `block_on` is no worker**: `worker_threads = 3` starts three. It runs what `block_on` is given and
   the tasks of `spawn_local`, and both only while it is inside `block_on`. `spawn_local` on a worker panics.
@@ -583,8 +583,8 @@ file:line is the `reactor_log_action!` invocation site —
 the single external_body attribute lives in the macro body (reactor ext.rs:27,
 only lion-reactor has such a macro), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
-of this, `grep -rn "verifier::external_body"` is auxiliary only (121 attribute
-lines stand for the 132 items); the AUTHORITATIVE inventory is these tables plus
+of this, `grep -rn "verifier::external_body"` is auxiliary only (109 attribute
+lines stand for the 120 items); the AUTHORITATIVE inventory is these tables plus
 the two macro-invocation lists. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -601,7 +601,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 132 items = 49 semantic + 17 ghost-log + 39 raw + 27 view.
+Tally: 120 items = 42 semantic + 17 ghost-log + 36 raw + 25 view.
 
 **A trusted function must not promise the impossible.** If wrong code can call it at a moment when it does, Verus accepts anything after the call, even
 `assert(false)`. An attack found five that did, one line away from today's code, so they now require more. None promises more than before.

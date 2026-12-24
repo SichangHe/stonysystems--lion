@@ -6,11 +6,12 @@ use lion::net::TcpStream;
 use lion::runtime::{Builder, MultiRuntime, RuntimeInstance};
 use lion::task::{spawn_local, yield_now, LocalSet};
 use lion::time::{sleep, timeout};
+use std::collections::HashSet;
 use std::future::{poll_fn, Future};
 use std::io::{Read, Write};
 use std::pin::pin;
 use std::sync::{mpsc, Arc, Mutex};
-use std::task::Poll;
+use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
@@ -35,13 +36,20 @@ async fn hop() {
   }
 }
 
+/// Is stolen `n` times, and then until it is at another worker than `first`.
+async fn hop_away(first: ThreadId, n: usize) {
+  for _ in 0..n { hop().await; }
+  while here() == first { hop().await; }
+}
+
 /// Polls `future` once, lets the task be stolen `n` times, and polls `future` again only when something wakes the task after that. `moved`
 /// is told when it waits.
 async fn moves_while_it_waits<T>(future: impl Future<Output = T>, n: usize, moved: mpsc::Sender<()>) -> T {
   let mut future = pin!(future);
+  let old_worker = here();
   let first = poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await;
   assert!(first.is_pending(), "it did not have to wait");
-  for _ in 0..n { hop().await; }
+  hop_away(old_worker, n).await;
   let mut is_first = true;
   poll_fn(|cx| {
     if std::mem::replace(&mut is_first, false) {
@@ -128,9 +136,10 @@ fn a_timer_of_the_old_worker_wakes() {
 #[test]
 fn a_timer_that_is_not_polled_again_wakes() {
   let order = on_worker(3, async {
+    let first = here();
     let mut all: FuturesUnordered<BoxFuture<'static, &str>> = FuturesUnordered::new();
     all.push(Box::pin(async { sleep(Duration::from_millis(700)).await; "timer" }));
-    all.push(Box::pin(async { hop().await; hop().await; "hops" }));
+    all.push(Box::pin(async move { hop_away(first, 2).await; "hops" }));
     let mut order = Vec::new();
     while let Some(name) = all.next().await { order.push(name); }
     order
@@ -198,10 +207,81 @@ fn a_socket_that_is_not_polled_again_wakes() {
     let (moved, is_moved) = mpsc::channel::<()>();
     let mut client = theirs.try_clone().unwrap();
     later(is_moved, move || client.write_all(b"x").unwrap());
+    let first = here();
     let mut all: FuturesUnordered<BoxFuture<'static, u8>> = FuturesUnordered::new();
     all.push(Box::pin(async move { ours.read_u8_().await }));
-    all.push(Box::pin(async move { hop().await; hop().await; moved.send(()).unwrap(); 0 }));
+    all.push(Box::pin(async move { hop_away(first, 2).await; moved.send(()).unwrap(); 0 }));
     assert_eq!((all.next().await, all.next().await), (Some(0), Some(b'x')));
+  });
+}
+
+/// Both halves wait at one worker, are stolen, and go on, each at any worker.
+#[test]
+fn halves_of_a_socket_move_apart() {
+  use lion::io::{AsyncReadExt, AsyncWriteExt};
+  const N: usize = 1 << 22;
+  // Under Miri a loop over all of it takes too long.
+  let is_right = |data: &[u8], n: usize| data.iter().enumerate().step_by(if cfg!(miri) { 9973 } else { 1 }).all(|(i, x)| *x == (i % n) as u8);
+  let make = |n: usize| (0..n).map(|x| x as u8).collect::<Vec<_>>().repeat(N / n + 1)[..N].to_vec();
+  on_worker(3, async move {
+    let (ours, theirs) = pair();
+    let (mut reader, mut writer) = ours.into_split();
+    let ((read_moved, may_write), (write_moved, may_read)) = (mpsc::channel(), mpsc::channel());
+    let (mut a, mut b) = (theirs.try_clone().unwrap(), theirs);
+    let (tell, told) = mpsc::channel();
+    later(may_write, move || a.write_all(&make(251)).unwrap());
+    later(may_read, move || {
+      let mut data = vec![0; N];
+      b.read_exact(&mut data).unwrap();
+      tell.send(is_right(&data, 249)).unwrap();
+    });
+    let reads = lion::spawn(async move {
+      let mut data = vec![0; N];
+      moves_while_it_waits(async { reader.read_exact(&mut data).await.unwrap() }, 1, read_moved).await;
+      (is_right(&data, 251), reader)
+    });
+    let writes = lion::spawn(async move {
+      moves_while_it_waits(async { writer.write_all(&make(249)).await.unwrap() }, 1, write_moved).await;
+      writer
+    });
+    let (reader, writer) = (reads.await.unwrap(), writes.await.unwrap());
+    assert!(reader.0 && told.recv_timeout(BOUND).unwrap());
+    drop(writer);
+  });
+}
+
+/// The old worker still has the waker. It must let go of it.
+#[test]
+fn what_waits_may_be_dropped_at_another_worker() {
+  struct Nothing;
+  impl Wake for Nothing {
+    fn wake(self: Arc<Self>) {}
+  }
+  on_worker(3, async {
+    for is_timer in [false, true] {
+      let wake = Arc::new(Nothing);
+      let is_there = Arc::downgrade(&wake);
+      let waker = Waker::from(wake);
+      if is_timer {
+        let mut timer = Box::pin(sleep(Duration::from_secs(3600)));
+        assert!(timer.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+        hop().await;
+        drop(timer);
+      } else {
+        let (mut ours, mut theirs) = pair();
+        assert!(pin!(ours.read_u8_()).poll(&mut Context::from_waker(&waker)).is_pending());
+        hop().await;
+        drop(ours);
+        theirs.set_read_timeout(Some(BOUND)).unwrap();
+        assert_eq!(theirs.read(&mut [0]).unwrap(), 0);
+      }
+      drop(waker);
+      let start = Instant::now();
+      while is_there.strong_count() > 0 {
+        assert!(start.elapsed() < BOUND, "the waker stays, timer: {is_timer}");
+        sleep(Duration::from_millis(5)).await;
+      }
+    }
   });
 }
 
@@ -238,24 +318,29 @@ fn local_tasks_never_move() {
 fn nothing_is_lost_while_all_steal() {
   let (n_tasks, n_rounds) = if cfg!(miri) { (6, 3) } else { (400, 60) };
   let rt = MultiRuntime::new(4).unwrap();
-  let all = rt.block_on(rt.handle().spawn(async move {
-    let mut threads = std::collections::HashSet::new();
+  let threads = Arc::new(Mutex::new(HashSet::new()));
+  rt.block_on(rt.handle().spawn(async move {
+    let start = Instant::now();
     // All start on one worker.
-    let tasks: Vec<_> = (0..n_tasks).map(|i| lion::spawn(async move {
-      let mut threads = Vec::new();
-      let (to, mut from) = lion::sync::mpsc::channel(1);
-      let echo = lion::spawn(async move { for k in 0..n_rounds { to.send(k).await.unwrap(); } });
-      for k in 0..n_rounds {
-        assert_eq!(from.recv().await, Some(k));
-        if (i + k) % 20 == 0 { sleep(Duration::from_millis(1)).await } else { yield_now().await }
-        threads.push(here());
-      }
-      echo.await.unwrap();
-      threads
-    })).collect();
-    for task in tasks { threads.extend(timeout(BOUND, task).await.expect("a task got lost").unwrap()); }
-    threads.len()
-  }));
-  assert!(cfg!(miri) || all.unwrap() > 1);
+    let tasks: Vec<_> = (0..n_tasks).map(|i| {
+      let threads = threads.clone();
+      lion::spawn(async move {
+        let (to, mut from) = lion::sync::mpsc::channel(1);
+        let echo = lion::spawn(async move { for k in 0..n_rounds { to.send(k).await.unwrap(); } });
+        for k in 0..n_rounds {
+          assert_eq!(from.recv().await, Some(k));
+          if (i + k) % 20 == 0 { sleep(Duration::from_millis(1)).await } else { yield_now().await }
+          threads.lock().unwrap().insert(here());
+        }
+        echo.await.unwrap();
+        // A worker that sleeps may take 100 ms to notice them.
+        while !cfg!(miri) && threads.lock().unwrap().len() == 1 {
+          assert!(start.elapsed() < BOUND, "nobody steals");
+          yield_now().await;
+          threads.lock().unwrap().insert(here());
+        }
+      })
+    }).collect();
+    for task in tasks { timeout(2 * BOUND, task).await.expect("a task got lost").unwrap(); }
+  })).unwrap();
 }
-
