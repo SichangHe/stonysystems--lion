@@ -38,7 +38,8 @@ pub struct StandStill(Vec<Arc<IoDriver>>);
 
 impl StandStill {
   pub fn new() -> Self {
-    let mut drivers = WAIT_FOR_US.with_borrow(Vec::clone);
+    // It may be destroyed already, if this is called in the destructor of another thread-local.
+    let mut drivers = WAIT_FOR_US.try_with(|drivers| drivers.borrow().clone()).unwrap_or_default();
     drivers.extend(with_current_reactor(|reactor| reactor.registrations.driver().clone()));
     StandStill(drivers)
   }
