@@ -14,7 +14,7 @@ use crate::proof::safety_preservation::*;
 use crate::proof::preservation_ext::*;
 use crate::proof::park_safety::*;
 use crate::resource_slab::ResourceSlab;
-use crate::proof::park_events::polls_nothing;
+use crate::proof::park_events::*;
 use vstd::prelude::*;
 
 verus! {

@@ -14,7 +14,7 @@ use crate::invariants::register_io_in_cycle::*;
 use crate::invariants::deregister_io_in_cycle::*;
 use crate::invariants::inbound_register_io_result::*;
 use crate::invariants::inbound_deregister_io_result::*;
-use crate::proof::park_events::polls_nothing;
+use crate::proof::park_events::*;
 use vstd::prelude::*;
 
 verus! {
