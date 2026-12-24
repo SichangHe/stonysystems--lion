@@ -20,6 +20,13 @@ for spec in "$DIR"/mutants/*.md; do
   if ! git -C "$ROOT" apply "$patch"; then
     echo "| $m | - | - | PATCH APPLY FAILED |" >> "$RES"; echo "$m: APPLY FAILED"; continue
   fi
+  if ! check=$("$ROOT/tools/check_source.py"); then
+    git -C "$ROOT" checkout -- lion-timer-wheel/src lion-executor/src lion-reactor/src lion-utility/src
+    first=$(echo "$check" | grep -m1 "^FLAG" | grep -oE "[a-z_/-]+\.rs:[0-9]+")
+    echo "| $m | - | CAUGHT | check_source.py: $first |" >> "$RES"
+    echo "$m: source check=CAUGHT first=$first"
+    continue
+  fi
   build=OK
   (cd "$ROOT/$crate" && cargo build --release >/dev/null 2>&1) || build=FAIL
   log="$DIR/results/$m-verify.log"

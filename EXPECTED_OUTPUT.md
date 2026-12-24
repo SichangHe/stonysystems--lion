@@ -31,7 +31,8 @@ read the tail of the output, not just the exit code.
 
 ## `./ci.sh` — verifying the proofs
 
-Verbose by design: ~30,000 lines, the great majority of them Verus `note:` lines
+It needs `python3`: first, `tools/check_source.py` looks for what Verus cannot notice, and prints only if it finds a fault.
+Then it is verbose by design: ~30,000 lines, the great majority of them Verus `note:` lines
 about automatically chosen quantifier triggers (~4,100 of them). They appear on a
 fully passing run. Each crate's block ends in `PASSED`:
 

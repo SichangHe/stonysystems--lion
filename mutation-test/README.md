@@ -25,7 +25,7 @@ mutant), then human-reviewed and locked before execution.
    under mutants/. During execution only anchor-text drift may be fixed;
    mutants must not be replaced.
 2. **Catch criterion**: run `./verify.sh` for the mutated crate; any error /
-   nonzero exit = CAUGHT. Record the FIRST failing invariant/contract (a
+   nonzero exit = CAUGHT. (Later addition: or `tools/check_source.py` refuses it.) Record the FIRST failing invariant/contract (a
    column of the traceability matrix).
 3. **Validity (both required)**: each mutant must (a) pass plain
    `cargo build` (otherwise it exercises the type system, not the verifier);
@@ -66,6 +66,9 @@ M28 came with the proof that everyone in line is served some day (`sync/served.r
 A review of that proof found M29 and M30. Verus rejects them since `Acquire::step` and `Permit::give_back` promise more.
 A second review found M31 to M36: permits that get lost after the lock was left. Verus rejects them since each function on the way to the caller says what the lock saw.
 A third found M37 to M42, where such a contract was missing or too weak.
+
+An attack on the reactor's proof found M43 and M44. Verus rejects them since `park` and `set_waker` promise more.
+Verus accepts M45 and M46, and always will: `tools/check_source.py`, which `ci.sh` and `run.sh` run first, rejects them.
 
 ## Expected output
 
