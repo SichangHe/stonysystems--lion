@@ -18,6 +18,8 @@ impl InterruptHandleInner {
     }))
   }
 
+  // TODO: a thread that is paused between the two steps delays the wakes of all others: they see the flag
+  // and return, and the worker may sleep on for up to 100 ms.
   pub fn wake(&self) {
     if !self.0.notified.swap(true, Ordering::AcqRel) {
       self.0.waker.wake().expect("failed to wake reactor");

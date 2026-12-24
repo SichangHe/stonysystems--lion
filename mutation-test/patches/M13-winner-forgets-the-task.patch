@@ -1,0 +1,16 @@
+diff --git a/lion-executor/src/types/task.rs b/lion-executor/src/types/task.rs
+index fcd28ff..949f71b 100644
+--- a/lion-executor/src/types/task.rs
++++ b/lion-executor/src/types/task.rs
+@@ -270,6 +270,11 @@ impl TaskRef {
+     if !won {
+       return Tracked(r.tracked_unwrap_err());
+     }
++    // M13: the winner says that the task was woken already
++    let (woken, Tracked(again)) = self.peek(Tracked(one));
++    if woken {
++      return Tracked(again.tracked_unwrap());
++    }
+     let tracked Won { ticket, member, slot } = r.tracked_unwrap();
+     let task = self.clone();
+     match ctx.queue().push_woken(task, Tracked(ticket), Tracked(member), Tracked(slot)) {

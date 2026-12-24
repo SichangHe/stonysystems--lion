@@ -82,15 +82,24 @@ theorems:
   nothing today and is ready for the generational-id restoration.
 - **What the ticket proof covers** (task wakes): a live task that is woken or is being polled
   has exactly one ticket, and a place answers for it (`Bits`, `WokenInv`, `TaskSet`,
-  `Place`). Whoever wakes a task gets a proof (`WakeNoted`) that it was queued, is due to be
-  queued, or finished; a task woken during its poll cannot go idle. This holds for wakes from any
+  `Place`). Whoever wakes a task must end with a proof (`WakeNoted`): that the task was woken already or had
+  finished before this wake, that this thread put it into the queue, or that the executor is gone. Trusted: the plain Rust
+  of the waker makes one `OneWake` per call; a task woken during its poll cannot go idle. This holds for wakes from any
   thread. In the step in which a thread wins a wake, the log of the queue gets the entry `Waking`,
   and the ticket then goes into the queue. A turn that ends with the task unfinished takes a
   proof (`Polled`) that `poll_future` ran in this very turn. A task leaves the live set only after
   its future returned `Ready` or panicked. Not covered:
   - A wake that nobody sends.
-  - How long a thread may take between `Waking` and `Joined`, which includes its wait for the lock. No
-    bound is assumed yet. The theorem will need one, in ticks.
+  - The delay when a thread is paused while it tells the worker: `InterruptHandle::wake` sets a flag and then makes
+    a system call. If it stops between the two, other threads see the flag and skip their call, so
+    the worker may sleep on for up to 100 ms. Their tasks are in the queue, and the worker finds them after its sleep.
+  - What follows a panic. The panic of a task leaves its tick without an end in the log, and that of a foreign waker
+    inside the reactor's park leaves the ghost sleep token as if the worker slept. `block_on`, which is not
+    verified, calls `tick` again after both, though what `tick` requires is not shown then. The code uses neither
+    the log nor the token.
+  - That a thread which won a wake ever goes on. Proven is that its wake cannot return before the task has
+    joined, and that each `Joined` of a woken task has its own `Waking` before it. How long it may
+    take, which includes its wait for the lock, is not bounded yet. The theorem will need a bound, in ticks.
   - That shutdown and the last reference free everything. Tests under Miri check that.
 - **Memory ordering is only tested.** vstd's atomics, which hold a task's bits and its count, are
   sequentially consistent, but its contracts say nothing about what else one thread sees of another's writes.
@@ -298,11 +307,11 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/io_event_queue.rs:21 | `IoEventQueue::with_capacity` | raw | no ensures (opaque effect) |
 | src/types/source.rs:6 | `struct Source` | view | opaque wrapper of `&mut dyn mio::event::Source` |
 | src/types/source.rs:14 | `Source::view` | view | uninterpreted spec view onto `SourceView` |
-| src/types/interrupt_handle.rs:34 | `struct InterruptHandle` | view | opaque wrapper (Arc + AtomicBool + mio::Waker) |
-| src/types/interrupt_handle.rs:42 | `InterruptHandle::view` | view | uninterpreted spec view (`int`) |
-| src/types/interrupt_handle.rs:49 | `InterruptHandle::clone` | raw | no ensures (opaque effect) |
-| src/types/interrupt_handle.rs:58 | `InterruptHandle::wake` | raw | no ensures (opaque effect) — cross-thread mio wake, dedup via AtomicBool |
-| src/types/interrupt_handle.rs:63 | `InterruptHandle::reset` | raw | no ensures (opaque effect) — clears the notified flag, returns what it was |
+| src/types/interrupt_handle.rs:38 | `struct InterruptHandle` | view | opaque wrapper (Arc + AtomicBool + mio::Waker) |
+| src/types/interrupt_handle.rs:46 | `InterruptHandle::view` | view | uninterpreted spec view (`int`) |
+| src/types/interrupt_handle.rs:53 | `InterruptHandle::clone` | raw | no ensures (opaque effect) |
+| src/types/interrupt_handle.rs:62 | `InterruptHandle::wake` | raw | no ensures (opaque effect) — cross-thread mio wake, dedup via AtomicBool |
+| src/types/interrupt_handle.rs:67 | `InterruptHandle::reset` | raw | no ensures (opaque effect) — clears the notified flag, returns what it was |
 | src/reactor/timer.rs:415 | `Reactor::next_deadline` | raw | no ensures (opaque effect) — reads wheel's next deadline |
 | src/reactor/timer.rs:424 | `Reactor::flush_pending_deregister` | raw | no ensures (opaque effect) — applies the deferred wheel + slab removal, state havoced |
 | src/types/io_result.rs:6 | `struct IoError` | view | opaque wrapper of `std::io::Error` |

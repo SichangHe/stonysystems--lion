@@ -49,6 +49,8 @@ all other woken ones, and M09 polls the newest task first. Verus catches M05–M
 stress, C1, M05–M08 and M12 hang 3 times out of 3. M09, which only breaks the order, and M11, which changes only
 the proof, pass.
 
+M13 is new too. A review found that Verus accepted it; since `OneWake`, Verus rejects it. The test `queue_from_threads` in lion-utility hangs on it.
+
 ## Expected output
 
 Traceability matrix:

@@ -471,10 +471,18 @@ pub tracked struct Bits {
 /// Shows that a wake of a task took effect: the task was seen queued, or due to be queued
 /// after the poll that is running, or finished, or whoever won the wake put it into the queue and
 /// told the worker. If the executor is gone, nothing is left to do. `block_on`'s stand-in is
-/// polled when its flag is set, which no proof covers. Only the functions below and
-/// `Bits::noted` make one.
+/// polled when its flag is set, which no proof covers. Only the functions below, `Bits::noted`
+/// and `Bits::wake` make one.
 pub tracked struct WakeNoted {
   ghost sm_id: InstanceId,
+}
+
+/// One call of a waker. It is used up by the look at the bits that finds the task woken already, or by the step that
+/// wins the wake. So whoever won cannot say afterwards that the task was woken already: only adding the
+/// task to the queue gives them a `WakeNoted`. Trusted: the waker's plain Rust makes one per call,
+/// and nobody else does.
+pub tracked struct OneWake {
+  ghost private: (),
 }
 
 impl WakeNoted {
@@ -565,7 +573,8 @@ impl Bits {
     &&& self.member == old.member
   }
 
-  pub proof fn noted(tracked &self, k: BitsKey) -> (tracked r: WakeNoted)
+  /// The task was woken already, or is done.
+  pub proof fn noted(tracked &self, k: BitsKey, tracked one: OneWake) -> (tracked r: WakeNoted)
     requires
       self.agrees(k),
       !(self.state.value() is Idle) && !(self.state.value() is Running),
@@ -577,8 +586,15 @@ impl Bits {
 
   /// The bit `QUEUED` was just set. If the task was idle, whoever did that has the ticket now,
   /// and must `send` it in this same step.
-  pub proof fn wake(tracked &mut self, k: BitsKey, tracked sm: &TaskSm::Instance, tracked accepted: &TaskSm::accepted, before: Bits)
-    -> (tracked r: Option<(TaskSm::ticket, GhostSingleton<nat>)>)
+  pub proof fn wake(
+    tracked &mut self,
+    k: BitsKey,
+    tracked sm: &TaskSm::Instance,
+    tracked accepted: &TaskSm::accepted,
+    before: Bits,
+    tracked one: OneWake,
+  )
+    -> (tracked r: Result<(TaskSm::ticket, GhostSingleton<nat>), WakeNoted>)
     requires
       BitsInv::inv(k, before),
       sm.id() == k.sm_id && accepted.instance_id() == k.sm_id,
@@ -588,15 +604,15 @@ impl Bits {
     ensures
       final(self).agrees(k),
       final(self).state.value() == before.state.value().woken(),
-      r is Some <==> before.perm.value() == 0,
+      r is Ok <==> before.perm.value() == 0,
       match r {
-        Some((ticket, member)) => {
+        Ok((ticket, member)) => {
           &&& final(self).state.value() is Queued && final(self).live is Some
           &&& ticket.instance_id() == k.sm_id && ticket.value() is None
           &&& final(self).holder.value() == Some(ticket.value())
           &&& member.id() == k.ids.members && member@ == k.addr
         },
-        None => BitsInv::inv(k, *final(self)),
+        Err(noted) => BitsInv::inv(k, *final(self)) && noted.sm_id() == k.sm_id,
       },
   {
     sm.accepted_is_not_new(&self.state, accepted);
@@ -604,12 +620,12 @@ impl Bits {
     if before.state.value() is Idle {
       sm.no_holder_without_ticket(&self.state, &self.holder);
       let tracked ticket = sm.wake(&mut self.state, &mut self.holder);
-      Some((ticket, self.member.tracked_take()))
+      Ok((ticket, self.member.tracked_take()))
     } else {
       if before.state.value() is Running {
         sm.keep_ticket(TaskState::RunningWoken, &mut self.state);
       }
-      None
+      Err(WakeNoted { sm_id: k.sm_id })
     }
   }
 
