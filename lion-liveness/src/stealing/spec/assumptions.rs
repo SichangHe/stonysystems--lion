@@ -149,8 +149,8 @@ pub open spec fn task_log_fits(s: RuntimeState, tid: TaskId) -> bool {
   is_idle(s, tid) ==> {
     &&& s.tasks.contains_key(tid) && task_log_ends_with_pending(s.tasks[tid])
     &&& waits_have_events(s, tid)
-    // PROVEN in lion-utility for each kind of handle: a poll that ends Pending has asked for a wake. NOT COVERED, and not in the
-    // original Lion either, also with one worker: a poll that asks for nothing new, as with `FuturesUnordered`, which polls only the woken
+    // PROVEN in lion-utility for each kind of handle: a poll that ends Pending has asked for a wake. NOT COVERED, also with
+    // one worker: a poll that asks for nothing new, as with `FuturesUnordered`, which polls only the woken
     // futures of a task.
     &&& utilities_inv(s.tasks[tid])
   }

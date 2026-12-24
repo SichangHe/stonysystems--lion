@@ -16,7 +16,7 @@
 //! sees it in the list, or somebody who searches, for whom the same holds. That is why `Relaxed` is enough for that read.
 //!
 //! Nothing here is proven. A mistake loses no task: each worker looks at all queues every 100 ms, and the wake of a task's own worker
-//! does not depend on this. The crew has only numbers of workers, counts and interrupts. It runs no code of the user. Nobody may call it
+//! does not depend on this. But it can also cost a CPU: workers without tasks could wake each other in a ring. The crew has only numbers of workers, counts and interrupts. It runs no code of the user. Nobody may call it
 //! with the lock of a queue.
 //!
 //! Why no verified atomics with two counts: the list and its lock are needed to choose who is woken, and verified code cannot call an interrupt without a new

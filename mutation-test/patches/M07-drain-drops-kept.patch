@@ -1,5 +1,5 @@
 diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
-index 718f7b4..3537e77 100644
+index 9613c67..dbb2f28 100644
 --- a/lion-executor/src/types/queues.rs
 +++ b/lion-executor/src/types/queues.rs
 @@ -1159,7 +1159,7 @@ impl Locked<'_> {

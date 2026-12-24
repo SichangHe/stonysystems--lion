@@ -147,12 +147,13 @@ theorems:
     its lock. Before a sleep `Executor::park` asks all once more. If one has a task, it does not sleep. Tested in
     `steal_tests.rs` and `lion/tests/stealing.rs`.
   - **That a sleeping worker learns of a task that comes to a busy one.** `src/crew.rs` wakes it: plain Rust, called by `WakeCtx::tell`,
-    `block_on_woken_before_sleep`, `awake` and the poll. **Nothing of it is proven.** A mistake there costs time, not a task: such a task
-    may wait up to 100 ms for a thief, or until its own worker is free. The wake of a task's own worker comes first and does not depend on it.
+    `block_on_woken_before_sleep`, `awake` and the poll. **Nothing of it is proven.** A mistake there loses no task, but costs time: such a task
+    may wait up to 100 ms for a thief, or until its own worker is free. It can also cost a whole CPU for ever, if workers without tasks wake each other
+    in a ring. Such a mistake was there, and `lion/tests/idle.rs` now looks for it. The wake of a task's own worker comes first and does not depend on it.
     Whoever sends a task looks at the list of sleepers after the task joined; a worker looks at all queues after it entered the list. The first is so in
     `tell`, which needs the proof that the task joined. The second is so in `Executor::park`, by reading. Miri tests both on a
     copy of these steps (`crew.rs`, 32 seeds), and finds each of them turned round. `lion/tests/wakes_end_sleeps.rs` tests the real ones, also that
-    a task does not wait for a woken worker that has one of its own. `lion/tests/idle.rs` tests that workers without tasks sleep, and do not wake each other for ever.
+    a task does not wait for a woken worker that has one of its own.
     With one worker or `never_steal` there is no crew.
   - **Known cost, not measured in detail:** before a sleep, an idle worker takes the lock of each other queue. Two tasks that wake each other in turn, beside
     idle workers, are stolen again and again.
@@ -441,8 +442,7 @@ theorems:
     (`lion-utility/tests/{socket_threads,socket_threads_review,other_thread}.rs`).
   - **Not covered:** the second of two tasks that wait for one direction of a socket of their own worker; a task that waits for a quiet
     socket of its own worker and a busy one of another; and a task that polls only some
-    of its futures and asks for nothing new, as with `FuturesUnordered`. The original Lion does not cover the latter either, also with one
-    worker.
+    of its futures and asks for nothing new, as with `FuturesUnordered`. The last one also with one worker.
   - Three whole runs show that the assumptions do not contradict each other. In each, a task is stolen. In `stealing/proof/example_run.rs`
     it yields once, in `example_run_with_a_timer.rs` it then waits for a timer, and in `example_run_with_a_wait_elsewhere.rs` for a socket
     of its old worker. In the last one the old worker hangs, so the wake
@@ -742,9 +742,9 @@ invariants, which every function of `Reactor` keeps:
 | src/types/waker.rs:95 | `WakeCtx::wake_block_on` | raw | no ensures: sets the flag for a wake of `block_on`'s own future, and ends the sleep if called on another thread |
 | src/types/waker.rs:106 | `WakeCtx::take_block_on_woken` | raw | no ensures: takes that flag |
 | src/types/waker.rs:113 | `WakeCtx::will_sleep` | semantic | notes the worker's thread, whose own wakes end no sleep, and raises the flag of the interrupt. The only way to the stage `AboutToSleep`, with nothing looked at yet |
-| src/types/waker.rs:131 | `WakeCtx::block_on_woken_before_sleep` | semantic | `take_block_on_woken`; the sleep token gets what it returns. If the worker has nothing to do, it also enters the list of sleepers of its runtime (`crew.rs`), of which nothing is promised or proven. A mistake there costs up to 100 ms |
-| src/types/waker.rs:152 | `WakeCtx::awake` | raw | no ensures: lowers the flag of the interrupt. Requires that the worker will not wait before it raises the flag again. Also takes the worker out of the list of sleepers (`crew.rs`, nothing proven; a mistake costs up to 100 ms) |
-| src/types/waker.rs:165 | `WakeCtx::tell` | semantic | ends the sleep of the worker, unless this is its thread. Takes the proof that a task joined, and hands out one (`Told`) that the worker was told of it. After that, if the worker is busy, it also wakes a sleeping one, which may steal the task (`crew.rs`). `Told` says nothing of this, and nothing of it is proven. A mistake costs up to 100 ms |
+| src/types/waker.rs:131 | `WakeCtx::block_on_woken_before_sleep` | semantic | `take_block_on_woken`; the sleep token gets what it returns. If the worker has nothing to do, it also enters the list of sleepers of its runtime (`crew.rs`), of which nothing is promised or proven. A mistake there costs up to 100 ms per task, or a CPU |
+| src/types/waker.rs:152 | `WakeCtx::awake` | raw | no ensures: lowers the flag of the interrupt. Requires that the worker will not wait before it raises the flag again. Also takes the worker out of the list of sleepers (`crew.rs`, nothing proven; a mistake costs up to 100 ms per task, or a CPU) |
+| src/types/waker.rs:165 | `WakeCtx::tell` | semantic | ends the sleep of the worker, unless this is its thread. Takes the proof that a task joined, and hands out one (`Told`) that the worker was told of it. After that, if the worker is busy, it also wakes a sleeping one, which may steal the task (`crew.rs`). `Told` says nothing of this, and nothing of it is proven. A mistake costs up to 100 ms per task, or a CPU |
 | src/executor/ext.rs:50 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
 | src/executor/ext.rs:62 | `Executor::flush_dropped_timers` | raw | ensures only that nothing but the reactor changes — takes the last dropped timer out of the wheel and drops its waker, which may run any code |
 | src/executor/ext.rs:73 | `Executor::park_raw` | semantic | the reactor's park, once: up to 100 ms if `wait`, else not at all. Requires the stage for that, and ensures that it needs a new look to wait again. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the queue. Verified code logs the park |

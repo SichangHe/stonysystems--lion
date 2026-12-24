@@ -1,5 +1,5 @@
 diff --git a/lion-executor/src/crew.rs b/lion-executor/src/crew.rs
-index ec03528..c5c2f06 100644
+index 5b59b35..3574473 100644
 --- a/lion-executor/src/crew.rs
 +++ b/lion-executor/src/crew.rs
 @@ -174,7 +174,7 @@ impl Member {
