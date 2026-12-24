@@ -130,14 +130,6 @@ impl WakeCtx {
     (tls::thread_id() == self.thread_id, Tracked::assume_new())
   }
 
-  #[verifier::external_body]
-  #[inline(always)]
-  pub fn is_same(self: &Arc<Self>, other: &Arc<Self>) -> (r: bool)
-    ensures r ==> self == other,
-  {
-    Arc::ptr_eq(self, other)
-  }
-
   /// `block_on`'s future wants another poll.
   #[verifier::external_body]
   pub fn wake_block_on(&self) {

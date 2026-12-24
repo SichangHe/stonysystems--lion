@@ -91,17 +91,26 @@ impl Runtime {
     // Stands in for `future`, which stays on this stack.
     let task = NewTask::new(std::future::ready(()), self.handle.inner.ctx.clone()).into_block_on();
 
+    let _wake_outer = WakesOuterBlockOn(&self.handle.inner.ctx);
     loop {
       self.handle.inner.ctx.take_block_on_woken();
       let poll_result = types::with_task_context(&task, |cx| future.as_mut().poll(cx));
       if let Poll::Ready(result) = poll_result {
-        // If this call is nested in another `block_on`, that one's wakes used the same flag.
-        self.handle.inner.ctx.wake_block_on();
         return result;
       }
       let mut exec = self.executor.borrow_mut();
       exec.tick();
     }
+  }
+}
+
+/// If a `block_on` is nested in another one, both use the same flag for wakes. So when it ends, also
+/// by a panic, the outer one polls its future again before it sleeps.
+struct WakesOuterBlockOn<'a>(&'a WakeCtx);
+
+impl Drop for WakesOuterBlockOn<'_> {
+  fn drop(&mut self) {
+    self.0.wake_block_on();
   }
 }
 
