@@ -48,6 +48,9 @@ milder now: M09 takes the second task and puts the head last, which only breaks 
 passes stress. C1 drops spawned tasks now, since no trusted function passes on wakes any more.
 C1 and M05–M08 hang stress.
 
+M24 and M25 are in the semaphore. Verus accepted both before, and rejects them since the semaphore says who leaves its line, and
+returns a receipt for the wakers that it called. A review found M26, which a first version of that receipt would have accepted.
+
 ## Expected output
 
 Traceability matrix:

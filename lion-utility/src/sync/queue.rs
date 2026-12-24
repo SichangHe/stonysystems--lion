@@ -600,9 +600,32 @@ impl Wakers {
   }
 
   #[verifier::external_body]
-  pub(crate) fn wake(self) {
+  pub(crate) fn wake(self) -> (r: Tracked<Called>)
+    ensures r@.wakers() == self.all(),
+  {
     self.first.into_iter().chain(self.rest).for_each(Waker::wake);
+    Tracked::assume_new()
   }
+}
+
+/// Shows that these wakers were called. Only `Wakers::wake` makes one, and nothing outside this file can.
+pub(crate) tracked struct Called {
+  ghost wakers: Seq<Waker>,
+}
+
+impl Called {
+  pub(crate) closed spec fn wakers(self) -> Seq<Waker> {
+    self.wakers
+  }
+}
+
+/// Those of `wakers`, if there are any.
+pub(crate) open spec fn all_of(wakers: Option<Wakers>) -> Seq<Waker> {
+  match wakers { Some(wakers) => wakers.all(), None => Seq::empty() }
+}
+
+pub(crate) open spec fn called_by(called: Option<Called>) -> Seq<Waker> {
+  match called { Some(called) => called.wakers(), None => Seq::empty() }
 }
 
 }
