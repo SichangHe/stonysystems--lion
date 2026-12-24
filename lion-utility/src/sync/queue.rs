@@ -7,6 +7,7 @@ use crate::sync::channel_kernel::ChannelKernel;
 use crate::sync::channel_kernel::ch_wf;
 use lion_executor::contain;
 use std::collections::VecDeque;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::task::Waker;
 use vstd::prelude::*;
 
@@ -655,6 +656,43 @@ impl<I: Iterator<Item = Waker>> Drop for WakeAll<I> {
   fn drop(&mut self) {
     for waker in &mut self.0 {
       contain(|| waker.wake());
+    }
+  }
+}
+
+/// Runs `then` also if `first` panics, before that panic goes on.
+#[inline(always)]
+pub(crate) fn both(first: impl FnOnce(), then: impl FnOnce()) {
+  struct Then<F: FnOnce()>(Option<F>);
+
+  impl<F: FnOnce()> Drop for Then<F> {
+    #[inline(always)]
+    fn drop(&mut self) {
+      if let Some(then) = self.0.take() {
+        contain(then);
+      }
+    }
+  }
+
+  let mut then = Then(Some(then));
+  first();
+  if let Some(then) = then.0.take() {
+    then();
+  }
+}
+
+/// One by one, as two panics at once would abort the process. The first goes on, unless there is one already.
+pub(crate) fn drop_each<T>(values: impl IntoIterator<Item = T>) {
+  let drop_one = |value| catch_unwind(AssertUnwindSafe(|| drop(value))).err();
+  let mut panics = values.into_iter().filter_map(drop_one);
+  let first = panics.next();
+  // Dropping a panic could panic too.
+  panics.for_each(std::mem::forget);
+  if let Some(panic) = first {
+    if std::thread::panicking() {
+      std::mem::forget(panic);
+    } else {
+      resume_unwind(panic);
     }
   }
 }
