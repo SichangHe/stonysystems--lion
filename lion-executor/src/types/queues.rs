@@ -104,21 +104,21 @@ pub tracked struct QueueEntry {
 impl QueueEntry {
   /// It is what the queue's ghost state names `entry`.
   pub open spec fn wf(self, k: CtxIds, ptr: *mut TaskHeader, entry: Entry) -> bool {
-    let sm_id = self.task.token.instance_id();
+    let ticket_issuer = self.task.token.instance_id();
     &&& entry == (Entry { addr: ptr@.addr as nat, id: self.task.header().id@, spawned: self.claim is New })
     &&& self.task.wf(ptr)
     &&& self.task.header().ctx.ids() == k
     &&& self.task.accepted is Some <==> self.claim is Woken
     &&& match self.claim {
       Claim::Woken { ticket, member } => {
-        &&& ticket.instance_id() == sm_id && ticket.value() == Some(Place::Listed(k.queue.set))
+        &&& ticket.instance_id() == ticket_issuer && ticket.value() == Some(Place::Listed(k.queue.set))
         &&& member.id() == k.members && member@ == ptr@.addr
       },
       Claim::New { owner, newcomer, id } => {
         &&& owner.wf(ptr) && owner.future.pollable()
         &&& owner.header().ctx == self.task.header().ctx
         &&& owner.header().id == self.task.header().id
-        &&& owner.sm_id() == sm_id && newcomer.instance_id() == sm_id
+        &&& owner.ticket_issuer() == ticket_issuer && newcomer.instance_id() == ticket_issuer
         &&& id.names(k.tasks, entry.id)
       },
     }
@@ -694,7 +694,7 @@ impl WokenQueue {
     requires
       task.accepted(),
       self.key() == task.ctx_ids(),
-      ticket.instance_id() == task.sm_id() && ticket.value() == Some(Place::Sent),
+      ticket.instance_id() == task.ticket_issuer() && ticket.value() == Some(Place::Sent),
       member.id() == self.key().members && member@ == task@,
       slot.instance_id() == self.key().queue.sm && slot.value() == task.id(),
     ensures

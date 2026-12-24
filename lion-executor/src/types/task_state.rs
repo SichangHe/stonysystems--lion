@@ -474,7 +474,7 @@ pub tracked struct Flags {
 /// polled when its flag is set, which no proof covers. Only the functions below, `Flags::noted`
 /// and `Flags::wake` make one.
 pub tracked struct WakeNoted {
-  ghost sm_id: InstanceId,
+  ghost ticket_issuer: InstanceId,
 }
 
 /// One call of a waker. It is used up by the look at the flags that finds the task woken already, or by the step that
@@ -492,16 +492,16 @@ impl WakeNoted {
       told.joined() == (Joined { id: task.id(), how: How::Woken }),
       told.queue() == task.ctx_ids().queue.sm,
     ensures
-      r.sm_id() == task.sm_id(),
+      r.ticket_issuer() == task.ticket_issuer(),
   {
-    WakeNoted { sm_id: task.sm_id() }
+    WakeNoted { ticket_issuer: task.ticket_issuer() }
   }
 
   pub proof fn gone(tracked gone: &Gone, task: &TaskRef) -> (tracked r: Self)
     requires gone.queue() == task.ctx_ids().queue.sm,
-    ensures r.sm_id() == task.sm_id(),
+    ensures r.ticket_issuer() == task.ticket_issuer(),
   {
-    WakeNoted { sm_id: task.sm_id() }
+    WakeNoted { ticket_issuer: task.ticket_issuer() }
   }
 
   /// The task joined, on the worker's own thread.
@@ -511,13 +511,13 @@ impl WakeNoted {
       joined.instance_id() == task.ctx_ids().queue.sm,
       here@ == task.ctx_ids().thread,
     ensures
-      r.sm_id() == task.sm_id(),
+      r.ticket_issuer() == task.ticket_issuer(),
   {
-    WakeNoted { sm_id: task.sm_id() }
+    WakeNoted { ticket_issuer: task.ticket_issuer() }
   }
 
-  pub closed spec fn sm_id(self) -> InstanceId {
-    self.sm_id
+  pub closed spec fn ticket_issuer(self) -> InstanceId {
+    self.ticket_issuer
   }
 }
 
@@ -525,7 +525,7 @@ pub struct FlagsInv;
 
 pub ghost struct FlagsKey {
   pub flags: int,
-  pub sm_id: InstanceId,
+  pub ticket_issuer: InstanceId,
   pub addr: nat,
   pub id: TID,
   pub ids: CtxIds,
@@ -555,8 +555,8 @@ impl Flags {
   pub open spec fn agrees_but_state(self, k: FlagsKey) -> bool {
     let v = self;
     &&& v.perm.id() == k.flags
-    &&& v.state.instance_id() == k.sm_id
-    &&& v.holder.instance_id() == k.sm_id
+    &&& v.state.instance_id() == k.ticket_issuer
+    &&& v.holder.instance_id() == k.ticket_issuer
     &&& match v.listed {
       Some(m) => m@ == k.addr && v.holder.value() == Some(Some(Place::Listed(m.id()))),
       None => !(v.holder.value() matches Some(Some(Place::Listed(_)))),
@@ -579,9 +579,9 @@ impl Flags {
       self.agrees(k),
       !(self.state.value() is Idle) && !(self.state.value() is Running),
     ensures
-      r.sm_id() == k.sm_id,
+      r.ticket_issuer() == k.ticket_issuer,
   {
-    WakeNoted { sm_id: k.sm_id }
+    WakeNoted { ticket_issuer: k.ticket_issuer }
   }
 
   /// The flag `QUEUED` was just set. If the task was idle, whoever did that has the ticket now,
@@ -597,7 +597,7 @@ impl Flags {
     -> (tracked r: Result<(TaskSm::ticket, GhostSingleton<nat>), WakeNoted>)
     requires
       FlagsInv::inv(k, before),
-      sm.id() == k.sm_id && accepted.instance_id() == k.sm_id,
+      sm.id() == k.ticket_issuer && accepted.instance_id() == k.ticket_issuer,
       *old(self) == (Flags { perm: old(self).perm, ..before }),
       old(self).perm.id() == before.perm.id(),
       old(self).perm.value() == before.perm.value() | QUEUED,
@@ -608,11 +608,11 @@ impl Flags {
       match r {
         Ok((ticket, member)) => {
           &&& final(self).state.value() is Queued && final(self).live is Some
-          &&& ticket.instance_id() == k.sm_id && ticket.value() is None
+          &&& ticket.instance_id() == k.ticket_issuer && ticket.value() is None
           &&& final(self).holder.value() == Some(ticket.value())
           &&& member.id() == k.ids.members && member@ == k.addr
         },
-        Err(noted) => FlagsInv::inv(k, *final(self)) && noted.sm_id() == k.sm_id,
+        Err(noted) => FlagsInv::inv(k, *final(self)) && noted.ticket_issuer() == k.ticket_issuer,
       },
   {
     sm.accepted_is_not_new(&self.state, accepted);
@@ -625,7 +625,7 @@ impl Flags {
       if before.state.value() is Running {
         sm.keep_ticket(TaskState::RunningWoken, &mut self.state);
       }
-      Err(WakeNoted { sm_id: k.sm_id })
+      Err(WakeNoted { ticket_issuer: k.ticket_issuer })
     }
   }
 
@@ -641,15 +641,15 @@ impl Flags {
     -> (tracked r: TaskSm::ticket)
     requires
       old(self).agrees(k),
-      sm.id() == k.sm_id,
-      ticket.instance_id() == k.sm_id,
+      sm.id() == k.ticket_issuer,
+      ticket.instance_id() == k.ticket_issuer,
       ticket.value() is None,
       waking.instance_id() == k.ids.queue.sm && waking.value() == k.id,
     ensures
       final(self).agrees(k),
       final(self).keeps(*old(self)),
       final(self).holder.value() == Some(r.value()),
-      r.instance_id() == k.sm_id,
+      r.instance_id() == k.ticket_issuer,
       r.value() == Some(Place::Sent),
   {
     sm.ticket_agrees(None, &ticket, &self.holder);
@@ -661,14 +661,14 @@ impl Flags {
     -> (tracked r: TaskSm::ticket)
     requires
       old(self).agrees(k),
-      sm.id() == k.sm_id,
-      ticket.instance_id() == k.sm_id,
+      sm.id() == k.ticket_issuer,
+      ticket.instance_id() == k.ticket_issuer,
       ticket.value() == Some(Place::Sent),
     ensures
       final(self).agrees(k),
       final(self).keeps(*old(self)),
       final(self).holder.value() == Some(r.value()),
-      r.instance_id() == k.sm_id,
+      r.instance_id() == k.ticket_issuer,
       r.value() is None,
   {
     sm.ticket_agrees(ticket.value(), &ticket, &self.holder);
@@ -685,15 +685,15 @@ impl Flags {
   ) -> (tracked r: TaskSm::ticket)
     requires
       old(self).agrees_but_state(k),
-      sm.id() == k.sm_id,
-      ticket.instance_id() == k.sm_id,
+      sm.id() == k.ticket_issuer,
+      ticket.instance_id() == k.ticket_issuer,
       ticket.value() is None,
       !old(set)@.contains(k.addr),
     ensures
       final(self).agrees_but_state(k),
       final(self).keeps(*old(self)),
       final(self).holder.value() == Some(r.value()),
-      r.instance_id() == k.sm_id,
+      r.instance_id() == k.ticket_issuer,
       r.value() == Some(Place::Listed(final(set).id())),
       final(set).id() == old(set).id(),
       final(set)@ == old(set)@.insert(k.addr),
@@ -713,14 +713,14 @@ impl Flags {
   ) -> (tracked r: TaskSm::ticket)
     requires
       old(self).agrees_but_state(k),
-      sm.id() == k.sm_id,
-      ticket.instance_id() == k.sm_id,
+      sm.id() == k.ticket_issuer,
+      ticket.instance_id() == k.ticket_issuer,
       ticket.value() == Some(Place::Listed(old(set).id())),
     ensures
       final(self).agrees_but_state(k),
       final(self).keeps(*old(self)),
       final(self).holder.value() == Some(r.value()),
-      r.instance_id() == k.sm_id,
+      r.instance_id() == k.ticket_issuer,
       r.value() is None,
       final(set).id() == old(set).id(),
       final(set)@ == old(set)@.remove(k.addr),
@@ -813,7 +813,7 @@ pub tracked struct TaskShared {
 
 impl TaskShared {
   pub open spec fn wf(self, h: HeaderPerm) -> bool {
-    &&& self.sm.id() == h.value().sm_id@
+    &&& self.sm.id() == h.value().ticket_issuer@
     &&& self.count@.constant() == (h.value().n_refs.id(), self.sm.id())
     &&& self.count@.namespace() == 0
     &&& self.flags@.constant() == Self::flags_key(h, self.sm.id())
@@ -823,10 +823,10 @@ impl TaskShared {
     &&& self.live_idx.namespace() == 4
   }
 
-  pub open spec fn flags_key(h: HeaderPerm, sm_id: InstanceId) -> FlagsKey {
+  pub open spec fn flags_key(h: HeaderPerm, ticket_issuer: InstanceId) -> FlagsKey {
     FlagsKey {
       flags: h.value().flags.id(),
-      sm_id,
+      ticket_issuer,
       addr: h.ptr()@.addr as nat,
       id: h.value().id@,
       ids: h.value().ctx.ids(),
@@ -841,7 +841,7 @@ impl TaskShared {
     tracked live_idx: LiveIdx,
   ) -> (tracked r: Self)
     requires
-      sm.id() == h.value().sm_id@,
+      sm.id() == h.value().ticket_issuer@,
       CountInv::inv((h.value().n_refs.id(), sm.id()), count),
       FlagsInv::inv(Self::flags_key(h, sm.id()), flags),
       LiveIdxInv::inv((h.value().live_idx.id(), sm.id()), live_idx),
