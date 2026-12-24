@@ -186,8 +186,6 @@ theorems:
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
     than its reactor's can miss an event between the failed read and `set_waker`, and then
     sleeps forever.
-  - *Only reasoned*: `UdpSocket` and `TcpListener` are `Sync`, and the owned halves of a
-    `TcpStream` are `Send`, but nothing stops two threads from using the socket inside at once.
   - *Only reasoned*: a socket holds one waker per direction, so of two tasks in `recv_from` or
     `accept` on one socket, the first is never woken.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped. Their memory
@@ -195,14 +193,15 @@ theorems:
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
     the next deadline. `park` also looks for due timers with the time from before its poll, so a
     timer that became due during the poll needs one more `park`.
-- **What Miri does not run** (`cargo +nightly miri test`, with `-Zmiri-disable-isolation`). It has no UDP, so five tests
-  are marked to be ignored there: `a_socket_dropped_in_another_runtime_silences_no_other`,
+- **What Miri does not run** (`cargo +nightly miri test`, with `-Zmiri-disable-isolation`). It has no UDP, so six tests
+  are marked to be ignored there: `threads_share_a_udp_socket` in `lion-utility/tests/socket_races.rs`, `a_socket_dropped_in_another_runtime_silences_no_other`,
   `a_socket_polled_in_another_runtime_silences_no_other` and
   `a_socket_polled_in_another_runtime_is_woken_when_its_own_runs` in `tests/runtime_context.rs`,
   `a_socket_outlives_its_runtime_or_leaves_its_thread` in `tests/resources.rs`, and `tests/bounded_memory.rs`.
   So Miri never sees the code of `UdpSocket`. It does run the tests with TCP and Unix sockets. `tests/block_on_wake.rs` and
   `tests/spawn_wakes_park.rs` measure time and fail under Miri, as it is too slow. `tests/waker_panics.rs`
-  leaks all panics of a park but the first on purpose, so it needs `-Zmiri-ignore-leaks`.
+  leaks all panics of a park but the first on purpose, so it needs `-Zmiri-ignore-leaks`,
+  and so does `lion-utility/tests/blocking_threads.rs`, as the threads of the pool never end.
 - **What was reviewed**: agents other than the author reviewed lion-executor's code at
   9d834d9: its trusted functions and axiom, `Send` and `Sync`, shutdown and panics, reference
   cycles, and what the ticket proof rules out. Another agent reviewed the atomic bits and the
