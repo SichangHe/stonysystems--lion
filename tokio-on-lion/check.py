@@ -6,21 +6,21 @@ import subprocess
 import sys
 from pathlib import Path
 
+from with_lion import own_manifest
+
 HERE = Path(__file__).resolve().parent
 REAL_SOURCE = "git+https://github.com/tokio-rs/tokio?"
 # Whatever runs tasks, or is only there for that.
 RUNTIME_FEATURES = {"rt", "rt-multi-thread", "test-util", "full"}
 
 
-def without_tokio(manifest: Path) -> list[str]:
-    return [line for line in manifest.read_text().splitlines() if not line.startswith("tokio = ")]
-
 
 def problems(program: Path) -> list[str]:
     found = []
     for name in ("lion", "lion-utility"):
-        if without_tokio(HERE / "lion" / name / "Cargo.toml") != without_tokio(HERE.parent / name / "Cargo.toml"):
-            found.append(f"the manifest here of {name} differs from its own in more than `tokio`")
+        mine = HERE / "lion" / name
+        if (mine / "Cargo.toml").read_text() != own_manifest(name, (mine / "src").resolve().with_name("Cargo.toml").read_text()):
+            found.append(f"the manifest here of {name} is old: run `with_lion.py`")
     command = ["cargo", "metadata", "--locked", "--format-version", "1"]
     metadata = json.loads(subprocess.run(command, cwd=program, check=True, stdout=subprocess.PIPE).stdout)
     packages = {package["id"]: package for package in metadata["packages"]}

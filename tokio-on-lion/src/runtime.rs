@@ -7,6 +7,8 @@ use std::sync::{Arc, Barrier};
 
 use lion::runtime::{Builder as LionBuilder, RuntimeInstance};
 
+/// Tokio's own setting.
+const WORKERS_VAR: &str = "TOKIO_WORKER_THREADS";
 /// Lion's own setting for its blocking pool, which all runtimes share.
 const MAX_BLOCKING_VAR: &str = "LION_BLOCKING_THREADS";
 /// Of that pool, without the setting.
@@ -31,9 +33,16 @@ impl Builder {
     Builder { lion: LionBuilder::new_current_thread(), n_workers: None, thread_name: None }
   }
 
+  /// With one worker for each CPU that the process may use, or as many as `TOKIO_WORKER_THREADS` says.
   pub fn new_multi_thread() -> Self {
-    let n_cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
-    Builder { lion: LionBuilder::new_multi_thread(), n_workers: Some(n_cpus), thread_name: None }
+    let n = match std::env::var(WORKERS_VAR) {
+      Ok(n) => n.parse().unwrap_or_else(|_| panic!("{WORKERS_VAR} is no number: {n}")),
+      Err(std::env::VarError::NotPresent) => std::thread::available_parallelism().map_or(1, |n| n.get()),
+      Err(e) => panic!("{WORKERS_VAR}: {e}"),
+    };
+    let mut builder = Builder { lion: LionBuilder::new_multi_thread(), n_workers: Some(n), thread_name: None };
+    builder.worker_threads(n);
+    builder
   }
 
   /// Lion always has both timers and sockets.

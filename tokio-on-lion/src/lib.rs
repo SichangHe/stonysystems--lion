@@ -1,12 +1,12 @@
-//! Lion under Tokio's name. It has only what static-web-server 2.38.0 and its dependencies need; the rest does not compile.
-//! See `README.md`.
+//! Lion under Tokio's name. It has only what the programs in `README.md` and their dependencies need; the rest does not
+//! compile.
 
 pub mod fs;
 pub mod net;
 pub mod runtime;
 
 pub use lion::spawn;
-pub use real::{pin, try_join};
+pub use real::{pin, select, try_join};
 pub use tokio_macros::{main, test};
 
 /// These need no runtime. `AsyncFd` and the like are left out, as they need Tokio's.
