@@ -1,19 +1,20 @@
 //! Who waits for one direction of a socket. The socket's resource has two places for a waker, and an event calls both:
 //! - the first is the reactor's, which logs it. It gets the own waker of one task on the reactor's thread, the holder.
-//!   No other waker: the reactor clones and wakes it under a lock, or while a runtime ends. So it must run no foreign
-//!   code and not panic.
+//!   No other waker: the reactor clones it under the resource's lock, and wakes it in a park or while a runtime ends. So
+//!   it must run no foreign code and not panic.
 //! - the second gets the waker of the list here, which has everybody else: further tasks there, and all from other threads.
 //!
 //! So neither overwrites the other. No wake is lost as long as:
 //! 1. the holder is noted and removed under the lock of the list, and nothing foreign (a user's waker that is cloned, woken
 //!    or dropped) runs between noting it and storing its waker
 //! 2. a holder that waits elsewhere, or whose waker the reactor does not take, joins the list, and stops being the holder
-//!    under the same lock. Nobody else ends its hold: all `poll_*` methods share a key, but not the task
+//!    under the same lock. All `poll_*` methods share a key, so there only the holder's task ends the hold, with its own waker. If its task
+//!    joins with another one, both places call it
 //! 3. a new holder leaves the list, and its older waker is dropped after that of now is stored
 //! 4. each poll that ends `Pending` stores its waker again, even the same one: the theorem needs a new entry each time
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use lion_executor::contain;
+use lion_executor::{contain, tls::is_own_waker};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Wake, Waker};
@@ -57,6 +58,10 @@ impl Waiters {
   /// TODO: a task that waits twice for one direction, as with two reads in one `join!`, holds the place for one wait
   /// only. The log does not show the other, so the theorem does not cover it. Better: store a waker that wakes the same
   /// task as the holder's in the first place too, and also keep it in the list, for when the holder leaves.
+  ///
+  /// Also not in the log: a wait that is no `poll_*` method, on a socket where a `poll_*` method waited in a task that
+  /// was cancelled or never came back. Nothing tells that this wait is over, so it holds the place until a task here
+  /// waits with such a method again and is done, or the socket is gone.
   pub(crate) fn hold(&self, key: usize, waker: &Waker) -> Result<Option<Waker>, ()> {
     let mut list = self.lock();
     if ![NOBODY, key].contains(&self.holder.load(Relaxed)) {
@@ -90,7 +95,8 @@ impl Waiters {
   /// The wait of `key` is over, so another may hold the place. Its waker stays there until then.
   pub(crate) fn done(&self, key: usize, waker: &Waker) {
     // Without the lock where nobody waited. If the caller holds the place, it noted that itself, so it sees it.
-    if self.holder.load(Relaxed) == key {
+    // Another thread may poll with a clone of the holder's waker: that does not end the wait of the task.
+    if self.holder.load(Relaxed) == key && (key != POLLER || is_own_waker(waker)) {
       self.stop_holding(key, Some(waker), &self.lock());
     }
   }

@@ -9,14 +9,17 @@ grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src
 ```
 
 **Only tested: that a task in the list of a socket is woken.** For each direction of a socket, the reactor's log shows the own
-waker of one task on the socket's worker: of the first that waits there. All other tasks that wait for that direction are in a
+waker of one task on the socket's worker: of the first that waits there or, among those that wait with `poll_*` methods
+(all of `AsyncRead` and `AsyncWrite`), of the last. All other tasks that wait for that direction are in a
 list (`Waiters` in `lion-utility/src/net/waiters.rs`, plain Rust), which the log does not show. So the theorem says nothing of them;
 only tests show that they are woken after an event. In the list are:
 - further tasks that wait for the same direction of the socket
 - the second wait of a task that waits twice for one direction, as with two reads in one `join!`
 - each task that waits for a socket of another worker, or while the socket's reactor is in use
-- each task that waits with another waker than its own, as inside `FuturesUnordered`: the reactor clones and wakes what is in its
+- each task that waits with another waker than its own, as inside `FuturesUnordered`: the reactor clones what is in its
   place under a lock, where a user's waker could wait for itself
+- a task that waits with another method, such as `readable`, after a `poll_*` method waited on the same socket and was cancelled.
+  Nothing tells that the cancelled wait is over, so its place stays taken until the next `poll_*` there is done
 
 **Not covered: a task that waits for a socket of another worker.** A socket stays with the reactor of the
 runtime or worker in which it was made. A task elsewhere may use it and wait for it. But the reactor's log shows neither
