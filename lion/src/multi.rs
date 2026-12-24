@@ -1,5 +1,5 @@
 use std::thread;
-use lion_executor::{block_on_beside, is_inside_block_on, ExecutorHandle, JoinHandle, RuntimeBuilder, Worker, Workers};
+use lion_executor::{block_on_beside, is_inside_block_on, ExecutorHandle, JoinHandle, Newcomer, RuntimeBuilder, Seat, Workers};
 use std::sync::Arc;
 use std::future::Future;
 use lion_utility_verified::sync::oneshot;
@@ -49,22 +49,30 @@ impl MultiRuntime {
     let mut threads = Threads { threads: Vec::new(), shutdown_txs: Vec::new() };
     let workers = Arc::new(Workers::default());
     let mut all = Vec::with_capacity(num_threads);
+    // If this fails halfway, they go before `threads`, so that no worker waits for its seat.
+    let mut seat_txs = Vec::with_capacity(num_threads);
     for _ in 0..num_threads {
       // Park-friendly shutdown: the oneshot receiver registers a waker and the
       // idle worker parks in the reactor; a self-waking flag poll here would
       // busy-spin the worker thread at 100% CPU.
       let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-      let (tx, rx) = std::sync::mpsc::channel::<Worker>();
+      let (tx, rx) = std::sync::mpsc::channel::<Newcomer>();
+      let (seat_tx, seat_rx) = std::sync::mpsc::channel::<Seat>();
       let workers = workers.clone();
       threads.threads.push(thread::spawn(move || {
-        let rt = RuntimeBuilder::new().worker_of(workers).build().expect("failed to create worker runtime");
-        tx.send(rt.as_worker()).unwrap();
-        let _ = rt.block_on(shutdown_rx);
+        let (starting, newcomer) = RuntimeBuilder::new().start_worker().expect("failed to create worker runtime");
+        tx.send(newcomer).unwrap();
+        let Ok(seat) = seat_rx.recv() else { return };
+        let _ = starting.finish(seat, workers).block_on(shutdown_rx);
       }));
       threads.shutdown_txs.push(shutdown_tx);
+      seat_txs.push(seat_tx);
       all.push(rx.recv().expect("worker failed to start"));
     }
-    workers.start(all);
+    for (seat_tx, seat) in seat_txs.into_iter().zip(workers.start(all)) {
+      // The worker waits for it.
+      let _ = seat_tx.send(seat);
+    }
     Ok(MultiRuntime { handle: MultiHandle(ExecutorHandle::in_turn(workers)), _threads: threads })
   }
 

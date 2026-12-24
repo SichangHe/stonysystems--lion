@@ -108,7 +108,7 @@ impl Drop for Entered<'_> {
 
 impl Drop for Built {
   fn drop(&mut self) {
-    let ctx = &self.0.here.ctx;
-    change(|entries| entries.built.retain(|entry| !Arc::ptr_eq(&entry.here.ctx, ctx)));
+    let worker = &self.0.here.worker;
+    change(|entries| entries.built.retain(|entry| !entry.here.worker.is_same(worker)));
   }
 }

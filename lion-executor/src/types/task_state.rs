@@ -74,14 +74,15 @@ pub ghost enum Word {
   New(Place),
   At(Place),
   Done,
-  BlockOn,
+  /// Stands in for the future of the `block_on` on this worker's thread.
+  BlockOn(WorkerId),
 }
 
 const MOVING: u64 = 0x1_0000;
 /// The task finished, or its executor went away before it did. Wakes do nothing.
 pub const DONE: u64 = 0x2_0000;
-/// The task stands in for `block_on`'s future, which no queue holds.
-pub const BLOCK_ON: u64 = 0x4_0000;
+/// The task stands in for `block_on`'s future, which no queue holds. 16 bits name the worker, as above.
+const BLOCK_ON: u64 = 0x4_0000;
 pub const MAX_STEALS: u64 = 0x1fff_ffff_ffff;
 
 pub open spec fn place_in(word: u64) -> Place {
@@ -93,7 +94,7 @@ impl Word {
     match self {
       Word::New(p) | Word::At(p) => word & 0x6_0000 == 0 && place_in(word) == p,
       Word::Done => word == DONE,
-      Word::BlockOn => word == BLOCK_ON,
+      Word::BlockOn(w) => word & 0x6_0000 == 0x4_0000 && place_in(word).owner == w,
     }
   }
 }
@@ -107,15 +108,24 @@ pub fn new_word(owner: u16) -> (r: u64)
   r
 }
 
+/// The word of a stand-in for `block_on`'s future.
+pub fn block_on_word(worker: u16) -> (r: u64)
+  ensures Word::BlockOn(worker as WorkerId).is(r),
+{
+  let w = worker as u64;
+  assert((w | 0x4_0000) & 0xffff == w && (w | 0x4_0000) & 0x6_0000 == 0x4_0000) by (bit_vector) requires w <= 0xffff;
+  w | BLOCK_ON
+}
+
 /// Whether the word names a place.
 #[inline(always)]
 pub fn has_place(word: u64) -> (r: bool)
   ensures
     r == (word & 0x6_0000 == 0),
-    word == DONE || word == BLOCK_ON ==> !r,
+    word == DONE || word & 0x6_0000 == 0x4_0000 ==> !r,
     r ==> place_in(word).n_steals <= MAX_STEALS,
 {
-  assert(0x2_0000u64 & 0x6_0000 != 0 && 0x4_0000u64 & 0x6_0000 != 0 && word >> 19 <= 0x1fff_ffff_ffff) by (bit_vector);
+  assert(0x2_0000u64 & 0x6_0000 != 0 && word >> 19 <= 0x1fff_ffff_ffff) by (bit_vector);
   word & 0x6_0000 == 0
 }
 
@@ -150,8 +160,8 @@ TaskSm {
     /// The live task list's reference.
     #[sharding(option)] pub owner: Option<HeaderPerm>,
     #[sharding(variable)] pub word: Word,
-    /// Goes with a new task. Whoever has it may make the task live.
-    #[sharding(option)] pub newcomer: Option<()>,
+    /// Goes with a new task, and names its worker. Whoever has it may make the task live.
+    #[sharding(option)] pub newcomer: Option<WorkerId>,
     /// The task is no longer new, and whether it stands in for `block_on`'s future.
     #[sharding(persistent_option)] pub accepted: Option<bool>,
     /// The header of a task that is or was live.
@@ -197,7 +207,7 @@ TaskSm {
 
   #[invariant]
   pub fn word_agrees(&self) -> bool {
-    &&& self.newcomer is Some <==> self.word is New
+    &&& self.newcomer == match self.word { Word::New(p) => Some(p.owner), _ => None }
     &&& self.accepted matches Some(b) ==> !(self.word is New) && (b <==> self.word is BlockOn)
     &&& self.flags is Some <==> self.word is At
     &&& self.place == match self.word { Word::At(p) => Some(p), _ => None }
@@ -227,7 +237,7 @@ TaskSm {
       init refs = Multiset::empty();
       init owner = None;
       init word = Word::New(Place { owner, moving: false, n_steals: 0 });
-      init newcomer = Some(());
+      init newcomer = Some(owner);
       init accepted = None;
       init named = None;
       init unlisted = Some(());
@@ -241,7 +251,7 @@ TaskSm {
   transition! {
     allocate(h: HeaderPerm) {
       require(pre.n_refs == 0);
-      have newcomer >= Some(());
+      have newcomer >= Some(let _);
       update n_refs = 1;
       deposit header += Some(h);
       add owner += Some(h);
@@ -251,7 +261,7 @@ TaskSm {
   /// A new task becomes live, and is woken.
   transition! {
     accept(h: HeaderPerm) {
-      remove newcomer -= Some(());
+      remove newcomer -= Some(let _);
       remove unlisted -= Some(());
       have owner >= Some(h);
       add named (union)= Some(h);
@@ -266,8 +276,8 @@ TaskSm {
   /// A new task never becomes live.
   transition! {
     turn_away(w: Word) {
-      remove newcomer -= Some(());
-      require(w is Done || w is BlockOn);
+      remove newcomer -= Some(let owner);
+      require(w is Done || w == Word::BlockOn(owner));
       add accepted (union)= Some(w is BlockOn);
       update word = w;
     }
@@ -438,9 +448,9 @@ TaskSm {
   }
 
   property! {
-    newcomer_is_new() {
-      have newcomer >= Some(());
-      assert(pre.word is New);
+    newcomer_is_new(owner: WorkerId) {
+      have newcomer >= Some(owner);
+      assert(pre.word matches Word::New(p) && p.owner == owner);
     }
   }
 
@@ -508,10 +518,11 @@ impl InvariantPredicate<HeaderPerm, WordHeld> for WordInv {
     &&& v.perm.id() == h.value().word.id()
     &&& v.word.instance_id() == h.value().ticket_issuer@
     &&& v.word.value().is(v.perm.value())
-    &&& v.word.value() matches Word::New(p) ==> p.owner == h.value().ctx.ids().worker && !p.moving
+    &&& v.word.value() matches Word::New(p) ==> h.value().ctx.ids().of(p.owner) is Some && !p.moving
+    &&& v.word.value() matches Word::BlockOn(w) ==> h.value().ctx.ids().of(w) is Some
     &&& v.word.value() matches Word::At(p) ==> {
-      &&& h.value().ctx.ids().queue_of(p.owner) matches Some(q)
-        && (!p.moving ==> (v.member matches Some(m) && m@ == h && m.id() == q.names))
+      &&& h.value().ctx.ids().of(p.owner) matches Some(k)
+        && (!p.moving ==> (v.member matches Some(m) && m@ == h && m.id() == k.queue.names))
     }
   }
 }
@@ -537,7 +548,7 @@ impl WakeNoted {
   pub proof fn told(tracked told: &Told, task: &TaskRef) -> (tracked r: Self)
     requires
       told.joined() == (Joined { id: task.id(), how: How::Woken }),
-      exists |w: WorkerId| #[trigger] task.ctx_ids().queue_of(w) matches Some(q) && told.queue() == q.sm,
+      exists |w: WorkerId| #[trigger] task.ctx_ids().of(w) matches Some(k) && told.queue() == k.queue.sm,
     ensures
       r.ticket_issuer() == task.ticket_issuer(),
   {

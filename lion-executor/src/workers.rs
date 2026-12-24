@@ -2,8 +2,8 @@
 
 use crate::current::with_current;
 use crate::handle::InnerHandle;
-use crate::types::JoinHandle;
-use lion_reactor::{ReactorId, ResourceId, Timer};
+use crate::types::{JoinHandle, Seat};
+use lion_reactor::{InterruptHandle, ReactorId, ResourceId, Timer};
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -26,15 +26,26 @@ pub struct Workers {
   next: AtomicUsize,
 }
 
+/// Of a worker that has not started yet. See `RuntimeBuilder::start_worker`.
+pub struct Newcomer {
+  pub(crate) interrupt: InterruptHandle,
+  pub(crate) reactor: ReactorId,
+}
+
 pub struct Worker {
   pub(crate) executor: InnerHandle,
   pub(crate) reactor: ReactorId,
 }
 
 impl Workers {
-  /// To be called once.
-  pub fn start(&self, all: Vec<Worker>) {
-    assert!(!all.is_empty() && self.all.set(all.into()).is_ok(), "started twice, or without a worker");
+  /// To be called once. Gives each worker its seat, in the same order.
+  pub fn start(&self, all: Vec<Newcomer>) -> Vec<Seat> {
+    let (interrupts, reactors): (Vec<_>, Vec<_>) = all.into_iter().map(|new| (new.interrupt, new.reactor)).unzip();
+    let seats = Seat::for_all(interrupts).expect("too many workers");
+    let worker = |(seat, reactor): (&Seat, ReactorId)| Worker { executor: InnerHandle::new(seat.me().clone()), reactor };
+    let all: Box<[Worker]> = seats.iter().zip(reactors).map(worker).collect();
+    assert!(!all.is_empty() && self.all.set(all).is_ok(), "started twice, or without a worker");
+    seats
   }
 
   fn all(&self) -> &[Worker] {

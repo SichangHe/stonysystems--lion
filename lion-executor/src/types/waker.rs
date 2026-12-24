@@ -2,12 +2,11 @@
 
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::task::{Context, RawWaker, RawWakerVTable, Waker};
 use lion_reactor::InterruptHandle;
-use std::sync::Arc;
 use vstd::cell::CellId;
 use vstd::prelude::*;
-use vstd::thread::{thread_id, IsThread, ThreadId};
 use super::queues::{ExecutorTokens, QueueIds, QueueParts, WokenQueue};
 use super::task::TaskRef;
 use vstd::tokens::{InstanceId, KeyValueToken, ValueToken};
@@ -19,9 +18,8 @@ use super::WorkerId;
 
 verus! {
 
-/// What the proofs know about a `WakeCtx`: the executor's thread, its queue and its tasks.
+/// What the proofs know about a `WakeCtx`: its worker, and that one's queue and tasks.
 pub ghost struct CtxIds {
-  pub thread: ThreadId,
   /// The number of its worker.
   pub worker: WorkerId,
   pub queue: QueueIds,
@@ -29,20 +27,13 @@ pub ghost struct CtxIds {
   pub tasks: InstanceId,
 }
 
-impl CtxIds {
-  /// The queue of worker w. PLANNED: this knows all workers of the runtime. Today a task can only be with its first one.
-  pub open spec fn queue_of(self, w: WorkerId) -> Option<QueueIds> {
-    if w == self.worker { Some(self.queue) } else { None }
-  }
-}
-
-/// What waking a task needs to know about its executor. Shared by all tasks of
-/// one executor.
-/// Opaque because Verus rejects the cycle task -> context -> queue -> task.
+/// What waking a task needs to know about the worker that owns it. All tasks of a runtime share the `Table` of these.
+/// Opaque because Verus rejects the cycle task -> table -> context -> queue -> task.
 #[verifier::external_body]
 pub struct WakeCtx {
   pub(crate) interrupt: InterruptHandle,
-  thread_id: std::thread::ThreadId,
+  /// The worker's thread. Set before its first sleep: until then there is no sleep to end.
+  thread_id: OnceLock<std::thread::ThreadId>,
   /// Live tasks keep this struct alive and it them, until `WokenQueue::shut_down` empties the
   /// queue.
   queue: WokenQueue,
@@ -54,45 +45,36 @@ pub struct WakeCtx {
 impl WakeCtx {
   pub uninterp spec fn ids(&self) -> CtxIds;
 
-  /// The executor's thread.
-  pub open spec fn thread(&self) -> ThreadId {
-    self.ids().thread
-  }
-
   #[verifier::external_body]
   fn from_parts(
     interrupt: InterruptHandle,
     queue: WokenQueue,
     ids: Ghost<CtxIds>,
-    here: Tracked<&IsThread>,
   ) -> (r: Self)
     requires
       queue.key() == ids@,
-      ids@.thread == here@@,
     ensures
       r.ids() == ids@,
   {
-    WakeCtx { interrupt, thread_id: tls::thread_id(), queue, block_on_woken: AtomicBool::new(false) }
+    WakeCtx { interrupt, thread_id: OnceLock::new(), queue, block_on_woken: AtomicBool::new(false) }
   }
 
-  /// The context of a new executor on this thread, with what that executor owns.
-  pub fn new(interrupt: InterruptHandle) -> (r: (Self, Tracked<ExecutorTokens>))
+  /// The context of a new worker, with what its executor owns. `source` names the tasks of the whole runtime.
+  pub fn new(interrupt: InterruptHandle, worker: u16, Tracked(source): Tracked<&IdSource>) -> (r: (Self, Tracked<ExecutorTokens>))
     ensures
       r.1@.wf(r.0.ids()),
+      r.0.ids().worker == worker && r.0.ids().tasks == source.id(),
   {
-    let (_, Tracked(here)) = thread_id();
-    let tracked source = IdSource::new();
     let tracked ids = source.new_log();
     let (queue, Tracked(seen), Tracked(sleep)) = QueueParts::new(Ghost(ids.id()));
     let ghost ctx_ids = CtxIds {
-      thread: here@,
-      worker: 0,
+      worker: worker as WorkerId,
       queue: queue.ids(),
       tasks: ids.id(),
     };
-    let queue = WokenQueue::new(Ghost(ctx_ids), 0, queue, Tracked(source));
-    let ctx = Self::from_parts(interrupt, queue, Ghost(ctx_ids), Tracked(&here));
-    (ctx, Tracked(ExecutorTokens { here, seen, sleep, ids }))
+    let queue = WokenQueue::new(Ghost(ctx_ids), worker, queue, Tracked(source.dup()));
+    let ctx = Self::from_parts(interrupt, queue, Ghost(ctx_ids));
+    (ctx, Tracked(ExecutorTokens { seen, sleep, ids }))
   }
 
   #[verifier::external_body]
@@ -110,7 +92,7 @@ impl WakeCtx {
   pub fn wake_block_on(&self) {
     // A swap, not a store: that would hide what an earlier waker wrote.
     self.block_on_woken.swap(true, Ordering::AcqRel);
-    if tls::thread_id() != self.thread_id {
+    if self.thread_id.get() != Some(&tls::thread_id()) {
       self.interrupt.wake();
     }
   }
@@ -136,6 +118,7 @@ impl WakeCtx {
         stage: SleepStage::AboutToSleep { queue_empty: false, block_on_quiet: false }, ..old(sleep)@
       }),
   {
+    self.thread_id.get_or_init(tls::thread_id);
     self.interrupt.will_sleep();
   }
 
@@ -177,7 +160,7 @@ impl WakeCtx {
       r@.queue() == joined@.instance_id(),
       r@.joined() == joined@.value(),
   {
-    if tls::thread_id() != self.thread_id {
+    if self.thread_id.get() != Some(&tls::thread_id()) {
       self.interrupt.wake();
     }
     Tracked::assume_new()

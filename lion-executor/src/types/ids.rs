@@ -1,4 +1,4 @@
-//! The ghost IDs by which the logs name tasks. The spawning thread gives each task one. All workers of a runtime are to share
+//! The ghost IDs by which the logs name tasks. The spawning thread gives each task one. All workers of a runtime share
 //! the source, so that an ID alone names a task.
 
 use lion_executor_spec::types::TID;
@@ -118,6 +118,13 @@ impl IdSource {
     let tracked (Tracked(sm), Tracked(next), _, _, _, _) = IdSm::Instance::initialize();
     let ghost id = sm.id();
     IdSource { sm, next: Shared::new(AtomicInvariant::new(id, next, 3)) }
+  }
+
+  pub proof fn dup(tracked &self) -> (tracked r: Self)
+    ensures r.id() == self.id(),
+  {
+    use_type_invariant(self);
+    IdSource { sm: self.sm.clone(), next: self.next.clone() }
   }
 
   /// For an executor whose log names no task yet.

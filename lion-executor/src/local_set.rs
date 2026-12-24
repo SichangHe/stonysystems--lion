@@ -115,7 +115,7 @@ pub(crate) fn current() -> Option<Arc<Set>> {
   let set = CURRENT.try_with(|current| current.borrow().clone()).ok()??;
   let queue = lock(&set.0).queue.clone();
   let fits = with_current(|current| match (current, &queue) {
-    (Some(Entry { here, .. }), Some(queue)) => Arc::ptr_eq(&here.ctx, &queue.ctx),
+    (Some(Entry { here, .. }), Some(queue)) => here.worker.is_same(&queue.worker),
     _ => true,
   });
   fits.then_some(set)
@@ -175,7 +175,7 @@ impl Set {
     let here = here.unwrap_or_else(|message| std::panic::panic_any(message));
     let mut state = lock(&self.0);
     if let Some(queue) = &state.queue {
-      let is_ours = Arc::ptr_eq(&queue.ctx, &here.ctx);
+      let is_ours = queue.worker.is_same(&here.worker);
       drop(state);
       assert!(is_ours, "this `LocalSet` ran in another runtime or on another thread before: use a new one");
       return;

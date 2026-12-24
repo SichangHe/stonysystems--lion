@@ -46,7 +46,11 @@ stand-in for the future of `block_on`. While the task is live, the word also nam
 task was stolen, and has a mark (`MOVING`) for the time between two locks: out of the old owner's queue, not yet in the new one's.
 It changes only under the lock of the owner's queue. A wake takes that lock and looks again. If the task has a new owner by
 then, the wake goes to that one's queue. The count grows with each theft and has a limit, so this ends.
-Nothing steals yet: today every task stays with the worker that spawned it.
+Nothing steals yet: today every task stays with the worker that got it first.
+
+Every task has a reference to one table of all workers of its runtime (`src/types/table.rs`), so that a wake finds the owner's queue
+by its number. Proven, without anything trusted: number i in the table is worker i, and all workers take their task IDs from one source.
+A runtime of one thread has a table of one worker. The thread that calls `block_on` of a runtime of several threads has its own table.
 
 These facts hold whenever nobody has the lock:
 

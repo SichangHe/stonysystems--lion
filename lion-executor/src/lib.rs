@@ -27,13 +27,14 @@ use std::pin::pin;
 use std::task::Poll;
 use std::cell::{OnceCell, RefCell};
 use std::sync::Arc;
-use lion_reactor::{Reactor, ReactorId};
+use lion_reactor::{InterruptHandle, Reactor, ReactorId};
 use config::RuntimeConfig;
 use current::{Built, Entry};
 use handle::InnerHandle;
 pub use local_set::{BlockOn, LocalEnterGuard, LocalSet};
-pub use workers::{give_back_timer, ExecutorHandle, Home, Worker, Workers};
-use types::{NewTask, WakeCtx};
+pub use workers::{give_back_timer, ExecutorHandle, Home, Newcomer, Worker, Workers};
+pub use types::Seat;
+use types::WakeCtx;
 use executor::Executor;
 
 pub struct Runtime {
@@ -42,40 +43,52 @@ pub struct Runtime {
   built: Built,
 }
 
+fn new_reactor() -> std::io::Result<(Reactor, InterruptHandle)> {
+  match Reactor::new() {
+    lion_reactor::IoResult::Ok(both) => Ok(both),
+    lion_reactor::IoResult::Err(_) => Err(std::io::Error::new(std::io::ErrorKind::Other, "Failed to create reactor")),
+  }
+}
+
+/// A worker that has its reactor, and waits for the others. Stays on its thread.
+pub struct StartingWorker {
+  reactor: Reactor,
+  config: RuntimeConfig,
+}
+
+impl StartingWorker {
+  /// `seat`: what `Workers::start` gave for the `Newcomer` that came with this.
+  pub fn finish(self, seat: Seat, workers: Arc<Workers>) -> Runtime {
+    Runtime::at(seat, self.reactor, self.config, Some(workers), Built::new)
+  }
+}
+
 impl Runtime {
   pub fn new() -> std::io::Result<Self> {
   RuntimeBuilder::new().build()
   }
 
-  fn with_config(config: RuntimeConfig, worker_of: Option<Arc<Workers>>, build: fn(Entry) -> Built) -> std::io::Result<Self> {
-  let (reactor, interrupt_handle) = match Reactor::new() {
-    lion_reactor::IoResult::Ok(r) => r,
-    lion_reactor::IoResult::Err(_) => {
-    return Err(std::io::Error::new(
-      std::io::ErrorKind::Other,
-      "Failed to create reactor",
-    ))
-    }
-  };
+  /// A runtime of this thread alone.
+  fn with_config(config: RuntimeConfig, build: fn(Entry) -> Built) -> std::io::Result<Self> {
+    let (reactor, interrupt) = new_reactor()?;
+    let seat = Seat::for_all(vec![interrupt]).and_then(|mut seats| seats.pop()).expect("one seat");
+    Ok(Self::at(seat, reactor, config, None, build))
+  }
 
-  let mut executor = Box::new(Executor::new(reactor, interrupt_handle, config));
-  let here = InnerHandle::new(executor.wake_ctx.clone());
+  fn at(seat: Seat, reactor: Reactor, config: RuntimeConfig, worker_of: Option<Arc<Workers>>, build: fn(Entry) -> Built) -> Self {
+  let here = InnerHandle::new(seat.me().clone());
+  let executor = Box::new(Executor::new(reactor, seat, config));
   let handle = ExecutorHandle::one(here.clone());
 
   let built = build(Entry { handle, here, worker_of, reactor: executor.reactor.share() });
-  Ok(Runtime {
+  Runtime {
     executor: RefCell::new(executor),
     built,
-  })
+  }
   }
 
   pub fn handle(&self) -> &ExecutorHandle {
   &self.built.entry().handle
-  }
-
-  /// For `Workers::start`. To be called on this runtime's thread, outside of any `block_on`.
-  pub fn as_worker(&self) -> Worker {
-  Worker { executor: self.built.entry().here.clone(), reactor: ReactorId::here() }
   }
 
   /// # Panics
@@ -94,9 +107,10 @@ impl Runtime {
     // Before `future` is pinned, so that its destructor runs in this runtime too.
     let _entered = self.built.enter_for(handle);
     let mut future = pin!(future);
-    let ctx = &self.built.entry().here.ctx;
+    let worker = &self.built.entry().here.worker;
+    let ctx = worker.ctx();
     // Stands in for `future`, which stays on this stack.
-    let task = NewTask::new(std::future::ready(()), ctx.clone()).into_block_on();
+    let task = worker.block_on_task(std::future::ready(()));
 
     let _wake_outer = WakesOuterBlockOn(ctx);
     loop {
@@ -118,7 +132,7 @@ thread_local! {
 }
 
 fn new_caller() -> Runtime {
-  Runtime::with_config(RuntimeConfig::default(), None, Built::unlisted).expect("no reactor for `block_on`")
+  Runtime::with_config(RuntimeConfig::default(), Built::unlisted).expect("no reactor for `block_on`")
 }
 
 /// `block_on` of a runtime of several threads: tasks that `future` spawns go to `workers`. This thread runs only `future` and
@@ -206,14 +220,12 @@ pub use blocking::spawn_blocking;
 
 pub struct RuntimeBuilder {
   config: RuntimeConfig,
-  worker_of: Option<Arc<Workers>>,
 }
 
 impl RuntimeBuilder {
   pub fn new() -> Self {
   Self {
     config: RuntimeConfig::default(),
-    worker_of: None,
   }
   }
 
@@ -223,14 +235,16 @@ impl RuntimeBuilder {
   self
   }
 
-  /// Its thread is one of `workers`, and waits for no result in `block_on`.
-  pub fn worker_of(mut self, workers: Arc<Workers>) -> Self {
-  self.worker_of = Some(workers);
-  self
+  /// For a runtime of several threads, on the thread of one worker. That one waits for no result in `block_on`. Give the
+  /// second to `Workers::start`.
+  pub fn start_worker(self) -> std::io::Result<(StartingWorker, Newcomer)> {
+    let (reactor, interrupt) = new_reactor()?;
+    let newcomer = Newcomer { interrupt, reactor: ReactorId::of(&reactor) };
+    Ok((StartingWorker { reactor, config: self.config }, newcomer))
   }
 
   pub fn build(self) -> std::io::Result<Runtime> {
-  Runtime::with_config(self.config, self.worker_of, Built::new)
+  Runtime::with_config(self.config, Built::new)
   }
 }
 

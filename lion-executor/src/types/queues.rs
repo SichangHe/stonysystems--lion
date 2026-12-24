@@ -23,7 +23,6 @@ use vstd::open_atomic_invariant;
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 use vstd::resource::Loc;
-use vstd::thread::IsThread;
 use vstd::tokens::{ElementToken, InstanceId, KeyValueToken, SetToken, UniqueElementToken, UniqueValueToken, ValueToken};
 use lion_executor_spec::events::{How, Joined, QueueEvent};
 use super::task::{Finished, LiveTask, NewTask, Newcomer, OwnerToken, TaskRef, Turn};
@@ -50,7 +49,6 @@ pub ghost struct QueueIds {
 
 /// What the executor owns to go with its `WakeCtx`.
 pub tracked struct ExecutorTokens {
-  pub tracked here: IsThread,
   /// Without this, nobody takes a task out of the queue.
   pub tracked seen: QueueSm::seen,
   pub tracked sleep: SleepToken,
@@ -59,7 +57,6 @@ pub tracked struct ExecutorTokens {
 
 impl ExecutorTokens {
   pub open spec fn wf(self, ids: CtxIds) -> bool {
-    &&& self.here@ == ids.thread
     &&& self.seen.instance_id() == ids.queue.sm && self.seen.value() == Seen::empty()
     &&& self.sleep.id() == ids.queue.sm && self.sleep@ == (Sleep { stage: SleepStage::Awake, n_over: 0 })
     &&& self.ids.id() == ids.tasks && self.ids@ == Set::<TID>::empty() && self.ids.finished() == Set::<TID>::empty()
@@ -87,7 +84,7 @@ pub tracked struct Listed {
 impl Listed {
   pub open spec fn wf(self, k: CtxIds, id: TID) -> bool {
     let (h, sm) = (self.header.value(), self.header.value().ticket_issuer@);
-    &&& h.id@ == id && h.ctx.ids() == k
+    &&& h.id@ == id && h.ctx.ids().of(k.worker) == Some(k)
     &&& self.shared.wf(self.header)
     &&& self.accepted.instance_id() == sm && !self.accepted.value()
     &&& self.named.instance_id() == sm && self.named.value() == self.header
@@ -496,7 +493,7 @@ impl WokenQueue {
   /// run any code.
   pub fn push_new(&self, new: NewTask) -> (r: Result<Tracked<QueueSm::joined>, LiveTask>)
     requires
-      self.key() == new.ctx_ids(),
+      new.ctx_ids().of(new.owner()) == Some(self.key()),
     ensures
       match r {
         Ok(joined) => joined@.instance_id() == self.key().queue.sm,
@@ -506,7 +503,7 @@ impl WokenQueue {
     let mut locked = self.lock();
     if locked.is_closed() {
       locked.unlock();
-      return Err(new.turn_away(false).0);
+      return Err(new.turn_away(None).0);
     }
     let joined = locked.push_new(new);
     locked.unlock();
@@ -516,13 +513,13 @@ impl WokenQueue {
   /// A wake of a task that was in this worker's list a moment ago, as `word` says. Puts it into the queue if it is idle. If the worker polls it, the
   /// worker does that afterwards.
   ///
-  /// A woken task goes into the queue of its own worker, and no other: this asks for the queue of the task's own context
+  /// A woken task goes into the queue of its own worker, and no other: this asks for that worker's queue
   /// (`key`), and `WakeNoted::told` takes only a `Joined` of that queue.
   pub(super) fn wake(
     &self, task: &TaskRef, word: u64, Tracked(seen): Tracked<TaskSm::owners>, Tracked(one): Tracked<OneWake>,
   ) -> (r: Woken)
     requires
-      self.key() == task.ctx_ids(),
+      task.ctx_ids().of(self.key().worker) == Some(self.key()),
       task.has_seen(word, seen),
       place_in(word).owner == self.key().worker,
       task.accepted() && !task.is_block_on(),
@@ -534,7 +531,7 @@ impl WokenQueue {
         Woken::Elsewhere(now, seen, _) => {
           &&& now & 0x6_0000 == 0 && task.has_seen(now, seen@)
           &&& place_in(word).n_steals < place_in(now).n_steals <= MAX_STEALS
-          &&& task.ctx_ids().queue_of(place_in(now).owner) is Some
+          &&& task.ctx_ids().of(place_in(now).owner) is Some
         },
       },
   {
@@ -977,7 +974,7 @@ impl Locked<'_> {
     requires
       old(self).wf(),
       !old(self).closed(),
-      old(self).key() == new.ctx_ids(),
+      new.ctx_ids().of(new.owner()) == Some(old(self).key()),
     ensures
       final(self).wf(),
       final(self).key() == old(self).key(),
@@ -1012,7 +1009,7 @@ impl Locked<'_> {
       // The word names this worker already.
       open_atomic_invariant!(shared.word.borrow() => held => {
         proof {
-          shared.sm.newcomer_is_new(&held.word, &newcomer);
+          shared.sm.newcomer_is_new(newcomer.value(), &held.word, &newcomer);
           live = Some(shared.sm.accept(h, &own.owner, &mut held.word, newcomer, unlisted));
           held.member = Some(self.tokens.borrow_mut().names.insert(h));
         }

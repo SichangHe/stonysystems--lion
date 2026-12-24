@@ -18,14 +18,16 @@ use super::task::{drop_owner, drop_ref, LiveTask, OwnerToken, RefToken, TaskRef}
 use super::queues::WokenQueue;
 use super::task_state::{Flags, HeaderPerm, TaskShared, TaskSm};
 use super::waker::with_task_context;
-use super::{PollResult, WakeCtx, TID};
+use super::table::Table;
+use super::{PollResult, TID};
 
 verus! {
 
 pub struct TaskHeader {
   pub n_refs: PAtomicUsize,
   pub vtable: &'static TaskVTable,
-  pub ctx: Arc<WakeCtx>,
+  /// All workers of the runtime. The word says which of them has the task.
+  pub ctx: Arc<Table>,
   /// Whose queue a wake must go to, if it has anything to do: see `task_state::Word`.
   pub word: PAtomicU64,
   /// The lock of the queue in `ctx` guards this and the next.
@@ -72,7 +74,7 @@ impl FuturePerm {
 #[verifier::external_body]
 pub fn allocate<F: Future<Output = ()> + Send + 'static>(
   future: F,
-  ctx: Arc<WakeCtx>,
+  ctx: Arc<Table>,
   n_refs: PAtomicUsize,
   word: PAtomicU64,
   flags: PCell<Flags>,

@@ -61,10 +61,11 @@ pub struct ReactorId {
 impl ReactorId {
   /// Of the current reactor.
   pub fn here() -> Self {
-    with_current_reactor(|reactor| ReactorId {
-      driver: Arc::downgrade(reactor.registrations.driver()),
-      wheel: reactor.wheel.number(),
-    }).expect(NO_REACTOR)
+    with_current_reactor(|reactor| Self::of(reactor)).expect(NO_REACTOR)
+  }
+
+  pub fn of(reactor: &Reactor) -> Self {
+    ReactorId { driver: Arc::downgrade(reactor.registrations.driver()), wheel: reactor.wheel.number() }
   }
 
   /// Whether this thread would wait for itself if it waited for that reactor.

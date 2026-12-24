@@ -18,10 +18,10 @@ use vstd::raw_ptr::ptr_ref;
 use vstd::tokens::{ElementToken, InstanceId, ValueToken};
 use super::task_raw::*;
 use super::task_state::*;
-use super::waker::CtxIds;
+use super::table::{RuntimeIds, Table};
 use super::ids::{IdSm, IdSource};
 use super::queues::Woken;
-use super::{PollResult, WakeCtx, TID};
+use super::{PollResult, TID, WorkerId};
 
 verus! {
 
@@ -101,7 +101,7 @@ impl TaskRef {
     self.spec_header().id@
   }
 
-  pub closed spec fn ctx_ids(self) -> CtxIds {
+  pub closed spec fn ctx_ids(self) -> RuntimeIds {
     self.spec_header().ctx.ids()
   }
 
@@ -205,8 +205,8 @@ impl TaskRef {
       }
     });
     if !has_place(word) {
-      if word == BLOCK_ON {
-        header.ctx.wake_block_on();
+      if word != DONE {
+        header.ctx.worker(owner_in(word)).wake_block_on();
       }
       return Tracked(noted.tracked_unwrap());
     }
@@ -216,15 +216,16 @@ impl TaskRef {
         *header == self.ref_token().header(),
         word & 0x6_0000 == 0,
         place_in(word).n_steals <= MAX_STEALS,
-        self.ctx_ids().queue_of(place_in(word).owner) is Some,
+        self.ctx_ids().of(place_in(word).owner) is Some,
         seen matches Some(s) && self.has_seen(word, s),
         unused is Some,
       decreases MAX_STEALS - place_in(word).n_steals,
     {
-      match header.ctx.queue().wake(self, word, Tracked(seen.tracked_unwrap()), Tracked(unused.tracked_unwrap())) {
+      let ctx = header.ctx.worker(owner_in(word));
+      match ctx.queue().wake(self, word, Tracked(seen.tracked_unwrap()), Tracked(unused.tracked_unwrap())) {
         Woken::Already(noted) => return noted,
         Woken::Joined(joined) => {
-          let Tracked(told) = header.ctx.tell(joined);
+          let Tracked(told) = ctx.tell(joined);
           return Tracked(WakeNoted::told(&told, self));
         },
         // It was stolen meanwhile, so it was stolen more often. Again, with its new owner.
@@ -439,7 +440,7 @@ impl NewTask {
     self.live.ticket_issuer()
   }
 
-  pub closed spec fn ctx_ids(self) -> CtxIds {
+  pub closed spec fn ctx_ids(self) -> RuntimeIds {
     self.live.spec_header().ctx.ids()
   }
 
@@ -448,10 +449,15 @@ impl NewTask {
     self.parts@.fits(self.live.token@.owner.value())
   }
 
+  /// The worker that is to get it.
+  pub closed spec fn owner(self) -> WorkerId {
+    self.parts@.newcomer.value()
+  }
+
   pub(super) fn into_parts(self) -> (r: (*mut TaskHeader, Tracked<OwnerToken>, Tracked<Newcomer>))
     ensures
       r.1@.wf(r.0) && r.1@.is_unlisted() && r.1@.future.pollable(),
-      r.2@.fits(r.1@.owner.value()),
+      r.2@.fits(r.1@.owner.value()) && r.2@.newcomer.value() == self.owner(),
       r.1@.ticket_issuer() == self.ticket_issuer(),
       r.1@.header().id@ == self.id(),
       r.1@.header().ctx.ids() == self.ctx_ids(),
@@ -464,14 +470,15 @@ impl NewTask {
     (ptr, token, parts)
   }
 
-  pub fn new<F: Future<Output = ()> + Send + 'static>(future: F, ctx: Arc<WakeCtx>) -> (r: Self)
-    ensures r.ctx_ids() == ctx.ids(),
+  pub fn new<F: Future<Output = ()> + Send + 'static>(future: F, ctx: Arc<Table>, worker: u16) -> (r: Self)
+    requires ctx.ids().of(worker as WorkerId) is Some,
+    ensures r.ctx_ids() == ctx.ids() && r.owner() == worker,
   {
-    let (id, Tracked(owned), Tracked(fresh)) = IdSource::fresh(ctx.queue().ids());
+    let (id, Tracked(owned), Tracked(fresh)) = IdSource::fresh(ctx.worker(worker).queue().ids());
     let tracked (Tracked(sm), Tracked(mut n_refs), _, _, Tracked(word), Tracked(newcomer), _, _, Tracked(unlisted), _, _, _, Tracked(turn)) =
-      TaskSm::Instance::initialize(ctx.ids().worker, None, None);
+      TaskSm::Instance::initialize(worker as WorkerId, None, None);
     let (c_n_refs, Tracked(n_refs_perm)) = PAtomicUsize::new(1);
-    let (c_word, Tracked(word_perm)) = PAtomicU64::new(new_word(ctx.queue().worker()));
+    let (c_word, Tracked(word_perm)) = PAtomicU64::new(new_word(worker));
     let (c_flags, Tracked(flags)) = PCell::new(Flags::Queued);
     let (c_live_idx, Tracked(live_idx)) = PCell::new(0usize);
     let (ptr, Tracked(header), Tracked(future)) =
@@ -504,11 +511,12 @@ impl NewTask {
 
   /// Turns the task into a stand-in for `block_on`'s future: it can be woken and can yield,
   /// but never polled or queued.
-  pub fn into_block_on(self) -> (r: TaskRef)
+  pub fn into_block_on(self, worker: u16) -> (r: TaskRef)
+    requires self.owner() == worker && self.ctx_ids().of(worker as WorkerId) is Some,
     ensures r.accepted(),
   {
     let task = self.task();
-    let (_future, Tracked(accepted)) = self.turn_away(true);
+    let (_future, Tracked(accepted)) = self.turn_away(Some(worker));
     let (ptr, Tracked(token)) = task.into_parts();
     let tracked mut token = token;
     proof { token.accepted = Some(accepted); }
@@ -516,20 +524,23 @@ impl NewTask {
   }
 
   /// The task never becomes live. Its wakes do nothing from now on, or are those of `block_on`'s future.
-  pub(super) fn turn_away(self, is_block_on: bool) -> (r: (LiveTask, Tracked<TaskSm::accepted>))
+  pub(super) fn turn_away(self, block_on: Option<u16>) -> (r: (LiveTask, Tracked<TaskSm::accepted>))
+    requires
+      block_on matches Some(w) ==> self.owner() == w && self.ctx_ids().of(w as WorkerId) is Some,
     ensures
       r.0.ticket_issuer() == self.ticket_issuer(),
-      r.1@.instance_id() == self.ticket_issuer() && r.1@.value() == is_block_on,
+      r.1@.instance_id() == self.ticket_issuer() && r.1@.value() == (block_on is Some),
   {
     let (ptr, Tracked(token), Tracked(parts)) = self.into_parts();
     let tracked mut accepted = None;
+    let word = match block_on { Some(w) => block_on_word(w), None => DONE };
     {
       let header = ptr_ref(ptr, Tracked(token.header_perm()));
       let tracked shared = &token.shared;
       open_atomic_invariant!(shared.word.borrow() => held => {
-        header.word.store(Tracked(&mut held.perm), if is_block_on { BLOCK_ON } else { DONE });
+        header.word.store(Tracked(&mut held.perm), word);
         proof {
-          let w = if is_block_on { Word::BlockOn } else { Word::Done };
+          let w = match block_on { Some(w) => Word::BlockOn(w as WorkerId), None => Word::Done };
           accepted = Some(shared.sm.turn_away(w, &mut held.word, parts.newcomer));
         }
       });
