@@ -51,7 +51,8 @@ pub open spec fn steals_are_limited(s: RuntimeState, tid: TaskId) -> bool {
 
 /// TO PROVE of the design: not too many tasks are put before ours while it waits. New and woken tasks go to the back. A
 /// worker steals only after it found its queue empty, and once at most until it finds it empty again. So only one steal
-/// can do this, the one that had begun when ours came.
+/// can do this, the one that had begun when ours came. The runtime has a limit for the tasks of one steal, and that is the
+/// limit here, too.
 pub open spec fn overtaking_is_limited(s: RuntimeState, tid: TaskId) -> bool {
   forall |w: Wid, k: int| #[trigger] waits_at(s, w, tid, k)
     ==> n_put_before(s.workers[w].queue, waiting(s.workers[w].queue)[k]) <= s.limits.max_put_before

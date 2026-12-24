@@ -25,7 +25,7 @@ pub ghost struct Limits {
   pub max_polls: nat,
   /// At most so many steals of the task between two polls.
   pub max_steals: nat,
-  /// At most so many tasks are put before ours while it waits in one queue.
+  /// At most so many tasks are put before ours while it waits in one queue. By the design for now, as many as one steal takes.
   pub max_put_before: nat,
   /// So many ticks of its owner until a task that waits for another task or thread is back in the queue. Also
   /// the limit between a `Waking` and its `Joined`.
