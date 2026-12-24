@@ -424,27 +424,27 @@ proof fn server_counts(tid: TaskId, n: nat)
 // === The reactor's log keeps to the rules of the reactor ===
 
 /// The first k events are the busy ones. After that come only quiet rounds.
-spec fn busy_first(l: rl::Log, k: int) -> bool {
-  &&& k == 11 || k == 16 || k == 29 || k == 39 || k == 48
+pub open spec fn busy_first(l: rl::Log, k: int) -> bool {
+  &&& k == 11 || k == 16 || k == 29 || k == 37 || k == 39 || k == 48
   &&& l.len() >= k
   &&& k < 48 ==> l.len() == k
   &&& forall |i: int| 0 <= i < k ==> #[trigger] l[i] == server_event(i)
   &&& forall |i: int| k <= i < l.len() ==> quiet(#[trigger] l[i])
 }
 
-spec fn quiet(e: re::ReactorEvent) -> bool {
+pub open spec fn quiet(e: re::ReactorEvent) -> bool {
   e == round_begins() || e == round_ends() || e == clock_shows(1) || e == no_events()
 }
 
 /// Where rid was opened.
-spec fn opened_at(rid: ResourceIdView) -> int { if rid == 5 { 1 } else if rid == 6 { 12 } else { 25 } }
+pub open spec fn opened_at(rid: ResourceIdView) -> int { if rid == 5 { 1 } else if rid == 6 { 12 } else { 25 } }
 
 /// The latest waker before the socket got ready at i.
-spec fn waker_before(i: int) -> int { if i == 8 { 4 } else if i == 21 { 15 } else if i == 34 { 17 } else { 38 } }
+pub open spec fn waker_before(i: int) -> int { if i == 8 { 4 } else if i == 21 { 15 } else if i == 34 { 17 } else { 38 } }
 
 /// Which event is where.
 #[verifier::rlimit(100)]
-proof fn server_does(l: rl::Log, k: int, i: int)
+pub proof fn server_does(l: rl::Log, k: int, i: int)
   requires
     busy_first(l, k),
   ensures
@@ -665,14 +665,14 @@ proof fn server_wakes(l: rl::Log, k: int)
       j > i && (write.fulfillment)(l, i, j) && (write.timely)(l, i, j) by { server_does(l, k, i); }
 }
 
-spec fn server_rounds_ok(n: nat) -> bool {
+pub open spec fn server_rounds_ok(n: nat) -> bool {
   let l = server_reactor(n);
   busy_first(l, busy_until(n)) && park_rules(l) && reactor_inv(l)
 }
 
 /// From l to l2 the reactor did one round, from start to end.
 #[verifier::rlimit(100)]
-proof fn one_more_server_round(l: rl::Log, l2: rl::Log, k: int, start: int, end: int)
+pub proof fn one_more_server_round(l: rl::Log, l2: rl::Log, k: int, start: int, end: int)
   requires
     busy_first(l2, k),
     park_rules(l),
@@ -692,7 +692,7 @@ proof fn one_more_server_round(l: rl::Log, l2: rl::Log, k: int, start: int, end:
 }
 
 #[verifier::rlimit(150)]
-proof fn server_rounds_grow(n: nat)
+pub proof fn server_rounds_grow(n: nat)
   requires
     n >= 1,
     server_rounds_ok((n - 1) as nat),
@@ -723,7 +723,7 @@ proof fn server_rounds_grow(n: nat)
   }
 }
 
-proof fn server_rounds_rules(n: nat)
+pub proof fn server_rounds_rules(n: nat)
   ensures
     server_rounds_ok(n),
   decreases n,
@@ -742,7 +742,7 @@ proof fn server_rounds_rules(n: nat)
 // === The task's log ===
 
 #[verifier::rlimit(60)]
-proof fn handler_does(n: nat, i: int)
+pub proof fn handler_does(n: nat, i: int)
   ensures
     handler_log(n).len() == handler_len(n),
     0 <= i < handler_len(n) ==> ({
@@ -760,7 +760,7 @@ proof fn handler_does(n: nat, i: int)
 }
 
 #[verifier::rlimit(60)]
-proof fn handler_waits(n: nat)
+pub proof fn handler_waits(n: nat)
   ensures
     ({
       let l = handler_log(n);
@@ -885,7 +885,7 @@ proof fn handler_fits(tid: TaskId, limits: Limits, n: nat)
 
 /// Others set wakers for other sockets meanwhile, and the reactor called none for tid yet.
 #[verifier::rlimit(100)]
-proof fn handler_is_left_alone(tid: TaskId, limits: Limits, n: nat)
+pub proof fn handler_is_left_alone(tid: TaskId, limits: Limits, n: nat)
   requires
     1 <= n < 3,
   ensures

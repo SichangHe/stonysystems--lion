@@ -24,7 +24,7 @@ pub open spec fn queue_event_ok(s: RuntimeState, w: Wid, i: int) -> bool {
   let now = waiting(q.take(i));
   match q[i] {
     // THE OWNER RULE: a wake sends the task to the worker that took it for its last poll.
-    QueueEvent::Waking { task, turn } => exists |j: int| j < i && is_taken_at(q, j, task, turn),
+    QueueEvent::Waking { task, turn } => exists |j: int| j < i && #[trigger] is_taken_at(q, j, task, turn),
     QueueEvent::Joined { entry, how: How::Spawned, ahead } => entry.turn == 0 && entry.hop == 0 && ahead == now.len(),
     QueueEvent::Joined { entry, how: How::Woken, ahead } => entry.hop == 0 && ahead == now.len() && was_woken(q.take(i), entry.task, entry.turn),
     QueueEvent::Joined { entry, how: How::StolenFrom(a), ahead } =>
