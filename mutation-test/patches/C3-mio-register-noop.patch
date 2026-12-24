@@ -1,13 +1,13 @@
 diff --git a/lion-reactor/src/io_driver.rs b/lion-reactor/src/io_driver.rs
 --- a/lion-reactor/src/io_driver.rs
 +++ b/lion-reactor/src/io_driver.rs
-@@ -193,7 +193,8 @@
-   ) -> IoResult<()> {
-     let registration = Arc::into_raw(resource.clone());
-     let token = mio::Token(registration.expose_provenance());
--    match self.registry.register(source.inner, token, interest_to_mio(interest)) {
+@@ -219,7 +219,8 @@
+     resource.key.store(key, Ordering::Relaxed);
+     registered.resources.insert(key, resource.clone());
+     drop(registered);
+-    match self.registry.register(source.inner, mio::Token(key), interest_to_mio(interest)) {
 +    let skip = Ok(()); // C3: registration skipped
-+    match if true { skip } else { self.registry.register(source.inner, token, interest_to_mio(interest)) } {
++    match if true { skip } else { self.registry.register(source.inner, mio::Token(key), interest_to_mio(interest)) } {
        Ok(()) => IoResult::Ok(()),
        Err(e) => {
-         // SAFETY: from `into_raw` just above. An `OsSource` that fails did not register it.
+         lock(&self.registered).resources.remove(&key);

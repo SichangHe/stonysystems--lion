@@ -189,8 +189,7 @@ impl Reactor {
       final(self).free_rids == old(self).free_rids,
       final(self).io_wakers == old(self).io_wakers,
   {
-    // SAFETY: as required.
-    unsafe { self.registrations.driver().deregister(resource, source) }
+    self.registrations.driver().deregister(resource, source)
   }
 
   #[verifier::external_body]
