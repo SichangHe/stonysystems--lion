@@ -3,19 +3,20 @@
 //! `Pending`, and the task goes on after the others, as if it had called `yield_now`. As Tokio's `task::coop`, but
 //! cheap operations use less: the end of a turn takes about as long as 40 of them.
 //!
-//! A poll that goes on after `MAX_REFUSALS` gets a new budget: that is most likely another executor inside the task, such as
-//! `futures::executor::block_on`, which would else poll without end, as in Tokio. Its worker serves nobody meanwhile.
+//! Another executor inside a task, such as `futures::executor::block_on`, polls until its future ends, all in one turn. So that it
+//! ends, operations with a waker that is not the task's own go on after `MAX_REFUSALS`. In Tokio, they never do.
+//! Its worker serves nobody meanwhile. The task's own operations are refused until its next turn.
 //!
 //! TODO: slow: about 1 ns for each operation that is ready, so up to a tenth where a task handles many messages in a row.
 
+use crate::tls::is_own_waker;
 use std::cell::Cell;
 use std::task::{Context, Poll};
 
 /// So a turn has at most 128 reads and writes, as many as Tokio's.
 const BUDGET: i32 = 1024;
 
-/// More than most tasks have parts that are polled in one turn, as each may be refused once. With more parts, a turn is
-/// longer: by one budget for each so many.
+/// More than most tasks have parts with wakers of their own that are refused in one turn. With more, a turn is longer.
 const MAX_REFUSALS: i32 = 1024;
 
 /// What an operation costs.
@@ -26,7 +27,8 @@ pub const SYSTEM_CALL: i32 = 8;
 const NO_LIMIT: i32 = i32::MAX;
 
 thread_local! {
-  /// Below 0: how often the poll was refused since the budget was used up.
+  /// From 0 down, the budget is used up, and only operations with other wakers than the task's are counted: `MAX_REFUSALS` are
+  /// refused, `BUDGET` are not, and so on.
   static N_LEFT: Cell<i32> = const { Cell::new(NO_LIMIT) };
 }
 
@@ -71,13 +73,14 @@ pub fn limited<T>(
 /// a part of the task, as in `FuturesUnordered`.
 #[cold]
 fn gives_way(cx: &Context<'_>) -> bool {
-  let n_left = N_LEFT.get();
-  if n_left <= -MAX_REFUSALS {
-    N_LEFT.set(BUDGET);
-    return false;
+  if !is_own_waker(cx.waker()) {
+    let n_before = -N_LEFT.get();
+    // Before the wake, which may run any code.
+    N_LEFT.set(-((n_before + 1) % (MAX_REFUSALS + BUDGET)));
+    if n_before >= MAX_REFUSALS {
+      return false;
+    }
   }
-  // Before the wake, which may run any code.
-  N_LEFT.set(n_left - 1);
   cx.waker().wake_by_ref();
   true
 }
@@ -119,7 +122,7 @@ mod tests {
   }
 
   #[test]
-  fn each_refusal_wakes_and_many_bring_a_new_budget() {
+  fn each_refusal_wakes_and_after_many_others_go_on() {
     struct Counts(AtomicUsize);
     impl Wake for Counts {
       fn wake(self: Arc<Self>) {

@@ -278,9 +278,8 @@ impl<F: Future<Output = ()>> Future for PollsAll<F> {
   }
 }
 
-/// Each part is always ready, and is refused at most once in a turn. With more parts than refusals before a new budget, a turn is
-/// longer, but it ends. Gives the most operations between two turns of another task.
-fn most_operations_in_a_turn(n_parts: usize, polls_all: bool) -> usize {
+/// Of parts that are always ready. Gives the most operations between two turns of another task.
+fn most_operations_in_a_turn(n_parts: usize, join: Join) -> usize {
   const N_TURNS: usize = 5;
   let (n_operations, n_turns) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
   Runtime::new().unwrap().block_on(async {
@@ -296,10 +295,16 @@ fn most_operations_in_a_turn(n_parts: usize, polls_all: bool) -> usize {
       }
     });
     let busy = async {
-      if polls_all {
-        PollsAll(parts.map(Box::pin).collect()).await;
-      } else {
-        parts.collect::<FuturesUnordered<_>>().collect::<()>().await;
+      match join {
+        Join::PollsAll => PollsAll(parts.map(Box::pin).collect()).await,
+        Join::PollsWoken => parts.collect::<FuturesUnordered<_>>().collect().await,
+        Join::Pairs => {
+          let parts: Vec<_> = parts.map(Box::pin).collect();
+          let mut parts = parts.into_iter();
+          let pairs = std::iter::from_fn(|| parts.next().map(|first| std::iter::once(first).chain(parts.next())));
+          let sets = pairs.map(|pair| pair.collect::<FuturesUnordered<_>>().collect::<()>());
+          PollsAll(sets.map(Box::pin).collect()).await
+        }
       }
     };
     // `block_on` polls the busy one, and the other is a task.
@@ -321,18 +326,53 @@ fn most_operations_in_a_turn(n_parts: usize, polls_all: bool) -> usize {
   })
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Join {
+  /// All parts each time, with the task's waker.
+  PollsAll,
+  /// `FuturesUnordered`: only those that were woken, each with a waker of its own.
+  PollsWoken,
+  /// Of many `FuturesUnordered`, each with two parts.
+  Pairs,
+}
+
 #[test]
 fn a_task_of_many_parts_still_gives_way() {
-  const BUDGET: usize = 1024;
-  for (n_parts, polls_all, n_budgets) in [
-    (1000, true, 1),
-    (1000, false, 1),
-    // Each 1024 parts that are refused bring one more budget.
-    (3000, true, 3),
-    // `FuturesUnordered` itself gives way after two parts that woke themselves.
-    (3000, false, 1),
+  for (n_parts, join, n_budgets) in [
+    (1000, Join::PollsAll, 1),
+    (3000, Join::PollsAll, 1),
+    (1000, Join::PollsWoken, 1),
+    (3000, Join::PollsWoken, 1),
+    // Here 3000 wakers that are not the task's own are refused in one turn, and each 1024 bring one more budget.
+    (3000, Join::Pairs, 3),
   ] {
-    let most = most_operations_in_a_turn(n_parts, polls_all);
-    assert_eq!(most, n_budgets * BUDGET, "{n_parts} parts, polls all: {polls_all}");
+    let most = most_operations_in_a_turn(n_parts, join);
+    assert_eq!(most, n_budgets * 1024, "{n_parts} parts, {join:?}");
   }
+}
+
+/// Each round has as many operations as the units and the refusals together. So if many refusals brought new units for the
+/// task's own waker, too, `lock().await` would be ready each time.
+#[test]
+fn a_task_that_also_tries_still_gives_way() {
+  let had_turn = Arc::new(AtomicBool::new(false));
+  let other = had_turn.clone();
+  Runtime::new().unwrap().block_on(async {
+    let busy = spawn(async move {
+      let mutex = Mutex::new(());
+      for n in 0..1000 {
+        if had_turn.load(Relaxed) {
+          return n;
+        }
+        drop(mutex.lock().await);
+        for _ in 0..2047 {
+          let mut lock = std::pin::pin!(mutex.lock());
+          let _ = lock.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        }
+      }
+      panic!("the other task had no turn");
+    });
+    spawn(async move { other.store(true, Relaxed) });
+    assert_eq!(busy.await.unwrap(), 2);
+  });
 }
