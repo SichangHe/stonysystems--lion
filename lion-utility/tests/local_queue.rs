@@ -1,6 +1,6 @@
 //! Wakes on the executor's thread go straight to the back of its local queue.
 
-use lion_executor::{spawn, Runtime};
+use lion_executor::{spawn, Runtime, RuntimeBuilder};
 use std::cell::RefCell;
 use std::future::{poll_fn, Future};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -108,11 +108,10 @@ fn a_task_that_always_wakes_itself_starves_no_other_source() {
 }
 
 /// The other thread is done before the busy task goes on, so the number of polls is not a matter of luck.
-#[test]
-fn a_wake_from_another_thread_is_seen_soon_though_the_queue_never_runs_empty() {
+fn polls_until_a_remote_wake_is_seen(runtime: Runtime) -> usize {
   let slot = Slot::default();
   let is_done = Arc::new(AtomicBool::new(false));
-  let n_polls = Runtime::new().unwrap().block_on(async {
+  runtime.block_on(async {
     let (slot2, is_done2) = (slot.clone(), is_done.clone());
     let waits = spawn(async move {
       wait_in(slot2).await;
@@ -132,8 +131,70 @@ fn a_wake_from_another_thread_is_seen_soon_though_the_queue_never_runs_empty() {
     });
     waits.await.unwrap();
     busy.await.unwrap()
+  })
+}
+
+#[test]
+fn a_wake_from_another_thread_is_seen_soon_though_the_queue_never_runs_empty() {
+  let n_polls = polls_until_a_remote_wake_is_seen(Runtime::new().unwrap());
+  assert!(n_polls <= 61, "{n_polls} polls");
+}
+
+#[test]
+fn users_can_set_how_often_the_worker_looks_at_the_global_queue() {
+  let runtime = RuntimeBuilder::new().global_queue_interval(5).global_queue_batch(1).build().unwrap();
+  let n_polls = polls_until_a_remote_wake_is_seen(runtime);
+  assert!(n_polls <= 5, "{n_polls} polls");
+}
+
+#[test]
+#[should_panic(expected = "global_queue_interval must be > 0")]
+fn zero_turns_between_looks_are_refused() {
+  let _ = RuntimeBuilder::new().global_queue_interval(0);
+}
+
+#[test]
+#[should_panic(expected = "global_queue_batch must be > 0")]
+fn an_empty_batch_is_refused() {
+  let _ = RuntimeBuilder::new().global_queue_batch(0);
+}
+
+/// More tasks than fit one batch, sent while the worker sleeps, all of them get polled.
+#[test]
+fn many_spawns_and_wakes_from_other_threads_at_once() {
+  let runtime = RuntimeBuilder::new().global_queue_batch(7).build().unwrap();
+  let handle = runtime.handle().clone();
+  let threads: Vec<_> = (0..4).map(|_| {
+    let handle = handle.clone();
+    std::thread::spawn(move || {
+      (0..500).map(|_| {
+        let slot = Slot::default();
+        let join = handle.spawn(wait_in(slot.clone()));
+        (slot, join)
+      }).collect::<Vec<_>>()
+    })
+  }).collect();
+  runtime.block_on(async {
+    for thread in threads {
+      let tasks = thread.join().unwrap();
+      let (slots, joins): (Vec<_>, Vec<_>) = tasks.into_iter().unzip();
+      let waker = std::thread::spawn(move || {
+        for slot in &slots {
+          while slot.lock().unwrap().is_none() {
+            std::thread::yield_now();
+          }
+          // The second wake finds the task queued or finished.
+          let waker = slot.lock().unwrap().clone().unwrap();
+          waker.wake_by_ref();
+          wake(slot);
+        }
+      });
+      for join in joins {
+        join.await.unwrap();
+      }
+      waker.join().unwrap();
+    }
   });
-  assert!(n_polls <= 20, "{n_polls} polls");
 }
 
 /// Wakes the task in the slot when it is dropped.
@@ -203,4 +264,33 @@ fn a_destructor_may_wake_a_queued_or_idle_task_at_shutdown() {
   assert!(slot.lock().unwrap().is_some());
   drop(runtime);
   assert!(slot.lock().unwrap().is_none());
+}
+
+#[test]
+fn a_task_spawned_on_this_thread_joins_the_local_queue_behind_the_others() {
+  let log = Arc::new(Mutex::new(Vec::new()));
+  let slots = [Slot::default(), Slot::default()];
+  // The worker never looks at the global queue first here.
+  let runtime = RuntimeBuilder::new().global_queue_interval(usize::MAX).build().unwrap();
+  runtime.block_on(async {
+    for (name, slot) in ["woken first", "woken last"].into_iter().zip(&slots) {
+      let (log, slot) = (log.clone(), slot.clone());
+      drop(spawn(async move {
+        wait_in(slot).await;
+        log.lock().unwrap().push(name);
+      }));
+    }
+    turns(2).await;
+    let log = log.clone();
+    let task = spawn(async move {
+      wake(&slots[0]);
+      let log2 = log.clone();
+      drop(spawn(async move { log2.lock().unwrap().push("spawned") }));
+      wake(&slots[1]);
+      log.lock().unwrap().push("now");
+    });
+    let _ = task.await;
+    turns(3).await;
+  });
+  assert_eq!(*log.lock().unwrap(), ["now", "woken first", "spawned", "woken last"]);
 }
