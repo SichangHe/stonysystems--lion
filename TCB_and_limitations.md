@@ -212,6 +212,11 @@ theorems:
 - **Files and the standard streams** (`lion-utility/src/io/`, `fs/`, plain Rust): reads and writes
   run on the blocking pool (`lion-executor/src/blocking.rs`, plain Rust), one at a time for each
   file. A write says it is done before it is; the next write or `flush` gives its error.
+- **The blocking pool** (`lion-executor/src/blocking.rs`, plain Rust): nothing of it is proven. On Linux, it
+  measures how long some closures wait and compute, and how much CPU time the whole process gets, which tells
+  whether other programs compete for the cores. For that it has two `unsafe` calls of `libc` (`clock_gettime`,
+  `getrusage`), and it reads in `/proc` which threads sleep and how long they waited for a core. This only
+  decides how many threads there are. If `/proc` cannot be read, they are more than useful, not too few.
 - **Signals and child processes** (`lion-utility/src/{signal,process}.rs`, plain Rust): a signal
   handler, installed by the crate `signal-hook-registry`, writes to a socket, and one thread wakes
   the listeners. The handler stays for good, so the signal's default effect stays off. A child that
