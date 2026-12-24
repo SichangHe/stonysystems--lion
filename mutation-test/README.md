@@ -55,6 +55,7 @@ M14 came with the flag that says that the worker sleeps. Verus rejects it.
 
 M15 to M18 came with the proof of what a `park` must have done. Verus accepted all four before, and rejects them now.
 A review then found M19 and M20, which that proof still accepted. Verus rejects them since `park` promises more.
+M21 came with the second place for a waker, for sockets that wait on another thread. Verus rejects it.
 
 ## Expected output
 
