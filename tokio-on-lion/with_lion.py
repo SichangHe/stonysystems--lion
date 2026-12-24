@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Puts another Lion under the stand-in: `with_lion.py LION_CHECKOUT NEW_DIR` makes a copy of the stand-in on that Lion.
 
+If that Lion can count what its thieves do (feature `steal-stats`), the copy switches this on.
 Without arguments, makes `lion/` here again, for the Lion that this folder is part of.
 """
 
@@ -45,7 +46,12 @@ def main() -> None:
         return link_lion(HERE.parent, HERE / "lion", relative=True)
     checkout, new = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
     new.mkdir()
-    shutil.copy(HERE / "Cargo.toml", new)
+    manifest = (HERE / "Cargo.toml").read_text()
+    if "\nsteal-stats = " in (checkout / "lion-executor" / "Cargo.toml").read_text():
+        plain = 'lion-executor = { path = "lion/lion-executor" }'
+        assert plain in manifest
+        manifest = manifest.replace(plain, plain.replace(" }", ', features = ["steal-stats"] }'))
+    (new / "Cargo.toml").write_text(manifest)
     shutil.copy(HERE / "check.py", new)
     shutil.copy(HERE / "with_lion.py", new)
     shutil.copytree(HERE / "src", new / "src")

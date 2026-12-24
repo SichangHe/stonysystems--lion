@@ -64,7 +64,6 @@ def init(root: Path) -> None:
     # No server runs yet, so this needs no password.
     single = [BIN / "postgres", "--single", "-j", "-D", data]
     subprocess.run([*single, "postgres"], input=f"CREATE DATABASE {DATABASE};\n\n", text=True, check=True, stdout=subprocess.DEVNULL)
-    # It takes a command up to an empty line.
     # `-j`: a command ends with `;` and an empty line.
     subprocess.run([*single, DATABASE], input=tables().replace(";\n", ";\n\n"), text=True, check=True, stdout=subprocess.DEVNULL)
     env = root / "env"

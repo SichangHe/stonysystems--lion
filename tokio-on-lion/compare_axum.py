@@ -37,7 +37,8 @@ class App:
         if listens():
             raise SystemExit(f"something else listens on port {PORT}")
         self.log = tempfile.TemporaryFile()
-        env = {**env, "TOKIO_WORKER_THREADS": str(N_WORKERS)}
+        limit = {name: value for name, value in os.environ.items() if name == "LION_STEAL_LIMIT"}
+        env = {**env, **limit, "TOKIO_WORKER_THREADS": str(N_WORKERS)}
         self.process = subprocess.Popen([binary], env=env, stdout=self.log, stderr=self.log, cwd="/")
 
     def __enter__(self) -> "App":

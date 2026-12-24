@@ -25,8 +25,21 @@ PATH/tokio-on-lion/check.py .           # silent if all is well
 cargo build --release --locked
 ```
 
-To put another Lion under it, for example with stealing: `with_lion.py LION_CHECKOUT NEW_DIR` makes a copy of this crate on that
+To put another Lion under it, which needs `steal_limit` and `never_steal`: `with_lion.py LION_CHECKOUT NEW_DIR` makes a copy of this crate on that
 Lion. Then let `path` name NEW_DIR, and repeat the steps. If only Lion's own manifests changed here, run `with_lion.py` alone.
+
+### Settings
+
+Environment variables, as the program cannot ask for these:
+
+- `LION_STEAL_LIMIT`: how many tasks a worker may steal at once. 0: it never steals. Without it, Lion's default counts
+    - so one binary serves to compare all limits. The line at the start says which one is on
+- `TOKIO_WORKER_THREADS`: Tokio's own, the number of workers
+- `LION_BLOCKING_THREADS`: Lion's own, the most threads for blocking work
+- `TOKIO_ON_LION_EXIT_ON_SIGTERM`: if set, SIGTERM ends the program with `exit(0)`. Lion's counts of steals are printed there
+    - for `axum-pg-pool`, which SIGTERM would kill. Not for programs that handle SIGTERM themselves, as static-web-server does
+
+If the Lion that `with_lion.py` gets has the feature `steal-stats`, the copy switches it on.
 
 ### static-web-server
 
@@ -63,8 +76,8 @@ What is not here does not compile. Features of Tokio that are not listed in `Car
 - blocking threads are named `lion-blocking`, whatever `thread_name` says
 - **no pause after many operations**: Tokio makes a task pause after 128 operations that were ready at once. Lion does not yet,
   so a task whose socket or channel is always ready can hold up its worker for longer. Name this with each measurement
-- without stealing, a worker with much to do gets no help from idle ones
-- without stealing, the task of a database connection stays on the worker whose request opened it. With 4 workers and 56
+- with `LION_STEAL_LIMIT=0`, a worker with much to do gets no help from idle ones
+- with `LION_STEAL_LIMIT=0`, the task of a database connection stays on the worker whose request opened it. With 4 workers and 56
   connections, one worker had 8 to 16 of them, differently at each start. The connections of clients are spread evenly
 
 ## Design

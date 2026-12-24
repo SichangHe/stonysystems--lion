@@ -30,6 +30,7 @@ time = []
 tokio-macros = []
 
 [dependencies]
+libc = "0.2"
 lion = { path = "lion/lion" }
 lion-executor = { path = "lion/lion-executor" }
 lion-utility = { path = "lion/lion-utility" }

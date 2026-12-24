@@ -33,21 +33,26 @@ def free_port() -> int:
 
 class Server:
     def __init__(self, binary: str, root: Path, *args: str):
+        self.command = [binary, "-a", "127.0.0.1", "-d", str(root), "-g", "info", "--threads-multiplier", "1",
+                        "--page404", str(root / "404.html"), *args]
+        self.start()
+
+    def start(self) -> None:
         self.port = free_port()
         self.log = tempfile.TemporaryFile()
-        command = [binary, "-a", "127.0.0.1", "-p", str(self.port), "-d", str(root), "-g", "info",
-                   "--threads-multiplier", "1", "--page404", str(root / "404.html"), *args]
-        env = {"PATH": os.environ["PATH"]}
-        self.process = subprocess.Popen(command, stdout=self.log, stderr=self.log, env=env)
+        env = {name: value for name, value in os.environ.items() if name in ("PATH", "LION_STEAL_LIMIT")}
+        self.process = subprocess.Popen([*self.command, "-p", str(self.port)], stdout=self.log, stderr=self.log, env=env)
 
     def __enter__(self):
         end = time.monotonic() + TIMEOUT_S
-        while time.monotonic() < end and self.process.poll() is None:
-            try:
-                socket.create_connection(("127.0.0.1", self.port), 1).close()
+        while time.monotonic() < end:
+            if "listening on" in self.output():  # not a connection: another server may have taken the port
                 return self
-            except OSError:
-                time.sleep(0.05)
+            if self.process.poll() is not None:
+                if "Address already in use" not in self.output():
+                    break
+                self.start()
+            time.sleep(0.02)
         raise RuntimeError(f"no start: {self.output()}")
 
     def __exit__(self, *_):
@@ -60,6 +65,10 @@ class Server:
 
     def connect(self) -> socket.socket:
         return socket.create_connection(("127.0.0.1", self.port), TIMEOUT_S)
+
+    def catches(self, sig: signal.Signals) -> bool:
+        status = Path(f"/proc/{self.process.pid}/status").read_text()
+        return bool(int(re.search(r"SigCgt:\s*(\w+)", status)[1], 16) >> (sig - 1) & 1)
 
     def threads(self) -> dict[str, int]:
         names = [p.read_text().strip() for p in Path(f"/proc/{self.process.pid}/task").glob("*/comm")]
@@ -178,6 +187,8 @@ def tls(server: Server) -> object:
 def ends(binary: str, root: Path, sig: signal.Signals, grace: int) -> object:
     """How the server ends while one client reads a big file. The code, what the client got, and what it logs."""
     with Server(binary, root, "--grace-period", str(grace)) as server:
+        while not server.catches(signal.SIGHUP):  # it listens before that
+            time.sleep(0.001)
         server.process.send_signal(signal.SIGHUP)
         after_hangup = plain(answers(server.connect(), REQUESTS["file"]))
         connection = server.connect()
