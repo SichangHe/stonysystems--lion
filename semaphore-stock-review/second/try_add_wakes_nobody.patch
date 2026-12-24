@@ -1,0 +1,10 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -564,6 +564,7 @@
+         final(state).inv(id),
+         moved(*old(state), *final(state), if let Ok(wakers) = r { Move::Come(n as int, all_of(wakers)) } else { Move::Look }),
+       { state.add(n) })?;
++    if n > 1 { return Err(()); }
+     Ok(wake(wakers))
+   }
+ 

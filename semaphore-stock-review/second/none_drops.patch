@@ -1,0 +1,10 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -770,6 +770,7 @@
+         return Some(Poll::Pending);
+       }
+       Step::UsedUp => return None,
++      Step::Has(grant) if grant.n() > 1 => return None,
+       _ => {}
+     }
+     self.waits = None;

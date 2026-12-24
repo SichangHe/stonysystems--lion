@@ -1,0 +1,11 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -737,7 +737,7 @@
+ 
+ impl<S: HasSemaphore> Acquire<S> {
+   pub(crate) fn new(owner: S, n: u32) -> Self {
+-    Acquire { owner: Some(owner), n, waits: None }
++    Acquire { owner: Some(owner), n: 1, waits: None }
+   }
+ 
+   /// Must not be done. `None` as `Step::UsedUp`.

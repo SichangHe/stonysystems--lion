@@ -1,0 +1,11 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -573,7 +573,7 @@
+     self.state.with(|state: &mut State| -> (r: usize)
+       requires old(state).inv(id),
+       ensures final(state).inv(id) && moved(*old(state), *final(state), Move::Forget),
+-      { state.permits.forget_free(n as u64) as usize })
++      { let _ = state.permits.forget_free(n as u64); n })
+   }
+ 
+   pub fn available_permits(&self) -> usize

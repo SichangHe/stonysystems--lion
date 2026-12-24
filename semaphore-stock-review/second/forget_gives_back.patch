@@ -1,0 +1,12 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -833,8 +833,7 @@
+ 
+   /// The semaphore has fewer permits from now on.
+   pub fn forget(mut self) {
+-    let grant = self.take_all();
+-    self.owner.semaphore().forget(grant);
++    self.give_back();
+   }
+ 
+   fn join(&mut self, grant: Grant) -> (r: Result<(), Grant>)
