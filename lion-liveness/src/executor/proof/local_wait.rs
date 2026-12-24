@@ -26,7 +26,7 @@ use crate::framework::module_spec::*;
 
 verus! {
 
-/// Every tick polls the first `per_tick` tasks in line, and all others join behind.
+/// Every tick polls the first `per_tick` tasks in line, and all others join behind. Thieves take only from the front.
 pub open spec fn local_wait(k: nat, per_tick: nat) -> nat {
   if per_tick >= 1 { k / per_tick + 1 } else { 0 }
 }
@@ -136,7 +136,7 @@ pub proof fn joining_adds_tid_to_queue(l: Log, tid: TID, idx: int)
   assert(queue_after[queue_after.len() - 1] == tid);
 }
 
-/// Where an event moves the entry at `pos`: a poll moves it forward by at least one, and nothing
+/// Where an event moves the entry at `pos`: a poll moves it forward by at least one, a steal by one, and nothing
 /// else moves it.
 proof fn position_after_step(l: Log, tid: TID, i: int, pos: int, per_tick: nat) -> (next: int)
   requires
@@ -146,11 +146,13 @@ proof fn position_after_step(l: Log, tid: TID, i: int, pos: int, per_tick: nat) 
     fifo_queue_at(l, i)[pos] == tid,
     !tid_returned_ready_before(l, i, tid),
     !is_poll_task_for_id_at(l, i, tid),
+    never_stolen(l, tid),
   ensures
     0 <= next < fifo_queue_at(l, i + 1).len(),
     fifo_queue_at(l, i + 1)[next] == tid,
     is_poll_task_at(l, i) ==> next <= pos - 1,
-    !is_poll_task_at(l, i) ==> next == pos,
+    is_stolen_at(l, i) ==> next == pos - 1,
+    next <= pos,
 {
   let q = fifo_queue_at(l, i);
   let e = l[i];
@@ -163,6 +165,13 @@ proof fn position_after_step(l: Log, tid: TID, i: int, pos: int, per_tick: nat) 
     }
     assert(fifo_queue_at(l, i + 1)[pos - used] == tid);
     pos - used
+  } else if is_stolen(e) {
+    let rule = thieves_take_the_first();
+    assert((rule.acceptance)(l, i));
+    assert((rule.validity)(l, i));
+    assert(l[i] != ExecutorEvent::Queue(QueueEvent::Stolen(tid)));
+    assert(fifo_queue_at(l, i + 1)[pos - 1] == tid);
+    pos - 1
   } else {
     assert(fifo_queue_at(l, i + 1)[pos] == tid);
     pos
@@ -176,6 +185,7 @@ pub proof fn tid_preserved_in_queue_step(l: Log, tid: TID, i: int, per_tick: nat
     tid_in_fifo_queue_at(l, i, tid),
     !tid_returned_ready_before(l, i, tid),
     !is_poll_task_for_id_at(l, i, tid),
+    never_stolen(l, tid),
   ensures
     tid_in_fifo_queue_at(l, i + 1, tid),
 {
@@ -192,6 +202,7 @@ pub proof fn tid_survives_or_polled_in_range(l: Log, tid: TID, start: int, end: 
     0 <= start <= end <= l.len(),
     tid_in_fifo_queue_at(l, start, tid),
     !tid_returned_ready_before(l, start, tid),
+    never_stolen(l, tid),
   ensures
     (exists |i: int| start <= i < end && is_poll_task_for_id_at(l, i, tid))
       || (tid_in_fifo_queue_at(l, end, tid) && !tid_returned_ready_before(l, end, tid)),
@@ -206,7 +217,7 @@ pub proof fn tid_survives_or_polled_in_range(l: Log, tid: TID, start: int, end: 
 
 // === Many events ===
 
-/// Without a poll of tid, the polls are at most the entries before it.
+/// Without a poll of tid, the polls are at most the entries before it. If thieves take some of these, it is less.
 proof fn polls_bounded_by_position(l: Log, tid: TID, start: int, end: int, pos: int, per_tick: nat) -> (now: int)
   requires
     executor_inv(l, per_tick),
@@ -215,6 +226,7 @@ proof fn polls_bounded_by_position(l: Log, tid: TID, start: int, end: int, pos: 
     fifo_queue_at(l, start)[pos] == tid,
     !tid_returned_ready_before(l, start, tid),
     forall |i: int| start <= i < end ==> !#[trigger] is_poll_task_for_id_at(l, i, tid),
+    never_stolen(l, tid),
   ensures
     0 <= now < fifo_queue_at(l, end).len(),
     fifo_queue_at(l, end)[now] == tid,
@@ -238,6 +250,7 @@ proof fn step_has_all_polls(l_a: Log, l_b: Log, tid: TID, per_tick: nat)
     executor_progress(l_a, l_b, per_tick),
     tid_in_fifo_queue_at(l_b, l_a.len() as int, tid),
     !tid_returned_ready_before(l_b, l_a.len() as int, tid),
+    never_stolen(l_b, tid),
   ensures
     has_poll_task_for_id_after(l_b, tid, l_a.len() as int)
       || count_poll_tasks_in_range(l_b, l_a.len() as int, l_b.len() as int) >= per_tick,
@@ -270,6 +283,7 @@ proof fn steps_have_all_polls(l_a: Log, l_b: Log, tid: TID, n: nat, per_tick: na
     progress_n(executor_module_spec(per_tick).progress, l_a, l_b, n),
     tid_in_fifo_queue_at(l_a, l_a.len() as int, tid),
     !tid_returned_ready_before(l_a, l_a.len() as int, tid),
+    never_stolen(l_b, tid),
   ensures
     has_poll_task_for_id_after(l_b, tid, l_a.len() as int)
       || count_poll_tasks_in_range(l_b, l_a.len() as int, l_b.len() as int) >= n * per_tick,
@@ -286,6 +300,9 @@ proof fn steps_have_all_polls(l_a: Log, l_b: Log, tid: TID, n: nat, per_tick: na
     fifo_queue_prefix_preserved(l_a, l_mid, a);
     returned_ready_prefix(l_a, l_mid, a, tid);
     assert(tid_in_fifo_queue_at(l_mid, a, tid));
+    assert forall |i: int| 0 <= i < m implies #[trigger] l_mid[i] != ExecutorEvent::Queue(QueueEvent::Stolen(tid)) by {
+      assert(l_mid[i] == l_b[i]);
+    }
     step_has_all_polls(l_a, l_mid, tid, per_tick);
     if has_poll_task_for_id_after(l_mid, tid, a) {
       let i = choose |i: int| #![trigger l_mid[i]] a <= i < m && is_poll_task_for_id_at(l_mid, i, tid);
@@ -311,7 +328,7 @@ proof fn steps_have_all_polls(l_a: Log, l_b: Log, tid: TID, n: nat, per_tick: na
 }
 
 /// An unfinished task with at most k others before it is polled within `local_wait` steps,
-/// whatever joins meanwhile.
+/// whatever joins meanwhile, and whatever others are stolen.
 pub proof fn waiting_task_is_polled(l_a: Log, l_b: Log, tid: TID, pos: nat, k: nat, n: nat, per_tick: nat)
   requires
     executor_inv(l_a, per_tick),
@@ -322,6 +339,7 @@ pub proof fn waiting_task_is_polled(l_a: Log, l_b: Log, tid: TID, pos: nat, k: n
     pos < fifo_queue_at(l_a, l_a.len() as int).len(),
     fifo_queue_at(l_a, l_a.len() as int)[pos as int] == tid,
     !tid_returned_ready_before(l_a, l_a.len() as int, tid),
+    never_stolen(l_b, tid),
   ensures
     has_poll_task_for_id_after(l_b, tid, l_a.len() as int),
 {
@@ -360,9 +378,9 @@ pub proof fn executor_drain_satisfies_liveness_env(anchor: Log, b: nat, per_tick
     per_tick >= 1,
   ensures
     bounded_liveness_env_without_arrival(
-      executor_module_spec(per_tick), drain_contract(anchor), |l: Log, tid: TID| queue_bound_at(l, b)),
+      executor_module_spec(per_tick), drain_contract(anchor), |l: Log, tid: TID| queue_bound_at(l, b) && never_stolen(l, tid)),
 {
-  let env = |l: Log, tid: TID| queue_bound_at(l, b);
+  let env = |l: Log, tid: TID| queue_bound_at(l, b) && never_stolen(l, tid);
   let ac = drain_contract(anchor);
   let ms = executor_module_spec(per_tick);
   assert forall |tid: TID, l: Log| #![trigger env(l, tid)]

@@ -2,8 +2,8 @@
 
 (authored by agents)
 
-lion-executor proves that its scheduler keeps seven rules about its log, `executor_inv`. They hold for
-the empty log of a new executor, and every `tick()` keeps them. lion-liveness builds on six
+lion-executor proves that its scheduler keeps eight rules about its log, `executor_inv`. They hold for
+the empty log of a new executor, and every `tick()` keeps them. lion-liveness builds on seven
 of them. [invariants_and_tick.md](./invariants_and_tick.md) says how the proof works.
 
 ## The two forms of a rule
@@ -19,18 +19,19 @@ Both are in `lion-framework-spec`:
 
 | Rule | Meaning |
 |---|---|
-| `tick_polls_if_runnable` | If an unfinished task is in the queue when a tick begins, the tick polls something. The only `LocalLiveness`. |
+| `tick_polls_if_runnable` | If an unfinished task is in the queue when a tick begins, the tick polls something, or the worker sees that a task was stolen. The only `LocalLiveness`. |
 | `poll_within_tick` | A poll happens only within a tick. |
 | `tick_has_park` | Every tick runs the reactor. |
 | `tick_has_all_turns(per_tick)` | A tick has all its turns, unless the worker finds the queue empty. |
 | `finds_what_waits` | The worker finds the queue empty only if nothing waits there. |
 | `valid_task_polling` | Only spawned tasks are polled. The result is `Invalid` exactly if the task had finished before. |
 | `fifo_task_selection` | Each poll takes the front of the queue. It may pass over entries of finished tasks. So every poll moves each waiting task forward. |
+| `thieves_take_the_first` | A steal takes the first task in the queue. No code steals yet, so today this says nothing. |
 
 ## What lion-liveness adds, and what it does not yet
 
 - Proven from these rules (`waiting_task_is_polled`): a task with k others before it in the queue is polled
-  within k / `per_tick` + 1 ticks, whatever joins meanwhile.
+  within k / `per_tick` + 1 ticks, whatever joins meanwhile, and whatever other tasks are stolen from the front.
 - lion-liveness uses all rules but `poll_within_tick`.
 - **The joined theorem over executor, reactor and tasks is not on this branch.** It fits an older
   executor. A version for exactly one worker is on branch `one-worker-theorem`.

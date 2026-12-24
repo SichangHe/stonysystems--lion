@@ -33,8 +33,9 @@ use crate::utilities::spec::{events as ue, log as ul};
 
 // A whole run that keeps to everything that the theorem assumes. So the assumptions do not contradict each other.
 //
-// It starts from `two_workers`: worker 0 hangs in the middle of a tick all along. The ticks of worker 1:
-//   1. It takes the new task and polls it. The task sets a timer for millisecond 2. The clock shows 1.
+// Worker 0 hangs in the middle of a tick all along. Two new tasks wait at worker 1, and ours is the second. Then another
+// worker steals the first (the log does not say which one), so ours is polled at once. The ticks of worker 1:
+//   1. It sees the steal, takes our task and polls it. The task sets a timer for millisecond 2. The clock shows 1.
 //   2. Nothing to do. The clock shows 1 again.
 //   3. The clock shows 2, and the timer wakes the task. The rest of the tick polls it, and it is finished.
 //   4 and later: nothing to do, and the clock stands still.
@@ -59,11 +60,15 @@ pub open spec fn joined(tid: TaskId, how: How) -> QueueEvent {
   QueueEvent::Joined(Joined { id: tid, how })
 }
 
+/// The task ahead of ours.
+pub open spec fn ahead(tid: TaskId) -> TaskId { tid + 1 }
+
 /// What worker 1 logs in its n-th tick. The first one is tick 1.
 pub open spec fn nth_tick(tid: TaskId, n: nat) -> ExecutorLog {
   if n == 1 {
     seq![
-      tick_begins(), ExecutorEvent::Queue(joined(tid, How::Spawned)), polled(tid, PollResult::Pending), nothing_there(),
+      tick_begins(), ExecutorEvent::Queue(joined(ahead(tid), How::Spawned)), ExecutorEvent::Queue(joined(tid, How::Spawned)),
+      ExecutorEvent::Queue(QueueEvent::Stolen(ahead(tid))), polled(tid, PollResult::Pending), nothing_there(),
       sleeps(), nothing_there(), tick_ends(),
     ]
   } else if n == 3 {
@@ -83,10 +88,14 @@ pub open spec fn worker_log(tid: TaskId, n: nat) -> ExecutorLog
 }
 
 pub open spec fn queue_after(tid: TaskId, n: nat) -> Seq<QueueEvent> {
-  if n < 3 {
-    seq![joined(tid, How::Spawned)]
+  if n == 0 {
+    seq![joined(ahead(tid), How::Spawned), joined(tid, How::Spawned)]
+  } else if n < 3 {
+    seq![joined(ahead(tid), How::Spawned), joined(tid, How::Spawned), QueueEvent::Stolen(ahead(tid))]
   } else {
-    seq![joined(tid, How::Spawned), joined(tid, How::Woken)]
+    seq![
+      joined(ahead(tid), How::Spawned), joined(tid, How::Spawned), QueueEvent::Stolen(ahead(tid)), joined(tid, How::Woken),
+    ]
   }
 }
 
@@ -172,7 +181,7 @@ pub open spec fn state_after(tid: TaskId, limits: Limits, n: nat) -> RuntimeStat
 
 /// The limits that this run needs. A tick has two turns at least, or its log would look otherwise.
 pub open spec fn enough_for_the_run(limits: Limits) -> bool {
-  limits.per_tick >= 2 && limits.max_local_q >= 1 && limits.max_polls >= 2 && limits.max_timer_rounds >= 3
+  limits.per_tick >= 2 && limits.max_local_q >= 2 && limits.max_polls >= 2 && limits.max_timer_rounds >= 3
 }
 
 // === The worker's log keeps to the rules of the executor ===
@@ -220,6 +229,7 @@ pub proof fn one_more_tick(l: ExecutorLog, l2: ExecutorLog, per_tick: nat, park:
     forall |i: int| l.len() <= i && #[trigger] is_poll_task_at(l2, i) ==>
       (fifo_task_selection().validity)(l2, i) && (valid_task_polling().validity)(l2, i),
     forall |i: int| l.len() <= i && #[trigger] is_found_empty_at(l2, i) ==> fifo_queue_at(l2, i).len() == 0,
+    forall |i: int| l.len() <= i && #[trigger] is_stolen_at(l2, i) ==> stolen_was_first(l2, i),
   ensures
     executor_progress(l, l2, per_tick),
 {
@@ -281,6 +291,16 @@ pub proof fn one_more_tick(l: ExecutorLog, l2: ExecutorLog, per_tick: nat, park:
       fifo_queue_prefix_preserved(l, l2, i);
     }
   }
+  let steals = thieves_take_the_first();
+  assert forall |i: int| #[trigger] (steals.acceptance)(l2, i) implies (steals.validity)(l2, i) by {
+    assert(is_stolen_at(l2, i));
+    if i < n {
+      assert(l[i] == l2[i]);
+      assert((steals.acceptance)(l, i));
+      assert((steals.validity)(l, i));
+      fifo_queue_prefix_preserved(l, l2, i);
+    }
+  }
   let turns = tick_has_all_turns(per_tick);
   assert forall |i: int| #[trigger] (turns.acceptance)(l2, i) implies (turns.validity)(l2, i) by {
     if i < n {
@@ -312,6 +332,7 @@ pub proof fn one_more_tick(l: ExecutorLog, l2: ExecutorLog, per_tick: nat, park:
       assert((runs.acceptance)(l, i));
       let j = choose |j: int| #![trigger (runs.fulfillment)(l, i, j)]
         j > i && (runs.fulfillment)(l, i, j) && (runs.timely)(l, i, j);
+      assert(l[j] == l2[j]);
       assert((runs.fulfillment)(l2, i, j));
       assert forall |k: int| i < k < j implies !#[trigger] is_tick_end_at(l2, k) by { assert(!is_tick_end_at(l, k)); }
     } else {
@@ -324,12 +345,12 @@ pub proof fn one_more_tick(l: ExecutorLog, l2: ExecutorLog, per_tick: nat, park:
 spec fn worker_log_ok(tid: TaskId, n: nat) -> bool {
   let l = worker_log(tid, n);
   &&& n == 0 ==> l.len() == 0
-  &&& n >= 1 ==> l.len() >= 7 && l[1] == ExecutorEvent::Queue(joined(tid, How::Spawned))
-        && l[2] == polled(tid, PollResult::Pending)
-  &&& n == 1 ==> l.len() == 7
-  &&& n == 2 ==> l.len() == 12
-  &&& n >= 3 ==> l.len() >= 19 && l[16] == polled(tid, PollResult::Ready(()))
-  &&& forall |i: int| #[trigger] is_poll_task_at(l, i) ==> n >= 1 && i == 2 || n >= 3 && i == 16
+  &&& n >= 1 ==> l.len() >= 9 && l[2] == ExecutorEvent::Queue(joined(tid, How::Spawned))
+        && l[4] == polled(tid, PollResult::Pending)
+  &&& n == 1 ==> l.len() == 9
+  &&& n == 2 ==> l.len() == 14
+  &&& n >= 3 ==> l.len() >= 21 && l[18] == polled(tid, PollResult::Ready(()))
+  &&& forall |i: int| #[trigger] is_poll_task_at(l, i) ==> n >= 1 && i == 4 || n >= 3 && i == 18
   &&& fifo_queue_at(l, l.len() as int).len() == 0
 }
 
@@ -356,8 +377,7 @@ proof fn worker_log_grows(tid: TaskId, n: nat, per_tick: nat)
   let q0 = fifo_queue_at(l2, m);
   assert(q0 =~= seq![]);
   assert(l2[m] == t[0] && l2[m + 1] == t[1] && l2[m + 2] == t[2] && l2[m + 3] == t[3] && l2[m + 4] == t[4]);
-  assert(fifo_queue_at(l2, m + 1) =~= seq![]);
-  assert forall |i: int| #[trigger] is_poll_task_at(l2, i) implies n >= 1 && i == 2 || n >= 3 && i == 16 by {
+  assert forall |i: int| #[trigger] is_poll_task_at(l2, i) implies n >= 1 && i == 4 || n >= 3 && i == 18 by {
     if i < m { assert(is_poll_task_at(l, i)); } else { assert(l2[i] == t[i - m]); }
   }
   assert(is_complete_tick_cycle(l2, m, l2.len() as int)) by {
@@ -366,37 +386,42 @@ proof fn worker_log_grows(tid: TaskId, n: nat, per_tick: nat)
       !#[trigger] is_tick_begin_at(l2, k) && !is_tick_end_at(l2, k) by { assert(l2[k] == t[k - m]); }
   }
   if n == 1 {
-    assert(l2[5] == t[5] && l2[6] == t[6]);
-    assert(fifo_queue_at(l2, 2) =~= seq![tid]);
-    assert(fifo_queue_at(l2, 3) =~= seq![]);
-    assert(fifo_queue_at(l2, 4) =~= seq![]);
+    assert(l2[5] == t[5] && l2[6] == t[6] && l2[7] == t[7] && l2[8] == t[8]);
+    assert(fifo_queue_at(l2, 1) =~= seq![]);
+    assert(fifo_queue_at(l2, 2) =~= seq![ahead(tid)]);
+    assert(fifo_queue_at(l2, 3) =~= seq![ahead(tid), tid]);
+    assert(fifo_queue_at(l2, 4) =~= seq![tid]);
     assert(fifo_queue_at(l2, 5) =~= seq![]);
     assert(fifo_queue_at(l2, 6) =~= seq![]);
     assert(fifo_queue_at(l2, 7) =~= seq![]);
-    assert(poll_ok_at(l2, 2, tid, 1));
-    assert(spawns(l2[1], tid));
-    assert(tid_was_spawned_before(l2, 2, tid));
-    assert(!tid_returned_ready_before(l2, 2, tid));
-    one_more_tick(l, l2, per_tick, 4, 3);
+    assert(fifo_queue_at(l2, 8) =~= seq![]);
+    assert(fifo_queue_at(l2, 9) =~= seq![]);
+    assert(poll_ok_at(l2, 4, tid, 1));
+    assert(spawns(l2[2], tid));
+    assert(tid_was_spawned_before(l2, 4, tid));
+    assert(!tid_returned_ready_before(l2, 4, tid));
+    one_more_tick(l, l2, per_tick, 6, 5);
   } else if n == 3 {
-    assert(m == 12);
-    assert(l2[17] == t[5] && l2[18] == t[6]);
-    assert(fifo_queue_at(l2, 14) =~= seq![]);
+    assert(m == 14);
+    assert(l2[19] == t[5] && l2[20] == t[6]);
     assert(fifo_queue_at(l2, 15) =~= seq![]);
-    assert(fifo_queue_at(l2, 16) =~= seq![tid]);
+    assert(fifo_queue_at(l2, 16) =~= seq![]);
     assert(fifo_queue_at(l2, 17) =~= seq![]);
-    assert(fifo_queue_at(l2, 18) =~= seq![]);
+    assert(fifo_queue_at(l2, 18) =~= seq![tid]);
     assert(fifo_queue_at(l2, 19) =~= seq![]);
-    assert(poll_ok_at(l2, 16, tid, 1));
-    assert(l2[1] == l[1] && l2[2] == l[2]);
-    assert(spawns(l2[1], tid));
-    assert(tid_was_spawned_before(l2, 16, tid));
-    assert(!tid_returned_ready_before(l2, 16, tid)) by {
-      assert forall |j: int| 0 <= j < 16 && is_poll_task_at(l2, j) implies
-        get_poll_result(#[trigger] l2[j]) == PollResult::<()>::Pending by { assert(j == 2); }
+    assert(fifo_queue_at(l2, 20) =~= seq![]);
+    assert(fifo_queue_at(l2, 21) =~= seq![]);
+    assert(poll_ok_at(l2, 18, tid, 1));
+    assert(l2[2] == l[2] && l2[4] == l[4]);
+    assert(spawns(l2[2], tid));
+    assert(tid_was_spawned_before(l2, 18, tid));
+    assert(!tid_returned_ready_before(l2, 18, tid)) by {
+      assert forall |j: int| 0 <= j < 18 && is_poll_task_at(l2, j) implies
+        get_poll_result(#[trigger] l2[j]) == PollResult::<()>::Pending by { assert(j == 4); }
     }
-    one_more_tick(l, l2, per_tick, 14, 13);
+    one_more_tick(l, l2, per_tick, 16, 15);
   } else {
+    assert(fifo_queue_at(l2, m + 1) =~= seq![]);
     assert(fifo_queue_at(l2, m + 2) =~= seq![]);
     assert(fifo_queue_at(l2, m + 3) =~= seq![]);
     assert(fifo_queue_at(l2, m + 4) =~= seq![]);
@@ -456,7 +481,7 @@ proof fn tick_counts(tid: TaskId, n: nat)
     n >= 1,
   ensures
     copied(nth_tick(tid, n)) == if n == 1 {
-      seq![joined(tid, How::Spawned)]
+      queue_after(tid, 1)
     } else if n == 3 {
       seq![joined(tid, How::Woken)]
     } else {
@@ -475,10 +500,14 @@ proof fn tick_counts(tid: TaskId, n: nat)
     counts_step(t, tid, 5);
     counts_step(t, tid, 6);
   }
+  if n == 1 {
+    counts_step(t, tid, 7);
+    counts_step(t, tid, 8);
+  }
   assert(t.take(0) =~= seq![]);
   assert(t.take(t.len() as int) =~= t);
   assert(copied(t) =~= if n == 1 {
-    seq![joined(tid, How::Spawned)]
+    queue_after(tid, 1)
   } else if n == 3 {
     seq![joined(tid, How::Woken)]
   } else {
@@ -903,28 +932,38 @@ proof fn task_log_rules(l: ul::Log)
 
 pub proof fn queue_facts(tid: TaskId, n: nat)
   ensures
-    joined_ids(queue_after(tid, n)) == if n < 3 { seq![tid] } else { seq![tid, tid] },
-    waiting(logs_after(tid, n)) == if n == 0 { seq![tid] } else { seq![] },
+    waiting(logs_after(tid, n)) == if n == 0 { seq![ahead(tid), tid] } else { seq![] },
+    !queue_after(tid, n).contains(QueueEvent::Stolen(tid)),
 {
+  let (o, two) = (ahead(tid), queue_after(tid, 0));
   let q = queue_after(tid, n);
   worker_log_counts(tid, n);
-  let first = seq![joined(tid, How::Spawned)];
-  assert(first.drop_last() =~= seq![]);
-  assert(joined_ids(first) =~= seq![tid]) by { reveal_with_fuel(joined_ids, 2); }
-  if n >= 3 {
-    assert(q.drop_last() =~= first);
-    assert(joined_ids(q) =~= seq![tid, tid]);
+  let one = seq![joined(o, How::Spawned)];
+  assert(one.drop_last() =~= seq![]);
+  assert(two.drop_last() =~= one);
+  assert(joined_ids(one) =~= seq![o]) by { reveal_with_fuel(joined_ids, 2); }
+  assert(joined_ids(two) =~= seq![o, tid]);
+  crate::composed::proof::queue_place::nothing_stolen(two);
+  if n >= 1 {
+    let three = queue_after(tid, 1);
+    assert(three.drop_last() =~= two);
+    assert(joined_ids(three) == seq![o, tid] && n_stolen(three) == 1);
+    if n >= 3 {
+      assert(q.drop_last() =~= three);
+      assert(joined_ids(q) =~= seq![o, tid, tid] && n_stolen(q) == 1);
+    }
   }
-  assert(waiting(logs_after(tid, n)) =~= if n == 0 { seq![tid] } else { seq![] });
+  assert(waiting(logs_after(tid, n)) =~= if n == 0 { seq![o, tid] } else { seq![] });
+  assert forall |i: int| 0 <= i < q.len() implies #[trigger] q[i] != QueueEvent::Stolen(tid) by { }
 }
 
-pub proof fn only_one_owned(tid: TaskId, limits: Limits, n: nat)
+pub proof fn worker_1_owns_it(tid: TaskId, limits: Limits, n: nat)
   ensures
-    forall |t: TaskId| #[trigger] owns(state_after(tid, limits, n), 1, t) <==> t == tid,
+    owns(state_after(tid, limits, n), 1, tid),
 {
   let s = state_after(tid, limits, n);
   assert(s.workers[1] == logs_after(tid, n));
-  assert(s.workers[1].queue[0] == joined(tid, How::Spawned));
+  assert(s.workers[1].queue[1] == joined(tid, How::Spawned));
 }
 
 pub proof fn last_poll_facts(tid: TaskId, n: nat)
@@ -943,7 +982,7 @@ pub proof fn last_poll_facts(tid: TaskId, n: nat)
     }
   }
   if n >= 1 {
-    let p = if n < 3 { 2int } else { 16 };
+    let p = if n < 3 { 4int } else { 18 };
     assert(is_poll_task_for_id_at(l, p, tid) && l[p] == l[p]);
     assert(has_poll_for_id(l, tid));
     last_poll_idx_properties(l, tid);
@@ -955,6 +994,7 @@ pub proof fn last_poll_facts(tid: TaskId, n: nat)
 }
 
 /// The only operation of the task made the first event of the reactor.
+#[verifier::rlimit(60)]
 pub proof fn logs_fit(tid: TaskId, limits: Limits, n: nat)
   requires
     n >= 1,
@@ -984,7 +1024,7 @@ pub proof fn state_is_ok(tid: TaskId, limits: Limits, n: nat)
   let l = s.workers[1];
   assert(l == logs_after(tid, n));
   let t = l.tasks[tid];
-  only_one_owned(tid, limits, n);
+  worker_1_owns_it(tid, limits, n);
   queue_facts(tid, n);
   worker_log_counts(tid, n);
   worker_log_rules(tid, n, limits.per_tick);
@@ -1044,8 +1084,8 @@ proof fn logs_grow_together(tid: TaskId, limits: Limits, n: nat)
     let i = choose |i: int| #![trigger l2[i]] a.workers[1].worker.len() <= i < l2.len() && is_poll_task_for_id_at(l2, i, tid);
     assert(is_poll_task_at(l2, i));
   }
-  if n == 1 { assert(is_poll_task_for_id_at(l2, 2, tid) && l2[2] == l2[2]); }
-  if n == 3 { assert(is_poll_task_for_id_at(l2, 16, tid) && l2[16] == l2[16]); }
+  if n == 1 { assert(is_poll_task_for_id_at(l2, 4, tid) && l2[4] == l2[4]); }
+  if n == 3 { assert(is_poll_task_for_id_at(l2, 18, tid) && l2[18] == l2[18]); }
 }
 
 #[verifier::rlimit(60)]
@@ -1076,7 +1116,7 @@ proof fn one_step(tid: TaskId, limits: Limits, n: nat)
     }
   }
   assert(called_wakers_wake(s, s2, 1, tid)) by {
-    only_one_owned(tid, limits, before);
+    worker_1_owns_it(tid, limits, before);
     last_poll_facts(tid, before);
     if 1 <= before < 3 { reactor_did_not_wake(tid, limits, before); }
   }
@@ -1084,20 +1124,35 @@ proof fn one_step(tid: TaskId, limits: Limits, n: nat)
 
 // === The run ===
 
+/// The start of the theorem, with one task ahead of ours.
+#[verifier::rlimit(50)]
+proof fn this_run_has_a_start(tid: TaskId, limits: Limits)
+  requires
+    enough_for_the_run(limits),
+  ensures
+    theorem_applies(state_after(tid, limits, 0), 1, tid, 1),
+{
+  let s = state_after(tid, limits, 0);
+  let l = s.workers[1];
+  assert(l == logs_after(tid, 0));
+  queue_facts(tid, 0);
+  worker_1_owns_it(tid, limits, 0);
+  assert(copied(l.worker) =~= seq![]);
+  assert(crate::reactor::invariants::reactor_inv(l.reactor));
+}
+
 pub proof fn a_run_of_any_length(tid: TaskId, limits: Limits, n: nat)
   requires
     enough_for_the_run(limits),
   ensures
-    runs(two_workers(tid, limits), state_after(tid, limits, n), 1, tid, n),
+    runs(state_after(tid, limits, 0), state_after(tid, limits, n), 1, tid, n),
   decreases n,
 {
-  let start = two_workers(tid, limits);
+  let start = state_after(tid, limits, 0);
   let step = |a: RuntimeState, b: RuntimeState| one_tick_of(a, b, 1, tid);
   let env = |a: RuntimeState, t: TaskId| environment_ok(a, 1, t);
   if n == 0 {
-    assert(logs_after(tid, 0) == start.workers[1]);
-    assert(state_after(tid, limits, 0).workers =~= start.workers);
-    theorem_has_a_start(tid, limits);
+    this_run_has_a_start(tid, limits);
     env_progress_n_zero(step, start, env, tid);
   } else {
     let before = (n - 1) as nat;
@@ -1108,6 +1163,21 @@ pub proof fn a_run_of_any_length(tid: TaskId, limits: Limits, n: nat)
   }
 }
 
+/// The steal is in this run: at its start another task is ahead of ours. After one tick or more it was stolen, and ours was polled.
+proof fn a_task_ahead_is_stolen(tid: TaskId, n: nat)
+  requires
+    n >= 1,
+  ensures
+    waiting(logs_after(tid, 0)) == seq![ahead(tid), tid],
+    logs_after(tid, n).queue[2] == QueueEvent::Stolen(ahead(tid)),
+    logs_after(tid, n).worker[4] == polled(tid, PollResult::Pending),
+    !has_poll_for_id(logs_after(tid, n).worker, ahead(tid)),
+{
+  queue_facts(tid, 0);
+  worker_log_rules(tid, n, 1);
+  last_poll_facts(tid, n);
+}
+
 /// All that the theorem assumes holds in this run, from its start and for as many ticks as the theorem asks for. The task is
 /// finished at its end, and two looks at the clock showed the same millisecond while the task waited for its timer.
 pub proof fn the_assumptions_can_hold(tid: TaskId, limits: Limits)
@@ -1115,17 +1185,17 @@ pub proof fn the_assumptions_can_hold(tid: TaskId, limits: Limits)
     enough_for_the_run(limits),
   ensures
     ({
-      let start = two_workers(tid, limits);
-      let end = state_after(tid, limits, ticks_to_finish(limits, 0));
+      let start = state_after(tid, limits, 0);
+      let end = state_after(tid, limits, ticks_to_finish(limits, 1));
       let looks = end.workers[1].reactor;
-      &&& theorem_applies(start, 1, tid, 0)
-      &&& runs(start, end, 1, tid, ticks_to_finish(limits, 0))
+      &&& theorem_applies(start, 1, tid, 1)
+      &&& runs(start, end, 1, tid, ticks_to_finish(limits, 1))
       &&& task_polled_to_ready(end.workers[1].worker, tid)
       &&& looks[0] == timer_set() && looks[2] == clock_shows(1) && looks[6] == clock_shows(1) && looks[12] == timer_wake()
     }),
 {
-  let n = ticks_to_finish(limits, 0);
-  theorem_has_a_start(tid, limits);
+  let n = ticks_to_finish(limits, 1);
+  this_run_has_a_start(tid, limits);
   a_run_of_any_length(tid, limits, n);
   assert(n >= 3) by {
     assert(limits.max_polls * ticks_between_polls(limits) >= 2 * 4) by (nonlinear_arith)

@@ -160,6 +160,8 @@ pub proof fn a_spawned_task_has_a_start(s: RuntimeState, w: Wid, tid: TaskId) ->
   requires
     runtime_ok(s, w),
     owns(s, w, tid),
+    stays_with_its_worker(s, w, tid),
+    unseen_steals_took_the_first(s.workers[w]),
     !tid_returned_ready_before(s.workers[w].worker, s.workers[w].worker.len() as int, tid),
   ensures
     has_arrived(s, w, tid, k) || was_polled_before(s, w, tid),
@@ -184,7 +186,7 @@ proof fn the_second_start_is_needed(tid: TaskId, limits: Limits, n: nat, k: nat)
   let s = state_after(tid, limits, n);
   assert(s.workers[1] == logs_after(tid, n));
   queue_facts(tid, n);
-  only_one_owned(tid, limits, n);
+  worker_1_owns_it(tid, limits, n);
   last_poll_facts(tid, n);
   state_is_ok(tid, limits, n);
   logs_fit(tid, limits, n);

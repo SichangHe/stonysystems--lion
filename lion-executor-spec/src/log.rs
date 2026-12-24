@@ -28,6 +28,15 @@ pub open spec fn is_found_empty_at(l: Log, i: int) -> bool {
   0 <= i < l.len() && is_found_empty(l[i])
 }
 
+pub open spec fn is_stolen_at(l: Log, i: int) -> bool {
+  0 <= i < l.len() && is_stolen(l[i])
+}
+
+/// No other worker took tid out of this worker's queue.
+pub open spec fn never_stolen(l: Log, tid: TID) -> bool {
+  forall |i: int| 0 <= i < l.len() ==> #[trigger] l[i] != ExecutorEvent::Queue(QueueEvent::Stolen(tid))
+}
+
 // === Joining the queue ===
 
 /// The event at i put tid into the queue.

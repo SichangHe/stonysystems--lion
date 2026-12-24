@@ -80,9 +80,9 @@ pub open spec fn grows_by(l1: Log, l2: Log, ok: spec_fn(ExecutorEvent) -> bool) 
   &&& forall |k: int| l1.len() <= k < l2.len() ==> ok(#[trigger] l2[k])
 }
 
-/// An event before a poll: what other code did to the queue.
+/// An event before a poll: what other code did to the queue. No code steals yet.
 pub open spec fn is_prep() -> spec_fn(ExecutorEvent) -> bool {
-  |e: ExecutorEvent| is_news(e)
+  |e: ExecutorEvent| is_news(e) && !is_stolen(e)
 }
 
 /// An event of the polling loop.
@@ -109,11 +109,11 @@ pub proof fn grows_trans(a: Log, b: Log, c: Log, ok1: spec_fn(ExecutorEvent) -> 
   }
 }
 
-/// Without a poll, the queue only grows and `n_polls` stays.
+/// Without a poll and without a steal, the queue only grows and `n_polls` stays.
 pub proof fn queue_grows(l1: Log, l2: Log, ok: spec_fn(ExecutorEvent) -> bool)
   requires
     grows_by(l1, l2, ok),
-    forall |e: ExecutorEvent| #[trigger] ok(e) ==> !is_poll_task(e),
+    forall |e: ExecutorEvent| #[trigger] ok(e) ==> !is_poll_task(e) && !is_stolen(e),
   ensures
     log_queue(l1).len() <= log_queue(l2).len(),
     n_polls(l1) == n_polls(l2),

@@ -41,10 +41,14 @@ pub enum OutboundCall {
 }
 
 /// What happens to the worker's queue, besides that the worker takes the first task for a poll.
-/// Any thread lets tasks join. The worker sees that when it next locks the queue, and its log names it from then on.
+/// Any thread lets tasks join, and any other worker may steal. The worker sees that when it next locks the queue, and its log names
+/// it from then on.
 pub enum QueueEvent {
   /// A task got its place at the back. One that was woken was idle until this step, or its poll ended in it.
   Joined(Joined),
+  /// Another worker took the first task out of the queue. PLANNED: no code does this yet. The thief will log it in the queue's log,
+  /// in the hold of the lock in which it takes the task, one event for each task.
+  Stolen(TID),
   /// The worker looked, and nothing was there.
   FoundEmpty,
 }
@@ -82,6 +86,10 @@ pub open spec fn is_news(e: ExecutorEvent) -> bool {
 
 pub open spec fn is_found_empty(e: ExecutorEvent) -> bool {
   e == ExecutorEvent::Queue(QueueEvent::FoundEmpty)
+}
+
+pub open spec fn is_stolen(e: ExecutorEvent) -> bool {
+  e matches ExecutorEvent::Queue(q) && q is Stolen
 }
 
 /// tid gets a place in the queue.

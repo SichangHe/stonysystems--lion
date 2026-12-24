@@ -109,7 +109,14 @@ pub open spec fn somebody_wakes_in_time(s: RuntimeState, w: Wid, tid: TaskId) ->
   ==> waiting(s.workers[w]).contains(tid)
 }
 
+/// ONLY FOR NOW: thieves may take other tasks out of w's queue, but not tid. Today no code steals, so it holds. The next step on
+/// the way to stealing takes this out.
+pub open spec fn stays_with_its_worker(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
+  !s.workers[w].queue.contains(QueueEvent::Stolen(tid))
+}
+
 pub open spec fn environment_ok(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
+  &&& stays_with_its_worker(s, w, tid)
   &&& somebody_wakes_in_time(s, w, tid)
   // ASSUMED of the program: the code has no such limit. If other threads spawn tasks faster than w polls them, the queue grows
   // without end, so it exceeds any limit at some time. From then on no task of w is covered.
