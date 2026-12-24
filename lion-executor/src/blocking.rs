@@ -3,7 +3,8 @@
 //!
 //! More threads than cores only help if closures wait: for a disk, a lock, or a later closure. So the pool
 //! keeps about cores * (1 + time waited / CPU time) threads active, as measured on some closures. A waiting closure
-//! gets a thread at once, an idle or a new one, only if fewer are active.
+//! gets a thread at once, an idle or a new one, only if fewer are active, or one more: it takes over when
+//! another one ends.
 //!
 //! But each closure must start at some time, whatever the others do. So while closures wait beyond that, a
 //! spare thread runs nothing and watches. Threads that run the same closure for long count as
@@ -35,8 +36,8 @@ const MAX_PATIENCE: Duration = Duration::from_micros(1600);
 /// run on the same core, as one that only waits for a core looks the same.
 const EPOCH: Duration = Duration::from_millis(5);
 /// On average. To ask the OS takes about 1 us, or 10 us if exactly.
-const MEASURE_EVERY: u32 = 16;
-const N_AVERAGED: f64 = 128.0;
+const MEASURE_EVERY: u32 = 64;
+const N_AVERAGED: f64 = 64.0;
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 
@@ -268,7 +269,7 @@ impl Pool {
   }
 
   fn n_allowed(&self, state: &State) -> usize {
-    self.config.n_eager.max(state.n_useful).max(state.n_grow)
+    (self.config.n_eager + 1).max(state.n_useful).max(state.n_grow)
   }
 
   /// What to do so that the invariant holds. Counts it already.
@@ -355,6 +356,7 @@ impl Pool {
       state.n_coming -= 1;
     }
     let mut is_first = true;
+    let mut is_new = true;
     loop {
       while let Some(task) = state.tasks.pop_front() {
         state.n_moves += u64::from(!is_first);
@@ -366,7 +368,9 @@ impl Pool {
         let step = self.missing(&mut state);
         drop(state);
         self.take(step);
-        MEASURE.set(is_picked().then_some(is_exact));
+        // Not the thread's first: nothing is in memory yet, so it may wait far longer than all others.
+        MEASURE.set((!is_new && is_picked()).then_some(is_exact));
+        is_new = false;
         task();
         MEASURE.set(None);
         let time = TIME.take();
@@ -528,6 +532,9 @@ fn measured<R>(f: impl FnOnce() -> R) -> R {
 }
 
 /// How long this thread had something to do, but no core, in its life.
+///
+/// TODO: slow, about 5 us, as it opens and reads a file each time. A file kept open for each thread would
+/// be faster, but use up to 512 descriptors.
 #[cfg(all(target_os = "linux", not(miri)))]
 fn time_queued() -> Option<f64> {
   use std::io::Read;
@@ -696,7 +703,7 @@ mod tests {
   /// Two threads wait for the last closure, for which no worker can start, and nobody pushes any more.
   #[test]
   fn a_resting_spare_replaces_a_worker_that_does_not_start() {
-    let pool = pool(2, 100, Duration::from_secs(3600));
+    let pool = pool(1, 100, Duration::from_secs(3600));
     let (last, ended) = push_chain(&pool, 2);
     until(|| pool.lock().tasks.is_empty());
     let (last_2, ended_2) = push_chain(&pool, 1);
@@ -788,11 +795,11 @@ mod tests {
     Box::new(|| ())
   }
 
-  /// Else the threads of one burst would take turns for ever, and slow each other down.
+  /// Else the threads of one burst would take turns for ever, and slow each other down. One more than cores.
   #[test]
   fn a_burst_wakes_no_more_idle_threads_than_may_be_active() {
     let n = if cfg!(miri) { 6 } else { 40 };
-    let pool = pool(3, 100, Duration::from_secs(3600));
+    let pool = pool(2, 100, Duration::from_secs(3600));
     let (last, ended) = push_chain(&pool, n);
     until(|| pool.lock().tasks.is_empty());
     last.send(()).unwrap();
@@ -834,7 +841,7 @@ mod tests {
 
   #[test]
   fn blocked_threads_do_not_count_as_active() {
-    let pool = pool(2, 100, Duration::from_secs(3600));
+    let pool = pool(1, 100, Duration::from_secs(3600));
     let (last, ended) = push_chain(&pool, 2);
     until(|| pool.lock().tasks.is_empty());
     // This one waits for the spare, which finds the two.
