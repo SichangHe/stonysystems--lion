@@ -125,7 +125,7 @@ impl Executor {
       old(self).inv(),
   {
     // Dropped last: destructors of futures run user code, which may panic.
-    let _tasks = self.task_slab.shut_down(
+    let _tasks = self.live_tasks.shut_down(
       &self.wake_ctx, Tracked(self.seen.borrow_mut()));
   }
 }

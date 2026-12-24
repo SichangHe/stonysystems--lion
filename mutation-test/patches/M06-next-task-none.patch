@@ -9,5 +9,5 @@ index 72428d5..f330b54 100644
 +    return None; // M06
 +    #[allow(unreachable_code)]
      let mut locked = self.wake_ctx.queue().lock();
-     locked.look(&self.task_slab, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()));
+     locked.look(&self.live_tasks, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()));
      self.log = Ghost(with_news(self.log@, self.seen@.value().news(old(self).seen@.value())));

@@ -80,7 +80,7 @@ theorems:
 4. **The mutex of the queue** — `std::sync::Mutex` (`src/collections/mutex.rs`). Trusted: one thread at a
    time holds it, and it gives back what was put in. All else about the queue is verified, also
    that it is first in, first out, and that its log is right. Not claimed: that a thread that waits
-   for the lock gets it (see §2). The bits of a task are verified.
+   for the lock gets it (see §2). The flags of a task are verified.
 5. **Trusted data-structure models** — vstd-style ensures on `VecDeque`
    (FIFO-as-sequence semantics that the order of the queue rides on),
    the slot-mutation leaves of the timer wheel (including their exact
@@ -107,7 +107,7 @@ theorems:
   of the waker makes one `OneWake` per call; a task woken during its poll cannot go idle. This holds for wakes from any
   thread. In the step in which a thread wins a wake, the log of the queue gets the entry `Waking`,
   and the ticket then goes into the queue. A turn that ends with the task unfinished takes a
-  proof (`Polled`) that `poll_future` ran in this very turn. A task leaves the live set only after
+  proof (`Polled`) that `poll_future` ran in this very turn. A task leaves the live task list only after
   its future returned `Ready` or panicked. Not covered:
   - A wake that nobody sends.
   - The delay when a thread is paused while it tells the worker: `InterruptHandle::wake` lowers a flag and then makes
@@ -121,13 +121,13 @@ theorems:
     joined, and that each `Joined` of a woken task has its own `Waking` before it. How long it may
     take, which includes its wait for the lock, is not bounded yet. The theorem will need a bound, in ticks.
   - That shutdown and the last reference free everything. Tests under Miri check that.
-- **Memory ordering is only tested.** vstd's atomics, which hold a task's bits and its count, are
+- **Memory ordering is only tested.** vstd's atomics, which hold a task's flags and its count, are
   sequentially consistent, but its contracts say nothing about what else one thread sees of another's writes.
   A poll must see what was written before each wake, also before one that changed nothing because the
-  task was woken already. The code gets this by changing the bits in every wake from another
+  task was woken already. The code gets this by changing the flags in every wake from another
   thread, and by a swap, not a store, before each poll. Verus also accepts a version in which such a wake
-  only reads the bits. The tests in `lion-utility/tests/atomic_bits.rs` catch that version under Miri. They do not
-  catch a store before the poll: the worker reads the bits just before, when it takes the task out of the queue, so
+  only reads the flags. The tests in `lion-utility/tests/atomic_flags.rs` catch that version under Miri. They do not
+  catch a store before the poll: the worker reads the flags just before, when it takes the task out of the queue, so
   the store would lose only a wake that comes between the two.
 - **Wakes of `block_on`'s own future** go through a flag (`WakeCtx::wake_block_on`), as that future is no
   task. Proven is only that the worker does not wait in a park in which it found that flag set. Verus accepts code that
@@ -327,7 +327,7 @@ theorems:
   it (`cfg(miri)` in `io_driver.rs`). So there `has_urgent` is never set, and `lion-utility/tests/short_reads.rs` is left out.
 - **What was reviewed**: agents other than the author reviewed lion-executor's code at
   9d834d9: its trusted functions and axiom, `Send` and `Sync`, shutdown and panics, reference
-  cycles, and what the ticket proof rules out. Another agent reviewed the atomic bits and the
+  cycles, and what the ticket proof rules out. Another agent reviewed the atomic flags (then called bits) and the
   trusted items at 0e73a26, by reading only, and found no lost or doubled wake. Nobody has reviewed
   the commits between 9d834d9 and 0e73a26 as a whole.
 - **The lock of the queue may hold a thread up.** The worker takes it at every turn and twice in each
@@ -600,17 +600,17 @@ invariants, which every function of `Reactor` keeps:
 | src/types/duration.rs:45 | `Duration::into_reactor` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:53 | `From<ReactorDuration>` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:61 | `From<Duration> for ReactorDuration` | raw | no ensures (opaque effect) |
-| src/types/task_raw.rs:39 | `struct TaskVTable` | view | the three functions that know the type of the future |
-| src/types/task_raw.rs:47 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
-| src/types/task_raw.rs:81 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
-| src/types/task_raw.rs:112 | `deallocate` | raw | no ensures; requires both permissions back |
-| src/types/task_raw.rs:123 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
-| src/types/task_raw.rs:155 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn |
-| src/types/task_raw.rs:181 | `struct PanicPayload` | view | opaque panic payload |
-| src/types/task_raw.rs:186 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
-| src/types/task_raw.rs:207 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
-| src/types/task_raw.rs:226 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/task_raw.rs:240 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:40 | `struct TaskVTable` | view | the three functions that know the type of the future |
+| src/types/task_raw.rs:48 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
+| src/types/task_raw.rs:82 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
+| src/types/task_raw.rs:113 | `deallocate` | raw | no ensures; requires both permissions back |
+| src/types/task_raw.rs:124 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
+| src/types/task_raw.rs:156 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn |
+| src/types/task_raw.rs:182 | `struct PanicPayload` | view | opaque panic payload |
+| src/types/task_raw.rs:187 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
+| src/types/task_raw.rs:208 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
+| src/types/task_raw.rs:227 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:241 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
 | src/types/waker.rs:40 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queue, log and sets are its own |
 | src/types/waker.rs:60 | `WakeCtx::from_parts` | semantic | the context carries the IDs given; the caller must be on the thread that the IDs name |
 | src/types/waker.rs:100 | `WakeCtx::queue` | semantic | returns the queue that the IDs name; does not unwind |
@@ -727,8 +727,8 @@ use of the freed-or-not memory of sockets, is verified (`src/io_resource.rs`).
 (`poll_future`, a free function with no executor access), the memory of
 a task and its `Drop` and waker glue, and a semantic `VecDeque` FIFO model that the
 order of the queue rides on. TID freshness, both logs and their
-match with the real queue are verified, not trusted. So are the task's bits, the reference
-count, the ticket rule and the live set (`src/types/{task,task_state,queue_state,queues}.rs`).
+match with the real queue are verified, not trusted. So are the task's flags, the reference
+count, the ticket rule and the live task list (`src/types/{task,task_state,queue_state,queues}.rs`).
 
 **lion-timer-wheel (6).** A trusted framing layer over `Vec` slot mutations —
 each ensures pins the exact single-slot effect plus the exact `level_counts`

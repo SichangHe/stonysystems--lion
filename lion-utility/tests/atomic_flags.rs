@@ -1,4 +1,4 @@
-//! The bits of a task under wakes from several threads at once. Run these under Miri too: it
+//! The flags of a task under wakes from several threads at once. Run these under Miri too: it
 //! shows a poll old values unless something orders the write before it.
 
 use lion_executor::{spawn, Runtime};
