@@ -301,7 +301,8 @@ pub open spec fn new_reactor_event_has_new_op(s: WorkerView, s_prime: WorkerView
 // log), the corresponding reactor SuccDeregisterTimer retires the timer that
 // the task itself registered. In Rust, this is guaranteed by linear handle
 // ownership: a task can only deregister a timer whose handle it holds, and
-// that handle corresponds to a specific reactor registration.
+// that handle corresponds to a specific reactor registration. If the timer has fired
+// already, the reactor logs `result: false`, and the rule does not apply.
 // ============================================================================
 #[verifier::opaque]
 pub open spec fn deregister_matches_own_registration(s: WorkerView) -> bool {
@@ -324,7 +325,8 @@ pub open spec fn deregister_matches_own_registration(s: WorkerView) -> bool {
     succ_reactor_event_matches_task_operation(
       s.reactor_log[reactor_reg_idx], s.task_logs[tid][task_reg_idx]) &&
     succ_reactor_event_matches_task_operation(
-      s.reactor_log[reactor_dereg_idx], s.task_logs[tid][task_dereg_idx])
+      s.reactor_log[reactor_dereg_idx], s.task_logs[tid][task_dereg_idx]) &&
+    reactor_events::is_succ_deregister_timer(s.reactor_log[reactor_dereg_idx])
     ==>
     reactor_log::timer_active_at(s.reactor_log, reactor_reg_idx, reactor_dereg_idx)
 }
@@ -353,6 +355,7 @@ pub proof fn deregister_matches_own_registration_use(
       s.reactor_log[reactor_reg_idx], s.task_logs[tid][task_reg_idx]),
     succ_reactor_event_matches_task_operation(
       s.reactor_log[reactor_dereg_idx], s.task_logs[tid][task_dereg_idx]),
+    reactor_events::is_succ_deregister_timer(s.reactor_log[reactor_dereg_idx]),
   ensures
     reactor_log::timer_active_at(s.reactor_log, reactor_reg_idx, reactor_dereg_idx),
 { reveal(deregister_matches_own_registration); }

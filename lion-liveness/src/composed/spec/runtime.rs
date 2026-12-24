@@ -44,7 +44,7 @@ pub ghost struct Limits {
   /// So many ticks of its owner until a task that waits for another task or thread is back in the queue. Also
   /// the limit between a `Waking` and its `Joined`.
   pub max_wake_ticks: nat,
-  /// So many rounds of the reactor until a timer of the task is over.
+  /// So many rounds of the reactor until the clock shows the deadline of a timer of the task.
   pub max_timer_rounds: nat,
   /// So many until its socket is ready.
   pub max_io_rounds: nat,

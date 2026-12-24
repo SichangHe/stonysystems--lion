@@ -54,13 +54,4 @@ pub open spec fn reactor_module_spec() -> ModuleSpec<Log> {
   }
 }
 
-// ============================================================================
-// Model Assumptions (External to reactor_inv)
-// ============================================================================
-
-// Moved to the shared crate (consumed by the shared bounded contracts);
-// re-exported to keep the crate::reactor:: paths.
-pub use lion_reactor_spec::log::timestamps_strictly_increasing;
-pub use lion_reactor_spec::log::timestamps_positive;
-
 }

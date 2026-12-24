@@ -195,19 +195,11 @@ theorems:
   decoupled from the task-completion bound `cap`; the proof budget is
   chunk = K + B + C + cap + 2 with B the io bound (io wake window B + 1 rounds).
 
-- **The model's clock is idealized to strict monotonicity** (environment
-  idealization; identified by audit): the env clause
-  `timestamps_strictly_increasing` demands every pair of `GetCurrentTime`
-  events observe strictly increasing timestamps, while the implementation
-  clock (`get_current_time_action`) is millisecond-granularity and only
-  non-strictly clamped (`result >= wheel.elapsed`). A run in which two clock
-  reads land in the same millisecond therefore falls outside the theorem's
-  □env-filtered domain — the theorem speaks to executions at the time scale
-  where each observation sees a fresh timestamp. Strictness is load-bearing
-  for the timer bound (the proof counts clock reads as progress toward the
-  deadline); weakening it to non-decreasing would require a replacement
-  progress source (e.g. a time-advances-across-park clause) and is left as
-  future work.
+- **The clock need not move between two looks.** The reactor looks at the clock once per park, in milliseconds, so
+  many ticks of a busy worker see the same time. The theorem before excluded such runs: it wanted a later time at each
+  look. The one in `composed/spec/theorem.rs` assumes only that the deadline of a timer that the task waits for
+  shows within `max_timer_rounds` rounds of the reactor (`deadline_comes_within`). For a busy worker that number is large,
+  as it counts rounds. That the clock never goes back is not assumed: the proof of the wake (`timer_wakes`) does not need it.
 - **All loops are proven to end.** No `exec_allows_no_decreases_clause` is left. A tick has a
   fixed number of turns, however many tasks other threads add.
 - **SMT resource-limit (`rlimit`) debt**: the project policy is
