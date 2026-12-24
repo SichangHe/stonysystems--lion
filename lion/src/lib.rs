@@ -66,6 +66,12 @@ pub mod task {
     crate::spawn(future)
   }
 
+  pub use lion_executor::coop::{unconstrained, Unconstrained};
+
+  pub mod coop {
+    pub use lion_executor::coop::{unconstrained, Unconstrained};
+  }
+
   // Trusted compat glue: block_in_place mirrors tokio's API. Tokio runs the
   // blocking closure on the current worker (moving other tasks off it); Lion runs
   // it on an isolated scoped thread so that a nested block_on inside the closure

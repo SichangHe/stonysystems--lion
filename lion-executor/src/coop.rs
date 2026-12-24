@@ -22,7 +22,10 @@
 //! TODO: slow: about 1 ns for each operation that is ready, so up to a tenth where a task handles many messages in a row.
 
 use crate::tls::is_own_waker;
+use pin_project_lite::pin_project;
 use std::cell::Cell;
+use std::future::Future;
+use std::pin::Pin;
 use std::task::{Context, Poll};
 
 /// So a turn has at most 128 reads and writes, as many as Tokio's, before the first refusal.
@@ -107,6 +110,27 @@ pub fn without_limit<T>(f: impl FnOnce() -> T) -> T {
   f()
 }
 
+/// `future` without a limit, in each of its polls. As Tokio's. While its operations are ready, the other tasks have to wait.
+pub fn unconstrained<F>(future: F) -> Unconstrained<F> {
+  Unconstrained { future }
+}
+
+pin_project! {
+  #[must_use = "Unconstrained does nothing unless polled"]
+  pub struct Unconstrained<F> {
+    #[pin]
+    future: F,
+  }
+}
+
+impl<F: Future> Future for Unconstrained<F> {
+  type Output = F::Output;
+
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+    without_limit(|| self.project().future.poll(cx))
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -161,6 +185,28 @@ mod tests {
     assert!((0..BUDGET).all(|_| poll()) && !poll());
     drop(inner);
     assert!(poll());
+  }
+
+  #[test]
+  fn unconstrained_lasts_for_each_poll_and_no_longer() {
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut n_polls = 0;
+    let mut future = std::pin::pin!(unconstrained(std::future::poll_fn(|_| {
+      n_polls += 1;
+      assert!((0..2 * BUDGET).all(|_| spend()));
+      if n_polls == 4 { panic!("in a poll") }
+      if n_polls == 3 { Poll::Ready(()) } else { Poll::Pending }
+    })));
+    let _turn = start_turn();
+    assert!(spend());
+    let n_left = N_LEFT.get();
+    for is_ready in [false, false, true] {
+      assert_eq!(future.as_mut().poll(&mut cx).is_ready(), is_ready);
+      assert_eq!(N_LEFT.get(), n_left);
+    }
+    let poll = std::panic::AssertUnwindSafe(|| future.as_mut().poll(&mut cx));
+    assert!(std::panic::catch_unwind(poll).is_err());
+    assert_eq!(N_LEFT.get(), n_left);
   }
 
   #[test]

@@ -269,8 +269,8 @@ theorems:
   none left, the next one says `Pending` before it does anything, and wakes the caller's waker, as `yield_now` does. For
   the theorem that is a yield. *Trusted*: that each poll starts with a full budget, and that each refusal wakes in
   the poll that says `Pending`. Tests: `lion/tests/budget.rs`. Each pause costs one more poll of the task, for which the
-  theorem's `max_polls` must have room. Missing, though `everything` has them: `consume_budget`, `unconstrained` and the
-  like. The timer in a `timeout` has no limit, so a task that is busy with counted operations cannot outrun it.
+  theorem's `max_polls` must have room. `task::unconstrained` takes the limit from a future, for as long as each of its
+  polls lasts. Missing, though `everything` has them: `consume_budget` and the like. The timer in a `timeout` has no limit, so a task that is busy with counted operations cannot outrun it.
   Looking for a change in a `watch` or `broadcast` costs 1 even if there is none. After 1024 refusals in one turn, 1024
   operations go on, then 1024 are refused, and so on; those with the task's own waker (`is_own_waker`) are counted apart from the others. So code that polls
   until it is done, all in one turn, still ends: another executor such as `futures::executor::block_on`, or a loop around `tokio::select!` with a
