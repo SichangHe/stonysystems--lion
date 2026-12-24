@@ -127,8 +127,11 @@ pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static
   });
   match spawned {
     Ok((handle, _refused)) => handle,
-    // Not inside `with_handle`: the destructor of `future` may make a runtime.
-    Err(_future) => panic!("lion::spawn() called outside Lion runtime context"),
+    Err(future) => {
+      // Not inside `with_handle`, and before the panic: its destructor may make a runtime, spawn, or panic.
+      drop(future);
+      panic!("lion::spawn() called outside Lion runtime context")
+    }
   }
 }
 
