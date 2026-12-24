@@ -51,6 +51,7 @@ impl Executor {
     &&& steps_ok(self.log@)
     // What the log says of the queue is the start of the queue's own log.
     &&& queue_log(self.log@) == self.seen@.value().log
+    &&& !self.seen@.value().over
     &&& forall |id: TID| #[trigger] self.live(id) <==> spawned(self.log@, id) && !finished(self.log@, id)
     &&& forall |id: TID| #[trigger] spawned(self.log@, id) <==> self.ids@@.contains(id)
     &&& self.task_slab.names(self.seen@.value().queue)

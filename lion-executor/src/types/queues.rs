@@ -1067,7 +1067,7 @@ impl Locked<'_> {
         Some(p) => {
           let queue = old(seen).value().queue;
           &&& queue.len() > 0 && queue[0] == p.entry()
-          &&& final(seen).value() == (Seen { log: old(seen).value().log, queue: queue.drop_first() })
+          &&& final(seen).value() == (Seen { log: old(seen).value().log, queue: queue.drop_first(), over: old(seen).value().over })
           &&& match p {
             Popped::Woken(t) => t.ctx_ids() == live.ids()
               && t.holder() == Some(Place::Listed(final(turn).id()))
