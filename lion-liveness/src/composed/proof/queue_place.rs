@@ -11,12 +11,16 @@ use crate::executor::spec::log::{Log as ExecutorLog, *};
 use crate::framework::module_spec::progress_n;
 
 // The place of a task in one queue. All lemmas speak of the logs of one worker, so they hold wherever a wake sends the
-// task: they start when the log of this queue names it.
+// task: they start when the task is in this queue.
+//
+// Lines like `assert(l[i] == l[i])` say nothing new. They only point the solver to entry i of the log.
 
 verus! {
 
 // === The two logs of a queue ===
 
+/// What it says: if one log of the queue is the start of another, so are the lists of tasks that joined.
+/// Why: later events only add at the end.
 proof fn joined_ids_prefix(a: Seq<QueueEvent>, b: Seq<QueueEvent>)
   requires
     a.is_prefix_of(b),
@@ -32,6 +36,7 @@ proof fn joined_ids_prefix(a: Seq<QueueEvent>, b: Seq<QueueEvent>)
   }
 }
 
+/// What it says: what the worker had copied earlier is the start of what it has copied later. Why: it only adds at the end.
 proof fn copied_prefix(l: ExecutorLog, i: int, j: int)
   requires
     0 <= i <= j <= l.len(),
@@ -45,6 +50,7 @@ proof fn copied_prefix(l: ExecutorLog, i: int, j: int)
   }
 }
 
+/// What it says: the number of entries that the polls used up never gets smaller. Why: each poll only adds to it.
 proof fn not_taken_back(l: ExecutorLog, i: int, j: int)
   requires
     0 <= i <= j <= l.len(),
@@ -58,7 +64,8 @@ proof fn not_taken_back(l: ExecutorLog, i: int, j: int)
   }
 }
 
-/// The queue as the worker's log has it: what it copied, without what its polls used up.
+/// What it says: the queue as the worker's log has it is what the worker copied, without what its polls used up.
+/// Why: event by event. A copy adds one at the back, and a poll takes some from the front.
 proof fn fifo_is_copy_without_taken(l: ExecutorLog, per_tick: nat, i: int)
   requires
     executor_inv(l, per_tick),
@@ -87,7 +94,8 @@ proof fn fifo_is_copy_without_taken(l: ExecutorLog, per_tick: nat, i: int)
   }
 }
 
-/// All that the worker sees in its queue is in the queue, at the same places. More may have joined since.
+/// What it says: all that the worker sees in its queue is in the queue, at the same places. More may have joined since.
+/// Why: the worker's copy is the start of the queue's log, and both leave out what the polls used up.
 pub proof fn worker_sees_front_of_queue(l: WorkerLogs, per_tick: nat)
   requires
     executor_inv(l.worker, per_tick),
@@ -102,7 +110,8 @@ pub proof fn worker_sees_front_of_queue(l: WorkerLogs, per_tick: nat)
 
 // === An entry stays until its task is polled ===
 
-/// `all` is what joined, and the entry at `a` is of tid. The polls up to `end` do not use it up if none of them polls tid.
+/// What it says: `all` is what joined, and the entry at `a` is of tid. The polls up to `end` do not use it up if none of them
+/// polls tid. Why: a poll uses up the entry of the task that it polls, and before it only entries of finished tasks.
 proof fn entry_stays(l: ExecutorLog, per_tick: nat, all: Seq<TaskId>, a: int, tid: TaskId, start: int, end: int)
   requires
     executor_inv(l, per_tick),
@@ -141,7 +150,8 @@ proof fn entry_stays(l: ExecutorLog, per_tick: nat, all: Seq<TaskId>, a: int, ti
   }
 }
 
-/// One tick later, tid has been polled, or the worker sees it in its queue, no further back than before.
+/// What it says: one tick later, tid has been polled, or the worker sees it in its queue, no further back than before.
+/// Why: in each tick the worker copies all that was in the queue's log, and the entry of tid stays until its poll.
 pub proof fn keeps_its_place(l: WorkerLogs, l2: WorkerLogs, per_tick: nat, tid: TaskId, k: nat) -> (now: nat)
   requires
     executor_inv(l2.worker, per_tick),
@@ -180,8 +190,8 @@ pub proof fn keeps_its_place(l: WorkerLogs, l2: WorkerLogs, per_tick: nat, tid: 
   }
 }
 
-/// A task with k others before it is polled after so many ticks, whatever joins meanwhile: one tick until the worker sees
-/// it for sure, and then `local_wait`.
+/// What it says: a task with k others before it is polled after so many ticks, whatever joins meanwhile. Why: one tick until the
+/// worker sees it for sure, and then `local_wait`, as each tick polls the first `per_tick` tasks in line.
 pub proof fn waiting_task_is_polled_in_time(
   l: WorkerLogs, l2: WorkerLogs, later: ExecutorLog, per_tick: nat, tid: TaskId, k: nat, n: nat,
 )
@@ -210,60 +220,6 @@ pub proof fn waiting_task_is_polled_in_time(
     let i = choose |i: int| #![trigger later[i]]
       l2.worker.len() <= i < later.len() && is_poll_task_for_id_at(later, i, tid);
     assert(is_poll_task_for_id_at(later, i, tid));
-  }
-}
-
-// === From the `Joined` to the queue ===
-
-/// Where the worker's log copied an event, it says at which place the queue's log has it.
-pub proof fn copy_names_place(l: WorkerLogs, i: int)
-  requires
-    copy_is_right(l),
-    0 <= i < l.worker.len() && is_news(l.worker[i]),
-  ensures
-    ({
-      let p = copied(l.worker.take(i)).len() as int;
-      0 <= p < l.queue.len() && l.queue[p] == l.worker[i]->Queue_0
-    }),
-{
-  let len = l.worker.len() as int;
-  assert(l.worker.take(i + 1).drop_last() =~= l.worker.take(i));
-  copied_prefix(l.worker, i + 1, len);
-  assert(l.worker.take(len) =~= l.worker);
-  let p = copied(l.worker.take(i)).len() as int;
-  assert(copied(l.worker.take(i + 1))[p] == l.worker[i]->Queue_0);
-}
-
-/// A task that joined at j is in the queue, or it was polled after any place i of the worker's log that comes before
-/// the copy of j.
-pub proof fn joined_task_waits_or_was_polled(l: WorkerLogs, per_tick: nat, tid: TaskId, i: int, j: int)
-  requires
-    executor_inv(l.worker, per_tick),
-    copy_is_right(l),
-    0 <= i <= l.worker.len(),
-    copied(l.worker.take(i)).len() <= j < l.queue.len(),
-    l.queue[j] is Joined && l.queue[j]->Joined_0.id == tid,
-    !tid_returned_ready_before(l.worker, l.worker.len() as int, tid),
-  ensures
-    waiting(l).contains(tid) || has_poll_task_for_id_after(l.worker, tid, i),
-{
-  let len = l.worker.len() as int;
-  if !has_poll_task_for_id_after(l.worker, tid, i) {
-    let all = joined_ids(l.queue);
-    let a = joined_ids(l.queue.take(j)).len() as int;
-    assert(l.queue.take(j + 1).drop_last() =~= l.queue.take(j));
-    joined_ids_prefix(l.queue.take(j + 1), l.queue);
-    assert(joined_ids(l.queue.take(j + 1))[a] == tid);
-    assert(all[a] == tid);
-    copied_prefix(l.worker, i, len);
-    assert(l.worker.take(len) =~= l.worker);
-    assert(copied(l.worker.take(i)).is_prefix_of(l.queue.take(j)));
-    joined_ids_prefix(copied(l.worker.take(i)), l.queue.take(j));
-    fifo_is_copy_without_taken(l.worker, per_tick, i);
-    joined_ids_prefix(copied(l.worker), l.queue);
-    entry_stays(l.worker, per_tick, all, a, tid, i, len);
-    let n = n_taken(l.worker);
-    assert(waiting(l)[a - n] == tid);
   }
 }
 

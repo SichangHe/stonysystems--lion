@@ -11,6 +11,8 @@ use crate::executor::spec::log::*;
 //
 // The first is only a wait in the queue. The next one is part 2, until the task is in the queue again, and then the
 // wait in the queue.
+//
+// Lines like `assert(l[i] == l[i])` say nothing new. They only point the solver to entry i of the log.
 
 verus! {
 
@@ -29,7 +31,7 @@ pub proof fn first_poll_comes_in_time(s: RuntimeState, s2: RuntimeState, w: Wid,
   ticks_keep_all(s, mid, w, tid, 1);
   ticks_are_queue_ticks(mid, s2, w, tid, rest);
   let (l, m, l2) = (s.workers[w], mid.workers[w], s2.workers[w]);
-  ticks_are_progress(m, l2, s.limits, tid, rest);
+  ticks_are_progress(m, l2, s.limits, rest);
   waiting_task_is_polled_in_time(l, m, l2.worker, s.limits.per_tick, tid, k, rest);
 }
 

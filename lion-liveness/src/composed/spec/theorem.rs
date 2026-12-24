@@ -140,7 +140,8 @@ pub open spec fn ticks_to_first_poll(limits: Limits, k: nat) -> nat {
 }
 
 /// From one poll to the next: until the waker is called (a timer, a socket, or somebody else), which puts the task into the queue,
-/// and then the wait there.
+/// and then the wait there. The proof needs only 2 of the 4 ticks at the end: one until the called waker has put the task into
+/// the queue, and one until the worker sees it there. The other 2 are slack.
 pub open spec fn ticks_between_polls(limits: Limits) -> nat {
   limits.max_timer_rounds + limits.max_io_rounds + limits.max_wake_ticks
     + local_wait(limits.max_local_q, limits.per_tick) + 4

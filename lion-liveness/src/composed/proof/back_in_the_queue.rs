@@ -12,6 +12,8 @@ use crate::executor::spec::log::{Log as ExecutorLog, *};
 // Four things can bring it back: a timer, a socket, its own yield, or another task or thread. For the first two the reactor
 // calls its waker in time (`reactor_wakes`). A yield calls it at once. In these three cases the statement assumes that a
 // called waker puts the task into the queue within one tick. For the fourth it assumes that somebody wakes the task in time.
+//
+// Lines like `assert(l[i] == l[i])` say nothing new. They only point the solver to entry i of the log.
 
 verus! {
 

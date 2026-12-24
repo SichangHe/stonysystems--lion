@@ -11,6 +11,17 @@ use crate::framework::module_spec::*;
 //
 // The theorem speaks of a run of n ticks. Here a run is cut into single ticks, or into two shorter runs. After each of them
 // all that the theorem assumes still holds, and the logs have only grown.
+//
+// Five names for "n ticks", from the whole runtime down to one log:
+//   `runs`            what the theorem says: a run of the whole runtime, in the words of the framework.
+//   `ticks`           the same, one tick after the other. Parts 1 to 4 use this.
+//   `queue_ticks`     only the logs of one worker and its queue. For the wait in the queue (`queue_wait.rs`).
+//   `progress_n`      only the worker's own log. For the lemmas on the executor alone.
+//   `rounds_without`  only the reactor and our task, while the task is not polled. For the wait for a waker (`reactor_wakes.rs`).
+// Each part of the proof needs only some of the logs. The smaller ones can be read, and proven, without the rest.
+//
+// And three for "all is well": `runtime_ok` is what holds of the worker at any time. `state_ok` is that and all that is assumed of
+// the task and the environment. `queue_ok` is the little that the wait in the queue needs of it.
 
 verus! {
 
@@ -152,8 +163,8 @@ pub proof fn ticks_are_queue_ticks(s: RuntimeState, s2: RuntimeState, w: Wid, ti
     state_ok(s, w, tid),
     ticks(s, s2, w, tid, n),
   ensures
-    queue_ok(s.workers[w], s.limits, tid),
-    queue_ticks(s.workers[w], s2.workers[w], s.limits, tid, n),
+    queue_ok(s.workers[w], s.limits),
+    queue_ticks(s.workers[w], s2.workers[w], s.limits, n),
   decreases n,
 {
   if n > 0 {

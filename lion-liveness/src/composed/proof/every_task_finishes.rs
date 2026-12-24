@@ -14,6 +14,8 @@ use crate::executor::spec::types::PollResult;
 //
 // The first poll comes in time, and so does each next one (part 3). The statement assumes that the task needs at most
 // `max_polls` polls. So after that many waits it is finished.
+//
+// Lines like `assert(l[i] == l[i])` say nothing new. They only point the solver to entry i of the log.
 
 verus! {
 

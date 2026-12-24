@@ -21,12 +21,15 @@ use crate::utilities::spec::log as ul;
 // A task that waits for a timer or a socket: the reactor calls its waker in time. Nothing is asked of other tasks and futures
 // that use the same reactor, but that they leave alone what our task waits for. The lemmas hold wherever the called waker
 // sends the task.
+//
+// Lines like `assert(l[i] == l[i])` say nothing new. They only point the solver to entry i of the log.
 
 verus! {
 
 // === Rounds of the reactor ===
 
-/// Each round looks at the clock and asks for events at least once, whatever place we count from.
+/// What it says: each round looks at the clock and asks for events at least once, whatever place we count from.
+/// Why: the rules of the reactor's log say it for one round, and counts add up.
 pub proof fn a_round_counts(l: rl::Log, l2: rl::Log, start: int)
   requires
     reactor_inv(l),
@@ -65,7 +68,8 @@ pub open spec fn rounds_without(s: WorkerView, s2: WorkerView, tid: TaskId, n: n
   }
 }
 
-/// A tick of the theorem in which tid is not polled is such a round.
+/// What it says: a tick of the theorem in which tid is not polled is such a round. Why: a task's log grows only when
+/// the task is polled.
 pub proof fn tick_without_poll_is_a_round(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId)
   requires
     s.has_worker(w),
@@ -81,7 +85,8 @@ pub proof fn tick_without_poll_is_a_round(s: RuntimeState, s2: RuntimeState, w: 
   assert(l2.tasks[tid] =~= l.tasks[tid]);
 }
 
-/// n rounds later, the reactor has looked at the clock and asked for events n times since any place in its log before.
+/// What it says: n rounds later, the reactor has looked at the clock and asked for events n times since any place in its
+/// log before. Why: round by round.
 pub proof fn rounds_count(s: WorkerView, s2: WorkerView, tid: TaskId, n: nat)
   requires
     reactor_inv(s.reactor_log),
@@ -114,7 +119,8 @@ pub proof fn rounds_count(s: WorkerView, s2: WorkerView, tid: TaskId, n: nat)
 
 // === The waker is called ===
 
-/// The reactor registered a timer at r. Nobody took it away, and the reactor looked at the clock often enough.
+/// What it says: the reactor registered a timer at r. Nobody took it away, and the reactor looked at the clock often enough. So
+/// it called the waker. Why: one of these looks showed the deadline, and then the reactor calls the waker in the same round.
 proof fn timer_fires(l: rl::Log, r: int, n: nat)
   requires
     reactor_inv(l),
@@ -128,7 +134,8 @@ proof fn timer_fires(l: rl::Log, r: int, n: nat)
   timer_wakes(l, r, n);
 }
 
-/// The latest waker of this direction at `before` is the one that was set at r. Maybe it was set again since then.
+/// What it says: the latest waker of this direction at `before` is the one that was set at r. Maybe it was set again since then.
+/// Why: go back through the log. The first waker that we meet is this one, since nobody set a different one (`waker_stays`).
 proof fn latest_waker_is(l: rl::Log, r: int, reading: bool, before: int) -> (at: int)
   requires
     0 <= r < before <= l.len(),
@@ -152,8 +159,9 @@ proof fn latest_waker_is(l: rl::Log, r: int, reading: bool, before: int) -> (at:
   }
 }
 
-/// The reactor got a waker for a socket at r. It stayed, and the socket got ready. So the reactor
-/// called this waker, and not that of a task that waits for the other direction.
+/// What it says: the reactor got a waker for a socket at r. It stayed, and the socket got ready. So the reactor called this waker,
+/// and not that of a task that waits for the other direction. Why: the reactor calls the latest waker of the direction that got
+/// ready, and that is ours.
 #[verifier::rlimit(50)]
 proof fn socket_wakes(l: rl::Log, r: int, reading: bool)
   requires
@@ -195,8 +203,14 @@ proof fn socket_wakes(l: rl::Log, r: int, reading: bool)
   }
 }
 
-/// The last poll of tid is Pending, and tid waits for a timer, a socket or a yield, maybe among other things. Then its waker
-/// was called after so many rounds without a poll.
+/// What it says: the last poll of tid ended pending, and tid waits for a timer or a socket, or it has yielded, maybe among other
+/// things. Then its waker was called after so many rounds without a poll.
+///
+/// Why: a poll that ends pending has asked for a wake (`utilities_inv`). There are three cases.
+///   It yielded: that counts as a call of its waker at once.
+///   A timer: its time comes within `max_timer_rounds` rounds, and nobody drops it (`timers_behave`). So `timer_fires`.
+///   A socket: it gets ready within `max_io_rounds` rounds, and the waker stays (`sockets_behave`). So `socket_wakes`.
+/// For the last two, `waits_have_events` gives the place r in the reactor's log where the wait began.
 pub proof fn waker_is_called_in_time(start: WorkerView, s: WorkerView, tid: TaskId, n: nat)
   requires
     reactor_inv(start.reactor_log),
