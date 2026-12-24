@@ -7,6 +7,7 @@
 use crate::sync::semaphore::{drop_acquire_inner, poll_acquire_inner, Acquire, Semaphore, SemaphorePermit};
 use std::cell::UnsafeCell;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
@@ -38,7 +39,7 @@ impl<T: ?Sized> Mutex<T> {
 
   pub fn try_lock(&self) -> Result<MutexGuard<'_, T>, ()> {
     match self.sem.try_acquire() {
-      Ok(permit) => Ok(MutexGuard { mutex: self, _permit: permit }),
+      Ok(permit) => Ok(MutexGuard { mutex: self, _permit: permit, _data: PhantomData }),
       Err(()) => Err(()),
     }
   }
@@ -60,7 +61,7 @@ impl<T: ?Sized> Mutex<T> {
       Err(()) => false,
     };
     if acquired {
-      Ok(OwnedMutexGuard { mutex: self })
+      Ok(OwnedMutexGuard { mutex: self, _data: PhantomData })
     } else {
       Err(())
     }
@@ -80,16 +81,29 @@ impl<'a, T: ?Sized> Future for Lock<'a, T> {
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = unsafe { self.get_unchecked_mut() };
     match Pin::new(&mut this.acquire).poll(cx) {
-      Poll::Ready(Ok(permit)) => Poll::Ready(MutexGuard { mutex: this.mutex, _permit: permit }),
+      Poll::Ready(Ok(permit)) => Poll::Ready(MutexGuard { mutex: this.mutex, _permit: permit, _data: PhantomData }),
       Poll::Ready(Err(_)) => unreachable!("mutex semaphore never closes"),
       Poll::Pending => Poll::Pending,
     }
   }
 }
 
+/// Threads may share it only if they may share a `T`, though they may always share the `Mutex`.
+///
+/// ```
+/// let mutex = lion_utility::sync::Mutex::new(0);
+/// let guard = mutex.try_lock().unwrap();
+/// std::thread::scope(|s| { s.spawn(|| *guard); });
+/// ```
+/// ```compile_fail,E0277
+/// let mutex = lion_utility::sync::Mutex::new(std::cell::Cell::new(0));
+/// let guard = mutex.try_lock().unwrap();
+/// std::thread::scope(|s| { s.spawn(|| guard.get()); });
+/// ```
 pub struct MutexGuard<'a, T: ?Sized> {
   mutex: &'a Mutex<T>,
   _permit: SemaphorePermit<'a>,
+  _data: PhantomData<T>,
 }
 
 impl<'a, T: ?Sized> Deref for MutexGuard<'a, T> {
@@ -122,7 +136,7 @@ impl<T: ?Sized> Future for LockOwned<T> {
     match poll_acquire_inner(&m.sem.inner, &this.granted, &mut this.id, &mut this.parked, cx) {
       Poll::Ready(Ok(())) => {
         let mutex = this.mutex.take().unwrap();
-        Poll::Ready(OwnedMutexGuard { mutex })
+        Poll::Ready(OwnedMutexGuard { mutex, _data: PhantomData })
       }
       Poll::Ready(Err(_)) => unreachable!("mutex semaphore never closes"),
       Poll::Pending => Poll::Pending,
@@ -139,8 +153,16 @@ impl<T: ?Sized> Drop for LockOwned<T> {
   }
 }
 
+/// Shared between threads only as a `MutexGuard` is.
+///
+/// ```compile_fail,E0277
+/// let mutex = std::sync::Arc::new(lion_utility::sync::Mutex::new(std::cell::Cell::new(0)));
+/// let guard = mutex.try_lock_owned().unwrap();
+/// std::thread::scope(|s| { s.spawn(|| guard.get()); });
+/// ```
 pub struct OwnedMutexGuard<T: ?Sized> {
   mutex: Arc<Mutex<T>>,
+  _data: PhantomData<T>,
 }
 
 impl<T: ?Sized> Deref for OwnedMutexGuard<T> {
