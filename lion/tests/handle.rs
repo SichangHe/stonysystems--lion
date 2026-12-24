@@ -1,0 +1,200 @@
+//! `Handle::current` names the runtime that runs the caller, and `Handle::block_on` works on it.
+
+use lion::io::AsyncReadExt;
+use lion::net::TcpStream;
+use lion::runtime::{Handle, MultiRuntime};
+use lion::sync::oneshot;
+use lion::task::{block_in_place, spawn_blocking, yield_now};
+use lion::time::{sleep, timeout};
+use std::future::pending;
+use std::io::Write;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{mpsc, Arc, Barrier};
+use std::thread;
+use std::time::Duration;
+
+const SHORT: Duration = Duration::from_millis(20);
+const BOUND: Duration = Duration::from_secs(if cfg!(miri) { 200 } else { 5 });
+
+fn in_time<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+  let (tell, told) = mpsc::channel();
+  let runs = thread::spawn(move || tell.send(f()).unwrap());
+  match told.recv_timeout(BOUND) {
+    Ok(result) => result,
+    Err(mpsc::RecvTimeoutError::Timeout) => panic!("it hangs"),
+    Err(_) => std::panic::resume_unwind(runs.join().unwrap_err()),
+  }
+}
+
+/// To be called with a runtime.
+fn pair() -> (TcpStream, std::net::TcpStream) {
+  let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+  let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+  (TcpStream::from_std(ours).unwrap(), listener.accept().unwrap().0)
+}
+
+/// Reads a byte that comes only once this has to wait.
+async fn waits_for_its_socket() -> u8 {
+  let (mut ours, mut theirs) = pair();
+  assert!(timeout(SHORT, ours.read_u8()).await.is_err());
+  theirs.write_all(b"x").unwrap();
+  ours.read_u8().await.unwrap()
+}
+
+async fn waits_for_its_tasks() -> u8 {
+  let first = lion::spawn(async { yield_now().await; lion::spawn(async { sleep(SHORT).await; 3 }).await.unwrap() });
+  let second = Handle::current().spawn(async { 4 });
+  first.await.unwrap() + second.await.unwrap()
+}
+
+/// Nobody is left to run what the closures wait for.
+#[test]
+fn all_workers_may_wait_in_block_in_place() {
+  for n_workers in [1, 2] {
+    in_time(move || {
+      let rt = MultiRuntime::new(n_workers).unwrap();
+      let all_wait = Arc::new(Barrier::new(n_workers));
+      for _ in 0..3 {
+        let tasks: Vec<_> = (0..n_workers).map(|_| {
+          let all_wait = all_wait.clone();
+          rt.handle().spawn(async move {
+            // The handle may also come from outside of the closure.
+            let handle = Handle::current();
+            block_in_place(|| {
+              all_wait.wait();
+              let n = Handle::current().block_on(waits_for_its_tasks());
+              all_wait.wait();
+              n + handle.block_on(waits_for_its_socket())
+            })
+          })
+        }).collect();
+        rt.block_on(async { for task in tasks { assert_eq!(task.await.unwrap(), 7 + b'x') } });
+      }
+    });
+  }
+}
+
+#[test]
+fn a_closure_in_the_closure_may_do_the_same() {
+  in_time(|| {
+    let rt = MultiRuntime::new(1).unwrap();
+    let inner = || Handle::current().block_on(waits_for_its_tasks());
+    let outer = move || Handle::current().block_on(async move { lion::spawn(async move { block_in_place(inner) }).await.unwrap() });
+    assert_eq!(rt.block_on(rt.handle().spawn(async move { block_in_place(outer) })).unwrap(), 7);
+    assert_eq!(rt.block_on(async { block_in_place(outer) }), 7);
+  });
+}
+
+/// Tasks and sockets, but only until the runtime ends.
+#[test]
+fn what_starts_in_block_on_lives_on() {
+  for in_place in [true, false] {
+    in_time(move || {
+      let rt = MultiRuntime::new(1).unwrap();
+      let starts = || Handle::current().block_on(async {
+        let (go_on, may_go_on) = oneshot::channel::<()>();
+        let (mut ours, theirs) = pair();
+        assert!(timeout(SHORT, ours.read_u8()).await.is_err());
+        (go_on, lion::spawn(async { may_go_on.await.unwrap(); sleep(SHORT).await; 5 }), lion::spawn(pending::<()>()), ours, theirs)
+      });
+      let task = rt.handle().spawn(async move { if in_place { block_in_place(starts) } else { spawn_blocking(starts).await.unwrap() } });
+      let (go_on, task, waits, mut ours, mut theirs) = rt.block_on(task).unwrap();
+      go_on.send(()).unwrap();
+      assert_eq!(rt.block_on(task).unwrap(), 5);
+      theirs.write_all(b"x").unwrap();
+      assert_eq!(rt.block_on(ours.read_u8()).unwrap(), b'x');
+      // Does not keep the runtime.
+      let _handle = rt.block_on(async { Handle::current() });
+      drop(rt);
+      assert!(lion::Runtime::new().unwrap().block_on(waits).unwrap_err().is_cancelled());
+    });
+  }
+}
+
+/// The runtime cannot wait for its threads there, but its tasks end.
+#[test]
+fn a_runtime_dropped_inside_block_on_ends_those_tasks_too() {
+  in_time(|| {
+    let rt = MultiRuntime::new(1).unwrap();
+    let starts = || Handle::current().block_on(async { lion::spawn(pending::<()>()) });
+    let waits = rt.block_on(rt.handle().spawn(async move { block_in_place(starts) })).unwrap();
+    lion::Runtime::new().unwrap().block_on(async {
+      assert!(catch_unwind(AssertUnwindSafe(|| drop(rt))).is_err());
+      assert!(waits.await.unwrap_err().is_cancelled());
+    });
+  });
+}
+
+/// It ends when the closure is done, and with it what that has started.
+#[test]
+fn a_runtime_may_end_during_block_in_place() {
+  in_time(|| {
+    let rt = MultiRuntime::new(1).unwrap();
+    let (tell, told) = mpsc::channel();
+    drop(rt.handle().spawn(async move {
+      block_in_place(|| Handle::current().block_on(async {
+        tell.send(lion::spawn(pending::<()>())).unwrap();
+        sleep(SHORT * 5).await;
+      }))
+    }));
+    let waits = told.recv().unwrap();
+    let _handle = rt.block_on(async { Handle::current() });
+    drop(rt);
+    assert!(lion::Runtime::new().unwrap().block_on(waits).unwrap_err().is_cancelled());
+  });
+}
+
+#[test]
+fn spawn_blocking_works_for_the_runtime() {
+  in_time(|| {
+    let rt = MultiRuntime::new(1).unwrap();
+    let worker = rt.block_on(rt.handle().spawn(async { thread::current().id() })).unwrap();
+    let runs_at = || Handle::current().block_on(async { lion::spawn(async { yield_now().await; thread::current().id() }).await.unwrap() });
+    assert_eq!(rt.block_on(async { spawn_blocking(runs_at).await.unwrap() }), worker);
+    // One thread: it runs the task while it is in `block_on`.
+    let one = lion::Runtime::new().unwrap();
+    assert_eq!(one.block_on(async { spawn_blocking(runs_at).await.unwrap() }), thread::current().id());
+    let (go_on, may_go_on) = oneshot::channel::<()>();
+    let starts = || Handle::current().block_on(async { lion::spawn(async { may_go_on.await.unwrap(); 5 }) });
+    let task = one.block_on(async { spawn_blocking(starts).await.unwrap() });
+    go_on.send(()).unwrap();
+    assert_eq!(one.block_on(task).unwrap(), 5);
+  });
+}
+
+#[test]
+fn a_thread_without_a_runtime_has_no_current_one() {
+  let message = |panic: Box<dyn std::any::Any + Send>| *panic.downcast::<String>().unwrap();
+  // Built, but not entered.
+  let one = lion::Runtime::new().unwrap();
+  let has_none = || assert!(Handle::try_current().unwrap_err().to_string().contains("no Lion runtime"));
+  has_none();
+  assert!(message(catch_unwind(Handle::current).map(drop).unwrap_err()).contains("no Lion runtime"));
+  let rt = MultiRuntime::new(1).unwrap();
+  rt.block_on(async {
+    let handle = Handle::current();
+    let other = thread::spawn(move || {
+      assert!(Handle::try_current().is_err());
+      handle.block_on(waits_for_its_tasks())
+    });
+    assert_eq!(spawn_blocking(|| other.join().unwrap()).await.unwrap(), 7);
+  });
+  has_none();
+  // The threads that run closures are used again.
+  one.block_on(async { for _ in 0..10 { spawn_blocking(|| drop(Handle::current())).await.unwrap() } });
+  for _ in 0..10 {
+    one.block_on(spawn_blocking(|| assert!(Handle::try_current().is_err()))).unwrap();
+  }
+}
+
+#[test]
+fn block_on_in_a_task_panics() {
+  let tries = || catch_unwind(|| Handle::current().block_on(async {})).unwrap_err();
+  let says = |panic: Box<dyn std::any::Any + Send>| assert!(panic.downcast_ref::<&str>().unwrap().contains("inside another one"));
+  let rt = MultiRuntime::new(1).unwrap();
+  says(rt.block_on(async { tries() }));
+  says(rt.block_on(rt.handle().spawn(async move { tries() })).unwrap());
+  let one = lion::Runtime::new().unwrap();
+  says(one.block_on(async { tries() }));
+  says(one.block_on(async move { lion::spawn(async move { tries() }).await.unwrap() }));
+}

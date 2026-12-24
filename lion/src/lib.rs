@@ -28,24 +28,33 @@ pub mod task {
     lion_executor::spawn_local(future)
   }
 
-  // Trusted compat glue: block_in_place mirrors tokio's API. Tokio runs the
-  // blocking closure on the current worker (moving other tasks off it); Lion runs
-  // it on an isolated scoped thread so that a nested block_on inside the closure
-  // gets its own runtime/TLS and cannot perturb this worker's executor queues.
-  // The worker thread blocks on the join, which is exactly block_in_place's
-  // contract (this worker is given over to blocking work). A socket of this
-  // worker that has to wait there gives an error, as no event of it can come.
-  // If the closure panics, that panic goes on here.
+  /// Runs `f`, which may block or call `block_on`. If it panics, that goes on here.
+  ///
+  /// Tokio runs `f` on the current worker, and moves the other tasks off it. Lion runs it on a thread of its own, and the worker waits
+  /// for that and runs nothing meanwhile. A socket of this worker that has to wait in `f` gives an error, as no event of it can come.
+  /// What is spawned in `Handle::block_on` there runs elsewhere.
+  ///
+  /// Outside of any runtime, it just calls `f`.
+  ///
+  /// # Panics
+  ///
+  /// In a runtime of one thread: all its tasks would wait. Use `spawn_blocking` there.
+  #[track_caller]
   pub fn block_in_place<F, R>(f: F) -> R
   where
     F: FnOnce() -> R + Send,
     R: Send,
   {
-    let stand_still = lion_reactor::StandStill::new();
+    if !lion_executor::is_inside_block_on() {
+      return f();
+    }
+    let has_workers = lion_executor::Home::here().is_some();
+    assert!(has_workers, "`block_in_place` in a runtime of one thread: use `spawn_blocking`, or a runtime of several threads");
+    let (stand_still, works_for) = (lion_reactor::StandStill::new(), lion_executor::WorksFor::here());
     std::thread::scope(|s| {
       s.spawn(move || {
         stand_still.note();
-        f()
+        works_for.run(f)
       })
       .join()
       .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -92,23 +101,8 @@ pub mod time {
 pub mod runtime {
   pub use crate::Runtime;
   pub use crate::multi::{MultiRuntime, MultiHandle};
-
-  // Trusted compat glue: a runtime Handle mirroring tokio's
-  // `runtime::Handle::current().block_on(..)`. Used (inside block_in_place) to
-  // drive a nested future to completion. On Lion this spins up a fresh
-  // current-thread runtime on the calling thread; combined with block_in_place's
-  // scoped-thread isolation, the nesting is sound (no outer TLS is clobbered).
-  pub struct Handle;
-
-  impl Handle {
-    pub fn current() -> Handle {
-      Handle
-    }
-
-    pub fn block_on<F: core::future::Future>(&self, future: F) -> F::Output {
-      Runtime::new().unwrap().block_on(future)
-    }
-  }
+  pub use crate::Handle;
+  pub use lion_executor::TryCurrentError;
 
   pub struct Builder {
     /// `None` for all on the thread that calls `block_on`.

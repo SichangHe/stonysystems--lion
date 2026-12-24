@@ -1,5 +1,5 @@
 use std::thread;
-use lion_executor::{block_on_beside, is_inside_block_on, ExecutorHandle, JoinHandle, RuntimeBuilder, Worker, Workers};
+use lion_executor::{block_on_beside, is_inside_block_on, ExecutorHandle, JoinHandle, RuntimeBuilder, StandIn, Worker, Workers};
 use std::sync::Arc;
 use std::future::Future;
 use lion_utility_verified::sync::oneshot;
@@ -38,6 +38,7 @@ pub struct MultiRuntime {
 }
 
 struct Threads {
+  workers: Arc<Workers>,
   threads: Vec<thread::JoinHandle<()>>,
   shutdown_txs: Vec<oneshot::Sender<()>>,
 }
@@ -46,8 +47,8 @@ impl MultiRuntime {
   /// Starts `num_threads` workers.
   pub fn new(num_threads: usize) -> std::io::Result<Self> {
     assert!(num_threads >= 1, "need at least 1 thread");
-    let mut threads = Threads { threads: Vec::new(), shutdown_txs: Vec::new() };
     let workers = Arc::new(Workers::default());
+    let mut threads = Threads { workers: workers.clone(), threads: Vec::new(), shutdown_txs: Vec::new() };
     let mut all = Vec::with_capacity(num_threads);
     for _ in 0..num_threads {
       // Park-friendly shutdown: the oneshot receiver registers a waker and the
@@ -65,6 +66,7 @@ impl MultiRuntime {
       all.push(rx.recv().expect("worker failed to start"));
     }
     workers.start(all);
+    workers.stand_ins.start_with(|| Ok(Box::new(MultiRuntime::new(1)?)));
     Ok(MultiRuntime { handle: MultiHandle(ExecutorHandle::in_turn(workers)), _threads: threads })
   }
 
@@ -78,14 +80,22 @@ impl MultiRuntime {
   ///
   /// Inside another `block_on`, also in a task. `block_in_place` makes it possible. But a worker that waits in `block_in_place` for
   /// this call runs no task meanwhile. `spawn` in `future` leaves it out, unless there is no other: **with one
-  /// worker, do not wait there for a task**, as that would never end. Nor for one that is on that worker already.
+  /// worker, do not wait there for a task**, as that would never end. Nor for one that is on that worker already. `Handle::block_on`
+  /// has no such limit for the tasks that `future` spawns.
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
     block_on_beside(&self.handle.0, future)
   }
 }
 
+impl StandIn for MultiRuntime {
+  fn handle(&self) -> &ExecutorHandle {
+    &self.handle.0
+  }
+}
+
 impl Drop for Threads {
   fn drop(&mut self) {
+    self.workers.stand_ins.end();
     for tx in self.shutdown_txs.drain(..) {
       let _ = tx.send(());
     }

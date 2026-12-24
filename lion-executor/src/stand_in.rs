@@ -1,0 +1,91 @@
+//! `Handle::block_on`, also inside `block_in_place`. The worker that waits there runs nothing meanwhile, and all workers may wait so at
+//! once. So what the inner `block_on` spawns, and its sockets, go to a stand-in: a further worker with a thread of its own, which
+//! waits for none of them. It is in no table of the runtime's workers.
+
+use crate::workers::ExecutorHandle;
+use crate::{block_on_beside, is_inside_block_on};
+use std::future::Future;
+use std::mem::take;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+/// A runtime with one worker, which ends when this is dropped.
+pub trait StandIn: Send {
+  fn handle(&self) -> &ExecutorHandle;
+}
+
+type Start = fn() -> std::io::Result<Box<dyn StandIn>>;
+
+/// Those of one runtime. There are at most as many as there were calls at the same time.
+#[derive(Default)]
+pub struct StandIns {
+  start: OnceLock<Start>,
+  state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+  /// No call uses them. They may still have tasks of earlier calls.
+  free: Vec<Box<dyn StandIn>>,
+  has_ended: bool,
+}
+
+impl StandIns {
+  pub fn start_with(&self, start: Start) {
+    let _ = self.start.set(start);
+  }
+
+  /// The runtime ends, and with it their tasks. A stand-in in use ends after its call.
+  pub fn end(&self) {
+    let mut state = self.lock();
+    state.has_ended = true;
+    let _free = take(&mut state.free);
+    drop(state);
+  }
+
+  fn take(&self) -> Taken<'_> {
+    let free = self.lock().free.pop();
+    let start = || self.start.get().expect("set as the runtime starts")().expect("no thread or reactor for `Handle::block_on`");
+    Taken(self, Some(free.unwrap_or_else(start)))
+  }
+
+  fn lock(&self) -> MutexGuard<'_, State> {
+    self.state.lock().unwrap_or_else(|e| e.into_inner())
+  }
+}
+
+struct Taken<'a>(&'a StandIns, Option<Box<dyn StandIn>>);
+
+impl Drop for Taken<'_> {
+  fn drop(&mut self) {
+    let mut state = self.0.lock();
+    if !state.has_ended {
+      state.free.extend(self.1.take());
+    }
+    drop(state);
+    // If it is still here, it ends now, without the lock.
+  }
+}
+
+impl ExecutorHandle {
+  /// Runs `future` on this thread. What it spawns runs in the handle's runtime, also after this returns.
+  ///
+  /// Inside `block_in_place` on a worker of that runtime, it runs on a further thread that the runtime keeps for this, so
+  /// `future` may wait for it even if all workers wait. `current` names that thread there.
+  ///
+  /// The timers of `future` always work. If the runtime has one thread, tasks run only while somebody is in its own `block_on`, and a
+  /// socket made in `future` gets events only while this thread is in `block_on`.
+  ///
+  /// # Panics
+  ///
+  /// Inside another `block_on`, also in a task. `block_in_place` and `spawn_blocking` make it possible.
+  #[track_caller]
+  pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+    match self.stand_ins().filter(|_| !is_inside_block_on()) {
+      Some(stand_ins) => {
+        let stand_in = stand_ins.take();
+        block_on_beside(stand_in.1.as_ref().unwrap().handle(), future)
+      }
+      None => block_on_beside(self, future),
+    }
+  }
+}

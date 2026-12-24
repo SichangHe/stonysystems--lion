@@ -164,10 +164,11 @@ theorems:
 - **A socket gets events only while its own runtime runs.** In a runtime of one thread, a socket is registered when it is made. A task
   elsewhere may wait for it, but is woken only when that runtime parks. If nobody calls `block_on` of that runtime, it waits forever.
   Once the runtime of a socket is gone, a wait for it gives an error. Two more limits:
-  - A socket made in `runtime::Handle::block_on` gives an error after that call, as the call has a runtime of its own.
+  - A socket made in `Handle::block_on` of a runtime of one thread, as in `spawn_blocking`, belongs to the thread that calls it. It gets events only
+    while that is in `block_on`, and gives an error once that thread has ended.
   - In `block_in_place`, an inner `block_on` cannot wait for a socket of the worker that called it, as that worker waits
     for the closure. It gets an error of the kind `Unsupported` (`lion/tests/block_in_place.rs`). A socket without a worker goes to
-    another one; if there is none, the error is the same.
+    another one; if there is none, the error is the same. Sockets made in `Handle::block_on` there work.
 - **What the reactor proves about its storage**, function by function. Treat all else as at most tested.
   - `Reactor::park`: of the timers that were registered before it, exactly those are gone after it that were due at the time
     that it logged when it looked at the clock (`due_are_gone`). None is gone without a logged wake
@@ -328,6 +329,14 @@ theorems:
   `spawn_blocking`, do not know that it waits, and may still give it tasks and sockets. If the closure waits for one of these, or, with
   one worker, for any task, it waits forever. The same holds for a task that blocks its worker in another way, as with `block_on` of a
   runtime of its own.
+- **`Handle::block_on` inside `block_in_place` uses a stand-in**: a further worker with its own thread, reactor and table, which the
+  runtime keeps and ends with itself. It gets the tasks and sockets of that call, so these work even if all workers wait in
+  `block_in_place`. They stay there after the call. A runtime has at most as many stand-ins as there were such calls at the same time. If a task
+  that an earlier call has left there blocks its thread, those of the next call wait for it. `MultiRuntime::block_on` has no stand-in,
+  nor has a `Handle::block_on` in `spawn_blocking` for which a closure in `block_in_place` waits: with all workers waiting, these can wait forever.
+  `lion-executor/src/stand_in.rs`, plain Rust, does this; `lion/tests/handle.rs` tests it; nothing of it is proven.
+- **`Handle::current()` and `block_in_place` panic as Tokio's do**: the first outside of any runtime (`try_current` gives an error), the second in a
+  runtime of one thread. Unlike Tokio's, `block_in_place` also panics in destructors that run as such a runtime is dropped.
 - **A `LocalSet` belongs to the thread and runtime that first run it**; in others it panics, where Tokio's may move. Until its first
   `run_until` or `block_on` it keeps its tasks. Then they go into the queue of that thread's executor, and run whenever that runs, also
   while nobody waits in the set. Dropping the set drops their futures at once. `lion-executor/src/local_set.rs`, plain Rust, does this;
@@ -711,8 +720,9 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 - The vtable functions behind the leaves above, and `block_on`.
 - `src/workers.rs`: which worker gets a new task or socket.
 - `src/local_set.rs`: `LocalSet`.
+- `src/stand_in.rs`: `Handle::block_on`, and the further workers for it.
 - `src/lib.rs`: `block_on_beside`, the `block_on` of a runtime of several threads.
-- `src/current.rs`: which runtime is the current one. It shares each reactor of the thread through an
+- `src/current.rs`: which runtime is the current one, also of `Handle::current`. It shares each reactor of the thread through an
   `Rc<RefCell<..>>`. A waker that is not Lion's own and uses a timer or socket inside a park panics.
 - `src/handle.rs` and `src/blocking.rs`: spawning and blocking tasks.
 - `src/types/join_handle.rs`: results of tasks. The future of each spawned task is wrapped in a `Joined`, which

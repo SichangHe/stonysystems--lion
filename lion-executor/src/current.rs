@@ -55,6 +55,70 @@ pub fn is_inside_block_on() -> bool {
   ENTRIES.with(|entries| !entries.borrow().running.is_empty())
 }
 
+thread_local! {
+  /// See `WorksFor`.
+  static WORKS_FOR: RefCell<WorksFor> = const { RefCell::new(WorksFor(None)) };
+}
+
+/// The runtime for which a thread works that runs none itself, as in `spawn_blocking` and `block_in_place`.
+#[derive(Clone)]
+pub struct WorksFor(Option<ExecutorHandle>);
+
+impl WorksFor {
+  /// The same as for this thread, if any.
+  pub fn here() -> Self {
+    WorksFor(ExecutorHandle::try_current().ok())
+  }
+
+  /// To be called on the thread that works for it, which does so while `f` runs.
+  pub fn run<R>(self, f: impl FnOnce() -> R) -> R {
+    WORKS_FOR.set(self);
+    let result = f();
+    // Only to free it: whoever uses the thread next, sets it. So a panic may skip this.
+    WORKS_FOR.set(WorksFor(None));
+    result
+  }
+}
+
+/// This thread is neither in `block_on` nor in a task, `spawn_blocking` or `block_in_place`.
+#[derive(Debug)]
+pub struct TryCurrentError(());
+
+impl std::fmt::Display for TryCurrentError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str("there is no Lion runtime here: call this in `block_on`, a task, `spawn_blocking` or `block_in_place`")
+  }
+}
+
+impl std::error::Error for TryCurrentError {}
+
+impl std::fmt::Debug for ExecutorHandle {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("Handle").finish_non_exhaustive()
+  }
+}
+
+impl ExecutorHandle {
+  /// Of the runtime that runs the caller, or for which this thread works.
+  ///
+  /// # Panics
+  ///
+  /// If there is none. A thread that the program starts itself must be given a handle.
+  #[track_caller]
+  pub fn current() -> Self {
+    Self::try_current().unwrap_or_else(|e| panic!("{e}"))
+  }
+
+  pub fn try_current() -> Result<Self, TryCurrentError> {
+    let running = ENTRIES.with(|entries| entries.borrow().running.last().cloned());
+    match running {
+      Some(Entry { worker_of: Some(workers), .. }) => Ok(ExecutorHandle::in_turn(workers)),
+      Some(entry) => Ok(entry.handle),
+      None => WORKS_FOR.try_with(|works_for| works_for.borrow().0.clone()).ok().flatten().ok_or(TryCurrentError(())),
+    }
+  }
+}
+
 /// Changes the entries, and the current reactor with them.
 fn change(f: impl FnOnce(&mut Entries)) {
   let reactor = ENTRIES.with(|entries| {
