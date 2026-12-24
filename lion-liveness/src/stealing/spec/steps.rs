@@ -18,7 +18,7 @@ use crate::stealing::spec::state::*;
 //
 // The code steals now, but that it does only these steps is not proven as a whole. lion-executor proves the rules of the logs, at the end
 // of each tick, and most of the single steps. What is missing is named in TCB_and_limitations.md, under "What the proof about steals covers".
-// PLANNED, as a part of it: that the logs of thief and victim name the same steals.
+// PROVEN there, as a part of it: each steal in a thief's log is in the victim's, too, with the same tasks.
 
 verus! {
 

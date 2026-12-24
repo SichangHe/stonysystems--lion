@@ -14,7 +14,8 @@ use lion_executor_spec::fifo_queue::just_stolen;
 verus! {
 
 /// Event i of the log v of the victim and event j of the log t of the thief tell of the same steal: the same tasks in the same order.
-/// PLANNED, not proven of the code yet: each `StolenFrom` belongs to one `StolenBy`.
+/// PROVEN in lion-executor of the logs of the queues: each `StolenFrom` belongs to one `StolenBy` (`each_theft_is_logged_twice`). NOT PROVEN:
+/// that the pairs come in the same order in both logs.
 pub open spec fn same_steal(v: ExecutorLog, i: int, victim: WorkerId, t: ExecutorLog, j: int, thief: WorkerId) -> bool {
   &&& 0 <= i < v.len() && 0 <= j < t.len()
   &&& t[j] matches ExecutorEvent::Queue(QueueEvent::StolenFrom { first, rest, victim: from })
