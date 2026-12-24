@@ -3,7 +3,7 @@
 
 use lion_executor::Runtime;
 use lion_utility::net::TcpStream;
-use lion_utility::sync::{Notify, Semaphore};
+use lion_utility::sync::{mpsc, oneshot, Notify, Semaphore};
 use lion_utility::time::{sleep, timeout};
 use std::future::Future;
 use std::io::Write;
@@ -142,4 +142,70 @@ fn a_waker_that_panics() {
   a_panic_keeps_no_other_from_its_wake(|| semaphore.acquire_many(9), || semaphore.close());
   let notify = Notify::new();
   a_panic_keeps_no_other_from_its_wake(|| notify.notified(), || notify.notify_waiters());
+}
+
+/// Whether `waits` still waits after `serve` woke a waker that panics, and how often its own was woken.
+#[track_caller]
+fn wakes_after_a_panic(panics: impl Future, waits: impl Future, serve: impl FnOnce()) -> usize {
+  let (panicking, n_wakes) = (Arc::new(Panicking::default()), Arc::new(AtomicUsize::new(0)));
+  let counts = n_wakes.clone();
+  let counting = Arc::new(Calls(move || { counts.fetch_add(1, SeqCst); })).into();
+  let (mut panics, mut waits) = (Box::pin(panics), Box::pin(waits));
+  assert!(panics.as_mut().poll(&mut Context::from_waker(&panicking.clone().into())).is_pending());
+  assert!(waits.as_mut().poll(&mut Context::from_waker(&counting)).is_pending());
+  assert_eq!(message(catch_unwind(AssertUnwindSafe(serve))), "a user's waker");
+  assert_eq!(panicking.0.load(SeqCst), 1);
+  assert!(waits.as_mut().poll(&mut Context::from_waker(&counting)).is_ready());
+  n_wakes.load(SeqCst)
+}
+
+#[test]
+fn a_oneshot_receivers_waker_that_panics_keeps_no_sender_asleep() {
+  let (mut tx, rx) = oneshot::channel::<u8>();
+  let rx = Arc::new(Mutex::new(rx));
+  let recv = std::future::poll_fn(|cx| pin!(&mut *rx.lock().unwrap()).poll(cx));
+  assert_eq!(wakes_after_a_panic(recv, tx.closed(), || rx.lock().unwrap_or_else(|e| e.into_inner()).close()), 1);
+}
+
+#[test]
+fn a_queued_senders_waker_that_panics() {
+  let full = || {
+    let (tx, rx) = mpsc::channel(1);
+    tx.try_send(Arc::new(1)).unwrap();
+    (tx, rx)
+  };
+
+  // Those in `closed` are woken all the same.
+  let (tx, mut rx) = full();
+  assert_eq!(wakes_after_a_panic(tx.reserve(), tx.closed(), || rx.close()), 1);
+
+  // The value in the queue is dropped all the same.
+  let (tx, rx) = mpsc::channel(1);
+  let value = Arc::new(1);
+  tx.try_send(value.clone()).unwrap();
+  assert_eq!(wakes_after_a_panic(tx.reserve(), tx.closed(), move || drop(rx)), 1);
+  assert_eq!(Arc::strong_count(&value), 1);
+
+  // No value is lost, so the panic is not passed on.
+  type Receive = fn(&mut mpsc::Receiver<Arc<i32>>) -> Option<Arc<i32>>;
+  let try_recv: Receive = |rx| rx.try_recv().ok();
+  let recv: Receive = |rx| match rx.poll_recv(&mut Context::from_waker(Waker::noop())) {
+    Poll::Ready(value) => value,
+    Poll::Pending => None,
+  };
+  let recv_many: Receive = |rx| {
+    let mut buffer = Vec::new();
+    let n = rx.poll_recv_many(&mut Context::from_waker(Waker::noop()), &mut buffer, 9);
+    assert!(matches!(n, Poll::Ready(1)));
+    buffer.pop()
+  };
+  for receive in [try_recv, recv, recv_many] {
+    let (tx, mut rx) = full();
+    let waker = Arc::new(Panicking::default());
+    let mut reserve = pin!(tx.reserve());
+    assert!(reserve.as_mut().poll(&mut Context::from_waker(&waker.clone().into())).is_pending());
+    assert_eq!(receive(&mut rx), Some(Arc::new(1)));
+    assert_eq!(waker.0.load(SeqCst), 1);
+    assert!(reserve.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
+  }
 }

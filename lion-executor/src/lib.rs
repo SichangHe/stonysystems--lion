@@ -121,10 +121,18 @@ impl Drop for Runtime {
 }
 
 pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
-  let (handle, _refused) = current::with_handle(|h| {
-    h.expect("lion::spawn() called outside Lion runtime context").inner.spawn(future)
+  let spawned = current::with_handle(|handle| match handle {
+    Some(handle) => Ok(handle.inner.spawn(future)),
+    None => Err(future),
   });
-  handle
+  match spawned {
+    Ok((handle, _refused)) => handle,
+    Err(future) => {
+      // Not inside `with_handle`, and before the panic: its destructor may make a runtime, spawn, or panic.
+      drop(future);
+      panic!("lion::spawn() called outside Lion runtime context")
+    }
+  }
 }
 
 pub use types::JoinHandle;
