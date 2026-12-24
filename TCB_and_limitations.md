@@ -139,7 +139,9 @@ theorems:
   `WakeCtx::will_sleep` raises a flag in `InterruptHandle`, and whoever brings work reads it. Proven,
   with `SleepToken`: before each wait the worker raises the flag, then looks at the queue under the lock and at the
   flag of `block_on`, and finds both empty; it lowers its flag only when it will not wait. So a look before the
-  flag is raised does not verify. Trusted: `will_sleep` raises the flag, `tell` and `wake_block_on` read it after the
+  flag is raised does not verify. `park_raw` also asks that the token is of the queue that its caller names. Verus checks its only
+  caller, `Executor::park_action`, which names the queue of its own worker. But nothing ties a `Reactor` to a `WakeCtx`: code that
+  names another queue and shows that queue's token would pass, and then sleep in this worker's reactor. Trusted: `will_sleep` raises the flag, `tell` and `wake_block_on` read it after the
   task joined or the other flag was set, and the system call ends the wait. Nothing
   forbids verified code to add work on the worker's own thread after the look; `Executor::park` does not. That whoever comes after the look sees the flag
   raised follows from the lock, or from the swaps of `block_on`'s flag, which both sides use.
@@ -481,7 +483,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/reactor/ext.rs:44 | `Reactor::park_begin_action` | ghost-log | ghost log gains exactly one `Park{result:None}`; exec fields unchanged (macro-generated) |
 | src/reactor/ext.rs:51 | `Reactor::park_end_action` | ghost-log | ghost log gains `Park{result:Some}`; exec fields unchanged (macro-generated) |
 | src/reactor/ext.rs:58 | `Reactor::register_io_begin_action` | ghost-log | ghost log gains `RegisterIoResource{result:None}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:65 | `Reactor::register_io_end_action` | ghost-log | ghost log gains `RegisterIoResource{result:Some}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:66 | `Reactor::register_io_end_action` | ghost-log | ghost log gains `RegisterIoResource{result:Some}`; exec fields unchanged (macro-generated) |
 | src/reactor/ext.rs:72 | `Reactor::deregister_io_begin_action` | ghost-log | ghost log gains `DeregisterIoResource{result:None}`; exec fields unchanged (macro-generated) |
 | src/reactor/ext.rs:79 | `Reactor::deregister_io_end_action` | ghost-log | ghost log gains `DeregisterIoResource{result:Some}`; exec fields unchanged (macro-generated) |
 | src/reactor/ext.rs:86 | `Reactor::set_waker_begin_action` | ghost-log | ghost log gains `SetWaker{result:None}` recording rid/interest/waker; exec fields unchanged (macro-generated) |
@@ -604,9 +606,9 @@ invariants, which every function of `Reactor` keeps:
 | src/types/waker.rs:155 | `WakeCtx::block_on_woken_before_sleep` | semantic | `take_block_on_woken`; the sleep token gets what it returns |
 | src/types/waker.rs:172 | `WakeCtx::awake` | raw | no ensures: lowers the flag of the interrupt. Requires that the worker will not wait before it raises the flag again |
 | src/types/waker.rs:184 | `WakeCtx::tell` | semantic | ends the sleep of the worker, unless this is its thread. Takes the proof that a task joined, and hands out one (`Told`) that the worker was told of it |
-| src/executor/ext.rs:65 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
-| src/executor/ext.rs:77 | `Executor::flush_dropped_timers` | raw | ensures only that nothing but the reactor changes — takes the last dropped timer out of the wheel and drops its waker, which may run any code |
-| src/executor/ext.rs:88 | `Executor::park_raw` | semantic | the reactor's park, once: up to 100 ms if `wait`, else not at all. Requires the stage for that, and ensures that it needs a new look to wait again. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the queue. Verified code logs the park |
+| src/executor/ext.rs:66 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
+| src/executor/ext.rs:78 | `Executor::flush_dropped_timers` | raw | ensures only that nothing but the reactor changes — takes the last dropped timer out of the wheel and drops its waker, which may run any code |
+| src/executor/ext.rs:90 | `Executor::park_raw` | semantic | the reactor's park, once: up to 100 ms if `wait`, else not at all. Requires the stage for that, in the token of the named queue, and ensures that it needs a new look to wait again. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the queue. Verified code logs the park |
 
 One axiom, `same_address_same_task` (`src/types/task_raw.rs`): two permissions to task headers
 that coexist and have the same address are equal, because the allocator hands out no address

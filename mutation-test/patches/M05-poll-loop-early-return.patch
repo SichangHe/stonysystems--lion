@@ -1,10 +1,10 @@
 diff --git a/lion-executor/src/executor/tick.rs b/lion-executor/src/executor/tick.rs
-index 7b7dd9f..77963ab 100644
+index 6a47d2c..e994982 100644
 --- a/lion-executor/src/executor/tick.rs
 +++ b/lion-executor/src/executor/tick.rs
-@@ -94,6 +94,8 @@ impl Executor {
-         || finds_empty_between(final(self).log@, old(self).log@.len() as int, final(self).log@.len() as int),
+@@ -102,6 +102,8 @@ impl Executor {
        old(self).queue().len() > 0 && *old(count) < old(self).event_interval ==> *final(count) > *old(count),
+       has_receipts(final(self).log@, from, *final(polls)),
    {
 +    return; // M05
 +    #[allow(unreachable_code)]

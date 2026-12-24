@@ -71,6 +71,9 @@ poll that returns before its end. Verus accepted the first and the last before. 
 receipt for each poll that it logs. M65 and M66 come from a review: they make the token of a closed queue while the queue is new,
 and then refuse each new task or drop each woken one. Verus accepted both until that token said that the executor is over.
 
+M67 also comes from an attack: the worker sleeps with tasks in its queue, on the look at another, empty queue. Verus accepted it
+before `park_raw` asked whose sleep token it gets.
+
 ## Expected output
 
 Traceability matrix:
