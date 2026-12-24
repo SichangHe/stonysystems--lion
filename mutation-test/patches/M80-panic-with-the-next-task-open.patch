@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/executor/next_task.rs b/lion-executor/src/executor/next_task.rs
-index b5ca4ed..dff677d 100644
+index 10e0d45..cd53a35 100644
 --- a/lion-executor/src/executor/next_task.rs
 +++ b/lion-executor/src/executor/next_task.rs
-@@ -122,7 +122,7 @@ impl Executor {
+@@ -123,7 +123,7 @@ impl Executor {
      let ghost mut mid = *self;
      let mut next = None;
      // After a panic no poll may be open, as whoever catches it may use the runtime.
