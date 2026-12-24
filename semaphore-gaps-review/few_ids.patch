@@ -1,0 +1,31 @@
+diff --git a/lion-utility/src/sync/queue.rs b/lion-utility/src/sync/queue.rs
+index fd7f06d..a255ccb 100644
+--- a/lion-utility/src/sync/queue.rs
++++ b/lion-utility/src/sync/queue.rs
+@@ -355,6 +355,13 @@ impl<G> Queue<G> {
+     Queue { waiters: VecDeque::new(), first: 0, has_permit: false, next_id: 0, gives }
+   }
+ 
++  /// Planted: one ID is left.
++  pub(crate) const fn late(gives: Ghost<spec_fn(u64, G) -> bool>) -> (r: Self)
++    ensures r.wf() && r.gives() == gives@ && !r.has_permit() && r.next() is None && r.line().len() == 0,
++  {
++    Queue { waiters: VecDeque::new(), first: 0, has_permit: false, next_id: u64::MAX - 1, gives }
++  }
++
+   #[inline]
+   pub(crate) fn is_empty(&self) -> (r: bool)
+     requires self.wf(),
+diff --git a/lion-utility/src/sync/semaphore.rs b/lion-utility/src/sync/semaphore.rs
+index 3578d6b..283d3a5 100644
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -425,7 +425,7 @@ impl Semaphore {
+   {
+     let permits = PermitKernel::new(n_permits as u64, Ghost(limit));
+     let ghost id = permits.id();
+-    let state = State { permits, queue: Queue::new(Ghost(grants_of(id))), is_closed: false };
++    let state = State { permits, queue: Queue::late(Ghost(grants_of(id))), is_closed: false };
+     Semaphore { state: Lock::new(state, Ghost(id)) }
+   }
+ 
