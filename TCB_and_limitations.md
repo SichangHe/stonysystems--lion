@@ -194,8 +194,9 @@ theorems:
   just the registered timers (`timers_held`).
 - **The waker of a dropped timer must go before the last look for work** (`flush_dropped_timers`). Its destructor
   may wake a task on the same thread, which ends no sleep. Verus accepts any order; `block_on_wake.rs` catches the
-  wrong one. One case is left, where such a task may wait up to 100 ms: a socket that was dropped in another
-  runtime keeps its wakers until the next park of its own (`free_released`), which is after the look.
+  wrong one. **Known limit**: a socket that was dropped outside its own runtime, as in another one on the thread, keeps its
+  wakers until the next park of its own (`free_released`), which is after the look. If the destructor of such a waker wakes
+  a task of that runtime, the task may wait up to 100 ms. Nothing is proven of this, and no test runs it.
 - **What is proven about a `park`** (`is_one_park` in `lion-reactor/src/proof/park_events.rs`), and what is not:
   - It handles each event that its poll returned, once and in order: it sets the socket's
     readiness bits (`Marked` shows that they were set), logs the event, and wakes the waker that waits for it.
@@ -244,14 +245,21 @@ theorems:
     `park_raw` drops the result of `park`, and its proofs do not use what `park` ensures.
 - **If a waker panics inside `park`**, the panic waits until all timers and events of that park are
   handled, as the OS does not send events twice. Of several panics, the first goes on and the
-  others are leaked. Plain Rust (`types/waker.rs`); `lion-utility/tests/waker_panics.rs` checks it. A
-  waker's `clone` or destructor that panics there is not caught, so later events are lost.
+  others are leaked. Plain Rust (`types/waker.rs`); `lion-utility/tests/waker_panics.rs` checks it. **Known limits**, only with wakers
+  that are not Lion's own; nothing is proven of them, and they are found by reading:
+  - If the `clone` of a socket's waker panics there, the park ends at once. The waker of that event is not called, and the later events
+    of that park are lost: their tasks may wait for ever.
+  - If the destructor of a waker panics while `park` frees a socket that was dropped before (`free_released`), the park ends before it asks
+    the OS. That loses no event: the next park gets them. A destructor that runs inside the waker's own call is caught with it.
 - **If a waker panics in a channel or lock** (`lion-utility/src/sync`), the others are woken, and a value that is being received
-  is not lost: `lion-utility/tests/waker_panics.rs`. Known limits, only with wakers that are not Lion's own:
+  is not lost: tested, in `lion-utility/tests/waker_panics.rs`. **Known limits**, only with wakers that are not Lion's own. Nothing is
+  proven of them, and no test here runs them:
   - If a task panics while it holds a guard or an end of a channel, and dropping that wakes a waker that panics too, the
     process aborts.
-  - If the *destructor* of a waker panics, a value that `mpsc` was about to give can be lost (`poll_again` in `mpsc.rs`). By reading, so can
-    a place that `reserve` got, and the result of a `JoinHandle`.
+  - If the *destructor* of a waker panics as a wait ends, what the wait was about to give can be lost: a value of `mpsc` or `oneshot`, a place
+    that `reserve` got, permits of a semaphore, the lock of a mutex, which then stays locked, a permit of `Notify`, and the result of a
+    `JoinHandle`. This needs that it came between two looks of the same poll: the first found nothing, so the poll cloned its waker, and
+    the second finds it and drops the clone.
   - `watch::Sender::send_replace` loses the old value if a receiver's waker panics.
 - **Code that runs while the reactor is borrowed**: `park` wakes tasks, and frees released
   sockets with their wakers. The current reactor is a counted `RefCell`, so
@@ -297,8 +305,12 @@ theorems:
       `block_on`: one of N tasks of `MultiHandle::spawn`, all of `RuntimeInstance::handle`, and all that `lion::spawn`
       starts in `block_on` or in such a task.
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
-    the next deadline. `park` also looks for due timers with the time from before its poll, so a
-    timer that became due during the poll needs one more `park`.
+    the next deadline.
+- **A timer that gets due while `park` waits for the OS is woken only by the next `park`.** This is a known limit: `park` looks for due
+  timers with the time from before its wait. The next one comes after `block_on`'s own future and the rest of this tick and the start of the
+  next had their polls, and it does not wait then. Proven is that a park wakes exactly the timers that were due at the
+  time that it logged when it looked at the clock (`due_are_gone`), and that it waits no longer than until the first timer
+  (`waits_no_longer`). How late a timer is after all is not proven here.
 - **A task may keep the others waiting.** Tokio and `everything` make a task pause after many
   operations in a row that were ready at once. Here `lion-executor/src/coop.rs` does not do so yet. So a
   task whose locks, channels, timers or sockets are always ready can go on in one poll for as long as it

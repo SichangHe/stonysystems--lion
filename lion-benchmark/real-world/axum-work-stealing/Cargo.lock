@@ -513,6 +513,7 @@ name = "lion-executor"
 version = "0.1.0"
 dependencies = [
  "futures-task",
+ "libc",
  "lion-executor-spec",
  "lion-framework-spec",
  "lion-reactor",
@@ -554,7 +555,6 @@ version = "0.1.0"
 dependencies = [
  "lion-framework-spec",
  "lion-reactor-spec",
- "lion-slab",
  "lion-timer-wheel",
  "lion-utility-spec",
  "mio",
@@ -571,13 +571,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lion-slab"
-version = "0.1.0"
-dependencies = [
- "vstd",
-]
-
-[[package]]
 name = "lion-timer-wheel"
 version = "0.1.0"
 dependencies = [
@@ -588,6 +581,7 @@ dependencies = [
 name = "lion-utility"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "lion-executor",
  "lion-framework-spec",
  "lion-reactor",
@@ -595,6 +589,7 @@ dependencies = [
  "mio",
  "socket2 0.5.10",
  "tokio",
+ "verus_state_machines_macros",
  "vstd",
 ]
 
