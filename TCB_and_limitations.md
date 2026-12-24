@@ -581,9 +581,9 @@ so its behavior is still invisible to verification.
 | src/sync/guarded.rs:112 | `Part::get` | raw | no ensures; requires the only permit of the part's semaphore |
 | src/sync/guarded.rs:121 | `Part::get_mut` | semantic | the same, borrowed exclusively; leaves the permit as it is |
 | src/sync/guarded.rs:134 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
-| src/sync/queue.rs:162 | `clone_waker` | raw | no ensures |
-| src/sync/queue.rs:169 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
-| src/sync/queue.rs:602 | `Wakers::wake` | semantic | calls each of the wakers, and gives a `Called` that says so. If one panics, the rest are only dropped |
+| src/sync/queue.rs:163 | `clone_waker` | raw | no ensures |
+| src/sync/queue.rs:170 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
+| src/sync/queue.rs:603 | `Wakers::wake` | semantic | calls each of the wakers, and gives a `Called` that says so. If one panics, it calls the rest before the panic goes on, which `tests/waker_panics.rs` tests |
 | src/sync/semaphore.rs:486 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
 
 Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
@@ -670,7 +670,7 @@ an `Acquire` keeps the ID that it got), not proven.
 Under the lock it is proven who is in the line after each step (`served`, `left`, `closed` and `polled` in
 `sync/semaphore.rs`): a waiter that leaves takes nobody else along, a poll takes only the grant of the ID that it was
 given, and all others stay until they are served or the semaphore is closed. Also checked: whoever is served there, or sent away, has
-its waker called after the lock is released, unless one that is called before it panics. `Wakers::wake` gives a receipt
+its waker called after the lock is released, also if another one panics. `Wakers::wake` gives a receipt
 (`Called`), and the functions of `Semaphore` that serve must return one for the wakers of a step that this lock has seen.
 Verus does not check that it is the step of this same call: code written to deceive could name an earlier one in which nobody was
 served. Not covered is the plain Rust that calls these functions: that a dropped `Acquire` leaves the line, and that `close`
