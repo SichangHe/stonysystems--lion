@@ -14,6 +14,11 @@ impl<R, W> std::fmt::Display for ReuniteError<R, W> {
 impl<R: std::fmt::Debug, W: std::fmt::Debug> std::error::Error for ReuniteError<R, W> {}
 
 /// `$self.$stream` is the stream.
+/// The OS gave or took less than it was asked for, of itself. It also stops just below 2 GiB (`MAX_RW_COUNT` in Linux).
+pub(crate) fn is_short(n: usize, len: usize) -> bool {
+  0 < n && n < len && n < 1 << 30
+}
+
 macro_rules! impl_read {
   ($T:ty, $self:ident => $stream:expr) => {
     impl AsyncRead for $T {
@@ -122,7 +127,7 @@ macro_rules! stream_methods {
         self.io.poll(cx, POLLER, IoMethod::Read, |mut socket, seen| {
           let len = buf.remaining();
           let n = read_into(buf, |buf| socket.read(buf))?;
-          if 0 < n && n < len {
+          if crate::net::stream::is_short(n, len) && !seen.may_stop_early() {
             // There is no more, so the next read need not find that out.
             crate::net::io::clear(IoMethod::Read, seen);
           }
@@ -138,7 +143,7 @@ macro_rules! stream_methods {
       ) -> Poll<Result<usize>> {
         self.io.poll(cx, POLLER, IoMethod::Write, |socket, seen| {
           let n = write(socket)?;
-          if 0 < n && n < len {
+          if crate::net::stream::is_short(n, len) {
             crate::net::io::clear(IoMethod::Write, seen);
           }
           Ok(n)
@@ -300,3 +305,18 @@ macro_rules! half_methods {
   };
 }
 pub(crate) use half_methods;
+
+#[cfg(test)]
+mod tests {
+  /// Reading as much takes too long for a test: the numbers are those that Linux gives with pages of 4 and 64 KiB.
+  #[test]
+  fn the_limit_of_a_call_is_not_the_end_of_the_data() {
+    let len = 1 << 31;
+    for limit in [i32::MAX as usize & !0xfff, i32::MAX as usize & !0xffff] {
+      assert!(!super::is_short(limit, len));
+    }
+    assert!(super::is_short(1, 2));
+    assert!(!super::is_short(2, 2));
+    assert!(!super::is_short(0, 2));
+  }
+}

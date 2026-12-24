@@ -156,11 +156,15 @@ impl Registrations {
 }
 
 fn interest_to_mio(interest: Interest) -> mio::Interest {
+  let readable = mio::Interest::READABLE;
+  #[cfg(any(target_os = "linux", target_os = "android"))]
+  // To know of urgent data (`Seen::may_stop_early`).
+  let readable = readable.add(mio::Interest::PRIORITY);
   match (interest.readable, interest.writable) {
-    (true, true) => mio::Interest::READABLE.add(mio::Interest::WRITABLE),
-    (true, false) => mio::Interest::READABLE,
+    (true, true) => readable.add(mio::Interest::WRITABLE),
+    (true, false) => readable,
     (false, true) => mio::Interest::WRITABLE,
-    (false, false) => mio::Interest::READABLE,
+    (false, false) => readable,
   }
 }
 
@@ -173,6 +177,10 @@ fn collect_io_events(
   for e in mio_events.iter() {
     // None also for `INTERRUPT`.
     let Some(resource) = resources.get(&e.token().0) else { continue };
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if e.is_priority() {
+      resource.has_urgent.store(true, Ordering::SeqCst);
+    }
     let error = e.is_error();
     let read_closed = e.is_read_closed();
     let write_closed = e.is_write_closed();

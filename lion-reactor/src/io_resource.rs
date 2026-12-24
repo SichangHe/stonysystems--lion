@@ -6,7 +6,7 @@ use crate::lock::{Invariant, Lock};
 use crate::readiness::*;
 use crate::spec::types::{ResourceIdView, WakerView};
 use crate::types::{Interest, IoEvent, IoMode, ResourceId, Waker};
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::Arc;
 use vstd::prelude::*;
 use vstd::resource::ghost_var::{GhostVar, GhostVarAuth};
@@ -150,6 +150,8 @@ pub struct IoResource {
   driver: Arc<IoDriver>,
   /// Set when it is registered: what the OS returns with its events. For `IoDriver` only.
   pub(crate) key: AtomicUsize,
+  /// Whether TCP urgent data ever came. For `IoDriver` and `Seen::may_stop_early` only.
+  pub(crate) has_urgent: AtomicBool,
 }
 
 impl View for IoResource {
@@ -181,6 +183,7 @@ impl IoResource {
       wakers: Lock::new(held, Ghost(auth.id())),
       driver,
       key: AtomicUsize::new(0),
+      has_urgent: AtomicBool::new(false),
     };
     (Arc::new(resource), Tracked(auth))
   }
@@ -321,6 +324,17 @@ impl Seen<'_> {
   }
 }
 
+}
+
+impl Seen<'_> {
+  /// A read may give less than fits though more is there: Linux ends one at TCP urgent data.
+  ///
+  /// If this says no too early, the event of the urgent data is still to be counted. Then `clear` does nothing
+  /// or the event sets the bit again: the driver notes the urgent data first.
+  #[inline]
+  pub fn may_stop_early(self) -> bool {
+    !cfg!(any(target_os = "linux", target_os = "android")) || self.resource.has_urgent.load(std::sync::atomic::Ordering::SeqCst)
+  }
 }
 
 impl Held {
