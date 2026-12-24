@@ -9,8 +9,8 @@ grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src
 ```
 
 **Count**: 132 trusted `external_body` items: lion-reactor 51, lion-executor 57,
-lion-timer-wheel 6, lion-slab 4, lion-utility 14. By trust kind: 48 `semantic`,
-17 `ghost-log`, 40 `raw`, 27 `view` (definitions in §3). The ghost-log family of
+lion-timer-wheel 6, lion-slab 4, lion-utility 14. By trust kind: 49 `semantic`,
+17 `ghost-log`, 39 `raw`, 27 `view` (definitions in §3). The ghost-log family of
 lion-reactor is macro-generated, so a raw grep undercounts (121 attribute lines for 132
 items); the §3 tables plus the macro-invocation list are the authoritative
 inventory. lion-executor writes its log in verified code. Beyond these: one axiom and the plain-Rust glue of
@@ -364,7 +364,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 132 items = 48 semantic + 17 ghost-log + 40 raw + 27 view.
+Tally: 132 items = 49 semantic + 17 ghost-log + 39 raw + 27 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -583,8 +583,8 @@ so its behavior is still invisible to verification.
 | src/sync/guarded.rs:130 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
 | src/sync/queue.rs:162 | `clone_waker` | raw | no ensures |
 | src/sync/queue.rs:169 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
-| src/sync/queue.rs:602 | `Wakers::wake` | raw | no ensures |
-| src/sync/semaphore.rs:399 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
+| src/sync/queue.rs:602 | `Wakers::wake` | semantic | calls each of the wakers, and gives a `Called` that says so. If one panics, the rest are only dropped |
+| src/sync/semaphore.rs:486 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
 
 Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
 trust-free: most of the crate is whole-module trusted glue. See the
@@ -640,7 +640,7 @@ total) guard the conventions the verifier cannot.
 | mpsc | 169 | ~720 |
 | broadcast | 97 | ~360 |
 | watch | 69 | ~310 |
-| semaphore | 381 + ~436 | ~190 (passes calls on) |
+| semaphore | 381 + ~540 | ~190 (passes calls on) |
 | mutex | ~190 | ~139 + 160 (`guarded.rs`, listed in §3) |
 | notify | reuses queue (0 own) | ~170 |
 | sleep | 505 | 86 |
@@ -667,7 +667,13 @@ Proven too: whoever asks for `n` permits never gets another number, also after w
 is checked when it runs: if the number were wrong, the permits would go back and the waiter would be told
 that the semaphore is closed. That this never happens is argued (the queue finds a waiter by its own ID, and
 an `Acquire` keeps the ID that it got), not proven.
-Not proven: that a permit is ever given back, that a waiter gets its own grant and not that of another
+Under the lock it is proven who is in the line after each step (`served`, `left`, `closed` and `polled` in
+`sync/semaphore.rs`): a waiter that leaves takes nobody else along, a poll takes only the grant of the ID that it was
+given, and all others stay until they are served or the semaphore is closed. Also proven: whoever is served there, or sent away, has
+its waker called after the lock is released. `Wakers::wake` gives a receipt (`Called`), and the functions of `Semaphore` that
+serve must return one for the wakers of such a step. Not covered is the plain Rust that calls them: that a dropped
+`Acquire` leaves the line.
+Not proven: that a permit is ever given back, that an `Acquire` polls with its own ID and not that of another
 who asked for as many,
 and what plain Rust promises: `add_permits` needs a semaphore that may grow, so a mutex's semaphore
 must not be reachable from outside (`sync/owner.rs`); `Notify` and `mpsc` call the queue unchecked.
@@ -677,9 +683,9 @@ IDs, which are distinct; the first that waits is served (by `notify_last` the la
 waker is handed out; who waits stays in the line until it is served, leaves or all are sent away. The invariant
 under the semaphore's lock says that nobody waits for permits that are there. After 2^64 waits in one
 queue there are no more IDs, and the next wait panics (580 years at one per ns).
-Not proven: that a waker that is handed out is woken (plain or trusted code does it), and that
-`poll` replaces an old waker, as `Waker::will_wake` has no specification; `tests/waker_code.rs`
-tests both.
+Not proven: that `Notify` and `mpsc`, in plain Rust, wake each waker that is handed out (the semaphore must, see
+above), that the call of a waker reaches its task, and that `poll` replaces an old waker, as `Waker::will_wake` has no
+specification. `tests/waker_code.rs` tests this.
 
 Also not stated or weak: `lemma_waiter_bounded_liveness_env` concludes that a parked waiter is woken from the
 assumption that it is; `PermitKernel::give_back` promises the count only if it does not overflow;

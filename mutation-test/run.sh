@@ -15,7 +15,7 @@ for spec in "$DIR"/mutants/*.md; do
   patch="$DIR/patches/$m.patch"
   if [ ! -f "$patch" ]; then echo "| $m | - | - | NO PATCH |" >> "$RES"; continue; fi
   crate=$(head -1 "$spec" | sed 's/.*crate: *//')
-  git -C "$ROOT" checkout -- lion-timer-wheel/src lion-executor/src lion-reactor/src
+  git -C "$ROOT" checkout -- lion-timer-wheel/src lion-executor/src lion-reactor/src lion-utility/src
   if ! git -C "$ROOT" apply "$patch"; then
     echo "| $m | - | - | PATCH APPLY FAILED |" >> "$RES"; echo "$m: APPLY FAILED"; continue
   fi
@@ -30,7 +30,7 @@ for spec in "$DIR"/mutants/*.md; do
   else
     verdict=SURVIVED; first="-"
   fi
-  git -C "$ROOT" checkout -- lion-timer-wheel/src lion-executor/src lion-reactor/src
+  git -C "$ROOT" checkout -- lion-timer-wheel/src lion-executor/src lion-reactor/src lion-utility/src
   echo "| $m | $build | $verdict | $first |" >> "$RES"
   echo "$m: build=$build verify=$verdict first=$first"
 done

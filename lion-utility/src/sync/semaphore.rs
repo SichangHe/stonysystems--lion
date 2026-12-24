@@ -8,8 +8,8 @@ use crate::sync::guarded::{Invariant, Lock};
 use crate::sync::owner::HasSemaphore;
 use crate::sync::permit_kernel::{Grant, PermitKernel, PermitsId};
 #[cfg(verus_keep_ghost)]
-use crate::sync::queue::none_missed;
-use crate::sync::queue::{clone_waker, Gives, Look, Queue, Wakers, USED_UP};
+use crate::sync::queue::{all_of, called_by, is_at, is_in, none_missed, woken, Turn, Waiter};
+use crate::sync::queue::{clone_waker, Called, Gives, Look, Queue, Wakers, USED_UP};
 use lion_executor::coop;
 use std::future::Future;
 use std::pin::Pin;
@@ -109,6 +109,52 @@ enum Step {
   UsedUp,
 }
 
+/// Some who waited were served, with their wakers in `wakers`. Nobody left.
+spec fn served(before: State, after: State, wakers: Seq<Waker>) -> bool {
+  after.is_closed == before.is_closed && woken(before.queue.line(), after.queue.line(), wakers)
+}
+
+/// The waiter `id` left, if it was there, and nobody else. Then some were served, with their wakers in `wakers`.
+spec fn left(before: State, after: State, id: u64, wakers: Seq<Waker>) -> bool {
+  let (line, line_after) = (before.queue.line(), after.queue.line());
+  &&& after.is_closed == before.is_closed
+  &&& is_in(line, id) ==> exists |i: int| #[trigger] is_at(line, i, id) && woken(line.remove(i), line_after, wakers)
+  &&& !is_in(line, id) ==> woken(line, line_after, wakers)
+}
+
+/// All who waited were sent away, with their wakers in `wakers`. Who was served, but did not look, stays.
+spec fn closed(before: State, after: State, wakers: Seq<Waker>) -> bool {
+  let (line, line_after) = (before.queue.line(), after.queue.line());
+  &&& after.is_closed
+  &&& forall |i: int| 0 <= i < line_after.len() ==> (#[trigger] line_after[i]).turn is Served && line.contains(line_after[i])
+  &&& forall |i: int| 0 <= i < line.len() ==> match #[trigger] line[i].turn {
+    Turn::Waits(waker) => wakers.contains(waker),
+    Turn::Served(_) => line_after.contains(line[i]),
+  }
+}
+
+spec fn waiting(id: u64, n: u64, waker: Waker) -> Waiter<Grant> {
+  Waiter { id, n, turn: Turn::Waits(waker) }
+}
+
+/// What a poll of `Acquire` does to the line: nobody else leaves, and a grant is that of the waiter `waits`.
+spec fn polled(before: State, after: State, waits: Option<u64>, n: u32, step: Step) -> bool {
+  let (line, line_after) = (before.queue.line(), after.queue.line());
+  &&& after.is_closed == before.is_closed
+  &&& match (waits, step) {
+    (Some(id), Step::Has(grant)) => exists |i: int| #[trigger] is_at(line, i, id)
+      && line[i].turn == Turn::Served(grant) && line_after == line.remove(i),
+    (Some(id), Step::Waits(same)) => same == id && exists |i: int| #[trigger] is_at(line, i, id) && line[i].turn is Waits
+      && (line_after == line || exists |waker: Waker|
+        line_after == line.update(i, #[trigger] waiting(id, line[i].n, waker))),
+    (Some(id), Step::Closed) => !is_in(line, id) && line_after == line,
+    (None, Step::Waits(id)) => !is_in(line, id) && exists |waker: Waker|
+      line_after == line.push(#[trigger] waiting(id, n as u64, waker)),
+    (None, Step::Closed) => before.is_closed && line_after == line,
+    _ => line_after == line,
+  }
+}
+
 impl State {
   /// Not before those who wait.
   #[inline(always)]
@@ -118,7 +164,7 @@ impl State {
       final(self).permits.id() == old(self).permits.id() && final(self).inv(old(self).permits.id()),
       r matches Ok(grant) ==> grant.id() == old(self).permits.id() && grant.n() == n,
       final(self).permits.free() == old(self).permits.free() - if r is Ok { n as int } else { 0 },
-      final(self).queue == old(self).queue,
+      final(self).queue == old(self).queue && final(self).is_closed == old(self).is_closed,
       (r matches Err(TryAcquireError::Closed)) == old(self).is_closed,
       r matches Err(TryAcquireError::NoPermits) ==>
         n > old(self).permits.free() || n > 0 && old(self).queue.next() is Some,
@@ -141,10 +187,20 @@ impl State {
       final(self).inv(old(self).permits.id()),
       r matches Step::Has(grant) ==> grant.id() == old(self).permits.id(),
       (*old(own)) is Some ==> !(r is NeedsWaker),
+      polled(*old(self), *final(self), waits, n, r),
   {
     match waits {
       Some(id) => match self.queue.poll(id, waker, own) {
-        Look::Pending => Step::Waits(id),
+        Look::Pending => {
+          proof {
+            let line = old(self).queue.line();
+            let i = choose |i: int| #[trigger] is_at(line, i, id) && line[i].turn is Waits
+              && (self.queue.line() == line || *old(own) is Some
+                && self.queue.line() == line.update(i, waiting(id, line[i].n, (*old(own)).unwrap())));
+            assert(is_at(line, i, id));
+          }
+          Step::Waits(id)
+        }
         Look::Ready(Some(grant)) => Step::Has(grant),
         Look::Ready(None) => Step::Closed,
         Look::NeedsWaker => Step::NeedsWaker,
@@ -154,7 +210,10 @@ impl State {
         Err(TryAcquireError::Closed) => Step::Closed,
         Err(TryAcquireError::NoPermits) => match own.take() {
           Some(waker) => match self.queue.park(n as u64, waker) {
-            Ok(id) => Step::Waits(id),
+            Ok(id) => {
+              assert(self.queue.line() == old(self).queue.line().push(waiting(id, n as u64, (*old(own)).unwrap())));
+              Step::Waits(id)
+            }
             Err(waker) => {
               *own = Some(waker);
               Step::UsedUp
@@ -167,18 +226,18 @@ impl State {
   }
 
   #[inline(always)]
-  fn give_back(&mut self, grant: Grant) -> Option<Wakers>
+  fn give_back(&mut self, grant: Grant) -> (r: Option<Wakers>)
     requires old(self).inv(grant.id()),
-    ensures final(self).inv(grant.id()),
+    ensures final(self).inv(grant.id()) && served(*old(self), *final(self), all_of(r)),
   {
     self.permits.give_back(grant);
     self.queue.serve_all(&mut self.permits)
   }
 
   /// Also gives the waker of the one that left.
-  fn leave(&mut self, id: u64) -> (Option<Wakers>, Option<Waker>)
+  fn leave(&mut self, id: u64) -> (r: (Option<Wakers>, Option<Waker>))
     requires old(self).inv(old(self).permits.id()),
-    ensures final(self).inv(old(self).permits.id()),
+    ensures final(self).inv(old(self).permits.id()) && left(*old(self), *final(self), id, all_of(r.0)),
   {
     let (unseen, waker) = self.queue.leave(id);
     if let Some(unseen) = unseen {
@@ -191,13 +250,24 @@ impl State {
   /// `Err` if there would be more than `Semaphore::MAX_PERMITS`.
   fn add(&mut self, n: usize) -> (r: Result<Option<Wakers>, ()>)
     requires old(self).inv(old(self).permits.id()) && old(self).permits.id().limit is None,
-    ensures final(self).inv(old(self).permits.id()),
+    ensures
+      final(self).inv(old(self).permits.id()),
+      r matches Ok(wakers) ==> served(*old(self), *final(self), all_of(wakers)),
+      r is Err ==> *final(self) == *old(self),
   {
     if self.permits.free() > MAX_PERMITS as u64 || n as u64 > MAX_PERMITS as u64 - self.permits.free() {
       return Err(());
     }
     self.permits.add(n as u64);
     Ok(self.queue.serve_all(&mut self.permits))
+  }
+
+  fn close(&mut self) -> (r: Wakers)
+    requires old(self).inv(old(self).permits.id()),
+    ensures final(self).inv(old(self).permits.id()) && closed(*old(self), *final(self), r.all()),
+  {
+    self.is_closed = true;
+    self.queue.send_away()
   }
 }
 
@@ -208,9 +278,15 @@ pub struct Semaphore {
 }
 
 #[inline(always)]
-fn wake(wakers: Option<Wakers>) {
-  if let Some(wakers) = wakers {
-    wakers.wake();
+fn wake(wakers: Option<Wakers>) -> (r: Tracked<Option<Called>>)
+  ensures called_by(r@) == all_of(wakers),
+{
+  match wakers {
+    Some(wakers) => {
+      let Tracked(called) = wakers.wake();
+      Tracked(Some(called))
+    }
+    None => Tracked(None),
   }
 }
 
@@ -256,6 +332,7 @@ impl Semaphore {
         final(state).inv(id),
         r.0 matches Step::Has(grant) ==> grant.id() == id,
         own is Some ==> !(r.0 is NeedsWaker),
+        polled(*old(state), *final(state), waits, n, r.0),
       {
         let mut own = own;
         let step = state.poll(waits, n, waker, &mut own);
@@ -313,26 +390,30 @@ impl Semaphore {
       ensures
         final(state).inv(id),
         r matches Ok(grant) ==> grant.id() == id && grant.n() == n,
+        final(state).queue == old(state).queue,
       { state.try_take(n) })
   }
 
   /// Not inlined, so that dropping a guard is small and is inlined: else the guard goes through memory.
   #[inline(never)]
-  fn give_back(&self, grant: Grant)
+  fn give_back(&self, grant: Grant) -> (r: Tracked<Option<Called>>)
     requires grant.id() == self.id(),
+    ensures exists |before: State, after: State| #[trigger] served(before, after, called_by(r@)),
   {
     let ghost id = self.id();
     wake(self.state.with(|state: &mut State| -> (r: Option<Wakers>)
       requires old(state).inv(id),
-      ensures final(state).inv(id),
+      ensures final(state).inv(id) && served(*old(state), *final(state), all_of(r)),
       { state.give_back(grant) }))
   }
 
-  fn leave(&self, waiter: u64) {
+  fn leave(&self, waiter: u64) -> (r: Tracked<Option<Called>>)
+    ensures exists |before: State, after: State| #[trigger] left(before, after, waiter, called_by(r@)),
+  {
     let ghost id = self.id();
     let (wakers, _waker) = self.state.with(|state: &mut State| -> (r: (Option<Wakers>, Option<Waker>))
       requires old(state).inv(id),
-      ensures final(state).inv(id),
+      ensures final(state).inv(id) && left(*old(state), *final(state), waiter, all_of(r.0)),
       { state.leave(waiter) });
     wake(wakers)
   }
@@ -343,21 +424,24 @@ impl Semaphore {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: ())
       requires old(state).inv(id),
-      ensures final(state).inv(id),
+      ensures final(state).inv(id) && final(state).queue == old(state).queue,
       { state.permits.forget_held(grant) })
   }
 
   /// Not for a mutex's semaphore, which nobody else can reach.
-  fn try_add(&self, n: usize) -> (r: Result<(), ()>)
+  fn try_add(&self, n: usize) -> (r: Result<Tracked<Option<Called>>, ()>)
     requires self.id().limit is None,
+    ensures r matches Ok(called) ==>
+      exists |before: State, after: State| #[trigger] served(before, after, called_by(called@)),
   {
     let ghost id = self.id();
     let wakers = self.state.with(|state: &mut State| -> (r: Result<Option<Wakers>, ()>)
       requires old(state).inv(id),
-      ensures final(state).inv(id),
+      ensures
+        final(state).inv(id),
+        r matches Ok(wakers) ==> served(*old(state), *final(state), all_of(wakers)),
       { state.add(n) })?;
-    wake(wakers);
-    Ok(())
+    Ok(wake(wakers))
   }
 
   /// Takes away up to `n` free permits. Says how many.
@@ -365,7 +449,7 @@ impl Semaphore {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: usize)
       requires old(state).inv(id),
-      ensures final(state).inv(id),
+      ensures final(state).inv(id) && final(state).queue == old(state).queue,
       { state.permits.forget_free(n as u64) as usize })
   }
 
@@ -373,26 +457,29 @@ impl Semaphore {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: usize)
       requires old(state).inv(id),
-      ensures final(state).inv(id),
+      ensures final(state).inv(id) && *final(state) == *old(state),
       { state.permits.free() as usize })
   }
 
   pub fn close(&self) {
+    let _ = self.send_away();
+  }
+
+  fn send_away(&self) -> (r: Tracked<Called>)
+    ensures exists |before: State, after: State| #[trigger] closed(before, after, r@.wakers()),
+  {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: Wakers)
       requires old(state).inv(id),
-      ensures final(state).inv(id),
-      {
-        state.is_closed = true;
-        state.queue.send_away()
-      }).wake()
+      ensures final(state).inv(id) && closed(*old(state), *final(state), r.all()),
+      { state.close() }).wake()
   }
 
   pub fn is_closed(&self) -> bool {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: bool)
       requires old(state).inv(id),
-      ensures final(state).inv(id),
+      ensures final(state).inv(id) && *final(state) == *old(state),
       { state.is_closed })
   }
 
