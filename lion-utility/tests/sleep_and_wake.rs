@@ -2,15 +2,18 @@
 //! ends its sleep, it sleeps for 100 ms. Run this on two and on more CPUs.
 //!
 //! A thread that the system pauses while it tells the worker also delays it. That is rare, so a few slow rounds
-//! are allowed.
+//! are allowed. For the order of the steps under Miri see `interrupt.rs` in lion-reactor.
+#![cfg(not(miri))]
 
 use lion_executor::{spawn, Runtime};
 use std::future::poll_fn;
-use std::sync::atomic::{AtomicUsize, Ordering::{Relaxed, SeqCst}};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Relaxed, SeqCst}};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
+/// The worker falls asleep well within so many `spin_loop`s.
+const MAX_DELAY: u32 = 1000;
 const SLEPT: Duration = Duration::from_millis(90);
 
 /// Set from one thread, awaited on another.
@@ -48,7 +51,7 @@ enum Work {
 
 /// In each round, each of `n_threads` threads brings work once, after a delay that differs each time.
 fn stress(work: Work, n_threads: usize) {
-  let n_rounds = if cfg!(miri) { 20 } else { 30_000 };
+  let n_rounds = 100_000;
   let runtime = Runtime::new().unwrap();
   let round = Arc::new(AtomicUsize::new(0));
   let main = Arc::new(Bell::default());
@@ -63,7 +66,7 @@ fn stress(work: Work, n_threads: usize) {
             std::thread::yield_now();
           }
           random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-          for _ in 0..(random >> 16) % if cfg!(miri) { 4 } else { 1000 } {
+          for _ in 0..(random >> 16) % MAX_DELAY {
             std::hint::spin_loop();
           }
           match work {
@@ -101,9 +104,8 @@ fn stress(work: Work, n_threads: usize) {
   threads.into_iter().for_each(|t| t.join().unwrap());
   let n_slow = n_slow.into_inner();
   println!("{work:?}, {n_threads} threads: {n_slow} of {n_rounds} rounds slept");
-  if !cfg!(miri) {
-    assert!(n_slow <= n_rounds / 1000, "{work:?}, {n_threads} threads: {n_slow} of {n_rounds} rounds slept");
-  }
+  let max_slow = 3;
+  assert!(n_slow <= max_slow, "{work:?}, {n_threads} threads: {n_slow} of {n_rounds} rounds slept");
 }
 
 #[test]
@@ -122,4 +124,39 @@ fn a_wake_of_block_on_ends_the_sleep() {
 fn a_spawn_ends_the_sleep() {
   stress(Work::Spawn, 1);
   stress(Work::Spawn, 3);
+}
+
+/// Only a worker that sleeps needs a system call. Counts the writes of the whole process.
+#[test]
+#[cfg(target_os = "linux")]
+fn wakes_of_a_busy_worker_make_no_system_call() {
+  fn n_writes() -> u64 {
+    let io = std::fs::read_to_string("/proc/self/io").unwrap();
+    io.lines().find_map(|l| l.strip_prefix("syscw: ")).unwrap().parse().unwrap()
+  }
+  let n_spawns = 100_000;
+  let runtime = Runtime::new().unwrap();
+  let handle = runtime.handle().clone();
+  let is_over = Arc::new(AtomicBool::new(false));
+  let thread = std::thread::spawn({
+    let is_over = is_over.clone();
+    move || {
+      let before = n_writes();
+      for _ in 0..n_spawns {
+        drop(handle.spawn(async {}));
+      }
+      is_over.store(true, SeqCst);
+      n_writes() - before
+    }
+  });
+  // It always has something to do until the thread is done.
+  runtime.block_on(async {
+    while !is_over.load(SeqCst) {
+      lion_utility::yield_now().await;
+    }
+  });
+  let n = thread.join().unwrap();
+  println!("{n} system calls for {n_spawns} spawns");
+  // Some come at the end of a turn, while the worker looks whether it may sleep.
+  assert!(n < n_spawns / 10, "{n} system calls for {n_spawns} spawns");
 }
