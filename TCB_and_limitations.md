@@ -354,9 +354,10 @@ theorems:
   that the code will do only the steps in `stealing/spec/steps.rs` is still to be proven of it. It counts the ticks of the worker that
   owns the task at that moment. If this worker hangs, the theorem says nothing of the task. It needs one source of task IDs for all
   workers; today each numbers its own. What it assumes is in `stealing/spec/assumptions.rs`, with what is not covered: a socket of
-  another worker, and a timer that the task did not poll again after it was stolen, as with `FuturesUnordered`. One whole run
-  (`stealing/proof/example_run.rs`) shows that the assumptions do not contradict each other. In it a task is stolen, but never waits for a
-  timer, a socket or another task.
+  another worker, and a timer that the task did not poll again after it was stolen, as with `FuturesUnordered`. Two whole runs show that the
+  assumptions do not contradict each other. In both, a task is stolen. In `stealing/proof/example_run.rs` it yields once. In
+  `stealing/proof/example_run_with_a_timer.rs` it then waits for a timer, which wakes it. No run tries a socket, or a wake by another task
+  or thread.
 - **The top theorem holds under assumptions.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
   of workers (`every_task_finishes`), and `composed/proof/every_task_finishes.rs` proves it. The proof speaks of logs. That the
   code writes such logs is proven only where that file says PROVEN. The assumptions do not contradict each other. Three whole

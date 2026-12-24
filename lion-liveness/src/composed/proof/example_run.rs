@@ -568,11 +568,11 @@ proof fn worker_log_counts(tid: TaskId, n: nat)
 // === The reactor's log keeps to the rules of the reactor ===
 
 /// The only events after the first.
-spec fn is_plain(e: re::ReactorEvent) -> bool {
+pub open spec fn is_plain(e: re::ReactorEvent) -> bool {
   e == round_begins() || e == round_ends() || e == clock_shows(1) || e == clock_shows(2) || e == no_events() || e == timer_wake()
 }
 
-spec fn plain_log(l: rl::Log) -> bool {
+pub open spec fn plain_log(l: rl::Log) -> bool {
   &&& l.len() >= 1 && l[0] == timer_set()
   &&& forall |i: int| 1 <= i < l.len() ==> is_plain(#[trigger] l[i])
 }
@@ -697,7 +697,7 @@ pub proof fn one_more_round(l: rl::Log, l2: rl::Log, start: int, end: int)
   }
 }
 
-proof fn plain_flags(l: rl::Log, i: int)
+pub proof fn plain_flags(l: rl::Log, i: int)
   requires
     plain_log(l),
   ensures
@@ -797,7 +797,7 @@ proof fn plain_log_keeps_rules(l: rl::Log)
   }
 }
 
-spec fn reactor_log_ok(n: nat) -> bool {
+pub open spec fn reactor_log_ok(n: nat) -> bool {
   let l = reactor_after(n);
   &&& n == 0 ==> l.len() == 0
   &&& n == 1 ==> l.len() == 5
@@ -811,7 +811,7 @@ spec fn reactor_log_ok(n: nat) -> bool {
 }
 
 #[verifier::rlimit(60)]
-proof fn reactor_log_grows(n: nat)
+pub proof fn reactor_log_grows(n: nat)
   requires
     n >= 1,
     reactor_log_ok((n - 1) as nat),
@@ -843,7 +843,7 @@ proof fn reactor_log_grows(n: nat)
   plain_log_keeps_rules(l2);
 }
 
-proof fn reactor_log_rules(n: nat)
+pub proof fn reactor_log_rules(n: nat)
   ensures
     reactor_log_ok(n),
   decreases n,
@@ -908,7 +908,7 @@ proof fn deadline_comes(n: nat, rounds: nat)
 
 // === The task's log ===
 
-proof fn task_events(l: ul::Log)
+pub proof fn task_events(l: ul::Log)
   requires
     l == first_poll() || l == both_polls(),
   ensures
@@ -923,7 +923,7 @@ proof fn task_events(l: ul::Log)
   assert(whole[0] == first_poll()[0] && whole[1] == first_poll()[1] && whole[2] == first_poll()[2]);
 }
 
-proof fn task_log_rules(l: ul::Log)
+pub proof fn task_log_rules(l: ul::Log)
   requires
     l == first_poll() || l == both_polls(),
   ensures
