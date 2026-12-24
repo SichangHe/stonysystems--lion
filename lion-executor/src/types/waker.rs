@@ -67,7 +67,7 @@ impl WakeCtx {
       r.0.ids().worker == worker && r.0.ids().tasks == source.id(),
   {
     let tracked ids = source.new_log();
-    let (queue, Tracked(seen), Tracked(sleep)) = QueueParts::new(Ghost(ids.id()), room);
+    let (queue, Tracked(seen), Tracked(sleep)) = QueueParts::new(Ghost(ids.id()), Ghost(worker as WorkerId), room);
     let ghost ctx_ids = CtxIds {
       worker: worker as WorkerId,
       queue: queue.ids(),

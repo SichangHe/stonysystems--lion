@@ -138,7 +138,9 @@ theorems:
   both. Proven: thief and victim are two different workers of one runtime; the thief found its own queue empty since its last steal, and
   in the same tick; it takes half of the victim's queue, rounded up, or less, and always the first tasks; it can neither poll, look into
   its queue nor steal again before it has put all of them down, so none is lost; the first goes to its poll, the others to the front; the log of
-  each queue gets its entry in the hold in which the tasks go or come, and the thief's entry names the worker that was robbed. Not covered:
+  each queue gets its entry in the hold in which the tasks go or come, and the thief's entry names the worker that was robbed.
+  The logs of both queues agree at any time: each `StolenFrom` belongs to one `StolenBy` in the log of the worker that it names, with the
+  same tasks in the same order and the right thief, and no two share one (`each_theft_is_logged_twice` in `src/types/receipts.rs`). Not covered:
   - That a steal takes as many as it could, nor that it takes any task. It stops early at the limit (`steal_limit`, 128 unless the builder says
     otherwise) and at a task that was stolen 2^45 - 1 times.
   - That a worker without tasks tries to steal, and whom it asks. `Executor::steal` asks all others once, from a random one on, each under
@@ -146,13 +148,14 @@ theorems:
     `steal_tests.rs` and `lion/tests/stealing.rs`.
   - **That a sleeping worker learns of a task that comes to another queue later.** Nobody tells it yet, so such a task may wait up to 100 ms
     for a thief, or until its own worker is free.
-  - That the logs of thief and victim name the same tasks. Each is proven of the tasks in the thief's hands (`Loot`), but no rule links both logs.
+  - That these pairs come in the same order in both logs, and that at most one `StolenBy` per thief, the last, has no `StolenFrom` yet. Both are
+    true, as a thief carries one loot at a time. Proven is only that one worker cannot steal twice before it has put the first loot down.
   - **What the theorem about steals (`lion-liveness/src/stealing/spec/steps.rs`) says of the steps of the code, and is not proven of the code.**
     All else in that file is proven of it.
     - `PutsDown`: that the worker's own log gets its `StolenFrom` in the same hold as the log of its queue. By reading: `put_loot`.
       Proven is that it comes before all else that the worker logs.
     - `may_log`: that a poll or `FoundEmpty` gets into the worker's log in the hold that ends the poll or finds nothing. By reading: `next_task`.
-    - `Steals`, `PutsDown`: that both logs name the same tasks, as said above.
+    - `Steals`, `PutsDown`: the order of the pairs, as said above.
     - `Other`: that the steps of all workers form one sequence. Each queue and its log change together under its lock, but nothing has all logs.
     - `may_log`: that a tick begins only after the last one has ended. True of `Executor::tick` unless a panic ends it.
     - `only_grows`: that the logs of reactor and tasks only grow rests on trusted functions, and that `events` ties a task's log to

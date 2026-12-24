@@ -30,6 +30,7 @@ use super::task_raw::{Polled, TaskHeader};
 use super::task_state::*;
 use super::ids::{IdLog, IdSm, IdSource};
 use super::queue_state::*;
+use super::receipts::{LogKey, Receipt};
 use super::{TID, WorkerId};
 use super::waker::CtxIds;
 use crate::collections::{Held, Mutex};
@@ -371,16 +372,21 @@ impl QueueParts {
     self.tokens@.fresh.instance_id()
   }
 
+  pub closed spec fn log_key(self) -> LogKey {
+    self.log@.key()
+  }
+
   pub closed spec fn wf(self) -> bool {
     &&& forall |k: CtxIds| k.queue == self.ids() && k.tasks == self.tasks() ==> #[trigger] GuardedInv::inv(k, self.tokens@)
     &&& self.log@.id() == self.ids().sm
   }
 
   /// With space for `room` tasks.
-  pub fn new(ids: Ghost<InstanceId>, room: usize) -> (r: (Self, Tracked<QueueSm::seen>, Tracked<SleepToken>))
+  pub fn new(ids: Ghost<InstanceId>, worker: Ghost<WorkerId>, room: usize) -> (r: (Self, Tracked<QueueSm::seen>, Tracked<SleepToken>))
     ensures
       r.0.wf(),
       r.0.tasks() == ids@,
+      r.0.log_key() == (LogKey { sm: r.0.ids().sm, worker: worker@, tasks: ids@ }),
       r.1@.instance_id() == r.0.ids().sm,
       r.1@.value() == Seen::empty(),
       r.2@.id() == r.0.ids().sm,
@@ -390,11 +396,11 @@ impl QueueParts {
     let (ptrs, Tracked(ptrs_perm)) = PCell::new(VecDeque::with_capacity(room));
     let (closed, Tracked(closed_perm)) = PCell::new(false);
     let tracked (names, _) = TaskSet::new(Set::empty());
-    let tracked (Tracked(sm), Tracked(log), Tracked(queue), Tracked(live), Tracked(news), Tracked(polling), Tracked(seen), _, _, Tracked(sleep)) =
+    let tracked (Tracked(sm), Tracked(log), Tracked(queue), Tracked(live), Tracked(news), Tracked(polling), Tracked(seen), _, _, _, Tracked(sleep)) =
       QueueSm::Instance::initialize();
     let tracked sleep = SleepToken::new(sm.clone(), sleep);
     let tracked fresh = SetToken::empty(ids@);
-    let tracked log = QueueLog::new(sm.clone(), log);
+    let tracked log = QueueLog::new(sm.clone(), log, LogKey { sm: sm.id(), worker: worker@, tasks: ids@ });
     let tracked tokens = Guarded {
       tasks: tasks_perm, ptrs: ptrs_perm, closed: closed_perm, names, entries: Map::tracked_empty(), list: Seq::empty(),
       sm, queue, live, news, fresh, polling, seen: None,
@@ -443,7 +449,7 @@ impl WokenQueue {
     &&& self.tasks.id() == self.key().queue.tasks
     &&& self.ptrs.id() == self.key().queue.queue
     &&& self.closed.id() == self.key().queue.closed
-    &&& self.log@.id() == self.key().queue.sm
+    &&& self.log@.id() == self.key().queue.sm && self.log@.key() == self.key().log_key()
     &&& self.ids@.id() == self.key().tasks
   }
 
@@ -456,7 +462,7 @@ impl WokenQueue {
     let tracked log = self.log.borrow();
     let tracked mut noted = None;
     open_atomic_invariant!(log.inv() => l => {
-      proof { noted = Some(log.note(&l)); }
+      proof { noted = Some(log.note(&l.log)); }
     });
     Tracked(noted.tracked_unwrap())
   }
@@ -487,7 +493,7 @@ impl WokenQueue {
     requires
       parts.wf(),
       worker as WorkerId == k@.worker,
-      parts.ids() == k@.queue && parts.tasks() == k@.tasks,
+      parts.ids() == k@.queue && parts.tasks() == k@.tasks && parts.log_key() == k@.log_key(),
       ids@.id() == k@.tasks,
     ensures
       r.key() == k@,
@@ -721,8 +727,8 @@ impl Locked<'_> {
       proof {
         let tracked g = self.tokens.borrow_mut();
         let before = *g;
-        g.sm.now_extends_seen(&log, &g.queue, &g.live, &g.news, seen);
-        g.sm.look(&log, &g.queue, &g.live, &mut g.news, seen);
+        g.sm.now_extends_seen(&log.log, &g.queue, &g.live, &g.news, seen);
+        g.sm.look(&log.log, &g.queue, &g.live, &mut g.news, seen);
         g.name_new(k, ids, before);
       }
     });
@@ -785,9 +791,9 @@ impl Locked<'_> {
       proof {
         let tracked g = self.tokens.borrow_mut();
         let before = *g;
-        g.sm.grew_since(earlier.element(), &log, earlier);
-        g.sm.now_extends_seen(&log, &g.queue, &g.live, &g.news, seen);
-        sleep.wake_up(&log, &g.queue, &g.live, &mut g.news, seen);
+        g.sm.grew_since(earlier.element(), &log.log, earlier);
+        g.sm.now_extends_seen(&log.log, &g.queue, &g.live, &g.news, seen);
+        sleep.wake_up(&log.log, &g.queue, &g.live, &mut g.news, seen);
         g.name_new(k, ids, before);
       }
     });
@@ -961,7 +967,7 @@ impl Locked<'_> {
     open_atomic_invariant!(log.inv() => events => {
       proof {
         let tracked g = self.tokens.borrow_mut();
-        joined = Some(g.sm.join(j, &mut events, &mut g.queue, &mut g.live, &mut g.news, &g.polling));
+        joined = Some(g.sm.join(j, &mut events.log, &mut g.queue, &mut g.live, &mut g.news, &g.polling));
         if let Some(fresh) = fresh { g.fresh.insert(fresh); }
       }
     });
@@ -1409,9 +1415,9 @@ impl Locked<'_> {
       proof {
         let tracked g = self.tokens.borrow_mut();
         // The queue keeps the executor's token, which gets a useless one.
-        let tracked (_, _, _, _, _, _, Tracked(mut other), _, _, _) = QueueSm::Instance::initialize();
+        let tracked (_, _, _, _, _, _, Tracked(mut other), _, _, _, _) = QueueSm::Instance::initialize();
         vstd::modes::tracked_swap(seen, &mut other);
-        g.sm.take_all(&log, &mut g.queue, &mut g.live, &mut g.news, &g.polling, &mut other);
+        g.sm.take_all(&log.log, &mut g.queue, &mut g.live, &mut g.news, &g.polling, &mut other);
         g.fresh = SetToken::empty(k.tasks);
         g.seen = Some(other);
         g.list = Seq::empty();

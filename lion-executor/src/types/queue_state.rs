@@ -11,10 +11,11 @@ use lion_executor_spec::events::{How, Joined, QueueEvent};
 #[cfg(verus_keep_ghost)]
 use lion_executor_spec::fifo_queue::queue_after;
 use verus_state_machines_macros::tokenized_state_machine;
-use vstd::invariant::{AtomicInvariant, InvariantPredicate};
+use vstd::invariant::AtomicInvariant;
 use vstd::prelude::*;
 use vstd::tokens::{InstanceId, KeyValueToken, ValueToken};
 use super::task_state::{HeaderPerm, Shared};
+use super::receipts::{LogHeld, LogKey, QueueLogInv};
 use super::{TID, WorkerId};
 
 verus! {
@@ -207,6 +208,8 @@ QueueSm {
     #[sharding(persistent_map)] pub joined: Map<nat, Joined>,
     /// What the log was at some times before.
     #[sharding(persistent_set)] pub logged: Set<Seq<QueueEvent>>,
+    /// At this place in the log, this thief stole these tasks. In a `Receipt`.
+    #[sharding(map)] pub given: Map<nat, (Seq<TID>, WorkerId)>,
     /// Held by the executor. It must go through all the stages for each sleep. It may wait only if it
     /// found nothing to do after it said that it will sleep.
     #[sharding(variable)] pub sleep: Sleep,
@@ -234,6 +237,12 @@ QueueSm {
   }
 
   #[invariant]
+  pub fn given_are_logged(&self) -> bool {
+    forall |i: nat| #[trigger] self.given.dom().contains(i) ==> i < self.log.len()
+      && self.log[i as int] == (QueueEvent::StolenBy { ids: self.given[i].0, thief: self.given[i].1 })
+  }
+
+  #[invariant]
   pub fn log_only_grows(&self) -> bool {
     forall |l: Seq<QueueEvent>| #[trigger] self.logged.contains(l) ==> l.is_prefix_of(self.log)
   }
@@ -248,6 +257,7 @@ QueueSm {
       init seen = Seen::empty();
       init joined = Map::empty();
       init logged = Set::empty();
+      init given = Map::empty();
       init sleep = Sleep { stage: SleepStage::Awake, n_over: 0 };
     }
   }
@@ -273,6 +283,7 @@ QueueSm {
       update queue = queue_after(pre.queue, e);
       update live = live_after(pre.live, e);
       update news = pre.news.push(e);
+      add given += [pre.log.len() => (pre.queue.subrange(0, n as int), thief)];
     }
   }
 
@@ -354,7 +365,7 @@ QueueSm {
   }
 
   /// The executor stole these tasks from another worker. The first goes straight to its poll, the others before all that
-  /// waits. For the other side see `steal`. `Loot` in `queues.rs` ties both together.
+  /// waits. For the other side see `steal`. A `Receipt` ties both together.
   transition! {
     put_stolen(h: HeaderPerm, rest: Seq<TID>, victim: WorkerId) {
       require(pre.news.len() == 0 && pre.polling is None && pre.seen.found_empty);
@@ -425,6 +436,13 @@ QueueSm {
     grew_since(l: Seq<QueueEvent>) {
       have logged >= set { l };
       assert(l.is_prefix_of(pre.log));
+    }
+  }
+
+  property! {
+    given_is_logged(i: nat, what: (Seq<TID>, WorkerId)) {
+      have given >= [i => what];
+      assert(i < pre.log.len() && pre.log[i as int] == (QueueEvent::StolenBy { ids: what.0, thief: what.1 }));
     }
   }
 
@@ -563,41 +581,37 @@ impl SleepToken {
   }
 }
 
-pub struct QueueLogInv;
-
-impl InvariantPredicate<InstanceId, QueueSm::log> for QueueLogInv {
-  open spec fn inv(k: InstanceId, v: QueueSm::log) -> bool {
-    v.instance_id() == k
-  }
-}
-
 /// The queue's log, for every thread.
 pub tracked struct QueueLog {
   tracked sm: QueueSm::Instance,
-  tracked log: Shared<AtomicInvariant<InstanceId, QueueSm::log, QueueLogInv>>,
+  tracked log: Shared<AtomicInvariant<LogKey, LogHeld, QueueLogInv>>,
 }
 
 impl QueueLog {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    self.log@.constant() == self.sm.id() && self.log@.namespace() == 5
+    self.log@.constant().sm == self.sm.id() && self.log@.namespace() == 5
   }
 
   pub closed spec fn id(self) -> InstanceId {
     self.sm.id()
   }
 
-  pub(super) proof fn new(tracked sm: QueueSm::Instance, tracked log: QueueSm::log) -> (tracked r: Self)
-    requires log.instance_id() == sm.id(),
-    ensures r.id() == sm.id(),
+  pub closed spec fn key(self) -> LogKey {
+    self.log@.constant()
+  }
+
+  pub(super) proof fn new(tracked sm: QueueSm::Instance, tracked log: QueueSm::log, k: LogKey) -> (tracked r: Self)
+    requires log.instance_id() == sm.id() && k.sm == sm.id() && log.value().len() == 0,
+    ensures r.id() == sm.id() && r.key() == k,
   {
-    let ghost id = sm.id();
-    QueueLog { sm, log: Shared::new(AtomicInvariant::new(id, log, 5)) }
+    let tracked held = LogHeld { log, receipts: Map::tracked_empty() };
+    QueueLog { sm, log: Shared::new(AtomicInvariant::new(k, held, 5)) }
   }
 
   /// To open in the step in which a task joins.
-  pub(super) proof fn inv(tracked &self) -> (tracked r: &AtomicInvariant<InstanceId, QueueSm::log, QueueLogInv>)
-    ensures r.constant() == self.id() && r.namespace() == 5,
+  pub(super) proof fn inv(tracked &self) -> (tracked r: &AtomicInvariant<LogKey, LogHeld, QueueLogInv>)
+    ensures r.constant() == self.key() && self.key().sm == self.id() && r.namespace() == 5,
   {
     use_type_invariant(self);
     self.log.borrow()

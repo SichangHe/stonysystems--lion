@@ -18,15 +18,15 @@ pub tracked struct Loot {
   tracked entries: Map<TID, Listed>,
   /// The thief's.
   tracked seen: QueueSm::seen,
-  /// In the order of the victim's queue.
-  ghost ids: Seq<TID>,
+  /// The victim's log names the same tasks.
+  tracked receipt: Receipt,
   ghost thief: CtxIds,
-  ghost victim: WorkerId,
 }
 
 impl Loot {
+  /// In the order of the victim's queue.
   pub closed spec fn ids(self) -> Seq<TID> {
-    self.ids
+    self.receipt.ids()
   }
 
   pub closed spec fn thief(self) -> CtxIds {
@@ -34,7 +34,7 @@ impl Loot {
   }
 
   pub closed spec fn victim(self) -> WorkerId {
-    self.victim
+    self.receipt.victim()
   }
 
   /// The thief's right to go on.
@@ -44,12 +44,13 @@ impl Loot {
 
   /// `ptrs` are its tasks, in order.
   pub closed spec fn fits(self, ptrs: Seq<TaskPtr>) -> bool {
-    &&& 1 <= self.ids.len() == ptrs.len()
-    &&& self.ids.no_duplicates()
-    &&& forall |i: int| 0 <= i < self.ids.len() ==> self.has(#[trigger] self.ids[i], ptrs[i])
+    &&& 1 <= self.ids().len() == ptrs.len()
+    &&& self.ids().no_duplicates()
+    &&& forall |i: int| 0 <= i < self.ids().len() ==> self.has(#[trigger] self.ids()[i], ptrs[i])
     &&& self.seen.instance_id() == self.thief.queue.sm
     &&& self.seen.value().polling is None && self.seen.value().found_empty
-    &&& self.victim != self.thief.worker
+    &&& self.victim() != self.thief.worker
+    &&& self.receipt.thief() == self.thief.worker && self.receipt.runtime() == self.thief.tasks
   }
 
   closed spec fn has(self, id: TID, ptr: TaskPtr) -> bool {
@@ -344,10 +345,13 @@ impl Locked<'_> {
     }
     let ghost mid = self.tokens@;
     let tracked log = self.queue.log.borrow();
+    let Tracked(name) = me.table().name();
+    let tracked mut receipt = None;
     open_atomic_invariant!(log.inv() => events => {
       proof {
         let tracked g = self.tokens.borrow_mut();
-        g.sm.steal(i as nat, thief.worker, &mut events, &mut g.queue, &mut g.live, &mut g.news);
+        let tracked given = g.sm.steal(i as nat, thief.worker, &mut events.log, &mut g.queue, &mut g.live, &mut g.news);
+        receipt = Some(Receipt::new(g.sm.clone(), given, name.dup(), k.worker));
       }
     });
     proof {
@@ -355,7 +359,7 @@ impl Locked<'_> {
       let ids = q0.take(i as int);
       assert forall |j: int| 0 <= j < ids.len() implies #[trigger] ids[j] == q0[j] by { }
     }
-    let tracked loot = Loot { entries, seen, ids: q0.take(i as int), thief, victim: k.worker };
+    let tracked loot = Loot { entries, seen, receipt: receipt.tracked_unwrap(), thief };
     Ok(Tracked(loot))
   }
 
@@ -464,8 +468,8 @@ impl Locked<'_> {
   {
     proof { use_type_invariant(self.queue); }
     let ghost k = self.queue.key();
-    let ghost names = loot.ids;
-    let tracked Loot { mut entries, mut seen, ids: _, thief: _, victim } = loot;
+    let ghost (names, victim) = (loot.ids(), loot.victim());
+    let tracked Loot { mut entries, mut seen, receipt, thief: _ } = loot;
     self.look(Tracked(&mut seen), Tracked(&mut *ids));
     let ghost looked = seen;
     proof {
@@ -603,7 +607,10 @@ impl Locked<'_> {
     open_atomic_invariant!(log.inv() => events => {
       proof {
         let tracked g = self.tokens.borrow_mut();
-        g.sm.put_stolen(h, rest, victim, &mut events, &mut g.queue, &mut g.live, &g.news, &mut g.polling, &mut seen);
+        let ghost place = events.log.value().len() as int;
+        g.sm.put_stolen(h, rest, victim, &mut events.log, &mut g.queue, &mut g.live, &g.news, &mut g.polling, &mut seen);
+        assert(receipt.ids() =~= seq![id] + rest);
+        events.receipts.tracked_insert(place, receipt);
       }
     });
     proof {

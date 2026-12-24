@@ -65,6 +65,13 @@ impl Table {
     self.workers.len()
   }
 
+  pub fn name(&self) -> (r: Tracked<&RuntimeName>)
+    ensures r@@ == self.ids() && r@.id() == self.ids().tasks,
+  {
+    proof { use_type_invariant(self); }
+    Tracked(self.name.borrow())
+  }
+
   /// Nothing at run time.
   #[inline(always)]
   pub fn is_same(&self, other: &Table)

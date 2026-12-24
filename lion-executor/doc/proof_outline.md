@@ -57,5 +57,6 @@ There is no `assume` and no `admit`. What is trusted is listed one by one in
 | Rules about ticks | `src/proof/preservation.rs` |
 | One task: its references, its word, its flags | `src/types/task.rs`, `src/types/task_state.rs` |
 | The queue, the live task list and the queue's log | `src/types/queues.rs`, `src/types/queue_state.rs` |
+| That thief and victim log the same steals | `src/types/receipts.rs` |
 | The mutex | `src/collections/mutex.rs` |
 | The code that runs | `src/executor/` |

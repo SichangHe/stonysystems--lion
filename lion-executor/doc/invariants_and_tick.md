@@ -54,6 +54,7 @@ then, the wake goes to that one's queue. The count grows with each theft and has
 1. On the victim's queue: take the first tasks, half of all, rounded up. Each leaves the live task list, and its word names the thief and gets the mark.
    The victim's log gets `StolenBy`.
 2. On the own queue: put all but the first at the front, take the marks away, and poll the first. Both logs get `StolenFrom`.
+   Verus demands the `Receipt` of step 1 for it (`src/types/receipts.rs`). So both workers' logs tell of the same steals.
 
 In between, the tasks are in a `Loot`. It also holds the thief's `seen` token, without which the executor can do nothing. So `inv` does
 not hold before the tasks are down.

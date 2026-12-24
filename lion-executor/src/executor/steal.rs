@@ -87,7 +87,7 @@ impl Executor {
     let Some(ctx) = self.me.other(victim) else { return None };
     self.carried.clear();
     // The executor's token travels with the loot. Meanwhile the executor has a useless one.
-    let tracked (_, _, _, _, _, _, Tracked(mut seen), _, _, _) = QueueSm::Instance::initialize();
+    let tracked (_, _, _, _, _, _, Tracked(mut seen), _, _, _, _) = QueueSm::Instance::initialize();
     proof { vstd::modes::tracked_swap(self.seen.borrow_mut(), &mut seen); }
     let mut locked = ctx.queue().lock();
     let r = locked.steal_first(&self.me, self.steal_limit, &mut self.carried, Tracked(seen));

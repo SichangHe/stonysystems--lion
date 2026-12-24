@@ -218,6 +218,13 @@ impl RuntimeName {
     self.sm.id()
   }
 
+  pub proof fn dup(tracked &self) -> (tracked r: Self)
+    ensures r.id() == self.id() && r@ == self@,
+  {
+    use_type_invariant(self);
+    RuntimeName { sm: self.sm.clone(), name: self.name.clone() }
+  }
+
   pub proof fn same(tracked &self, tracked other: &Self)
     requires self.id() == other.id(),
     ensures self@ == other@,
