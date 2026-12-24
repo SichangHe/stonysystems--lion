@@ -55,12 +55,9 @@ pub enum OutboundCall {
   },
   /// The worker looked at the global queue and took its oldest entry, or found none. The
   /// global queue has a log of its own: see `global_log`.
+  /// The task joins the local queue at the back.
   TakeGlobal {
     entry: Option<Joined>,
-    /// It was the turn to look there before the local queue. The task then joins the local queue
-    /// at the front, and this turn polls it. Otherwise the local queue was empty or the worker is
-    /// about to sleep, and the task joins at the back.
-    first: bool,
   },
 }
 
@@ -91,11 +88,6 @@ pub open spec fn is_park(e: ExecutorEvent) -> bool {
 
 pub open spec fn is_take_global(e: ExecutorEvent) -> bool {
   matches!(e, ExecutorEvent::Outbound(OutboundCall::TakeGlobal { .. }))
-}
-
-/// The worker looked at the global queue before the local one.
-pub open spec fn is_look_first(e: ExecutorEvent) -> bool {
-  matches!(e, ExecutorEvent::Outbound(OutboundCall::TakeGlobal { first: true, .. }))
 }
 
 pub open spec fn is_wakes(e: ExecutorEvent) -> bool {

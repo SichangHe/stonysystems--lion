@@ -36,14 +36,14 @@ pub open spec fn yields(e: ExecutorEvent, tid: TID) -> bool {
   is_poll_task(e) && get_poll_task_id(e) == tid && get_poll_yielded(e)
 }
 
-/// The polls since the last look at the global queue before the local one, or since the start.
-pub open spec fn polls_since_look_first(l: Log) -> nat
+/// The polls since the last look at the global queue, or since the start.
+pub open spec fn polls_since_look(l: Log) -> nat
   decreases l.len(),
 {
-  if l.len() == 0 || is_look_first(l.last()) {
+  if l.len() == 0 || is_take_global(l.last()) {
     0
   } else {
-    polls_since_look_first(l.drop_last()) + if is_poll_task(l.last()) { 1nat } else { 0 }
+    polls_since_look(l.drop_last()) + if is_poll_task(l.last()) { 1nat } else { 0 }
   }
 }
 
@@ -60,10 +60,8 @@ pub open spec fn event_ok(l: Log, e: ExecutorEvent, every: nat) -> bool {
     &&& spawned(l, tid)
     &&& get_poll_result(e) == PollResult::<()>::Invalid <==> finished(l, tid)
     &&& poll_ok_at(l, l.len() as int, tid, get_poll_consumed(e))
-    &&& polls_since_look_first(l) < every
+    &&& polls_since_look(l) < every
   }
-  &&& is_look_first(e) ==>
-    polls_since_look_first(l) >= every || forall |i: int| !#[trigger] is_look_first_at(l, i)
   &&& is_take_global(e) && get_global_entry(e) is Some ==> {
     let entry = get_global_entry(e)->0;
     entry.how is Yielded ==> yields_waiting(l, entry.id) > 0
@@ -99,16 +97,14 @@ pub proof fn after_push(l: Log, e: ExecutorEvent)
       let l2 = l.push(e);
       &&& forall |tid: TID| #[trigger] spawned(l2, tid) <==> spawned(l, tid) || spawns(e, tid)
       &&& forall |tid: TID| #[trigger] finished(l2, tid) <==> finished(l, tid) || finishes(e, tid)
-      &&& polls_since_look_first(l2) == if is_look_first(e) { 0 } else {
-        polls_since_look_first(l) + if is_poll_task(e) { 1nat } else { 0 }
+      &&& polls_since_look(l2) == if is_take_global(e) { 0 } else {
+        polls_since_look(l) + if is_poll_task(e) { 1nat } else { 0 }
       }
       &&& forall |tid: TID| #[trigger] yields_waiting(l2, tid) == yields_waiting(l, tid)
             + if yields(e, tid) { 1int } else { 0 } - if takes_yield(e, tid) { 1int } else { 0 }
       &&& n_polls(l2) == n_polls(l) + if is_poll_task(e) { 1nat } else { 0 }
       &&& looks_in_log(l2) == if is_take_global(e) { looks_in_log(l).push(get_global_entry(e)) } else { looks_in_log(l) }
-      &&& log_queue(l2) == if is_look_first(e) {
-        ids(get_joined(e)) + log_queue(l)
-      } else if is_poll_task(e) {
+      &&& log_queue(l2) == if is_poll_task(e) {
         drop_n(log_queue(l), get_poll_consumed(e)) + ids(get_joined(e))
       } else {
         log_queue(l) + ids(get_joined(e))
@@ -177,43 +173,25 @@ pub proof fn count_polls(l: Log, start: int, end: int)
   }
 }
 
-/// Without a look first in [start, l.len()), all polls there count as since the last one.
+/// Without a look in [start, l.len()), all polls there count as since the last one.
 proof fn polls_since_covers(l: Log, start: int)
   requires
     0 <= start <= l.len(),
-    !looks_first_between(l, start, l.len() as int),
+    !looks_between(l, start, l.len() as int),
   ensures
-    polls_since_look_first(l) >= n_polls(l) - n_polls(l.take(start)),
+    polls_since_look(l) >= n_polls(l) - n_polls(l.take(start)),
   decreases l.len() - start,
 {
   if start < l.len() {
     let l1 = l.drop_last();
-    assert(!is_look_first(l.last())) by { assert(!is_look_first_at(l, l.len() - 1)); }
-    assert forall |p: int| start <= p < l1.len() implies !#[trigger] is_look_first_at(l1, p) by {
-      assert(!is_look_first_at(l, p));
+    assert(!is_take_global(l.last())) by { assert(!is_take_global_at(l, l.len() - 1)); }
+    assert forall |p: int| start <= p < l1.len() implies !#[trigger] is_take_global_at(l1, p) by {
+      assert(!is_take_global_at(l, p));
     }
     polls_since_covers(l1, start);
     assert(l1.take(start) =~= l.take(start));
   } else {
     assert(l.take(start) =~= l);
-  }
-}
-
-/// After the look first at p, no more polls count than there are.
-proof fn polls_since_is_bounded(l: Log, p: int)
-  requires
-    0 <= p < l.len(),
-    is_look_first_at(l, p),
-  ensures
-    polls_since_look_first(l) <= n_polls(l) - n_polls(l.take(p)),
-  decreases l.len(),
-{
-  n_polls_grows(l, p);
-  if p < l.len() - 1 && !is_look_first(l.last()) {
-    let l1 = l.drop_last();
-    assert(is_look_first_at(l1, p));
-    polls_since_is_bounded(l1, p);
-    assert(l1.take(p) =~= l.take(p));
   }
 }
 
@@ -256,8 +234,7 @@ pub proof fn steps_follow_rules(l: Log, every: nat)
   ensures
     action_safety_satisfied(valid_task_polling(), l),
     action_safety_satisfied(fifo_task_selection(), l),
-    action_safety_satisfied(looks_first_often(every), l),
-    action_safety_satisfied(looks_first_rarely(every), l),
+    action_safety_satisfied(looks_often(every), l),
     action_safety_satisfied(takes_only_waiting_yields(), l),
 {
   assert forall |i: int| 0 <= i < l.len() implies {
@@ -299,32 +276,19 @@ pub proof fn steps_follow_rules(l: Log, every: nat)
     assert(is_take_global_at(l, i));
     assert(event_ok(l.take(i), l[i], every));
   }
-  let p = looks_first_often(every);
+  let p = looks_often(every);
   assert forall |i: int| #[trigger] (p.acceptance)(l, i) implies (p.validity)(l, i) by {
     assert(is_poll_task_at(l, i));
     let pre = l.take(i);
     assert(event_ok(pre, l[i], every));
-    assert forall |start: int| 0 <= start <= i && !looks_first_between(l, start, i)
+    assert forall |start: int| 0 <= start <= i && !looks_between(l, start, i)
       implies #[trigger] count_poll_tasks_in_range(l, start, i) < every by {
-      assert forall |q: int| start <= q < i implies !#[trigger] is_look_first_at(pre, q) by {
-        assert(!is_look_first_at(l, q));
+      assert forall |q: int| start <= q < i implies !#[trigger] is_take_global_at(pre, q) by {
+        assert(!is_take_global_at(l, q));
       }
       polls_since_covers(pre, start);
       count_polls(l, start, i);
       assert(pre.take(start) =~= l.take(start));
-    }
-  }
-  let p = looks_first_rarely(every);
-  assert forall |i: int| #[trigger] (p.acceptance)(l, i) implies (p.validity)(l, i) by {
-    assert(is_look_first_at(l, i));
-    let pre = l.take(i);
-    assert(event_ok(pre, l[i], every));
-    assert forall |q: int| 0 <= q < i && #[trigger] is_look_first_at(l, q)
-      implies count_poll_tasks_in_range(l, q, i) >= every by {
-      assert(is_look_first_at(pre, q));
-      polls_since_is_bounded(pre, q);
-      count_polls(l, q, i);
-      assert(pre.take(q) =~= l.take(q));
     }
   }
 }

@@ -34,7 +34,7 @@ pub struct Executor {
   pub event_interval: usize,
   pub look_interval: usize,
   pub batch: usize,
-  /// The turns until the next that looks at the global queue before the local one.
+  /// How many turns may still pass before the next look at the global queue.
   pub turns_left: usize,
   pub log: Ghost<Log>,
 }

@@ -6,7 +6,6 @@ use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;
 use crate::proof::log_steps::*;
 use super::Executor;
-use super::ext::Look;
 use super::inv::*;
 use vstd::prelude::*;
 use vstd::tokens::{UniqueValueToken, ValueToken};
@@ -119,15 +118,15 @@ impl Executor {
     Some(IdPair { exec_id: ticket, ghost_id: Ghost(entry.id) })
   }
 
-  /// Moves a batch from the global queue to the local one. Returns whether the global queue was
-  /// seen empty.
+  /// A look: moves a batch from the global queue to the back of the local one. Returns whether the
+  /// global queue was seen empty.
   pub(super) fn take_batch(&mut self) -> (is_empty: bool)
     requires
       old(self).inv(),
     ensures
       final(self).inv(),
       final(self).same_numbers(*old(self)),
-      final(self).turns_left == old(self).turns_left,
+      final(self).turns_left == final(self).look_interval,
       final(self).sleep == old(self).sleep,
       grows_by(old(self).log@, final(self).log@, is_prep()),
       final(self).log@.len() > old(self).log@.len(),
@@ -142,17 +141,17 @@ impl Executor {
         self.batch >= 1,
         self.inv(),
         self.same_numbers(*old(self)),
-        self.turns_left == old(self).turns_left,
         self.sleep == old(self).sleep,
         grows_by(old(self).log@, self.log@, is_prep()),
-        n > 0 ==> self.log@.len() > old(self).log@.len() && is_take_global(self.log@.last()),
+        n > 0 ==> self.log@.len() > old(self).log@.len() && is_take_global(self.log@.last())
+          && self.turns_left == self.look_interval,
         self.queue().len() >= old(self).queue().len(),
       decreases self.batch - n,
     {
       let ghost pre = self.log@;
-      let look = self.take_one(false);
+      let was_empty = self.take_one();
       proof { grows_trans(old(self).log@, pre, self.log@, is_prep(), is_prep()); }
-      if let Look::Nothing = look {
+      if was_empty {
         return true;
       }
       n += 1;
@@ -160,7 +159,7 @@ impl Executor {
     false
   }
 
-  /// The task to poll in this turn, if there is one, as Tokio chooses it.
+  /// The task to poll in this turn, if there is one: always the first of the local queue.
   pub fn next_task(&mut self) -> (result: Option<IdPair>)
     requires
       old(self).inv(),
@@ -177,15 +176,9 @@ impl Executor {
           && looks_in_vain_between(final(self).log@, old(self).log@.len() as int, final(self).log@.len() as int),
       },
   {
-    // TODO: slow if other threads spawn or wake many tasks while local ones keep the worker busy:
-    // one of them per `look_interval` turns, about 1.2 us each with 100 busy tasks, 4 to 12 times
-    // the cost before there was one global queue. Better: take turns between the global and the
-    // local queue in proportion to how many wait in each. Of the proofs, `looks_first_often` and
-    // `looks_first_rarely` depend on this.
+    // Tasks of other threads take their turns behind the local ones, a batch at a time.
     if self.turns_left == 0 {
-      if let Look::Next(p) = self.take_one(true) {
-        return Some(p);
-      }
+      self.take_batch();
     }
     let ghost l1 = self.log@;
     let next = self.pop_current();

@@ -70,29 +70,20 @@ executor_log_action! {
 
 verus! {
 
-/// What a look at the global queue gave.
-pub(super) enum Look {
-  Nothing,
-  /// A task that joined the local queue.
-  Taken,
-  /// The task to poll next.
-  Next(IdPair),
-}
-
 /// Logging one look at the global queue, after the tasks that joined meanwhile, keeps the
-/// invariant. `taken`: the task to poll, or to queue behind `local`, if there is one.
+/// invariant. `taken`: the task that then joined behind `local`, if there is one.
 proof fn inv_after_take(pre: Executor, post: Executor, e: ExecutorEvent, local: Joins, taken: Option<Turn>)
   requires
     pre.inv(),
     is_take_global(e),
-    is_look_first(e) ==> pre.turns_left == 0,
     post.log@ == with_wakes(pre.log@, joined_of(local.since(pre.local@.value()))).push(e),
     post.parts_ok(),
     post.same_numbers(pre),
     post.sleep == pre.sleep,
     post.wake_ctx == pre.wake_ctx,
-    post.turns_left == if is_look_first(e) { pre.look_interval } else { pre.turns_left },
+    post.turns_left == pre.look_interval,
     looked(pre.global@@, post.global@@, get_global_entry(e)),
+    post.turn@@ == Set::<nat>::empty(),
     local.extends(pre.local@.value()),
     pre.task_slab.names(local.queue()),
     post.task_slab.names(local.queue()),
@@ -114,18 +105,11 @@ proof fn inv_after_take(pre: Executor, post: Executor, e: ExecutorEvent, local: 
         } else {
           pre.task_slab@.contains(t@) && post.task_slab@ == pre.task_slab@
         }
-        &&& if is_look_first(e) {
-          &&& post.local@.value() == local
-          &&& post.turn@@ == Set::<nat>::empty().insert(t@) && t.holder() == Some(Place::Listed(post.turn@.id()))
-        } else {
-          &&& post.local@.value() == local.push(Entry { addr: t@, id: t.id(), spawned: false })
-          &&& post.task_slab.names(post.local@.value().queue())
-          &&& post.turn@@ == Set::<nat>::empty()
-        }
+        &&& post.local@.value() == local.push(Entry { addr: t@, id: t.id(), spawned: false })
+        &&& post.task_slab.names(post.local@.value().queue())
       },
       None => {
         &&& post.task_slab == pre.task_slab && post.local@.value() == local
-        &&& post.turn@@ == Set::<nat>::empty()
         &&& get_global_entry(e) is None
       },
     },
@@ -134,13 +118,8 @@ proof fn inv_after_take(pre: Executor, post: Executor, e: ExecutorEvent, local: 
     grows_by(pre.log@, post.log@, is_prep()),
     post.log@.len() > pre.log@.len(),
     post.log@.last() == e,
-    match taken {
-      Some(t) if is_look_first(e) => {
-        &&& post.queue_ok(local, drop_n(post.queue(), 1))
-        &&& poll_ok_at(post.log@, post.log@.len() as int, t.id(), 1)
-      },
-      _ => post.inv() && post.queue().len() >= pre.queue().len(),
-    },
+    post.inv(),
+    post.queue().len() >= pre.queue().len(),
 {
   let old = pre.local@.value();
   let since = local.since(old);
@@ -161,7 +140,7 @@ proof fn inv_after_take(pre: Executor, post: Executor, e: ExecutorEvent, local: 
     assert(takes_yield(e, entry->0.id));
     assert(mid.task_slab.yielded().count(entry->0.id) > 0);
   }
-  if taken is Some && !is_look_first(e) {
+  if taken is Some {
     let last = Entry { addr: taken->0@, id: taken->0.id(), spawned: false };
     assert(now.queue() =~= local.queue().push(last));
     assert forall |id: TID| #[trigger] spawned_in(now.queue(), id) <==> spawned_in(local.queue(), id) by {
@@ -192,13 +171,7 @@ proof fn inv_after_take(pre: Executor, post: Executor, e: ExecutorEvent, local: 
   match taken {
     Some(t) => {
       assert(ids(get_joined(e)) =~= seq![t.id()]);
-      if is_look_first(e) {
-        assert(post.queue() =~= seq![t.id()] + mid.queue());
-        assert(drop_n(post.queue(), 1) =~= mid.queue());
-        assert(post.queue()[0] == t.id());
-      } else {
-        assert(post.queue() =~= mid.queue().push(t.id()));
-      }
+      assert(post.queue() =~= mid.queue().push(t.id()));
     },
     None => {
       assert(ids(get_joined(e)) =~= Seq::empty());
@@ -273,26 +246,19 @@ impl Executor {
     proof { inv_after_wakes(*old(self), *self, self.local@.value(), self.logged()); }
   }
 
-  /// Takes one task out of the global queue. If it was the turn to look there `first`, the task
-  /// comes back for a poll. Otherwise it joins the local queue.
-  pub(super) fn take_one(&mut self, first: bool) -> (r: Look)
+  /// Moves the oldest task of the global queue to the back of the local one, if there is one.
+  pub(super) fn take_one(&mut self) -> (was_empty: bool)
     requires
       old(self).inv(),
-      first ==> old(self).turns_left == 0,
     ensures
       final(self).same_numbers(*old(self)),
       final(self).sleep == old(self).sleep,
       grows_by(old(self).log@, final(self).log@, is_prep()),
       final(self).log@.len() > old(self).log@.len(),
       is_take_global(final(self).log@.last()),
-      first ==> final(self).turns_left == final(self).look_interval,
-      !first ==> final(self).turns_left == old(self).turns_left,
-      match r {
-        Look::Next(p) => first && final(self).is_live(p)
-          && final(self).inv_with(drop_n(final(self).queue(), 1))
-          && poll_ok_at(final(self).log@, final(self).log@.len() as int, p.ghost_id@, 1),
-        _ => final(self).inv() && final(self).queue().len() >= old(self).queue().len(),
-      },
+      final(self).turns_left == final(self).look_interval,
+      final(self).inv(),
+      final(self).queue().len() >= old(self).queue().len(),
   {
     let arrival = self.receiver.take(Tracked(self.global.borrow_mut()));
     let ghost entry = entry_of(arrival);
@@ -320,61 +286,51 @@ impl Executor {
       }
       assert(self.task_slab.names(local.queue()));
     }
-    let mut next = None;
     if let Some(turn) = turn {
       let ghost id = turn.id();
-      if first {
-        next = Some(IdPair { exec_id: turn, ghost_id: Ghost(id) });
-      } else {
-        turn.requeue(
-          &self.task_slab, Tracked(self.turn.borrow_mut()), Tracked(self.local.borrow_mut()), Tracked(self.ids.borrow_mut()));
-        proof {
-          let after = self.local@.value();
-          let mid = local;
-          let last = Entry { addr: taken->0@, id, spawned: false };
-          local = Joins { history: after.history.drop_last(), taken: after.taken };
-          after.lemma_without_last(mid);
-          local.lemma_extends_trans(mid, before);
-          assert(after == local.push(last));
-          assert(after.queue() =~= local.queue().push(last));
-          let (q, q1) = (local.queue(), after.queue());
-          assert forall |i: int| 0 <= i < q.len() implies
-            self.task_slab.names_one(#[trigger] q[i]) && old(self).task_slab.names_one(q[i]) by {
-            assert(q1[i] == q[i]);
-            assert(q1[i].differs(q1[q.len() as int]));
-            if q[i].spawned && old(self).task_slab.has_id(q[i].id) {
-              let r = choose |r: nat| #[trigger] old(self).task_slab@.contains(r) && old(self).task_slab.id(r) == q[i].id;
-              assert(self.task_slab@.contains(r) && self.task_slab.id(r) == q[i].id);
-            }
+      turn.requeue(
+        &self.task_slab, Tracked(self.turn.borrow_mut()), Tracked(self.local.borrow_mut()), Tracked(self.ids.borrow_mut()));
+      proof {
+        let after = self.local@.value();
+        let mid = local;
+        let last = Entry { addr: taken->0@, id, spawned: false };
+        local = Joins { history: after.history.drop_last(), taken: after.taken };
+        after.lemma_without_last(mid);
+        local.lemma_extends_trans(mid, before);
+        assert(after == local.push(last));
+        assert(after.queue() =~= local.queue().push(last));
+        let (q, q1) = (local.queue(), after.queue());
+        assert forall |i: int| 0 <= i < q.len() implies
+          self.task_slab.names_one(#[trigger] q[i]) && old(self).task_slab.names_one(q[i]) by {
+          assert(q1[i] == q[i]);
+          assert(q1[i].differs(q1[q.len() as int]));
+          if q[i].spawned && old(self).task_slab.has_id(q[i].id) {
+            let r = choose |r: nat| #[trigger] old(self).task_slab@.contains(r) && old(self).task_slab.id(r) == q[i].id;
+            assert(self.task_slab@.contains(r) && self.task_slab.id(r) == q[i].id);
           }
-          assert forall |i: int, j: int| 0 <= i < j < q.len() implies (#[trigger] q[i]).differs(#[trigger] q[j]) by {
-            assert(q1[i].differs(q1[j]));
-          }
-          let (s1, s2, s3) = (mid.since(before), after.since(mid), local.since(before));
-          assert(s1 + s2 =~= s3.push(last)) by {
-            assert forall |i: int| 0 <= i < mid.history.len() implies mid.history[i] == after.history[i] by { }
-          }
-          assert forall |id: TID| #[trigger] spawned_in(s3, id) <==> spawned_in(s1, id) || spawned_in(s2, id) by {
-            spawned_in_sum(s1, s2, id);
-            spawned_in_sum(s3, seq![last], id);
-            assert(s3.push(last) =~= s3 + seq![last]);
-            assert(seq![last][0] == last);
-          }
-          assert(self.turn@@ =~= Set::<nat>::empty());
         }
+        assert forall |i: int, j: int| 0 <= i < j < q.len() implies (#[trigger] q[i]).differs(#[trigger] q[j]) by {
+          assert(q1[i].differs(q1[j]));
+        }
+        let (s1, s2, s3) = (mid.since(before), after.since(mid), local.since(before));
+        assert(s1 + s2 =~= s3.push(last)) by {
+          assert forall |i: int| 0 <= i < mid.history.len() implies mid.history[i] == after.history[i] by { }
+        }
+        assert forall |id: TID| #[trigger] spawned_in(s3, id) <==> spawned_in(s1, id) || spawned_in(s2, id) by {
+          spawned_in_sum(s1, s2, id);
+          spawned_in_sum(s3, seq![last], id);
+          assert(s3.push(last) =~= s3 + seq![last]);
+          assert(seq![last][0] == last);
+        }
+        assert(self.turn@@ =~= Set::<nat>::empty());
       }
     }
-    if first {
-      self.turns_left = self.look_interval;
-    }
+    self.turns_left = self.look_interval;
     let ghost joined = joined_of(local.since(old(self).local@.value()));
-    let ghost e = ExecutorEvent::Outbound(OutboundCall::TakeGlobal { entry, first });
+    let ghost e = ExecutorEvent::Outbound(OutboundCall::TakeGlobal { entry });
     self.log = Ghost(with_wakes(self.log@, joined).push(e));
     proof { inv_after_take(*old(self), *self, e, local, taken); }
-    match next {
-      Some(p) => Look::Next(p),
-      None => if was_empty { Look::Nothing } else { Look::Taken },
-    }
+    was_empty
   }
 
   /// Continues a panic caught in a future. Whoever catches it may use or drop the runtime,

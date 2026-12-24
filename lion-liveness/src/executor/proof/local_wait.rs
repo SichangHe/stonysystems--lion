@@ -6,8 +6,6 @@ use crate::executor::invariants::{executor_inv, Numbers};
 #[cfg(verus_keep_ghost)]
 use crate::executor::invariants::fifo_task_selection::*;
 #[cfg(verus_keep_ghost)]
-use crate::executor::invariants::looks_at_global_queue::looks_first_rarely;
-#[cfg(verus_keep_ghost)]
 use crate::executor::invariants::tick_polls_if_runnable::tick_polls_if_runnable;
 #[cfg(verus_keep_ghost)]
 use crate::executor::invariants::valid_task_polling::*;
@@ -24,16 +22,10 @@ use crate::framework::async_contract::*;
 #[cfg(verus_keep_ghost)]
 use crate::framework::module_spec::*;
 
-// The wait in the local queue: a task there is polled within `local_wait` ticks.
+// The wait in the local queue: if at most b tasks are in line there, each is polled within b
+// ticks. Every tick polls something, and all others join behind.
 
 verus! {
-
-/// Every tick polls something, so it takes one tick for each of the up to b entries in line. But
-/// a task from the global queue goes before them once in `every` polls, which is once more for
-/// each `every - 1` entries, and once at the start.
-pub open spec fn local_wait(b: nat, every: nat) -> nat {
-  if every >= 2 { b + b / ((every - 1) as nat) + 1 } else { 0 }
-}
 
 pub open spec fn tid_in_fifo_queue_at(l: Log, i: int, tid: TID) -> bool {
   let queue = fifo_queue_at(l, i);
@@ -139,15 +131,10 @@ pub proof fn joining_adds_tid_to_queue(l: Log, tid: TID, idx: int)
   let queue_after = fifo_queue_at(l, idx + 1);
   let added = ids(get_joined(l[idx]));
   let k: int = choose |k: int| 0 <= k < added.len() && added[k] == tid;
-  if is_look_first(l[idx]) {
-    assert(queue_after[k] == tid);
-  } else {
-    assert(queue_after[queue_after.len() - added.len() + k] == tid);
-  }
+  assert(queue_after[queue_after.len() - added.len() + k] == tid);
 }
 
-/// How much an event of the worker moves the entry at `pos` back or forth: a poll moves it
-/// forward by at least one, a look first moves it back by at most one, and nothing else moves it.
+/// A poll moves the entry at `pos` forward by at least one, and nothing else moves it.
 proof fn position_after_step(l: Log, tid: TID, i: int, pos: int, c: Numbers) -> (next: int)
   requires
     executor_inv(l, c),
@@ -160,8 +147,7 @@ proof fn position_after_step(l: Log, tid: TID, i: int, pos: int, c: Numbers) -> 
     0 <= next < fifo_queue_at(l, i + 1).len(),
     fifo_queue_at(l, i + 1)[next] == tid,
     is_poll_task_at(l, i) ==> next <= pos - 1,
-    is_look_first_at(l, i) ==> next <= pos + 1,
-    !is_poll_task_at(l, i) && !is_look_first_at(l, i) ==> next == pos,
+    !is_poll_task_at(l, i) ==> next == pos,
 {
   let q = fifo_queue_at(l, i);
   let e = l[i];
@@ -174,10 +160,6 @@ proof fn position_after_step(l: Log, tid: TID, i: int, pos: int, c: Numbers) -> 
     }
     assert(fifo_queue_at(l, i + 1)[pos - used] == tid);
     pos - used
-  } else if is_look_first(e) {
-    let next = pos + get_joined(e).len();
-    assert(fifo_queue_at(l, i + 1)[next as int] == tid);
-    next as int
   } else {
     assert(fifo_queue_at(l, i + 1)[pos] == tid);
     pos
@@ -221,18 +203,7 @@ pub proof fn tid_survives_or_polled_in_range(l: Log, tid: TID, start: int, end: 
 
 // === Many events ===
 
-pub open spec fn count_looks_first(l: Log, start: int, end: int) -> nat
-  decreases (if end > start { end - start } else { 0 }) as nat,
-{
-  if start >= end {
-    0
-  } else {
-    count_looks_first(l, start, end - 1) + if is_look_first_at(l, end - 1) { 1nat } else { 0 }
-  }
-}
-
-/// Without a poll of tid, the polls are at most the entries before it, and one for each look
-/// first.
+/// Without a poll of tid, the polls are at most the entries before it.
 proof fn polls_bounded_by_position(l: Log, tid: TID, start: int, end: int, pos: int, c: Numbers) -> (now: int)
   requires
     executor_inv(l, c),
@@ -244,7 +215,7 @@ proof fn polls_bounded_by_position(l: Log, tid: TID, start: int, end: int, pos: 
   ensures
     0 <= now < fifo_queue_at(l, end).len(),
     fifo_queue_at(l, end)[now] == tid,
-    now + count_poll_tasks_in_range(l, start, end) <= pos + count_looks_first(l, start, end),
+    now + count_poll_tasks_in_range(l, start, end) <= pos,
   decreases end - start,
 {
   if start == end {
@@ -255,61 +226,6 @@ proof fn polls_bounded_by_position(l: Log, tid: TID, start: int, end: int, pos: 
     polls_split(l, start, end - 1, end);
     assert(count_poll_tasks_in_range(l, end, end) == 0);
     position_after_step(l, tid, end - 1, before, c)
-  }
-}
-
-/// `every` polls lie between two looks first. `last` is the last one, if there is one.
-proof fn looks_first_need_polls(l: Log, start: int, end: int, c: Numbers) -> (last: int)
-  requires
-    executor_inv(l, c),
-    0 <= start <= end <= l.len(),
-  ensures
-    count_looks_first(l, start, end) > 0 ==> {
-      &&& start <= last < end
-      &&& is_look_first_at(l, last)
-      &&& (count_looks_first(l, start, end) - 1) * c.every
-        <= count_poll_tasks_in_range(l, start, last)
-    },
-  decreases end - start,
-{
-  if start == end {
-    start
-  } else {
-    let before = looks_first_need_polls(l, start, end - 1, c);
-    if is_look_first_at(l, end - 1) {
-      if count_looks_first(l, start, end - 1) > 0 {
-        let rule = looks_first_rarely(c.every);
-        assert((rule.acceptance)(l, end - 1));
-        assert((rule.validity)(l, end - 1));
-        assert(count_poll_tasks_in_range(l, before, end - 1) >= c.every);
-        polls_split(l, start, before, end - 1);
-        let n = count_looks_first(l, start, end - 1);
-        assert(n * c.every == (n - 1) * c.every + c.every) by (nonlinear_arith);
-      } else {
-        assert(0 * c.every == 0) by (nonlinear_arith);
-      }
-      end - 1
-    } else {
-      before
-    }
-  }
-}
-
-proof fn local_wait_is_enough(polls: nat, looks: nat, pos: nat, b: nat, every: nat)
-  requires
-    every >= 2,
-    pos < b,
-    polls <= pos + looks,
-    looks > 0 ==> (looks - 1) * every <= polls,
-  ensures
-    polls < local_wait(b, every),
-{
-  if looks > 0 {
-    let e = (every - 1) as nat;
-    let m = (looks - 1) as nat;
-    // m * every <= polls <= pos + m + 1, so m * e <= pos + 1 <= b.
-    assert(m * every == m * e + m) by (nonlinear_arith) requires every == e + 1;
-    assert(m <= b / e) by (nonlinear_arith) requires m * e <= b, e >= 1;
   }
 }
 
@@ -373,13 +289,12 @@ pub proof fn progress_yields_polled_or_count(l_a: Log, l_b: Log, tid: TID, n: na
   }
 }
 
-/// An unfinished task in the local queue is polled within `local_wait` steps, on any run whose
-/// end keeps the local queue within b.
+/// An unfinished task in the local queue is polled within b steps, on any run whose end keeps the
+/// local queue within b.
 pub proof fn executor_drain_env_response_within(l_a: Log, l_b: Log, tid: TID, b: nat, m: nat, c: Numbers)
   requires
     executor_inv(l_a, c),
-    c.every >= 2,
-    m >= local_wait(b, c.every),
+    m >= b,
     progress_n(executor_module_spec(c).progress, l_a, l_b, m),
     tid_in_fifo_queue_at(l_a, l_a.len() as int, tid),
     !tid_returned_ready_before(l_a, l_a.len() as int, tid),
@@ -402,11 +317,6 @@ pub proof fn executor_drain_env_response_within(l_a: Log, l_b: Log, tid: TID, b:
       assert(l_b[i] == l_b[i]);
     }
     let now = polls_bounded_by_position(l_b, tid, a, end, pos, c);
-    let last = looks_first_need_polls(l_b, a, end, c);
-    let polls = count_poll_tasks_in_range(l_b, a, end);
-    let looks = count_looks_first(l_b, a, end);
-    if looks > 0 { polls_split(l_b, a, last, end); }
-    local_wait_is_enough(polls, looks, pos as nat, b, c.every);
   }
 }
 
@@ -425,7 +335,6 @@ pub open spec fn drain_contract(anchor: Log) -> AsyncContract<Log, TID> {
 pub proof fn executor_drain_satisfies_liveness_env(anchor: Log, b: nat, c: Numbers)
   requires
     executor_inv(anchor, c),
-    c.every >= 2,
   ensures
     bounded_liveness_env_without_arrival(
       executor_module_spec(c), drain_contract(anchor), |l: Log, tid: TID| queue_bound_at(l, b)),
@@ -436,14 +345,13 @@ pub proof fn executor_drain_satisfies_liveness_env(anchor: Log, b: nat, c: Numbe
   assert forall |tid: TID, l: Log| #![trigger env(l, tid)]
     (ms.well_formed)(l) && (ac.acceptance)(l, tid) && env(l, tid)
     implies exists |n: nat| #[trigger] env_response_within_trace(l, tid, ms, ac, env, n) by {
-    let n = local_wait(b, c.every);
-    assert forall |l2: Log| #[trigger] env_progress_n(ms.progress, anchor, l2, n, env, tid)
+    assert forall |l2: Log| #[trigger] env_progress_n(ms.progress, anchor, l2, b, env, tid)
       implies (ac.fulfillment)(l2, tid) by {
-      env_progress_n_implies_progress_n(ms.progress, anchor, l2, n, env, tid);
-      env_progress_n_gives_env_at_end(ms.progress, anchor, l2, n, env, tid);
-      executor_drain_env_response_within(anchor, l2, tid, b, n, c);
+      env_progress_n_implies_progress_n(ms.progress, anchor, l2, b, env, tid);
+      env_progress_n_gives_env_at_end(ms.progress, anchor, l2, b, env, tid);
+      executor_drain_env_response_within(anchor, l2, tid, b, b, c);
     }
-    assert(env_response_within_trace(l, tid, ms, ac, env, n));
+    assert(env_response_within_trace(l, tid, ms, ac, env, b));
   }
 }
 

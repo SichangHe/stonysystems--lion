@@ -77,7 +77,7 @@ impl Executor {
     &&& self.parts_ok()
     &&& self.sleep@@.n_over == n_parks(self.log@)
     &&& steps_ok(self.log@, self.look_interval as nat)
-    &&& self.turns_left + polls_since_look_first(self.log@) == self.look_interval
+    &&& self.turns_left + polls_since_look(self.log@) == self.look_interval
     &&& forall |id: TID| #[trigger] self.live(local, id) <==> spawned(self.log@, id) && !finished(self.log@, id)
     &&& forall |id: TID| #[trigger] spawned(self.log@, id) <==> logged(id)
     &&& forall |id: TID| #[trigger] self.task_slab.yielded().count(id) == yields_waiting(self.log@, id)
@@ -253,7 +253,7 @@ pub proof fn log_ok_after_push(
     post.parts_ok(),
     post.look_interval == pre.look_interval,
     post.sleep@@.n_over == pre.sleep@@.n_over + if is_park(e) { 1nat } else { 0 },
-    post.turns_left == if is_look_first(e) { pre.look_interval as int } else {
+    post.turns_left == if is_take_global(e) { pre.look_interval as int } else {
       pre.turns_left - if is_poll_task(e) { 1int } else { 0 }
     },
     forall |id: TID| #[trigger] post.live(local, id) <==> (pre.live(local0, id) || spawns(e, id)) && !finishes(e, id),

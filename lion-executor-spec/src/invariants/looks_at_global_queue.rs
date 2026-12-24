@@ -9,7 +9,9 @@ use lion_framework_spec::action_safety::*;
 verus! {
 
 // How often the worker looks at the global queue. A runtime is built with two numbers: it
-// looks there first every `every` turns, and a tick has up to `per_tick` turns.
+// looks there at least every `every` turns, and a tick has up to `per_tick` turns. Each look
+// that finds something takes at least one task, to the back of the local queue. So tasks of other
+// threads do not overtake the local ones.
 
 /// The worker looks at some point in [start, end), and still has nothing in the local queue then.
 pub open spec fn looks_in_vain_between(l: Log, start: int, end: int) -> bool {
@@ -17,8 +19,8 @@ pub open spec fn looks_in_vain_between(l: Log, start: int, end: int) -> bool {
     && fifo_queue_at(l, p + 1).len() == 0
 }
 
-pub open spec fn looks_first_between(l: Log, start: int, end: int) -> bool {
-  exists |p: int| start <= p < end && #[trigger] is_look_first_at(l, p)
+pub open spec fn looks_between(l: Log, start: int, end: int) -> bool {
+  exists |p: int| start <= p < end && #[trigger] is_take_global_at(l, p)
 }
 
 /// A tick has all its turns, unless the local queue is empty even after a look at the global
@@ -33,13 +35,13 @@ pub open spec fn tick_looks_at_global(per_tick: nat) -> ActionSafety<Log> {
   }
 }
 
-/// Other threads' tasks are not held up by local ones: a poll without a look first has fewer
-/// than `every` polls between the last look first and itself.
-pub open spec fn looks_first_often(every: nat) -> ActionSafety<Log> {
+/// Other threads' tasks are not held up by local ones: fewer than `every` polls lie between the
+/// last look and a poll.
+pub open spec fn looks_often(every: nat) -> ActionSafety<Log> {
   ActionSafety {
     acceptance: |l: Log, i: int| is_poll_task_at(l, i),
     validity: |l: Log, i: int| forall |start: int|
-      0 <= start <= i && !looks_first_between(l, start, i)
+      0 <= start <= i && !looks_between(l, start, i)
       ==> #[trigger] count_poll_tasks_in_range(l, start, i) < every,
   }
 }
@@ -69,17 +71,6 @@ pub open spec fn takes_only_waiting_yields() -> ActionSafety<Log> {
     acceptance: |l: Log, i: int| is_take_global_at(l, i)
       && (get_global_entry(l[i]) matches Some(entry) && entry.how is Yielded),
     validity: |l: Log, i: int| yields_waiting(l.take(i), (get_global_entry(l[i])->0).id) > 0,
-  }
-}
-
-/// Local tasks are not held up by other threads' tasks: after a look first there are `every`
-/// polls until the next, one of them of the task it may have brought.
-pub open spec fn looks_first_rarely(every: nat) -> ActionSafety<Log> {
-  ActionSafety {
-    acceptance: |l: Log, i: int| is_look_first_at(l, i),
-    validity: |l: Log, i: int| forall |p: int|
-      0 <= p < i && #[trigger] is_look_first_at(l, p)
-      ==> count_poll_tasks_in_range(l, p, i) >= every,
   }
 }
 

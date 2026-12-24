@@ -131,8 +131,8 @@ pub proof fn eq_poll_within_tick(l: Log)
   }
 }
 
-/// All rules that the log follows between two ticks. `every`: how many turns lie between two
-/// looks at the global queue before the local one. `per_tick`: how many turns a tick has.
+/// All rules that the log follows between two ticks. `every`: at most how many turns
+/// lie between two looks at the global queue. `per_tick`: how many turns a tick has.
 pub open spec fn executor_inv(l: Log, every: nat, per_tick: nat) -> bool {
   &&& action_safety_satisfied(tick_has_park(), l)
   &&& action_safety_satisfied(tick_looks_at_global(per_tick), l)
@@ -140,8 +140,7 @@ pub open spec fn executor_inv(l: Log, every: nat, per_tick: nat) -> bool {
   &&& action_safety_satisfied(poll_within_tick(), l)
   &&& action_safety_satisfied(valid_task_polling(), l)
   &&& action_safety_satisfied(fifo_task_selection(), l)
-  &&& action_safety_satisfied(looks_first_often(every), l)
-  &&& action_safety_satisfied(looks_first_rarely(every), l)
+  &&& action_safety_satisfied(looks_often(every), l)
   &&& action_safety_satisfied(takes_only_waiting_yields(), l)
 }
 

@@ -28,7 +28,7 @@ use crate::framework::module_spec::*;
 verus! {
 
 /// So many ticks have at least one look at the global queue: a tick without one has `per_tick`
-/// polls, and there are fewer than `every` polls in a row without a look first.
+/// polls, and there are fewer than `every` polls in a row without a look.
 pub open spec fn ticks_per_look(c: Numbers) -> nat {
   if c.per_tick >= 1 { c.every / c.per_tick + 1 } else { 0 }
 }
@@ -150,13 +150,9 @@ proof fn steps_have_a_look(l: Log, l2: Log, c: Numbers)
       requires n == every / per_tick + 1, per_tick >= 1;
     let start = l.len() as int;
     let i = last_poll_in_range(l2, start, l2.len() as int);
-    let rule = looks_first_often(c.every);
+    let rule = looks_often(c.every);
     assert((rule.acceptance)(l2, i));
     assert((rule.validity)(l2, i));
-    if looks_first_between(l2, start, i) {
-      let p = choose |p: int| start <= p < i && #[trigger] is_look_first_at(l2, p);
-      assert(is_take_global_at(l2, p));
-    }
   }
 }
 

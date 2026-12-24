@@ -144,19 +144,16 @@ impl RuntimeBuilder {
   self
   }
 
-  /// Every so many turns the worker looks at the global queue, where tasks wait that other
-  /// threads spawned or woke, before it looks at its local queue. 61 by default, as in Tokio.
-  ///
-  /// With 1, other threads can keep the tasks in the local queue waiting forever. The liveness
-  /// theorem holds from 2 on.
+  /// At least every so many turns the worker looks at the global queue, where tasks wait that
+  /// other threads spawned or woke, and moves a batch of them behind those in its local queue. 61
+  /// by default. Tokio, which has the same number, takes one task there and runs it next.
   pub fn global_queue_interval(mut self, interval: usize) -> Self {
     assert!(interval > 0, "global_queue_interval must be > 0");
     self.config.look_interval = interval;
     self
   }
 
-  /// How many tasks the worker takes at most from the global queue at once, when its local
-  /// queue is empty. 128 by default, as in Tokio.
+  /// How many tasks the worker takes at most from the global queue at once. 128 by default.
   pub fn global_queue_batch(mut self, limit: usize) -> Self {
     assert!(limit > 0, "global_queue_batch must be > 0");
     self.config.batch = limit;

@@ -270,7 +270,7 @@ fn a_destructor_may_wake_a_queued_or_idle_task_at_shutdown() {
 fn a_task_spawned_on_this_thread_joins_the_local_queue_behind_the_others() {
   let log = Arc::new(Mutex::new(Vec::new()));
   let slots = [Slot::default(), Slot::default()];
-  // The worker never looks at the global queue first here.
+  // The worker never looks at the global queue here unless its own is empty.
   let runtime = RuntimeBuilder::new().global_queue_interval(usize::MAX).build().unwrap();
   runtime.block_on(async {
     for (name, slot) in ["woken first", "woken last"].into_iter().zip(&slots) {
@@ -293,4 +293,37 @@ fn a_task_spawned_on_this_thread_joins_the_local_queue_behind_the_others() {
     turns(3).await;
   });
   assert_eq!(*log.lock().unwrap(), ["now", "woken first", "spawned", "woken last"]);
+}
+
+#[test]
+fn tasks_of_other_threads_join_in_batches_behind_the_local_ones() {
+  let log = Arc::new(Mutex::new(Vec::new()));
+  let runtime = RuntimeBuilder::new().global_queue_interval(1).global_queue_batch(2).build().unwrap();
+  let handle = runtime.handle().clone();
+  runtime.block_on(async {
+    let log = log.clone();
+    let task = spawn(async move {
+      let local = ["a", "b"].map(|name| {
+        let log = log.clone();
+        spawn(async move {
+          for _ in 0..3 {
+            log.lock().unwrap().push(name);
+            turns(1).await;
+          }
+        })
+      });
+      let from_outside = std::thread::spawn(move || {
+        ["1", "2", "3", "4"].map(|name| {
+          let log = log.clone();
+          handle.spawn(async move { log.lock().unwrap().push(name) })
+        })
+      });
+      let from_outside = from_outside.join().unwrap();
+      for task in local.into_iter().chain(from_outside) {
+        task.await.unwrap();
+      }
+    });
+    task.await.unwrap();
+  });
+  assert_eq!(*log.lock().unwrap(), ["a", "b", "1", "2", "a", "3", "4", "b", "a", "b"]);
 }

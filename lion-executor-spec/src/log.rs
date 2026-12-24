@@ -28,10 +28,6 @@ pub open spec fn is_take_global_at(l: Log, i: int) -> bool {
   0 <= i < l.len() && is_take_global(l[i])
 }
 
-pub open spec fn is_look_first_at(l: Log, i: int) -> bool {
-  0 <= i < l.len() && is_look_first(l[i])
-}
-
 // === Joining the queue ===
 
 /// The event at i put tid into the local queue.
