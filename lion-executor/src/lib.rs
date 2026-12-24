@@ -16,6 +16,7 @@ mod proof;
 pub mod types;
 mod current;
 mod handle;
+mod workers;
 pub mod tls;
 pub mod coop;
 pub mod blocking;
@@ -24,51 +25,14 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::Poll;
 use std::cell::{OnceCell, RefCell};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use lion_reactor::Reactor;
+use lion_reactor::{Reactor, ReactorId};
 use config::RuntimeConfig;
 use current::{Built, Entry};
 use handle::InnerHandle;
+pub use workers::{ExecutorHandle, Home, Worker, Workers};
 use types::{NewTask, WakeCtx};
 use executor::Executor;
-
-#[derive(Clone)]
-pub struct ExecutorHandle(To);
-
-#[derive(Clone)]
-enum To {
-  One(InnerHandle),
-  InTurn(Arc<Workers>),
-}
-
-/// All workers of a runtime of several threads.
-struct Workers {
-  all: Box<[InnerHandle]>,
-  /// Of the next task, modulo their number.
-  next: AtomicUsize,
-}
-
-impl ExecutorHandle {
-  /// Gives tasks to these in turn.
-  pub fn in_turn(handles: impl IntoIterator<Item = ExecutorHandle>) -> Self {
-  let all: Box<[_]> = handles.into_iter().map(|handle| handle.next().clone()).collect();
-  assert!(!all.is_empty(), "no executor");
-  ExecutorHandle(To::InTurn(Arc::new(Workers { all, next: AtomicUsize::new(0) })))
-  }
-
-  /// Who gets the next task.
-  fn next(&self) -> &InnerHandle {
-  match &self.0 {
-    To::One(executor) => executor,
-    To::InTurn(workers) => &workers.all[workers.next.fetch_add(1, Ordering::Relaxed) % workers.all.len()],
-  }
-  }
-
-  pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> types::JoinHandle<T> {
-  self.next().spawn(future).0
-  }
-}
 
 pub struct Runtime {
   executor: RefCell<Box<Executor>>,
@@ -81,7 +45,7 @@ impl Runtime {
   RuntimeBuilder::new().build()
   }
 
-  fn with_config(config: RuntimeConfig, is_worker: bool, build: fn(Entry) -> Built) -> std::io::Result<Self> {
+  fn with_config(config: RuntimeConfig, worker_of: Option<Arc<Workers>>, build: fn(Entry) -> Built) -> std::io::Result<Self> {
   let (reactor, interrupt_handle) = match Reactor::new() {
     lion_reactor::IoResult::Ok(r) => r,
     lion_reactor::IoResult::Err(_) => {
@@ -94,9 +58,9 @@ impl Runtime {
 
   let mut executor = Box::new(Executor::new(reactor, interrupt_handle, config));
   let here = InnerHandle::new(executor.wake_ctx.clone());
-  let handle = ExecutorHandle(To::One(here.clone()));
+  let handle = ExecutorHandle::one(here.clone());
 
-  let built = build(Entry { handle, here, is_worker, reactor: executor.reactor.share() });
+  let built = build(Entry { handle, here, worker_of, reactor: executor.reactor.share() });
   Ok(Runtime {
     executor: RefCell::new(executor),
     built,
@@ -105,6 +69,11 @@ impl Runtime {
 
   pub fn handle(&self) -> &ExecutorHandle {
   &self.built.entry().handle
+  }
+
+  /// For `Workers::start`. To be called on this runtime's thread, outside of any `block_on`.
+  pub fn as_worker(&self) -> Worker {
+  Worker { executor: self.built.entry().here.clone(), reactor: ReactorId::here() }
   }
 
   /// # Panics
@@ -146,7 +115,7 @@ thread_local! {
 }
 
 fn new_caller() -> Runtime {
-  Runtime::with_config(RuntimeConfig::default(), false, Built::unlisted).expect("no reactor for `block_on`")
+  Runtime::with_config(RuntimeConfig::default(), None, Built::unlisted).expect("no reactor for `block_on`")
 }
 
 /// `block_on` of a runtime of several threads: tasks that `future` spawns go to `workers`. This thread runs only `future` and
@@ -198,7 +167,7 @@ pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static
 /// As `spawn`, and on a worker of a runtime of several threads: its tasks may go to another worker one day.
 pub fn spawn_local<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
   spawn_with(|current| match current {
-    Entry { is_worker: true, .. } => Err("`spawn_local` on a worker of a runtime of several threads: call it in `block_on`"),
+    Entry { worker_of: Some(_), .. } => Err("`spawn_local` on a worker of a runtime of several threads: call it in `block_on`"),
     Entry { here, .. } => Ok(here),
   }, future)
 }
@@ -240,14 +209,14 @@ pub use blocking::spawn_blocking;
 
 pub struct RuntimeBuilder {
   config: RuntimeConfig,
-  is_worker: bool,
+  worker_of: Option<Arc<Workers>>,
 }
 
 impl RuntimeBuilder {
   pub fn new() -> Self {
   Self {
     config: RuntimeConfig::default(),
-    is_worker: false,
+    worker_of: None,
   }
   }
 
@@ -257,14 +226,14 @@ impl RuntimeBuilder {
   self
   }
 
-  /// Its thread is one of several that run the tasks of one runtime, and waits for no result in `block_on`.
-  pub fn worker(mut self) -> Self {
-  self.is_worker = true;
+  /// Its thread is one of `workers`, and waits for no result in `block_on`.
+  pub fn worker_of(mut self, workers: Arc<Workers>) -> Self {
+  self.worker_of = Some(workers);
   self
   }
 
   pub fn build(self) -> std::io::Result<Runtime> {
-  Runtime::with_config(self.config, self.is_worker, Built::new)
+  Runtime::with_config(self.config, self.worker_of, Built::new)
   }
 }
 

@@ -1,5 +1,6 @@
 use std::thread;
-use lion_executor::{block_on_beside, is_inside_block_on, ExecutorHandle, JoinHandle, RuntimeBuilder};
+use lion_executor::{block_on_beside, is_inside_block_on, ExecutorHandle, JoinHandle, RuntimeBuilder, Worker, Workers};
+use std::sync::Arc;
 use std::future::Future;
 use lion_utility_verified::sync::oneshot;
 
@@ -28,14 +29,15 @@ impl MultiHandle {
 /// **Each worker watches only its own sockets.** While a task runs for long without a pause, all sockets of its worker wait,
 /// also those of tasks that run on other workers. So give long work to `spawn_blocking`.
 ///
-/// TODO: a socket that is made in `block_on` stands still once that has returned, also for tasks on the workers. And
-/// a server that accepts there gets the events of all connections on a thread that serves none.
+/// A socket gets its worker when somebody first has to wait for it: the one whose task waits. If that is no task on a worker of
+/// its runtime, a worker in turn gets it. It stays there. So an error of the OS that it cannot watch the socket comes
+/// from that wait, not when the socket is made.
 pub struct MultiRuntime {
   handle: MultiHandle,
-  _workers: Workers,
+  _threads: Threads,
 }
 
-struct Workers {
+struct Threads {
   threads: Vec<thread::JoinHandle<()>>,
   shutdown_txs: Vec<oneshot::Sender<()>>,
 }
@@ -44,23 +46,26 @@ impl MultiRuntime {
   /// Starts `num_threads` workers.
   pub fn new(num_threads: usize) -> std::io::Result<Self> {
     assert!(num_threads >= 1, "need at least 1 thread");
-    let mut workers = Workers { threads: Vec::new(), shutdown_txs: Vec::new() };
-    let mut handles = Vec::with_capacity(num_threads);
+    let mut threads = Threads { threads: Vec::new(), shutdown_txs: Vec::new() };
+    let workers = Arc::new(Workers::default());
+    let mut all = Vec::with_capacity(num_threads);
     for _ in 0..num_threads {
       // Park-friendly shutdown: the oneshot receiver registers a waker and the
       // idle worker parks in the reactor; a self-waking flag poll here would
       // busy-spin the worker thread at 100% CPU.
       let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-      let (tx, rx) = std::sync::mpsc::channel::<ExecutorHandle>();
-      workers.threads.push(thread::spawn(move || {
-        let rt = RuntimeBuilder::new().worker().build().expect("failed to create worker runtime");
-        tx.send(rt.handle().clone()).unwrap();
+      let (tx, rx) = std::sync::mpsc::channel::<Worker>();
+      let workers = workers.clone();
+      threads.threads.push(thread::spawn(move || {
+        let rt = RuntimeBuilder::new().worker_of(workers).build().expect("failed to create worker runtime");
+        tx.send(rt.as_worker()).unwrap();
         let _ = rt.block_on(shutdown_rx);
       }));
-      workers.shutdown_txs.push(shutdown_tx);
-      handles.push(rx.recv().expect("worker failed to start"));
+      threads.shutdown_txs.push(shutdown_tx);
+      all.push(rx.recv().expect("worker failed to start"));
     }
-    Ok(MultiRuntime { handle: MultiHandle(ExecutorHandle::in_turn(handles)), _workers: workers })
+    workers.start(all);
+    Ok(MultiRuntime { handle: MultiHandle(ExecutorHandle::in_turn(workers)), _threads: threads })
   }
 
   pub fn handle(&self) -> &MultiHandle {
@@ -77,7 +82,7 @@ impl MultiRuntime {
   }
 }
 
-impl Drop for Workers {
+impl Drop for Threads {
   fn drop(&mut self) {
     for tx in self.shutdown_txs.drain(..) {
       let _ = tx.send(());

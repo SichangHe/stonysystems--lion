@@ -22,10 +22,11 @@ only tests show that they are woken after an event. In the list are:
   ended or did not come back. Nothing tells that this wait is over, so its place stays taken until another task has to wait
   there with a `poll_*` method, takes the place over and is done
 
-**Not covered: a task that waits for a socket of another worker.** A socket stays with the reactor of the
-runtime or worker in which it was made. A task elsewhere may use it and wait for it. But the reactor's log shows neither
+**Not covered: a task that waits for a socket of another worker.** A socket stays with one reactor: that of the
+runtime of one thread in which it was made, or of the worker that got it (§2). A task elsewhere may use it and wait for it. But the reactor's log shows neither
 that task's waker nor that it was called, so the theorem says nothing of such a task. Only tests check that it is woken
-(`lion-utility/tests/{socket_threads,socket_threads_review,other_thread}.rs`). More in §2.
+(`lion-utility/tests/{socket_threads,socket_threads_review,other_thread}.rs`, `lion/tests/first_wait.rs`). The same holds for
+who waits until a worker has registered the socket. More in §2.
 
 **Count**: 133 trusted `external_body` items: lion-reactor 52, lion-executor 57,
 lion-timer-wheel 6, lion-slab 4, lion-utility 14. By trust kind: 50 `semantic`,
@@ -148,16 +149,24 @@ theorems:
   that runs. Outside of any `block_on` they use the latest one that was built on the thread and still
   lives. If nobody drives that one, what is spawned there does not run. `src/current.rs` does this in plain
   Rust. `lion-utility/tests/runtime_context.rs` tests it.
-- **A socket gets events only while its own runtime runs**, the one in which it was made. A task elsewhere, as
-  on another worker or in another runtime on the thread, may wait for it, but is woken only when that runtime parks.
-  If nobody calls `block_on` of that runtime, it waits forever; once that runtime is gone, it gets an error. Tokio's
-  `current_thread` runtime has the same limit. Where Tokio's `multi_thread` runtime goes on, ours does not, and `everything` does:
-  - A socket made in `MultiRuntime::block_on` stands still once that call has returned, also for tasks on the workers.
+- **In a runtime of several threads, a socket gets its worker when somebody first waits for it**, not when it is made:
+  the one whose task waits. If that is no task on a worker of its runtime, as in `block_on`, a worker in turn is asked to
+  register it, as only the thread of a reactor can do that. The socket stays there. `Io::poll_registered` and
+  `lion-utility/src/net/hand_over.rs` do this in plain Rust; `lion/tests/first_wait.rs` tests it. What follows:
+  - An error of the OS that it cannot watch the socket comes from that wait, not when the socket is made.
+  - Data, a close or an error from before is not lost: the OS reports it when the socket is registered.
+  - A read or write that need not wait works without a worker. The first one that has to wait asks the OS once more.
+  - While the worker that was asked runs a long task, the socket waits for it.
+  - A listener that `block_on` waits for, and a connection that is first waited for there, belong to a worker, so each of
+    their events costs a wake between threads. The same holds for the half of a split stream that waits on another worker.
+    Sockets do not move to the worker that uses them.
+- **A socket gets events only while its own runtime runs.** In a runtime of one thread, a socket is registered when it is made. A task
+  elsewhere may wait for it, but is woken only when that runtime parks. If nobody calls `block_on` of that runtime, it waits forever.
+  Once the runtime of a socket is gone, a wait for it gives an error. Two more limits:
   - A socket made in `runtime::Handle::block_on` gives an error after that call, as the call has a runtime of its own.
   - In `block_in_place`, an inner `block_on` cannot wait for a socket of the worker that called it, as that worker waits
-    for the closure. It gets an error of the kind `Unsupported` (`lion/tests/block_in_place.rs`).
-
-  Sockets do not move to the worker that uses them, so each of their events costs a wake between threads.
+    for the closure. It gets an error of the kind `Unsupported` (`lion/tests/block_in_place.rs`). A socket without a worker goes to
+    another one; if there is none, the error is the same.
 - **What the reactor proves about its storage**, function by function. Treat all else as at most tested.
   - `Reactor::park`: of the timers that were registered before it, exactly those are gone after it that were due at the time
     that it logged when it looked at the clock (`due_are_gone`). None is gone without a logged wake
@@ -290,8 +299,11 @@ theorems:
   - `Io::try_io` clears the readiness without `IoKernel`, and so does a read or write that moved less than it could: we
     trust that the OS then has no more, and sends an event when it has. The kernel's log shows neither. After the error that the
     runtime of the socket has ended, or stands still in `block_in_place`, that log says wrongly that the socket waits.
+  - `Io` meets what `IoKernel` requires: it is registered once, and no poll suspends before that. Who waits for a worker to
+    register the socket is not in the kernel's log.
   - Sockets are registered by the number of their descriptor (`OsSource`), which must stay open until they are
-    deregistered. `Registration` cannot be copied and `deregister` uses it up, so this happens at most once.
+    deregistered. A worker that was asked to register one does so under a lock; before the socket is closed, its number is taken away
+    under the same lock. `Registration` cannot be copied and `deregister` uses it up, so this happens at most once.
   - `read_into` gives memory that is not initialized to a read of the OS (2 `unsafe` lines).
   - Missing, though `everything` has them: Unix sockets, pipes, `AsyncFd`, and moving a socket to the worker that uses it.
 - **`lion::spawn` in a task keeps the new task on the same worker**, also if others have nothing to do. In
@@ -659,7 +671,8 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
   queue are private to the crate, and its unverified code must not call the queue's methods.
 - The `RawWaker` vtable and `CURRENT_TASK`: a data pointer stands for one `TaskRef`.
 - The vtable functions behind the leaves above, and `block_on`.
-- `src/lib.rs`: which worker gets a new task, and `block_on_beside`, the `block_on` of a runtime of several threads.
+- `src/workers.rs`: which worker gets a new task or socket.
+- `src/lib.rs`: `block_on_beside`, the `block_on` of a runtime of several threads.
 - `src/current.rs`: which runtime is the current one. It shares each reactor of the thread through an
   `Rc<RefCell<..>>`. A waker that is not Lion's own and uses a timer or socket inside a park panics.
 - `src/handle.rs` and `src/blocking.rs`: spawning and blocking tasks.
@@ -781,7 +794,7 @@ total) guard the conventions the verifier cannot.
 | sleep | 505 | 86 |
 | timeout | 34 | 60 |
 | interval | 57 | 63 |
-| tcp | 398 | ~200 and ~850 shared by all sockets (`io.rs`, `waiters.rs`, `stream.rs`, `options.rs`) |
+| tcp | 398 | ~200 and ~1000 shared by all sockets (`io.rs`, `hand_over.rs`, `waiters.rs`, `stream.rs`, `options.rs`) |
 | udp | reuses tcp's IoKernel (0 own) | ~240 (`udp.rs`, `datagram.rs`) |
 | fs + task + addr | none (unverified) | ~212 |
 

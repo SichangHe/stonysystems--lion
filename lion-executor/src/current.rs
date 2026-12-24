@@ -7,7 +7,7 @@ use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::Arc;
 use crate::handle::InnerHandle;
-use crate::ExecutorHandle;
+use crate::workers::{ExecutorHandle, Workers};
 
 #[derive(Clone)]
 pub(crate) struct Entry {
@@ -15,8 +15,8 @@ pub(crate) struct Entry {
   pub(crate) handle: ExecutorHandle,
   /// Of `spawn_local`: the runtime's own queue, which this thread empties.
   pub(crate) here: InnerHandle,
-  /// See `RuntimeBuilder::worker`.
-  pub(crate) is_worker: bool,
+  /// If this thread is a worker, all of its runtime.
+  pub(crate) worker_of: Option<Arc<Workers>>,
   pub(crate) reactor: Rc<RefCell<Reactor>>,
 }
 
