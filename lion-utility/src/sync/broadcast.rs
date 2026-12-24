@@ -1,5 +1,8 @@
 //! A channel whose every receiver gets every value, unless it falls behind. The verified
 //! `BroadcastKernel` decides what each one gets next.
+//!
+//! TODO: slow: with 1 receiver, 0.71 of the throughput of the version before (median 140 ns instead of 110); no
+//! difference with 64. Neither the cause nor a better way is known.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::sync::block_on;

@@ -1,5 +1,8 @@
 //! A queue with many senders and one receiver. The verified `ChannelKernel` decides when there
 //! is a place and when there is a value; senders wait for places first come, first served.
+//!
+//! TODO: slow: with 1 place and 1 sender, 138 ns for each message instead of 97 in the version before. Neither
+//! the cause nor a better way is known.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::sync::block_on;

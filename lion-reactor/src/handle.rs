@@ -182,6 +182,23 @@ mod tests {
     assert_eq!(waker.wakes.load(SeqCst), 1);
   }
 
+  /// Verus shows only that a park waits no longer than it may.
+  #[test]
+  fn a_park_without_events_waits() {
+    let reactor = reactor();
+    let start = std::time::Instant::now();
+    reactor.borrow_mut().park(Some(Duration::from_millis(100)));
+    assert!(start.elapsed().as_millis() >= 90, "{:?}", start.elapsed());
+    let deadline = Instant { inner: reactor.borrow().wheel.elapsed + 200 };
+    let guard = ReactorGuard::new(&reactor);
+    register(deadline, &count(false));
+    drop(guard);
+    let start = std::time::Instant::now();
+    reactor.borrow_mut().park(None);
+    // The clock of the wheel is of the last park, 100 ms ago.
+    assert!(start.elapsed().as_millis() >= 50, "{:?}", start.elapsed());
+  }
+
   /// The timers that were due with the panicking one stay in the wheel's list of due timers.
   #[test]
   fn timers_work_after_a_waker_panicked() {

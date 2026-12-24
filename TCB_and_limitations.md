@@ -94,9 +94,9 @@ theorems:
   - The delay when a thread is paused while it tells the worker: `InterruptHandle::wake` lowers a flag and then makes
     a system call. If it stops between the two, other threads see that the flag is down and skip their call, so
     the worker may sleep on for up to 100 ms. Their tasks are in the queue, and the worker finds them after its sleep.
-  - What follows a panic. The panic of a task leaves its tick without an end in the log, and that of a foreign waker
+  - What follows a panic. `Joined` (`types/join_handle.rs`) catches that of a task. That of a foreign waker
     inside the reactor's park leaves the ghost sleep token as if the worker slept. `block_on`, which is not
-    verified, calls `tick` again after both, though what `tick` requires is not shown then. The code uses neither
+    verified, calls `tick` again after it, though what `tick` requires is not shown then. The code uses neither
     the log nor the token.
   - That a thread which won a wake ever goes on. Proven is that its wake cannot return before the task has
     joined, and that each `Joined` of a woken task has its own `Waking` before it. How long it may
@@ -164,14 +164,20 @@ theorems:
     reactor's. For each event, `park` calls exactly the one that it finds there after it set the bits. *Trusted*:
     `call_waker_set_elsewhere` really calls it. **The log does not show these wakers, so the theorem says
     nothing of a task that waits for a socket of another thread's reactor.** A second log per reactor could change that.
-    Also unproven: that `mark_ready` counts the event, and that `Seen::wake_if_event_since` finds an event that came
-    before the waker was stored. Tests in `io_resource.rs` check both.
+    Also unproven: that `Seen::wake_if_event_since` finds an event that came before the waker was stored. Tests in
+    `io_resource.rs` check it.
   - *Trusted*: the list of `poll_events_action` is all that the OS reported. `collect_io_events` makes it from
     mio's events, in plain Rust, and leaves out the interrupt and sockets that were deregistered; if it lost an event,
     no proof would see it. Also that the poll keeps to its limit, that a logged wake
     wakes, and that `free_released` frees all that was released before the call.
-  - *Not covered*: that the readiness bits of an event stay. `Marked` shows that they were set at some moment, but any
-    thread may clear them, so a `park` that sets and then clears them verifies.
+  - It cannot clear a readiness bit, of any direction: `Readiness::clear` (`readiness.rs`) requires `os_has_no_more`, an
+    uninterpreted claim that no verified code can show. The sockets are plain Rust, where nothing checks it: they must clear a
+    bit only after the OS had no more. `Marked` shows that the event was counted and that exactly its bits were set, but another thread may
+    have cleared them since.
+  - *Not covered*: that `park` reads the clock (the time in the log is only not before the last one), that a kept panic
+    goes on at all, and that the poll waits as long as it may: a park that never waits verifies, and burns a core.
+    Tests catch all three: those of lion-reactor hang without a clock; `lion-utility/tests/waker_panics.rs`, and
+    `a_park_without_events_waits` in lion-reactor.
   - *Only a convention*: the log changes by the trusted `*_action` functions alone. `Reactor::log` is a public ghost
     field, so verified code of the reactor that writes an event into it by itself needs no `Marked`.
   - *Not covered*: a `park` that a waker's `clone` or destructor ends by a panic (next item). lion-executor's
@@ -185,12 +191,14 @@ theorems:
   a waker that is not Lion's own cannot get a second `&mut Reactor` there. If it registers a
   timer or socket, or sets a waker, it panics. A timer that it drops stays until its time, and
   of a socket that it drops, the reactor's proofs do not hear.
+- **The blocking pool** (`lion-executor/src/blocking.rs`, plain Rust): nothing of it is proven. On Linux, it
+  measures how long some closures wait and compute, and how much CPU time the whole process gets, which tells
+  whether other programs compete for the cores. For that it has two `unsafe` calls of `libc` (`clock_gettime`,
+  `getrusage`), and it reads in `/proc` which threads sleep and how long they waited for a core. This only
+  decides how many threads there are. If `/proc` cannot be read, they are more than useful, not too few.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
   - *Shown* by the ignored tests in `lion/tests/old_bugs.rs`, in the words of each test's name:
-    - A panic in a spawned task leaves `block_on`. A handle of a task whose runtime was dropped, or of a
-      blocking closure that panicked, waits for ever. Nothing ever produces `JoinError`. A blocking
-      closure that waits for a later one may hang although a thread of the pool is free.
     - A socket holds one waker per direction, so of two tasks in `accept` or `recv_from` on one
       socket, one is never woken. A dropped write half does not end
       the stream for the peer. A read after the socket's runtime ended waits for ever, as does a UDP
@@ -206,7 +214,6 @@ theorems:
     work in a task on another worker. Another runtime on the same thread may wait for the socket, which is woken
     when the socket's own runtime runs. Its waker is in no log of the socket's own reactor, so the theorem does
     not cover that. After such an error, the socket's own log (`net/tcp/proof.rs`) says wrongly that it waits.
-  - *Shown*: `JoinHandle::abort` does nothing: the task goes on.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped. Their memory
     then stays as long as the reactor.
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
@@ -410,7 +417,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/lock.rs:83 | `Taken::put` | semantic | requires the invariant; unlocks |
 | src/types/waker.rs:30 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
 | src/types/waker.rs:100 | `call_waker_set_elsewhere` | semantic | returns a `Called` for the waker that it was given, which `io_event_ready_action` requires. Trusted: it really calls the waker. The log does not show the call. It does nothing else |
-| src/types/waker.rs:110 | `resume_waker_panic` | raw | no ensures, requires `is_one_park` — at the end of a park, continues the first panic of a waker in it |
+| src/types/waker.rs:110 | `resume_waker_panic` | raw | no ensures, requires `is_one_park` and that no registration was lost — at the end of a park, continues the first panic of a waker in it |
 | src/types/source.rs:6 | `struct Source` | view | opaque wrapper of `&mut dyn mio::event::Source` |
 | src/types/source.rs:14 | `Source::view` | view | uninterpreted spec view onto `SourceView` |
 | src/types/interrupt_handle.rs:57 | `struct InterruptHandle` | view | opaque wrapper (Arc + AtomicBool + mio::Waker) |
@@ -517,7 +524,7 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 - `Drop` for `TaskRef` and `LiveTask`: Verus lets no `drop` open an invariant, so each calls a
   verified function with the token of the value that is going away.
 - `Drop` for `Runtime` calls `Executor::shut_down`, trusting that `Executor::inv` holds, as it
-  does between any two steps and whenever a future's panic leaves the executor. An executor
+  does between any two steps and whenever a waker's panic leaves the executor. An executor
   dropped without it would leak its tasks.
 - `unsafe impl Send` for `TaskRef` and `LiveTask`, and `Send` and `Sync` for `WokenQueue`. The
   future of a task belongs to the owner thread, and the plain cells of the queue to whoever has the lock;
@@ -527,7 +534,14 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 - The vtable functions behind the leaves above, and `block_on`.
 - `src/current.rs`: which runtime is the current one. It shares each reactor of the thread through an
   `Rc<RefCell<..>>`. A waker that is not Lion's own and uses a timer or socket inside a park panics.
-- `src/handle.rs`, `src/blocking.rs` and `src/types/join_handle.rs`: spawning, blocking tasks, and results of tasks.
+- `src/handle.rs` and `src/blocking.rs`: spawning and blocking tasks.
+- `src/types/join_handle.rs`: results of tasks. The future of each spawned task is wrapped in a `Joined`, which
+  catches panics and gives output, panic or cancellation to the `JoinHandle`. For the proofs, an aborted or
+  panicked task is one whose poll returned `Ready`. Trusted there: `AbortHandle` may go to any thread, since it
+  cannot reach the output (`unsafe impl Send` and `Sync`). That an abort gets the task polled again rests on its
+  wake, as for any other wake. Also trusted: `abort` wakes only a task that has started, as the queue must not get
+  a wake for a new one. The tests are `lion-utility/tests/{join,panic_abort}.rs`.
+- `waker_of` in `src/types/waker.rs`: makes the waker with which an abort wakes its task, by the vtable's own `clone`.
 
 ### lion-timer-wheel (6 items)
 

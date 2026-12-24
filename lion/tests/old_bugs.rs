@@ -426,13 +426,9 @@ tests! {
   socket_in_futures_unordered
   yield_in_futures_unordered
   request_queued_when_the_receiver_goes
-  #[ignore = "known problem: the panic leaves `block_on`"]
   panic_in_a_task
-  #[ignore = "known problem: its task never runs"]
   handle_of_a_dropped_runtime
-  #[ignore = "known problem: its handle, and the closures after it, wait for ever"]
   panic_in_a_blocking_closure
-  #[ignore = "known problem: hangs with a free thread"]
   blocking_closure_waits_for_a_later_one
   data_and_end_in_one_event
   #[ignore = "known problem: one is never woken"]
