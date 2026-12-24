@@ -13,8 +13,11 @@
 //! between two `.await`s gives way.
 //!
 //! TODO: such a mix still keeps the others waiting for ever if both have the same kind of waker, for example inside `FuturesUnordered`, and
-//! if there are exactly 2047 tries, or 4095 and so on, for each `.await`: then each `.await` comes while operations go on. No rule that only
-//! counts can tell it from another executor.
+//! if awaits and tries together are exactly 2048, or 4096 and so on, in each round: then each `.await` comes while operations go on. No rule
+//! that only counts can tell it from another executor.
+//!
+//! TODO: a part of a task that is always ready uses up each turn, and the parts that are polled after it are refused each time: with
+//! `futures::join!`, for ever. As in Tokio, whose own `join!` polls another part first each time.
 //!
 //! TODO: slow: about 1 ns for each operation that is ready, so up to a tenth where a task handles many messages in a row.
 

@@ -280,11 +280,16 @@ theorems:
   - for as long as it lasts: computing without an `await`; operations that are not counted; another executor inside the task, and the `select!` loop above.
     Their turn does not end before they do, as without a budget
   - for longer, but not for ever: a task of more than 1024 parts that are all refused in one turn. Each 1024 bring one more budget. With 5000 parts the others
-    waited 0.2 ms
-  - for ever, and only if the numbers fall just so: a loop of one `.await` and exactly 2047 tries (or 4095, and so on) of the same kind of waker, such as
-    `now_or_never` inside a `FuturesUnordered`
-- **Which programs can hang or stop early because of the budget**, though they worked without one. Tokio has these, too:
+    waited 0.4 ms at most
+  - for ever, and only if the numbers fall just so: a loop that awaits and tries exactly 2048 times (or 4096, and so on) in each round, all with the same kind of
+    waker, such as `now_or_never` inside a `FuturesUnordered`
+- **Which programs can hang or stop early because of the budget**, though they worked without one. Tokio has the like, too:
   - never ends: a hand-written future that starts over at each poll and needs more than 1024 units
+  - never ends: **parts of one task that are polled in a fixed order**, as by `futures::join!`, `join_all` or `FuturesUnordered`, if an earlier part is always ready and only
+    a later one can stop it. Shown: a part that receives from a channel of 1024 places or more, which another task fills again each turn, and a part that sleeps and then says
+    stop. The first uses up each turn, and the second is refused each time. `tokio::join!` polls another part first each time, and is safe
+  - gives an error too early: a `timeout` around something that is there already, in such a later part. It is refused, but the timer is not
+  - goes another way: a `select!` in which it matters which ready branch wins, also with `biased`, as a ready branch can be refused
   - stops early: code that takes `Pending` for "nothing there", such as `while rx.recv().now_or_never().is_some()`. `try_recv` is not refused.
     If the program then waits for something else, it may hang
   - never ends, only if the numbers fall just so: a loop that tries many things in a turn and needs one of them, which is refused each time
