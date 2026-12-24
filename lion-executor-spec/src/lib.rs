@@ -13,4 +13,5 @@ pub mod events;
 pub mod log;
 pub mod fifo_queue;
 pub mod invariants;
+pub mod progress;
 pub mod contracts;

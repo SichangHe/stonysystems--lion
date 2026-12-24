@@ -8,30 +8,11 @@ use crate::executor::spec::log::*;
 use crate::executor::spec::events::*;
 use crate::framework::module_spec::ModuleSpec;
 
+// The step is defined in lion-executor-spec, so that it is the same one that `Executor::tick` ensures.
+pub use lion_executor_spec::log::is_complete_tick_cycle;
+pub use lion_executor_spec::progress::executor_progress;
+
 verus! {
-
-pub open spec fn is_complete_tick_cycle(l: Log, start: int, end: int) -> bool {
-  0 <= start < end && end <= l.len() &&
-  is_tick_begin_at(l, start) &&
-  is_tick_end_at(l, end - 1) &&
-  (forall |k: int| start < k < end - 1 ==>
-    !#[trigger] is_tick_begin_at(l, k) && !is_tick_end_at(l, k))
-}
-
-// Paper reference: §4's `step` (lst:liveness-framework). Note that this step
-// relation CARRIES the module invariant — `executor_inv(l_prime)` is a conjunct
-// — so the framework's `progress_preserves_wf` clause holds by construction for
-// Lion's instances. The implementation proves a part of the step: `Executor::tick`
-// (lion-executor/src/executor/tick.rs) ensures that `executor_inv` still holds afterwards.
-//
-// NOT PROVEN YET: that a tick appends a complete tick cycle, so that it polls tasks at all. The contract of
-// `Executor::tick` also holds of a tick that does nothing.
-pub open spec fn executor_progress(l: Log, l_prime: Log, per_tick: nat) -> bool {
-  l_prime.len() > l.len() &&
-  l =~= l_prime.subrange(0, l.len() as int) &&
-  is_complete_tick_cycle(l_prime, l.len() as int, l_prime.len() as int) &&
-  invariants::executor_inv(l_prime, per_tick)
-}
 
 pub open spec fn executor_module_spec(per_tick: nat) -> ModuleSpec<Log> {
   ModuleSpec {

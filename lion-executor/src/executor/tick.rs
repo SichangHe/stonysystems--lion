@@ -6,6 +6,8 @@ use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;
 use crate::proof::preservation::*;
 use crate::proof::log_steps::*;
+#[cfg(verus_keep_ghost)]
+use lion_executor_spec::progress::executor_progress;
 use vstd::prelude::*;
 
 verus! {
@@ -29,6 +31,7 @@ proof fn after_tick(l0: Log, l1: Log, l3: Log, l4: Log, l5: Log, l6: Log, per_ti
     has_live_entry(l0, l0.len() as int) ==> polled,
   ensures
     executor_inv(l6, per_tick),
+    executor_progress(l0, l6, per_tick),
 {
   let (start, park, end) = (l0.len() as int, l3.len() as int, l5.len() as int);
   let l3p = l3.push(l4[park]);
@@ -149,6 +152,8 @@ impl Executor {
       final(self).event_interval == old(self).event_interval,
       final(self).wake_ctx.ids() == old(self).wake_ctx.ids(),
       executor_inv(final(self).log@, final(self).event_interval as nat),
+      // The step that lion-liveness assumes: the log grew by one whole tick.
+      executor_progress(old(self).log@, final(self).log@, final(self).event_interval as nat),
       earlier@.element().is_prefix_of(queue_log(final(self).log@)),
   {
     hide(executor_inv);

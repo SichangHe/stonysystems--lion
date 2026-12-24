@@ -153,6 +153,15 @@ pub open spec fn is_prefix_of(l: Log, l_prime: Log) -> bool {
   l =~= l_prime.subrange(0, l.len() as int)
 }
 
+/// The events from start to before end are those of one whole tick.
+pub open spec fn is_complete_tick_cycle(l: Log, start: int, end: int) -> bool {
+  0 <= start < end && end <= l.len() &&
+  is_tick_begin_at(l, start) &&
+  is_tick_end_at(l, end - 1) &&
+  (forall |k: int| start < k < end - 1 ==>
+    !#[trigger] is_tick_begin_at(l, k) && !is_tick_end_at(l, k))
+}
+
 // Number of scheduler tick-ends in [start, end). Because each executor step's new content is EXACTLY ONE
 // complete tick cycle (one Tick::End, the last event — see executor_progress /
 // is_complete_tick_cycle), this counts the number of scheduler ticks elapsed over
