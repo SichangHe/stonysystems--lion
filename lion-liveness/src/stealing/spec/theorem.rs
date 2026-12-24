@@ -18,10 +18,11 @@ pub open spec fn theorem_applies(run: Run, tid: TaskId) -> bool {
   &&& is_somewhere(run[0], tid) || was_polled(run[0], tid)
 }
 
-/// The longest wait from when tid joins a queue until the end of its poll. It counts at most two ticks for each task ahead, as a thief may
-/// take ours just before a tick ends. This is far from what one sees: most ticks take many tasks out of the queue.
+/// The longest wait from when tid joins a queue until the end of its poll. Each tick of the owner takes at least one task
+/// off that is ahead of tid. If a thief takes tid before the tick is over, the thief polls the first stolen task before it begins its next
+/// tick. Most ticks take many more.
 pub open spec fn ticks_in_queues(limits: Limits) -> nat {
-  2 * limits.max_local_q + 1
+  limits.max_local_q + 1
 }
 
 /// From one poll to the next: until the waker is called, until tid is in a queue, and then the wait there.

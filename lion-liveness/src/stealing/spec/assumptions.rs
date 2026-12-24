@@ -22,7 +22,8 @@ use crate::utilities::spec::log as task_log;
 // What is ASSUMED of threads, the system and the program, all along the run: eight things.
 //
 // Nothing is assumed of how fast a worker is. If the owner of tid hangs, its ticks are not counted any more, so the theorem says nothing.
-// Other workers may hang, too. All limits count ticks of the owner of tid.
+// Other workers may hang, too. But no worker may end: if one does, by a panic for example, the theorem says nothing of any task
+// from then on (`keeps_the_rules`). All limits count ticks of the owner of tid.
 
 verus! {
 
