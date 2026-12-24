@@ -117,7 +117,7 @@ pub(crate) fn resume_waker_panic(
   requires
     is_one_park(
       _before@.log@, _reactor.log@, _timeout.deep_view(), _before@.resources.timer_map_view(),
-      _reactor.registrations.polled(), _result@,
+      _reactor.resources.timer_map_view(), _reactor.registrations.polled(), _result@,
     ),
     _reactor.registrations.sources() == _before@.registrations.sources(),
 {

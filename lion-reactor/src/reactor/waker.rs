@@ -1,7 +1,7 @@
 use crate::reactor::Reactor;
 use crate::io_resource::{IoResource, Wakers};
 use crate::types::{Interest, ResourceId, Waker};
-use crate::spec::types::ResourceIdView;
+use crate::spec::types::{IoResultView, ResourceIdView};
 use crate::invariants::*;
 use crate::invariants::data_inv::*;
 use crate::spec::log::*;
@@ -109,6 +109,13 @@ impl Reactor {
       final(self).timers_held(),
       final(self).io_wakers_held(),
       final(self).is_registered(*resource),
+      final(self).log@ == old(self).log@
+        .push(ReactorEvent::Inbound(InboundCall::SetWaker {
+          resource_id: resource@, interest: interest@, waker: waker@, result: None,
+        }))
+        .push(ReactorEvent::Inbound(InboundCall::SetWaker {
+          resource_id: resource@, interest: interest@, waker: waker@, result: Some(IoResultView::Ok(())),
+        })),
   {
     let ghost old_log = self.log@;
     let ghost old_rw = self.resources.read_wakers_view();

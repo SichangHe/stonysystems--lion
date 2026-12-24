@@ -38,14 +38,35 @@ pub open spec fn waits_no_longer(
         (wait matches Some(w) && (w <= 0 || w <= timers[id].0 - now))
 }
 
+/// The last look at the clock in `log` gave `now`.
+pub open spec fn is_last_time(log: Log, now: InstantView) -> bool {
+  exists |k: int| #[trigger] is_last_time_at(log, now, k)
+}
+
+pub open spec fn is_last_time_at(log: Log, now: InstantView, k: int) -> bool {
+  &&& 0 <= k < log.len()
+  &&& log[k] == ReactorEvent::Outbound(OutboundCall::GetCurrentTime { timestamp: now })
+  &&& forall |later: int| k < later < log.len() ==> !#[trigger] is_get_current_time_at(log, later)
+}
+
+/// Of `timers`, exactly those that are due by `now` are gone from `left`.
+pub open spec fn due_are_gone(
+  timers: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  now: InstantView,
+  left: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
+) -> bool {
+  forall |id: ResourceIdView| #[trigger] left.contains_key(id) <==> timers.contains_key(id) && timers[id].0 > now
+}
+
 /// The log of one `park` that began with the log `before` and with `timers` registered: it
-/// looked at the clock, polled for no longer than allowed, and handled each event it polled, once
-/// and in order. If the poll failed, `park` returns that error.
+/// looked at the clock, polled for no longer than allowed, removed the timers that were due when it looked, and
+/// handled each event it polled, once and in order. If the poll failed, `park` returns that error.
 pub open spec fn is_one_park(
   before: Log,
   after: Log,
   asked: Option<DurationView>,
   timers: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  left: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   polled: Seq<IoEvent>,
   result: IoResultView<()>,
 ) -> bool {
@@ -56,6 +77,7 @@ pub open spec fn is_one_park(
   &&& after[n + 1] matches ReactorEvent::Outbound(OutboundCall::GetCurrentTime { timestamp: now })
   &&& after[n + 2] matches ReactorEvent::Outbound(OutboundCall::PollEvents { timeout: wait, result: found })
   &&& waits_no_longer(wait, asked, now, timers)
+  &&& due_are_gone(timers, now, left)
   &&& found == match result {
         IoResultView::Ok(_) => IoResultView::Ok(polled.len()),
         IoResultView::Err(e) => IoResultView::Err(e),
