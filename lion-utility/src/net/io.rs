@@ -613,6 +613,45 @@ mod tests {
     });
   }
 
+  /// As above, but the other thread has a clone of the holder's waker.
+  #[test]
+  fn a_read_with_a_clone_of_the_holders_waker_does_not_end_its_wait() {
+    with_socket(async |io, event| {
+      let ((looked, has_looked), (go_on, may_go_on)) = (mpsc::channel(), mpsc::channel());
+      let (io1, io2) = (io.clone(), io.clone());
+      let n = Arc::new(AtomicUsize::new(0));
+      let n1 = n.clone();
+      let mut other = Some(move |waker: Waker| thread::spawn(move || {
+        let read = |_: &_, _: Seen<'_>| {
+          looked.send(()).unwrap();
+          may_go_on.recv().unwrap();
+          Ok(())
+        };
+        assert!(io2.poll(&mut Context::from_waker(&waker), POLLER, IoMethod::Read, read).is_ready());
+      }));
+      let mut rest = Some((has_looked, go_on));
+      let _holder = spawn(async move {
+        poll_fn(|cx| {
+          n1.fetch_add(1, SeqCst);
+          if let (Some(other), Some((has_looked, go_on))) = (other.take(), rest.take()) {
+            let thread = other(cx.waker().clone());
+            has_looked.recv().unwrap();
+            wait(&io1, POLLER, IoMethod::Read, cx);
+            go_on.send(()).unwrap();
+            thread.join().unwrap();
+          }
+          Poll::<()>::Pending
+        }).await
+      });
+      parks().await;
+      let before = n.load(SeqCst);
+      let second = Task::reader(io).await;
+      event();
+      parks().await;
+      assert_eq!((n.load(SeqCst) - before, second.n_polls()), (1, 2));
+    });
+  }
+
   /// Its waker must not go to the reactor of the runtime that runs: that one does not know the socket.
   #[test]
   fn a_task_of_another_runtime_goes_into_the_list() {
