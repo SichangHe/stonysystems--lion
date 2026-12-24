@@ -31,7 +31,8 @@ pub struct TaskHeader {
   /// The task's index in `LiveTasks`; meaningless outside it. It belongs to the owner thread,
   /// `ctx.thread()`.
   pub live_idx: PCell<usize>,
-  pub sm_id: Ghost<InstanceId>,
+  /// The ID of the task's ghost state, `TaskSm`, which issues the task's tickets.
+  pub ticket_issuer: Ghost<InstanceId>,
   /// How the logs name the task. No other task of its executor has this ID.
   pub id: Ghost<TID>,
 }
@@ -84,7 +85,7 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
   ctx: Arc<WakeCtx>,
   word: PAtomicU64,
   live_idx: PCell<usize>,
-  sm_id: Ghost<InstanceId>,
+  ticket_issuer: Ghost<InstanceId>,
   id: Ghost<TID>,
 ) -> (r: (*mut TaskHeader, Tracked<HeaderPerm>, Tracked<FuturePerm>))
   ensures
@@ -93,14 +94,14 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
     r.1@.value().word == word,
     r.1@.value().ctx == ctx,
     r.1@.value().live_idx == live_idx,
-    r.1@.value().sm_id == sm_id,
+    r.1@.value().ticket_issuer == ticket_issuer,
     r.1@.value().id == id,
     r.2@.fits(r.1@),
     r.2@.pollable(),
 {
   let vtable = &TaskCell::<F>::VTABLE;
   let cell = Box::new(TaskCell {
-    header: TaskHeader { word, vtable, ctx, live_idx, sm_id, id },
+    header: TaskHeader { word, vtable, ctx, live_idx, ticket_issuer, id },
     future: UnsafeCell::new(Some(future)),
   });
   (Box::into_raw(cell).cast(), Tracked::assume_new(), Tracked::assume_new())
@@ -134,13 +135,13 @@ pub fn drop_future(ptr: *mut TaskHeader, header: Tracked<&HeaderPerm>, future: T
 /// Shows that a task's future was polled during the task's turn number `turn()`. Only
 /// `poll_future` makes one.
 pub tracked struct Polled {
-  ghost sm_id: InstanceId,
+  ghost ticket_issuer: InstanceId,
   ghost turn: nat,
 }
 
 impl Polled {
-  pub closed spec fn sm_id(self) -> InstanceId {
-    self.sm_id
+  pub closed spec fn ticket_issuer(self) -> InstanceId {
+    self.ticket_issuer
   }
 
   pub closed spec fn turn(self) -> nat {
@@ -157,7 +158,7 @@ pub fn poll_future(task: &TaskRef, future: Tracked<&mut FuturePerm>, turn: Track
     old(future@).ptr() == task.ptr(),
     old(future@).vtable() == task.vtable(),
     old(future@).pollable(),
-    turn@.instance_id() == task.sm_id(),
+    turn@.instance_id() == task.ticket_issuer(),
     // Its wakers may be used from now on: see `TaskRef::wake`.
     task.accepted(),
   ensures
@@ -165,7 +166,7 @@ pub fn poll_future(task: &TaskRef, future: Tracked<&mut FuturePerm>, turn: Track
     final(future@).vtable() == task.vtable(),
     r.0 == PollResult::<()>::Ready(()) && final(future@).finished()
       || r.0 == PollResult::<()>::Pending && final(future@).pollable(),
-    r.2@.sm_id() == task.sm_id(),
+    r.2@.ticket_issuer() == task.ticket_issuer(),
     r.2@.turn() == turn@.value(),
 {
   let ptr = task.raw();
@@ -241,7 +242,7 @@ impl LiveTask {
     ensures
       r.1@.wf(r.0),
       r.0@.addr == self@,
-      r.1@.sm_id() == self.sm_id(),
+      r.1@.ticket_issuer() == self.ticket_issuer(),
       r.1@.header() == self.spec_header(),
       r.1@.future.pollable(),
   {

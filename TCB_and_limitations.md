@@ -589,17 +589,17 @@ invariants, which every function of `Reactor` keeps:
 | src/types/duration.rs:45 | `Duration::into_reactor` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:53 | `From<ReactorDuration>` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:61 | `From<Duration> for ReactorDuration` | raw | no ensures (opaque effect) |
-| src/types/task_raw.rs:39 | `struct TaskVTable` | view | the three functions that know the type of the future |
-| src/types/task_raw.rs:47 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
-| src/types/task_raw.rs:81 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
-| src/types/task_raw.rs:110 | `deallocate` | raw | no ensures; requires both permissions back |
-| src/types/task_raw.rs:121 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
-| src/types/task_raw.rs:153 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn |
-| src/types/task_raw.rs:179 | `struct PanicPayload` | view | opaque panic payload |
-| src/types/task_raw.rs:184 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
-| src/types/task_raw.rs:205 | `count_new_ref` | semantic | the count in the task's word grows by one, and the flags stay. Aborts if the count is in the upper half of its 56 bits, as `std::sync::Arc` does with its own. The contract also allows a count near 2^56, where another thread could see it wrap just before the abort; reaching one takes 2^55 threads inside this function |
-| src/types/task_raw.rs:225 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/task_raw.rs:239 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:40 | `struct TaskVTable` | view | the three functions that know the type of the future |
+| src/types/task_raw.rs:48 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
+| src/types/task_raw.rs:82 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
+| src/types/task_raw.rs:111 | `deallocate` | raw | no ensures; requires both permissions back |
+| src/types/task_raw.rs:122 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
+| src/types/task_raw.rs:154 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn |
+| src/types/task_raw.rs:180 | `struct PanicPayload` | view | opaque panic payload |
+| src/types/task_raw.rs:185 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
+| src/types/task_raw.rs:206 | `count_new_ref` | semantic | the count in the task's word grows by one, and the flags stay. Aborts if the count is in the upper half of its 56 bits, as `std::sync::Arc` does with its own. The contract also allows a count near 2^56, where another thread could see it wrap just before the abort; reaching one takes 2^55 threads inside this function |
+| src/types/task_raw.rs:226 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:240 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
 | src/types/waker.rs:40 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queue, log and sets are its own |
 | src/types/waker.rs:60 | `WakeCtx::from_parts` | semantic | the context carries the IDs given; the caller must be on the thread that the IDs name |
 | src/types/waker.rs:100 | `WakeCtx::queue` | semantic | returns the queue that the IDs name; does not unwind |

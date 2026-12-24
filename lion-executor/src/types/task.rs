@@ -96,7 +96,7 @@ impl TaskRef {
     self.ptr
   }
 
-  pub closed spec fn sm_id(self) -> InstanceId {
+  pub closed spec fn ticket_issuer(self) -> InstanceId {
     self.token@.token.instance_id()
   }
 
@@ -129,7 +129,7 @@ impl TaskRef {
   pub(super) proof fn lemma_token(tracked &self)
     ensures
       self.ref_token().wf(self.ptr()) && self@ == self.ptr()@.addr,
-      self.sm_id() == self.ref_token().token.instance_id(),
+      self.ticket_issuer() == self.ref_token().token.instance_id(),
       self.id() == self.ref_token().header().id@,
       self.ctx_ids() == self.ref_token().header().ctx.ids(),
       self.accepted() == self.ref_token().accepted is Some,
@@ -146,7 +146,7 @@ impl TaskRef {
       r@ == ptr@.addr,
       r.ref_token() == token@,
       r.accepted() == token@.accepted is Some,
-      r.sm_id() == token@.token.instance_id(),
+      r.ticket_issuer() == token@.token.instance_id(),
   {
     TaskRef { ptr, token }
   }
@@ -175,7 +175,7 @@ impl TaskRef {
       self.accepted(),
     ensures
       if r.0 {
-        r.1@ matches Ok(noted) && noted.sm_id() == self.sm_id()
+        r.1@ matches Ok(noted) && noted.ticket_issuer() == self.ticket_issuer()
       } else {
         r.1@ is Err
       },
@@ -208,7 +208,7 @@ impl TaskRef {
       if r.0 {
         r.1@ matches Ok(won) && won.of(*self)
       } else {
-        r.1@ matches Err(noted) && noted.sm_id() == self.sm_id()
+        r.1@ matches Err(noted) && noted.ticket_issuer() == self.ticket_issuer()
       },
   {
     proof { use_type_invariant(self); }
@@ -247,7 +247,7 @@ impl TaskRef {
   // memory that this reference alone keeps, as unlocking may still touch it.
   pub fn wake(self, one: Tracked<OneWake>) -> (r: Tracked<WakeNoted>)
     requires self.accepted(),
-    ensures r@.sm_id() == self.sm_id(),
+    ensures r@.ticket_issuer() == self.ticket_issuer(),
   {
     self.wake_by_ref(one)
   }
@@ -256,7 +256,7 @@ impl TaskRef {
   /// it goes to the back of the queue afterwards.
   pub fn wake_by_ref(&self, Tracked(one): Tracked<OneWake>) -> (r: Tracked<WakeNoted>)
     requires self.accepted(),
-    ensures r@.sm_id() == self.sm_id(),
+    ensures r@.ticket_issuer() == self.ticket_issuer(),
   {
     let ctx = &self.header().ctx;
     let (is_here, Tracked(here)) = ctx.is_here();
@@ -299,7 +299,7 @@ pub tracked struct Won {
 impl Won {
   pub open spec fn of(self, task: TaskRef) -> bool {
     let k = task.ctx_ids();
-    &&& self.ticket.instance_id() == task.sm_id() && self.ticket.value() == Some(Place::Sent)
+    &&& self.ticket.instance_id() == task.ticket_issuer() && self.ticket.value() == Some(Place::Sent)
     &&& self.member.id() == k.members && self.member@ == task@
     &&& self.slot.instance_id() == k.queue.sm && self.slot.value() == task.id()
   }
@@ -309,7 +309,7 @@ impl Clone for TaskRef {
   fn clone(&self) -> (r: Self)
     ensures
       r@ == self@,
-      r.sm_id() == self.sm_id(),
+      r.ticket_issuer() == self.ticket_issuer(),
       r.id() == self.id() && r.ctx_ids() == self.ctx_ids(),
       r.ref_token().header() == self.ref_token().header(),
       r.accepted() == self.accepted(),
@@ -385,7 +385,7 @@ impl View for Turn {
 impl Turn {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    &&& self.token@.instance_id() == self.task.sm_id()
+    &&& self.token@.instance_id() == self.task.ticket_issuer()
     &&& self.member@@ == self.task@ && self.member@.id() == self.task.spec_header().ctx.ids().members
     &&& self.task.accepted()
   }
@@ -409,7 +409,7 @@ impl Turn {
 
   pub(super) fn new(task: TaskRef, token: Tracked<TaskSm::ticket>, member: Tracked<GhostSingleton<nat>>) -> (r: Self)
     requires
-      token@.instance_id() == task.sm_id(),
+      token@.instance_id() == task.ticket_issuer(),
       member@@ == task@ && member@.id() == task.ref_token().header().ctx.ids().members,
       task.accepted(),
     ensures
@@ -437,7 +437,7 @@ impl OwnerToken {
     self.owner.value().0.value()
   }
 
-  pub open spec fn sm_id(self) -> InstanceId {
+  pub open spec fn ticket_issuer(self) -> InstanceId {
     self.owner.instance_id()
   }
 
@@ -500,8 +500,8 @@ impl LiveTask {
     LiveTask { ptr, token }
   }
 
-  pub closed spec fn sm_id(self) -> InstanceId {
-    self.token@.sm_id()
+  pub closed spec fn ticket_issuer(self) -> InstanceId {
+    self.token@.ticket_issuer()
   }
 
   pub closed spec fn spec_header(self) -> TaskHeader {
@@ -545,8 +545,8 @@ impl NewParts {
 
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    &&& self.live@ == self.task@ && self.live.sm_id() == self.task.sm_id()
-    &&& self.newcomer@.instance_id() == self.task.sm_id()
+    &&& self.live@ == self.task@ && self.live.ticket_issuer() == self.task.ticket_issuer()
+    &&& self.newcomer@.instance_id() == self.task.ticket_issuer()
     &&& self.waiting@.element() == self.id() && self.waiting@.instance_id() == self.ctx_ids().tasks
   }
 
@@ -561,7 +561,7 @@ impl NewParts {
     requires
       task.wf(ptr),
       owner.wf(ptr) && owner.future.pollable(),
-      owner.sm_id() == task.token.instance_id(),
+      owner.ticket_issuer() == task.token.instance_id(),
       newcomer@.instance_id() == task.token.instance_id(),
       waiting@.element() == task.header().id@ && waiting@.instance_id() == task.header().ctx.ids().tasks,
     ensures
@@ -585,8 +585,8 @@ impl NewTask {
 
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    &&& self.live@ == self.task@ && self.live.sm_id() == self.task.sm_id()
-    &&& self.newcomer@.instance_id() == self.task.sm_id()
+    &&& self.live@ == self.task@ && self.live.ticket_issuer() == self.task.ticket_issuer()
+    &&& self.newcomer@.instance_id() == self.task.ticket_issuer()
     &&& self.fresh@.element() == self.id() && self.fresh@.instance_id() == self.ctx_ids().tasks
   }
 
@@ -600,7 +600,7 @@ impl NewTask {
         &&& task.wf(ptr) && task.accepted is None
         &&& task.header().ctx.ids() == self.ctx_ids()
         &&& owner.wf(ptr) && owner.future.pollable()
-        &&& owner.sm_id() == task.token.instance_id()
+        &&& owner.ticket_issuer() == task.token.instance_id()
         &&& owner.header().ctx == task.header().ctx && owner.header().id == task.header().id
         &&& newcomer.instance_id() == task.token.instance_id()
         &&& fresh.instance_id() == self.ctx_ids().tasks && fresh.element() == task.header().id@
@@ -764,7 +764,7 @@ impl LiveTasks {
   /// The tasks that are in both are the same.
   pub open spec fn keeps(self, old: Self) -> bool {
     forall |r: nat| self@.contains(r) && old@.contains(r) ==>
-      #[trigger] self.id(r) == old.id(r) && self.sm_id(r) == old.sm_id(r)
+      #[trigger] self.id(r) == old.id(r) && self.ticket_issuer(r) == old.ticket_issuer(r)
   }
 
   spec fn id_at(self, i: int) -> TID {
@@ -804,8 +804,8 @@ impl LiveTasks {
   }
 
   /// Which allocation the address `r` stands for.
-  pub closed spec fn sm_id(self, r: nat) -> InstanceId {
-    self.owners@[self.index(r)].sm_id()
+  pub closed spec fn ticket_issuer(self, r: nat) -> InstanceId {
+    self.owners@[self.index(r)].ticket_issuer()
   }
 
   spec fn owner_ok(self, i: int) -> bool {
@@ -916,7 +916,7 @@ impl LiveTasks {
       token.wf(ptr),
       ptr@.addr == self.tasks@[i]@.addr,
     ensures
-      token.token.instance_id() == self.owners@[i].sm_id(),
+      token.token.instance_id() == self.owners@[i].ticket_issuer(),
       token.token.element() == self.owners@[i].owner.value().0,
       ptr == self.tasks@[i],
   {
@@ -932,7 +932,7 @@ impl LiveTasks {
       token.wf(ptr),
       self@.contains(ptr@.addr as nat),
     ensures
-      token.token.instance_id() == self.sm_id(ptr@.addr as nat),
+      token.token.instance_id() == self.ticket_issuer(ptr@.addr as nat),
       token.header().id@ == self.id(ptr@.addr as nat),
       token.header().ctx.ids() == self.ids(),
   {
@@ -941,12 +941,12 @@ impl LiveTasks {
     assert(self.owner_ok(self.index(ptr@.addr as nat)));
   }
 
-  pub(super) proof fn lemma_same_sm(tracked &self, tracked task: &TaskRef)
+  pub(super) proof fn lemma_same_ticket_issuer(tracked &self, tracked task: &TaskRef)
     requires
       self.wf(),
       self@.contains(task@),
     ensures
-      task.sm_id() == self.sm_id(task@),
+      task.ticket_issuer() == self.ticket_issuer(task@),
       task.id() == self.id(task@),
   {
     use_type_invariant(task);
@@ -1028,7 +1028,7 @@ impl LiveTasks {
       assert(0 <= self.index(addr) < self.tasks@.len() && self.tasks@[self.index(addr)]@.addr == addr);
       assert(self.index(addr) == idx);
       assert forall |r: nat| old(self)@.contains(r) implies
-        #[trigger] self.id(r) == old(self).id(r) && self.sm_id(r) == old(self).sm_id(r) by {
+        #[trigger] self.id(r) == old(self).id(r) && self.ticket_issuer(r) == old(self).ticket_issuer(r) by {
         let i = old(self).lemma_index_of(r);
         old(self).lemma_index_of(r);
         self.lemma_contains_index(i);
@@ -1066,7 +1066,7 @@ impl LiveTasks {
       old(self).here@@ == old(self).ids().thread,
       !old(self).set@@.contains(task@),
       task.spec_header().ctx.ids() == old(self).ids(),
-      newcomer.instance_id() == task.sm_id(),
+      newcomer.instance_id() == task.ticket_issuer(),
       !old(turn)@.contains(task@),
       old(turn).id() == old(self).ids().turn,
     ensures
@@ -1127,7 +1127,7 @@ impl LiveTasks {
     ensures
       r@.wf(ptr),
       r@.header() == token.header(),
-      r@.sm_id() == token.sm_id(),
+      r@.ticket_issuer() == token.ticket_issuer(),
       r@.owner.value().1 == idx,
       r@.future == token.future,
       r@.turn == token.turn,
@@ -1266,7 +1266,7 @@ impl LiveTasks {
         let drop_panic = self.remove(task, Ghost(i), Tracked(owner));
         proof {
           assert forall |r: nat| self@.contains(r) implies
-            #[trigger] self.id(r) == old(self).id(r) && self.sm_id(r) == old(self).sm_id(r) by {
+            #[trigger] self.id(r) == old(self).id(r) && self.ticket_issuer(r) == old(self).ticket_issuer(r) by {
             old(self).lemma_index_of(r);
             assert(before.index(r) == old(self).index(r));
             assert(before.id(r) == old(self).id(r));
@@ -1291,7 +1291,7 @@ impl LiveTasks {
             }
           }
           assert forall |r: nat| self@.contains(r) implies
-            #[trigger] self.id(r) == old(self).id(r) && self.sm_id(r) == old(self).sm_id(r) by {
+            #[trigger] self.id(r) == old(self).id(r) && self.ticket_issuer(r) == old(self).ticket_issuer(r) by {
             old(self).lemma_index_of(r);
             let j = old(self).index(r);
             assert(self.index(r) == j);
@@ -1317,7 +1317,7 @@ impl LiveTasks {
       old(self).members@.id() == old(self).ids().members,
       old(self).members@@ == old(self).set@@,
       old(self).tasks@[i] == task.ptr,
-      task.sm_id() == owner.sm_id(),
+      task.ticket_issuer() == owner.ticket_issuer(),
       forall |j: int| #[trigger] old(self).owners@.contains_key(j) <==> 0 <= j < old(self).tasks@.len() && j != i,
       forall |j: int| 0 <= j < old(self).tasks@.len() && j != i ==> old(self).owner_ok(j),
       old(self).ids_ok_without(i),
@@ -1382,7 +1382,7 @@ impl LiveTasks {
     }
     proof {
       assert forall |r: nat| self@.contains(r) implies
-        #[trigger] self.id(r) == old(self).id(r) && self.sm_id(r) == old(self).sm_id(r) by {
+        #[trigger] self.id(r) == old(self).id(r) && self.ticket_issuer(r) == old(self).ticket_issuer(r) by {
         let j = self.lemma_index_of(r);
         let k = if j == i { last } else { j };
         old(self).lemma_contains_index(k);
@@ -1406,7 +1406,7 @@ impl Turn {
     Tracked(in_poll): Tracked<&mut TaskSm::in_poll>,
   ) -> (r: TaskRef)
     requires
-      old(in_poll).instance_id() == self.task.sm_id(),
+      old(in_poll).instance_id() == self.task.ticket_issuer(),
       future.ptr() == self.task.ptr() && future.finished(),
       self.holder() == Some(Place::Listed(old(set).id())),
       old(live).id() == self.task.spec_header().ctx.ids().live,
@@ -1459,11 +1459,11 @@ impl Turn {
     Tracked(polled): Tracked<Polled>,
   )
     requires
-      old(in_poll).instance_id() == self.task.sm_id(),
+      old(in_poll).instance_id() == self.task.ticket_issuer(),
       queue.key() == self.ctx_ids(),
       old(seen).instance_id() == queue.key().queue.sm,
-      turn.instance_id() == self.task.sm_id(),
-      polled.sm_id() == self.task.sm_id() && polled.turn() == turn.value(),
+      turn.instance_id() == self.task.ticket_issuer(),
+      polled.ticket_issuer() == self.task.ticket_issuer() && polled.turn() == turn.value(),
       self.holder() == Some(Place::Listed(old(set).id())),
     ensures
       final(set).id() == old(set).id(),
