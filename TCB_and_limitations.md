@@ -103,8 +103,11 @@ theorems:
   after the reactor may have freed it. Not covered: a socket used or dropped outside its own
   runtime. One that is dropped there is deregistered from the OS, but its reactor's proofs do
   not hear of it, and its wakers live until that reactor polls again. One that is polled there
-  stores its waker, but the log entry goes to the wrong reactor, and the wake can be lost. Also
-  not covered: `reactor/enter.rs`, the raw pointer to the current reactor.
+  stores its waker, but the log entry goes to the wrong reactor. Its wake comes only when its own
+  runtime runs, as in Tokio, and between threads it can be lost. A sleep that is polled in
+  another runtime moves there; the old timer stays in the first until its time. Several
+  runtimes on one thread are tested in `lion-utility/tests/runtime_context.rs`. Also not
+  covered: `reactor/enter.rs`, which holds the current reactor.
 - **What nothing proves about a `park`**: that it handles every event it polled, waits no longer
   than asked, or frees what was released. A `park` that skips its events verifies. The proofs
   say what a handled event does.
@@ -113,19 +116,16 @@ theorems:
   `deregister_timer` run although they require that list to be empty. Their code handles it, but
   only a test covers that (`handle.rs::timers_work_after_a_waker_panicked`).
 - **Code that runs while the reactor is borrowed**: `park` wakes tasks, frees released sockets
-  with their wakers, and flushes the last timer. If a waker that is not Lion's own uses the
-  reactor in its `wake`, `clone` or `drop`, there are two `&mut Reactor` at once.
+  with their wakers, and flushes the last timer. The current reactor is a counted `RefCell`, so
+  a waker that is not Lion's own cannot get a second `&mut Reactor` there. If it registers a
+  timer or socket, or sets a waker, it panics. A timer that it drops stays until its time, and
+  of a socket that it drops, the reactor's proofs do not hear.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
   - *Shown*: a `JoinHandle` never finishes if its task panicked or its runtime was dropped
     first. Nothing ever produces `JoinError`.
-  - *Shown*: with two runtimes on one thread, the one created last stays the current reactor. A
-    task spawned on the first can hang in a sleep; and when the second is dropped, a sleep on
-    the first panics.
-  - *Shown* (Miri): the current reactor is a raw pointer (`reactor/enter.rs`). It dangles if the
-    reactor is dropped while its `ReactorGuard` lives, or if a waker in it owns a `Sleep`: a use
-    after free from safe code. Under Rust's aliasing rules it is invalid even in ordinary use,
-    once a runtime has used a timer.
+  - *Only reasoned*: if a waker panics inside `park`, the later events of that poll are lost,
+    and the OS does not send them again. If the caller goes on, their sockets may wait forever.
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
     than its reactor's can miss an event between the failed read and `set_waker`, and then
     sleeps forever.
@@ -420,7 +420,7 @@ invariants, which every function of `Reactor` keeps:
 | src/executor/ext.rs:83 | `Executor::try_recv_raw` | raw | no ensures — plain mpsc `try_recv`, no executor access, no claims about what comes out; that an accepted task's address is not in use is proven |
 | src/executor/ext.rs:183 | `Executor::park_raw` | raw | no ensures — reactor flush + park. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the local queue. Verified code logs the park |
 | src/executor/ext.rs:210 | `Executor::reset_interrupt_action` | raw | no ensures (opaque effect) — resets the park interrupt, returns whether there was one |
-| src/executor/ext.rs:242 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
+| src/executor/ext.rs:243 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
 
 One axiom, `same_address_same_task` (`src/types/task_raw.rs`): two permissions to task headers
 that coexist and have the same address are equal, because the allocator hands out no address
