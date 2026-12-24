@@ -197,12 +197,15 @@ theorems:
     no proof would see it. **So `collect_io_events` is tested, not proven**: the tests in `io_driver.rs` compare what a poll gives with what the
     OS has to say of sockets and pipes that are ready, closed or have an error (a refused
     UDP datagram, a pipe that nobody reads, a reset TCP connection), and of 300 at once, three times as many as one look at the OS
-    takes there. No test sees whether it reports *urgent data* of TCP: Lion does not ask the OS for that, so no such event comes, and urgent data
-    alone wakes nobody. Also that the poll keeps to its limit, that a logged wake
+    takes there. On Linux it also asks for *urgent data* of TCP: an event for it counts as readable, as mio cannot tell whether normal
+    data came, too. So urgent data alone wakes the reader in vain, which then waits on (tested). *Not tested*: that the poll keeps to its limit, that a logged wake
     wakes, and that `free_released` frees all that was released before the call.
   - It cannot clear a readiness bit, of any direction: `Readiness::clear` (`readiness.rs`) requires `os_has_no_more`, an
     uninterpreted claim that no verified code can show. The sockets are plain Rust, where nothing checks it: they must clear a
-    bit only after the OS had no more. `Marked` shows that the event was counted and that exactly its bits were set, but another thread may
+    bit only after the OS had no more. After a read that gave less than asked they clear it at once, unless `Seen::may_stop_early`: Linux
+    ends a read at urgent data, with more behind it. **`IoResource::has_urgent`, which says whether urgent data ever came, is
+    plain Rust that decides whether a bit is cleared: tested (`lion-utility/tests/short_reads.rs`), not proven.** A read or write that ends at the
+    OS's cap of one call, just below 2 GiB, clears nothing. `Marked` shows that the event was counted and that exactly its bits were set, but another thread may
     have cleared them since. A second call of `set` could set more bits. That loses no wake, but tasks may ask the OS in vain.
   - *Not covered*: that `park` reads the clock (the time in the log is only not before the last one), that a kept panic
     goes on at all, and that the poll waits as long as it may: a park that never waits verifies, and burns a core.

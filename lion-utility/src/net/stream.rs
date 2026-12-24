@@ -13,12 +13,12 @@ impl<R, W> std::fmt::Display for ReuniteError<R, W> {
 
 impl<R: std::fmt::Debug, W: std::fmt::Debug> std::error::Error for ReuniteError<R, W> {}
 
-/// `$self.$stream` is the stream.
 /// The OS gave or took less than it was asked for, of itself. It also stops just below 2 GiB (`MAX_RW_COUNT` in Linux).
 pub(crate) fn is_short(n: usize, len: usize) -> bool {
   0 < n && n < len && n < 1 << 30
 }
 
+/// `$self.$stream` is the stream.
 macro_rules! impl_read {
   ($T:ty, $self:ident => $stream:expr) => {
     impl AsyncRead for $T {

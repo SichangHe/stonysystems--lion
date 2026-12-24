@@ -60,6 +60,21 @@ fn urgent_data_does_not_stall_a_read() {
   }
 }
 
+/// It wakes the reader in vain, which must then wait on, and get what comes next.
+#[test]
+fn urgent_data_alone_is_no_data() {
+  let (here, mut there) = pair();
+  Runtime::new().unwrap().block_on(async move {
+    let mut stream = TcpStream::from_std(here).unwrap();
+    for _ in 0..3 {
+      send_urgent(&there);
+      assert!(timeout(Duration::from_millis(50), stream.read(&mut [0; 9])).await.is_err());
+      there.write_all(b"abc").unwrap();
+      assert_eq!(read_all(&mut stream, 3).await, b"abc");
+    }
+  });
+}
+
 /// The two sides on two threads, so that the urgent data comes at any point of a read.
 #[test]
 fn urgent_data_does_not_stall_an_exchange() {
