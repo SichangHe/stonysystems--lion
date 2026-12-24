@@ -10,6 +10,7 @@ struct MultiHandleInner {
   next: AtomicUsize,
 }
 
+/// Spreads tasks over the workers, which always run.
 #[derive(Clone)]
 pub struct MultiHandle {
   inner: Arc<MultiHandleInner>,
@@ -21,6 +22,7 @@ impl MultiHandle {
     self.inner.handles[idx].spawn(future)
   }
 
+  /// Of one worker.
   pub fn executor_handle(&self) -> &ExecutorHandle {
     &self.inner.handles[0]
   }
@@ -34,16 +36,16 @@ pub struct MultiRuntime {
 }
 
 impl MultiRuntime {
+  /// Starts `num_threads` threads. The one that calls `block_on` comes on top.
   pub fn new(num_threads: usize) -> std::io::Result<Self> {
-    assert!(num_threads >= 1, "need at least 1 thread");
+    assert!(num_threads >= 1, "need at least 1 worker");
 
     let main_runtime = Runtime::new()?;
-    let mut handles = vec![main_runtime.handle().clone()];
+    let mut handles = Vec::with_capacity(num_threads);
+    let mut shutdown_txs = Vec::with_capacity(num_threads);
+    let mut workers = Vec::with_capacity(num_threads);
 
-    let mut shutdown_txs = Vec::with_capacity(num_threads - 1);
-    let mut workers = Vec::with_capacity(num_threads - 1);
-
-    for _ in 1..num_threads {
+    for _ in 0..num_threads {
       // Park-friendly shutdown: the oneshot receiver registers a waker and the
       // idle worker parks in the reactor; a self-waking flag poll here would
       // busy-spin the worker thread at 100% CPU.

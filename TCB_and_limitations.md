@@ -179,8 +179,6 @@ theorems:
       read whose peer refuses. `try_io` for a write makes a later read wait for ever.
       `poll_read_ready` polls without a pause. `connect` tries only the first address, and names are
       looked up on the runtime's thread.
-    - `#[lion::main(flavor = "multi_thread")]` starts one thread. Some tasks of a runtime with several
-      threads run only during `block_on`. `spawn` panics in the destructor of a thread-local.
   - A socket can wait only on the thread of the runtime that it was made in. Elsewhere, a call that
     would have to wait gives an error of the kind `Unsupported`; one that need not wait works. Before,
     it could miss an event between the failed read and `set_waker`, and sleep forever.

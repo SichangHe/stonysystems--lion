@@ -139,19 +139,20 @@ pub mod runtime {
   }
 
   pub struct Builder {
-    num_threads: usize,
+    /// `None` for all on the thread that calls `block_on`.
+    num_threads: Option<usize>,
   }
 
   impl Builder {
     pub fn new_current_thread() -> Self {
-      Self { num_threads: 1 }
+      Self { num_threads: None }
     }
 
     pub fn new_multi_thread() -> Self {
       let num_cpus = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
-      Self { num_threads: num_cpus }
+      Self { num_threads: Some(num_cpus) }
     }
 
     pub fn enable_all(&mut self) -> &mut Self {
@@ -170,17 +171,19 @@ pub mod runtime {
       self
     }
 
+    /// Of `new_multi_thread`, besides the one that calls `block_on`. Panics if `n` is 0.
+    #[track_caller]
     pub fn worker_threads(&mut self, n: usize) -> &mut Self {
-      self.num_threads = n;
+      assert!(n > 0, "Worker threads cannot be set to 0");
+      self.num_threads = self.num_threads.map(|_| n);
       self
     }
 
     pub fn build(&mut self) -> std::io::Result<RuntimeInstance> {
-      if self.num_threads <= 1 {
-        Ok(RuntimeInstance::Single(Runtime::new()?))
-      } else {
-        Ok(RuntimeInstance::Multi(MultiRuntime::new(self.num_threads)?))
-      }
+      Ok(match self.num_threads {
+        None => RuntimeInstance::Single(Runtime::new()?),
+        Some(n) => RuntimeInstance::Multi(MultiRuntime::new(n)?),
+      })
     }
   }
 
@@ -197,6 +200,7 @@ pub mod runtime {
       }
     }
 
+    /// With several threads, of a worker: so its tasks run also without `block_on`.
     pub fn handle(&self) -> &crate::Handle {
       match self {
         RuntimeInstance::Single(rt) => rt.handle(),
