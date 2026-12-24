@@ -49,9 +49,10 @@ pub enum QueueEvent {
   /// Another worker stole these tasks: the first ones of the queue, in order. PLANNED: no code does this yet. The thief will log it
   /// in the log of this queue, in the hold of the lock in which it takes them.
   StolenBy { ids: Seq<TID>, thief: WorkerId },
-  /// The worker of this queue stole these tasks from another one. It takes the first straight to its poll. The others go before all
-  /// that is in this queue, in order. PLANNED, too: it will log this in the hold of the lock of its own queue.
-  StolenFrom { ids: Seq<TID>, victim: WorkerId },
+  /// The worker of this queue stole tasks from another one. `first` goes straight to its poll and never joins this queue. `rest`, which
+  /// may be empty, goes before all that is in this queue, in order. PLANNED, too: it will log this in the hold of the lock of
+  /// its own queue.
+  StolenFrom { first: TID, rest: Seq<TID>, victim: WorkerId },
   /// The worker looked, and nothing was there.
   FoundEmpty,
 }
@@ -112,7 +113,7 @@ pub open spec fn loses(e: ExecutorEvent, tid: TID) -> bool {
 
 /// tid came to this worker by a steal.
 pub open spec fn brings(e: ExecutorEvent, tid: TID) -> bool {
-  e matches ExecutorEvent::Queue(QueueEvent::StolenFrom { ids, .. }) && ids.contains(tid)
+  e matches ExecutorEvent::Queue(QueueEvent::StolenFrom { first, rest, .. }) && (first == tid || rest.contains(tid))
 }
 
 /// tid gets a place in the queue.

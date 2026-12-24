@@ -58,4 +58,18 @@ pub open spec fn steals_when_empty() -> ActionSafety<Log> {
   }
 }
 
+/// Right after a worker logs a steal, it logs the poll of the first task that it stole. This task was never in its queue, so the poll takes
+/// nothing out of it. PLANNED, like the steal.
+pub open spec fn first_stolen_is_polled(l: Log, i: int) -> bool {
+  l[i] matches ExecutorEvent::Queue(QueueEvent::StolenFrom { first, .. })
+    && (i + 1 < l.len() ==> is_poll_task_at(l, i + 1) && get_poll_task_id(l[i + 1]) == first && get_poll_consumed(l[i + 1]) == 0)
+}
+
+pub open spec fn stolen_task_runs_next() -> ActionSafety<Log> {
+  ActionSafety {
+    acceptance: |l: Log, i: int| is_theft_at(l, i),
+    validity: |l: Log, i: int| first_stolen_is_polled(l, i),
+  }
+}
+
 }

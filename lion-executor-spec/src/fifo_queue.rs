@@ -19,7 +19,7 @@ pub open spec fn queue_after(q: Seq<TID>, e: QueueEvent) -> Seq<TID> {
   match e {
     QueueEvent::Joined(j) => q.push(j.id),
     QueueEvent::StolenBy { ids, .. } => drop_n(q, ids.len()),
-    QueueEvent::StolenFrom { ids, .. } => drop_n(ids, 1) + q,
+    QueueEvent::StolenFrom { rest, .. } => rest + q,
     QueueEvent::FoundEmpty => q,
   }
 }
@@ -55,7 +55,7 @@ pub open spec fn has_live_entry(l: Log, i: int) -> bool {
 /// The event before i says that the worker stole some tasks, and tid is the first of them. So tid is polled next, and was never in this
 /// worker's queue.
 pub open spec fn just_stolen(l: Log, i: int, tid: TID) -> bool {
-  0 < i <= l.len() && (l[i - 1] matches ExecutorEvent::Queue(QueueEvent::StolenFrom { ids, .. }) && ids.len() > 0 && ids[0] == tid)
+  0 < i <= l.len() && (l[i - 1] matches ExecutorEvent::Queue(QueueEvent::StolenFrom { first, .. }) && first == tid)
 }
 
 /// A poll of a task that the worker just stole uses up no entry. Any other

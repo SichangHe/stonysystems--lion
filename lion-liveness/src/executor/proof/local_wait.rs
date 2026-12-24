@@ -163,7 +163,7 @@ pub open spec fn moves_back(e: ExecutorEvent) -> int {
   match e {
     ExecutorEvent::Outbound(OutboundCall::PollTask { consumed, .. }) => -(consumed as int),
     ExecutorEvent::Queue(QueueEvent::StolenBy { ids, .. }) => -(ids.len() as int),
-    ExecutorEvent::Queue(QueueEvent::StolenFrom { ids, .. }) => drop_n(ids, 1).len() as int,
+    ExecutorEvent::Queue(QueueEvent::StolenFrom { rest, .. }) => rest.len() as int,
     _ => 0,
   }
 }
@@ -199,8 +199,8 @@ pub proof fn place_after_event(l: Log, tid: TID, i: int, pos: int)
     assert(stolen_were_first(l, i));
     if pos < ids.len() { assert(ids[pos] == tid); }
     assert(q2[pos - ids.len()] == tid);
-  } else if let ExecutorEvent::Queue(QueueEvent::StolenFrom { ids, .. }) = e {
-    assert(q2[pos + drop_n(ids, 1).len()] == tid);
+  } else if let ExecutorEvent::Queue(QueueEvent::StolenFrom { rest, .. }) = e {
+    assert(q2[pos + rest.len()] == tid);
   } else {
     assert(q2[pos] == tid);
   }
