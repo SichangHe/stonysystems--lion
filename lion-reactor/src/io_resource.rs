@@ -680,21 +680,29 @@ mod tests {
     new.iter().any(|(resource, _)| Arc::as_ptr(resource).addr() == freed)
   }
 
-  /// The OS may still send events for the resource then.
+  /// The OS still sends events for the resource then.
   #[test]
-  fn after_a_failed_deregistration_the_memory_stays_as_long_as_the_reactor() {
-    let reactor = reactor();
-    let guard = ReactorGuard::new(&reactor);
-    let (a, never_registered) = UnixStream::pair().unwrap();
-    let resource = register(&a);
-    let result = resource.driver().deregister(&resource, &mut Source::new(&never_registered));
-    assert!(matches!(result, IoResult::Err(_)));
-    let weak = Arc::downgrade(&resource);
-    drop(resource);
-    reactor.borrow_mut().park(Some(Duration::from_millis(0)));
-    assert_eq!(weak.strong_count(), 1);
-    drop((guard, reactor));
-    assert_eq!(weak.strong_count(), 0);
+  fn a_failed_deregistration_frees_at_the_next_poll() {
+    // Another number than that of the source, or one that the OS refuses.
+    for is_refused in [false, true] {
+      let reactor = reactor();
+      let _guard = ReactorGuard::new(&reactor);
+      let (a, mut b) = UnixStream::pair().unwrap();
+      let resource = register(&a);
+      let weak = Arc::downgrade(&resource);
+      let result = if is_refused {
+        let result = resource.driver().deregister(&resource, &mut Source::new(&b));
+        drop(resource);
+        result
+      } else {
+        resource.deregister(&b)
+      };
+      assert!(matches!(result, IoResult::Err(_)));
+      reactor.borrow_mut().park(Some(Duration::from_millis(0)));
+      assert_eq!(weak.strong_count(), 0);
+      b.write_all(b"x").unwrap();
+      reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
+    }
   }
 
   /// The last event of a stream may come with its last data.

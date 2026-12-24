@@ -171,6 +171,8 @@ theorems:
   stay until just before the next `park` (`pending_deregister`), and the proofs allow for that. The
   log has no deregistration if the sleep is dropped in another runtime or outside of all, or by a
   waker while `park` calls it. Also not covered: `reactor/enter.rs`, which holds the current reactor.
+  If the OS refuses to forget a socket, its memory is freed before the next poll all the same. Events that still come
+  for it are ignored, as no number is used twice (plain Rust; `io_resource.rs` tests both).
 - **No theorem on the log forbids waking a timer that was deregistered or has fired.**
   `timer_waker_validity` speaks only of wakes of timers that are still registered. The code does
   not do it: `park` runs only when nothing is in `pending_deregister`, and then the wheel holds
@@ -266,9 +268,6 @@ theorems:
     - In a runtime of several threads, a task given to the thread that calls `block_on` runs only while somebody is inside
       `block_on`: one of N tasks of `MultiHandle::spawn`, all of `RuntimeInstance::handle`, and all that `lion::spawn`
       starts in `block_on` or in such a task.
-  - *Only reasoned*: sockets ignore a failed deregistration when they are dropped. It means that
-    somebody else closed the descriptor. Their memory
-    then stays as long as the reactor.
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
     the next deadline. `park` also looks for due timers with the time from before its poll, so a
     timer that became due during the poll needs one more `park`.
