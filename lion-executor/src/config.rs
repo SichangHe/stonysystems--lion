@@ -27,7 +27,7 @@ impl Default for RuntimeConfig {
   fn default() -> Self {
   Self {
     event_interval: 128,
-    steal_limit: 128,
+    steal_limit: limit_from_env(),
     wake_limit: from_env("LION_WAKE_LIMIT") as usize,
     wake_every: from_env("LION_WAKE_EVERY"),
   }
@@ -37,4 +37,13 @@ impl Default for RuntimeConfig {
 /// Only for the trial: so that one build serves all measurements. 0 if it is not set.
 fn from_env(name: &str) -> u32 {
   std::env::var(name).map_or(0, |n| n.parse().unwrap_or_else(|_| panic!("{name} is no number")))
+}
+
+/// Only for measurements: `LION_STEAL_LIMIT`, where 0 switches stealing off. `RuntimeBuilder::steal_limit` and `never_steal` go before it.
+fn limit_from_env() -> usize {
+  static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+  *LIMIT.get_or_init(|| match std::env::var("LION_STEAL_LIMIT") {
+    Ok(n) => n.parse().expect("LION_STEAL_LIMIT is no number"),
+    Err(_) => 128,
+  })
 }
