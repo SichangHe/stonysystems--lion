@@ -17,6 +17,7 @@ pub mod types;
 mod current;
 mod handle;
 pub mod tls;
+pub mod coop;
 pub mod blocking;
 
 use std::future::Future;
