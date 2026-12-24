@@ -465,6 +465,5 @@ tests! {
   udp_refused
   #[ignore = "known problem: the reader waits for ever"]
   try_io_of_a_write_stops_a_read
-  #[ignore = "known problem: `spawn` panics"]
   spawn_in_a_thread_local_destructor
 }
