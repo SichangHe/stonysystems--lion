@@ -238,8 +238,8 @@ impl TaskRef {
 
   /// This and the next are what a waker does: see `TaskRef::accepted`.
   // TODO: slow: a wake on the worker's thread could hand this reference to the queue, instead of
-  // counting a new one there and dropping this one, two atomic changes. A `std` mutex cannot lie in
-  // memory that this reference alone keeps, as unlocking may still touch it.
+  // counting a new one there and dropping this one, two atomic changes. This lock allows
+  // that, as unlocking is one store.
   pub fn wake(self) -> (r: Tracked<WakeNoted>)
     requires self.accepted(),
     ensures r@.sm_id() == self.sm_id(),

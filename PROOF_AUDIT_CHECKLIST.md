@@ -44,11 +44,12 @@
 - [ ] Inventory `#[verifier::external]` / `#[verifier::external_fn_specification]` /
       `assume_specification`: the parts that bypass verification entirely.
 - [ ] Inventory **file-level `verus::trusted` markers** (`grep -rln "verus::trusted"`,
-      currently 28 files): confirm one by one that each file's content really belongs
+      currently 27 files): confirm one by one that each file's content really belongs
       to its declared trust category (utility whole-module glue / type wrappers / OS
       boundary), that it contains **no verus!{} proof code counted as verified**, and
       no undisclosed executable logic.
-- [ ] `grep -rn "exec_allows_no_decreases_clause"` returns empty: every exec loop is proven to end.
+- [ ] `grep -rn "exec_allows_no_decreases_clause"` returns only `Mutex::lock`, which
+      waits for other threads.
 - [ ] `grep -rn "Ghost::assume_new"` returns empty (ghost values must be legitimately
       constructed via Ghost(..)).
 - [ ] Full unsafe inventory (not just slab): `grep -rn "unsafe" <crate>/src` — currently

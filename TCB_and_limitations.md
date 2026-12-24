@@ -8,10 +8,10 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
-**Count**: 126 trusted `external_body` items: lion-reactor 57, lion-executor 54,
-lion-timer-wheel 11, lion-slab 4, lion-utility 0. By trust kind: 43 `semantic`,
-17 `ghost-log`, 40 `raw`, 26 `view` (definitions in §3). The ghost-log family of
-lion-reactor is macro-generated, so a raw grep undercounts (115 attribute lines for 126
+**Count**: 122 trusted `external_body` items: lion-reactor 57, lion-executor 50,
+lion-timer-wheel 11, lion-slab 4, lion-utility 0. By trust kind: 41 `semantic`,
+17 `ghost-log`, 40 `raw`, 24 `view` (definitions in §3). The ghost-log family of
+lion-reactor is macro-generated, so a raw grep undercounts (111 attribute lines for 122
 items); the §3 tables plus the macro-invocation list are the authoritative
 inventory. lion-executor writes its log in verified code. Beyond these: one axiom and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
@@ -57,10 +57,8 @@ theorems:
    drop, free); that they are called on live memory, by one owner, and free it once is
    proven. A waker's data pointer is trusted to stand for one counted reference, as the
    `RawWaker` contract demands.
-4. **The mutex of the queue** — `std::sync::Mutex` (`src/collections/mutex.rs`). Trusted: one thread at a
-   time holds it, and it gives back what was put in. All else about the queue is verified, also
-   that it is first in, first out, and that its log is right. Not claimed: that a thread that waits
-   for the lock gets it (see §2). The bits of a task are verified.
+4. **The lock of the queue** (`src/collections/mutex.rs`) is verified, down to vstd's atomics: one thread at a
+   time holds it, and it gives back what was put in. Not proven: that a thread that waits gets it (see §2).
 5. **Trusted data-structure models** — vstd-style ensures on `VecDeque`
    (FIFO-as-sequence semantics that the order of the queue rides on),
    the slot-mutation leaves of the timer wheel (including their exact
@@ -117,7 +115,8 @@ theorems:
   the commits between 9d834d9 and 0e73a26 as a whole.
 - **The lock of the queue may hold a thread up.** The worker takes it at every turn and twice in each
   park, any thread for each task it adds. No user code runs while it is held, only a few steps. But the system may stop a
-  thread just then, and `std::sync::Mutex` does not promise who gets it next. That the worker gets it falls under
+  thread just then, and this lock does not promise who gets it next: those that wait spin, and
+  then yield to the system, over and over. That the worker gets it falls under
   the assumption that a tick ends, and that others get it under the one that each `Waking` is
   followed by its `Joined` in time.
 - **Two runtimes on one thread can mix up timers and sockets.** A timer or socket that was made in runtime A, but
@@ -190,7 +189,8 @@ theorems:
   deadline); weakening it to non-decreasing would require a replacement
   progress source (e.g. a time-advances-across-park clause) and is left as
   future work.
-- **All loops are proven to end.** No `exec_allows_no_decreases_clause` is left. A tick has a
+- **All loops but one are proven to end.** The only `exec_allows_no_decreases_clause` is on `Mutex::lock`, which
+  waits for other threads. A tick has a
   fixed number of turns, however many tasks other threads add.
 - **SMT resource-limit (`rlimit`) debt**: the project policy is
   `#[verifier::rlimit(N)]` with N ≤ 50 for new proofs. A legacy corpus of ~68
@@ -230,8 +230,8 @@ file:line is the `reactor_log_action!` invocation site —
 the single external_body attribute lives in the macro body (reactor ext.rs:91,
 only lion-reactor has such a macro), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
-of this, `grep -rn "verifier::external_body"` is auxiliary only (115 attribute
-lines stand for the 126 items); the AUTHORITATIVE inventory is these tables plus
+of this, `grep -rn "verifier::external_body"` is auxiliary only (111 attribute
+lines stand for the 122 items); the AUTHORITATIVE inventory is these tables plus
 the two macro-invocation lists. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -248,7 +248,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 126 items = 43 semantic + 17 ghost-log + 40 raw + 26 view.
+Tally: 122 items = 41 semantic + 17 ghost-log + 40 raw + 24 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -318,7 +318,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/poll.rs:5 | `struct Poll` | view | opaque wrapper of `mio::Poll` |
 | src/types/poll.rs:13 | `Poll::view` | view | uninterpreted spec view (`int`) |
 
-### lion-executor (54 items)
+### lion-executor (50 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
@@ -340,11 +340,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/instant.rs:34 | `Instant::less_than` | raw | no ensures (opaque effect) |
 | src/types/instant.rs:40 | `Instant::duration_since` | raw | no ensures (opaque effect) — saturating subtraction |
 | src/types/instant.rs:48 | `From<ReactorInstant>` | raw | no ensures (opaque effect) |
-| src/collections/mutex.rs:15 | `struct Mutex<K, V, P>` | view | opaque wrapper of `std::sync::Mutex`; uninterpreted `constant`, the value that the invariant `P` is about |
-| src/collections/mutex.rs:25 | `struct Held` | view | opaque wrapper of `MutexGuard`: the right to unlock, once. A guard that is lost, for example in a panic, leaves the mutex locked |
-| src/collections/mutex.rs:37 | `Mutex::new` | semantic | has the constant given; requires that `P` holds for the proof value put in |
-| src/collections/mutex.rs:45 | `Mutex::lock` | semantic | gives out a proof value for which `P` holds, so one thread at a time has it. Does not say that a thread that waits gets the lock at some time |
-| src/collections/mutex.rs:61 | `Held::unlock` | raw | no ensures; requires a proof value for which `P` holds |
+| src/collections/mutex.rs:118 | `wait` | raw | no ensures: spins, or yields to the system |
 | src/types/reactor.rs:9 | `struct Reactor` | view | opaque wrapper of lion-reactor `Reactor` |
 | src/types/reactor.rs:16 | `Reactor::new` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:14 | `Duration::view` | view | uninterpreted spec view (`nat`) |
@@ -452,7 +448,7 @@ trusted), `std::task::Waker` cloning/waking, plus the macro-generated ghost-log
 action family (each trusted to append exactly one history event and touch
 nothing else). `Reactor::new` is verified: only the mio handles are opaque.
 
-**lion-executor (54).** The mutex of the queue, the single point where arbitrary user code runs
+**lion-executor (50).** The single point where arbitrary user code runs
 (`poll_future`, a free function with no executor access), the memory of
 a task and its `Drop` and waker glue, and a semantic `VecDeque` FIFO model that the
 order of the queue rides on. TID freshness, both logs and their

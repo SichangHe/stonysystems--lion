@@ -10,8 +10,7 @@
 //! TODO: slow: each turn takes the lock once, and so does each task that joins, two atomic
 //! changes each time, also if the worker is alone. A thread that is stopped while it has the lock
 //! holds up all others. Better: a slot for the next task that only the worker uses, or the
-//! worker takes all entries at once. For a lock that is proven instead of trusted, see branch
-//! `own-lock`.
+//! worker takes all entries at once.
 
 use vstd::cell::pcell::{self, PCell};
 use vstd::cell::CellId;
