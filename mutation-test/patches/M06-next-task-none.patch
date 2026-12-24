@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/executor/next_task.rs b/lion-executor/src/executor/next_task.rs
-index d6b3a18..0c7c6bf 100644
+index b5ca4ed..f3d4825 100644
 --- a/lion-executor/src/executor/next_task.rs
 +++ b/lion-executor/src/executor/next_task.rs
-@@ -110,6 +110,8 @@ impl Executor {
+@@ -103,6 +103,8 @@ impl Executor {
          }
        }),
    {

@@ -1,15 +1,15 @@
 diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
-index efb4388..e6cc51f 100644
+index daed72a..051b186 100644
 --- a/lion-executor/src/types/queues.rs
 +++ b/lion-executor/src/types/queues.rs
-@@ -646,6 +646,10 @@ impl WokenQueue {
-         before, *g, self.key(), n, id, if before.entries[id].flags.value() is Idle { Some(id) } else { None });
+@@ -551,6 +551,10 @@ impl WokenQueue {
+         if before.entries[id].flags.value() is Idle { Some(Joined { id, how: How::Woken }) } else { None });
      }
      if let Flags::Idle = flags {
 +      // M12: the task counts as queued, but is not
 +      locked.unlock();
 +      return Woken::Already(Tracked(noted.tracked_unwrap()));
 +      #[allow(unreachable_code)]
-       let joined = locked.push(TaskPtr { ptr: task.raw() }, Ghost(Entry { id, spawned: false }));
+       let joined = locked.push(TaskPtr { ptr: task.raw() }, Ghost(Joined { id, how: How::Woken }), Tracked(None));
        locked.unlock();
        Woken::Joined(joined)
