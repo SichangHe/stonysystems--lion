@@ -4,7 +4,6 @@
 use lion_timer_wheel::TimerWheel;
 use vstd::prelude::Ghost;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::Arc;
 use std::task::Waker;
 
 #[test]

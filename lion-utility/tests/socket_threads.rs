@@ -265,7 +265,7 @@ fn accept_on_several_threads() {
 
 /// Two threads take messages from one `UdpSocket` and send the answers with it, and neither is its reactor's.
 #[test]
-#[cfg_attr(miri, ignore = "Miri knows no datagram sockets")]
+#[cfg_attr(miri, ignore = "Miri has no UDP")]
 fn two_threads_use_one_udp_socket() {
   const N: u32 = 3000;
   Runtime::new().unwrap().block_on(async {
