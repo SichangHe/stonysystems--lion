@@ -444,7 +444,7 @@ impl Pool {
         }
         let is_too_many = state.n_active() >= self.n_allowed(&state) && !state.is_closed;
         if is_too_many && state.spare == Spare::Gone && !state.tasks.is_empty() {
-          // It became a worker when all were blocked, and no more could start.
+          // It became a worker when all were blocked, and no more could start. Or it never started.
           state.spare = Spare::Watching;
           state.workers[place] = None;
           match self.watch(state) {
@@ -550,6 +550,7 @@ impl Pool {
       if state.n_active() == 0 && !state.tasks.is_empty() {
         // All are blocked, and no more may start, or the OS refuses.
         state.spare = Spare::Gone;
+        state.n_grow = 1;
         return Some(state);
       }
     }
@@ -579,7 +580,7 @@ impl Pool {
     drop(state);
     // Of many, about every n-th. If all of those sleep, so do the others, or nearly all.
     let step = asked.len().div_ceil(MAX_ASKED);
-    // Each time others, as `epoch` goes on.
+    // Others in each epoch.
     let sleeping: Vec<_> = asked.iter().skip(epoch as usize % step).step_by(step).filter(|(.., stat)| is_sleeping(stat)).collect();
     let all_sleep = sleeping.len() == (asked.len() - epoch as usize % step).div_ceil(step);
     let sleeping = if all_sleep { asked.iter().collect() } else { sleeping };
@@ -643,7 +644,7 @@ fn is_picked(every: u32) -> bool {
 /// In seconds.
 #[derive(Clone, Copy, Default)]
 struct TimeSpent {
-  /// Without a core, except, if measured exactly, for the time it waited for one. Else, 0 if the thread never
+  /// Without a core, except, if measured exactly and the OS tells, for the time it waited for one. Else, 0 if the thread never
   /// gave its own up.
   waited: f64,
   on_cpu: f64,
