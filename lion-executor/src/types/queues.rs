@@ -514,7 +514,7 @@ impl WokenQueue {
   /// worker does that afterwards.
   ///
   /// A woken task goes into the queue of its own worker, and no other: this asks for that worker's queue
-  /// (`key`), and `WakeNoted::told` takes only a `Joined` of that queue.
+  /// (`key`). `WakeNoted::told` takes a `Joined` of any worker of the runtime, but a task joins only a queue that has it in its list.
   pub(super) fn wake(
     &self, task: &TaskRef, word: u64, Tracked(seen): Tracked<TaskSm::owners>, Tracked(one): Tracked<OneWake>,
   ) -> (r: Woken)

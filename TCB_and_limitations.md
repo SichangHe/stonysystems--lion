@@ -389,7 +389,9 @@ theorems:
   `stealing/proof/every_task_finishes.rs` proves it, for a task that may itself be stolen, any number of times. No code steals yet, and
   that the code will do only the steps in `stealing/spec/steps.rs` is still to be proven of it. It counts the ticks of the worker that
   owns the task at that moment. If this worker hangs, the theorem says nothing of the task. It needs one source of task IDs for all
-  workers; today each numbers its own. What it assumes is in `stealing/spec/assumptions.rs`.
+  workers, which `Seat::for_all` in lion-executor makes. What it assumes is in `stealing/spec/assumptions.rs`.
+  - **A tick may also end with a logged steal.** Proven of a tick that begins with a task in the queue is only that it polls
+    something, or that its log names a steal from this worker. No code steals today, so no log does: that is known by reading.
   - **Assumed, not proven: that a task which waits for a socket of another worker is woken in time.** After a steal this is the usual case.
     It falls under the assumption for waits for another task or thread (`somebody_wakes_in_time`). So it is assumed of Lion's own code,
     too: that worker goes on, hears that the socket is ready, and wakes all in the socket's list (`Waiters`). Only tests check it
@@ -693,9 +695,9 @@ invariants, which every function of `Reactor` keeps:
 | src/types/waker.rs:126 | `WakeCtx::block_on_woken_before_sleep` | semantic | `take_block_on_woken`; the sleep token gets what it returns |
 | src/types/waker.rs:143 | `WakeCtx::awake` | raw | no ensures: lowers the flag of the interrupt. Requires that the worker will not wait before it raises the flag again |
 | src/types/waker.rs:155 | `WakeCtx::tell` | semantic | ends the sleep of the worker, unless this is its thread. Takes the proof that a task joined, and hands out one (`Told`) that the worker was told of it |
-| src/executor/ext.rs:55 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
-| src/executor/ext.rs:67 | `Executor::flush_dropped_timers` | raw | ensures only that nothing but the reactor changes — takes the last dropped timer out of the wheel and drops its waker, which may run any code |
-| src/executor/ext.rs:78 | `Executor::park_raw` | semantic | the reactor's park, once: up to 100 ms if `wait`, else not at all. Requires the stage for that, and ensures that it needs a new look to wait again. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the queue. Verified code logs the park |
+| src/executor/ext.rs:50 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
+| src/executor/ext.rs:62 | `Executor::flush_dropped_timers` | raw | ensures only that nothing but the reactor changes — takes the last dropped timer out of the wheel and drops its waker, which may run any code |
+| src/executor/ext.rs:73 | `Executor::park_raw` | semantic | the reactor's park, once: up to 100 ms if `wait`, else not at all. Requires the stage for that, and ensures that it needs a new look to wait again. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the queue. Verified code logs the park |
 
 There is no axiom.
 
