@@ -205,7 +205,8 @@ theorems:
   do not contradict each other (three whole runs: `the_assumptions_can_hold` with one timer,
   `the_assumptions_can_hold_with_a_socket` with a socket, a timeout dropped early, and a wake by another thread that is held
   up before the task joins, and `the_assumptions_can_hold_for_a_server`, where the future of `block_on` accepts connections
-  and spawns a task for each), the wait in the queue, from the log of the queue on (`composed/proof/queue_place.rs`), and that a
+  and spawns a task for each), the wait in the queue, from the log of the queue on: a task that is in the queue, or on its way there after a
+  `Waking`, is polled in time (`composed/proof/queue_place.rs`, `queue_wait.rs`), and that a
   task that waits for a timer or a socket has its waker called in time (`composed/proof/reactor_wakes.rs`). Not proven:
   that the called waker puts the task into its queue (assumed), and the induction over the polls. The theorem
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
