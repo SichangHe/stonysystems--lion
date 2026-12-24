@@ -33,8 +33,9 @@ impl Executor {
     let locked = self.wake_ctx.queue().lock();
     let has_task = locked.len_before_sleep(Tracked(self.sleep.borrow_mut())) > 0;
     locked.unlock();
-    let block_on_woken = self.wake_ctx.block_on_woken_before_sleep(Tracked(self.sleep.borrow_mut()));
-    // If others have too much, this tick still has turns to steal it, or the next one has.
+    let block_on_woken = self.wake_ctx.block_on_woken_before_sleep(has_task, Tracked(self.sleep.borrow_mut()));
+    // If others have too much, this tick still has turns to steal it, or the next one has. After the call above: whoever adds a task after
+    // this look wakes this worker.
     let may_wait = !has_task && !block_on_woken && !self.sees_loot();
     self.park_action(may_wait);
     self.log_park_action();

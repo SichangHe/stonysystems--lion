@@ -146,8 +146,15 @@ theorems:
   - That a worker without tasks tries to steal, and whom it asks. `Executor::steal` asks all others once, from a random one on, each under
     its lock. Before a sleep `Executor::park` asks all once more. If one has a task, it does not sleep. Tested in
     `steal_tests.rs` and `lion/tests/stealing.rs`.
-  - **That a sleeping worker learns of a task that comes to another queue later.** Nobody tells it yet, so such a task may wait up to 100 ms
-    for a thief, or until its own worker is free.
+  - **That a sleeping worker learns of a task that comes to a busy one.** `src/crew.rs` wakes it: plain Rust, called by `WakeCtx::tell`,
+    `block_on_woken_before_sleep`, `awake` and the poll. **Nothing of it is proven.** A mistake there costs time, not a task: such a task
+    may wait up to 100 ms for a thief, or until its own worker is free. The wake of a task's own worker comes first and does not depend on it.
+    Whoever sends a task looks at the list of sleepers after the task joined; a worker looks at all queues after it entered the list. The first is so in
+    `tell`, which needs the proof that the task joined. The second is so in `Executor::park`, by reading. Miri tests both on a
+    copy of these steps (`crew.rs`, 32 seeds), and finds each of them turned round. `lion/tests/wakes_end_sleeps.rs` tests the real ones.
+    With one worker or `never_steal` there is no crew.
+  - **Known cost, not measured in detail:** before a sleep, an idle worker takes the lock of each other queue. Two tasks that wake each other in turn, beside
+    idle workers, are stolen again and again.
   - That these pairs come in the same order in both logs, and that at most one `StolenBy` per thief, the last, has no `StolenFrom` yet. Both are
     true, as a thief carries one loot at a time. Proven is only that one worker cannot steal twice before it has put the first loot down.
   - **What the theorem about steals (`lion-liveness/src/stealing/spec/steps.rs`) says of the steps of the code, and is not proven of the code.**
@@ -728,15 +735,15 @@ invariants, which every function of `Reactor` keeps:
 | src/types/task_raw.rs:215 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
 | src/types/task_raw.rs:234 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
 | src/types/task_raw.rs:248 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop` |
-| src/types/waker.rs:32 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> table -> context -> queue -> task; uninterpreted `ids`: the worker's number, and which queue, log and sets are its own |
-| src/types/waker.rs:48 | `WakeCtx::from_parts` | semantic | the context carries the IDs given |
-| src/types/waker.rs:81 | `WakeCtx::queue` | semantic | returns the queue that the IDs name; does not unwind |
-| src/types/waker.rs:92 | `WakeCtx::wake_block_on` | raw | no ensures: sets the flag for a wake of `block_on`'s own future, and ends the sleep if called on another thread |
-| src/types/waker.rs:103 | `WakeCtx::take_block_on_woken` | raw | no ensures: takes that flag |
-| src/types/waker.rs:110 | `WakeCtx::will_sleep` | semantic | notes the worker's thread, whose own wakes end no sleep, and raises the flag of the interrupt. The only way to the stage `AboutToSleep`, with nothing looked at yet |
-| src/types/waker.rs:127 | `WakeCtx::block_on_woken_before_sleep` | semantic | `take_block_on_woken`; the sleep token gets what it returns |
-| src/types/waker.rs:144 | `WakeCtx::awake` | raw | no ensures: lowers the flag of the interrupt. Requires that the worker will not wait before it raises the flag again |
-| src/types/waker.rs:156 | `WakeCtx::tell` | semantic | ends the sleep of the worker, unless this is its thread. Takes the proof that a task joined, and hands out one (`Told`) that the worker was told of it |
+| src/types/waker.rs:33 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> table -> context -> queue -> task; uninterpreted `ids`: the worker's number, and which queue, log and sets are its own |
+| src/types/waker.rs:51 | `WakeCtx::from_parts` | semantic | the context carries the IDs given |
+| src/types/waker.rs:84 | `WakeCtx::queue` | semantic | returns the queue that the IDs name; does not unwind |
+| src/types/waker.rs:95 | `WakeCtx::wake_block_on` | raw | no ensures: sets the flag for a wake of `block_on`'s own future, and ends the sleep if called on another thread |
+| src/types/waker.rs:106 | `WakeCtx::take_block_on_woken` | raw | no ensures: takes that flag |
+| src/types/waker.rs:113 | `WakeCtx::will_sleep` | semantic | notes the worker's thread, whose own wakes end no sleep, and raises the flag of the interrupt. The only way to the stage `AboutToSleep`, with nothing looked at yet |
+| src/types/waker.rs:131 | `WakeCtx::block_on_woken_before_sleep` | semantic | `take_block_on_woken`; the sleep token gets what it returns. If the worker has nothing to do, it also enters the list of sleepers of its runtime (`crew.rs`), of which nothing is promised or proven. A mistake there costs up to 100 ms |
+| src/types/waker.rs:152 | `WakeCtx::awake` | raw | no ensures: lowers the flag of the interrupt. Requires that the worker will not wait before it raises the flag again. Also takes the worker out of the list of sleepers (`crew.rs`, nothing proven; a mistake costs up to 100 ms) |
+| src/types/waker.rs:165 | `WakeCtx::tell` | semantic | ends the sleep of the worker, unless this is its thread. Takes the proof that a task joined, and hands out one (`Told`) that the worker was told of it. After that, if the worker is busy, it also wakes a sleeping one, which may steal the task (`crew.rs`). `Told` says nothing of this, and nothing of it is proven. A mistake costs up to 100 ms |
 | src/executor/ext.rs:50 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
 | src/executor/ext.rs:62 | `Executor::flush_dropped_timers` | raw | ensures only that nothing but the reactor changes — takes the last dropped timer out of the wheel and drops its waker, which may run any code |
 | src/executor/ext.rs:73 | `Executor::park_raw` | semantic | the reactor's park, once: up to 100 ms if `wait`, else not at all. Requires the stage for that, and ensures that it needs a new look to wait again. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the queue. Verified code logs the park |
@@ -759,6 +766,7 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 - The vtable functions behind the leaves above, and `block_on`.
 - `src/workers.rs`: which worker gets a new task or socket. Also that the worker with number i gets the interrupt of its own reactor: `Workers::start`, `StartingWorker` and, though Verus reads it, `Seat::for_all` in `src/types/table.rs`. With a wrong one, wakes wait for up to 100 ms. `lion/tests/wakes_end_sleeps.rs` tests it.
 - A waker that outlives its runtime keeps the table of all workers, and with it one open file per worker: the interrupt of its reactor. They close when the last such waker is dropped.
+- `src/crew.rs`: which workers sleep, and whom to wake for a task of a busy one. It has only numbers of workers, counts and interrupts: no queue, task or token.
 - `src/local_set.rs`: `LocalSet`.
 - `src/lib.rs`: `block_on_beside`, the `block_on` of a runtime of several threads.
 - `src/current.rs`: which runtime is the current one. It shares each reactor of the thread through an

@@ -13,6 +13,7 @@ use vstd::tokens::{InstanceId, KeyValueToken, ValueToken};
 use super::ids::IdSource;
 use super::queue_state::{QueueSm, Sleep, SleepStage, SleepToken};
 use lion_executor_spec::events::Joined;
+use crate::crew::{before_poll, Member};
 use crate::tls;
 use super::WorkerId;
 
@@ -40,6 +41,8 @@ pub struct WakeCtx {
   /// `block_on`'s own future was woken or yielded since its last poll. It is no task, so its
   /// wakes enter no queue; while this is set, the executor must not sleep.
   block_on_woken: AtomicBool,
+  /// Of a worker whose tasks others may steal. Set before it runs.
+  crew: OnceLock<Member>,
 }
 
 impl WakeCtx {
@@ -56,7 +59,7 @@ impl WakeCtx {
     ensures
       r.ids() == ids@,
   {
-    WakeCtx { interrupt, thread_id: OnceLock::new(), queue, block_on_woken: AtomicBool::new(false) }
+    WakeCtx { interrupt, thread_id: OnceLock::new(), queue, block_on_woken: AtomicBool::new(false), crew: OnceLock::new() }
   }
 
   /// The context of a new worker, with what its executor owns. `source` names the tasks of the whole runtime. Its queue gets
@@ -123,10 +126,11 @@ impl WakeCtx {
     self.interrupt.will_sleep();
   }
 
-  /// `take_block_on_woken` for the look before a sleep.
+  /// `take_block_on_woken` for the look before a sleep. If the worker has nothing to do, other workers' tasks may wake it from now on, so it must look
+  /// for them after this. `has_task`: whether it has one of its own.
   #[verifier::external_body]
   #[inline(always)]
-  pub fn block_on_woken_before_sleep(&self, Tracked(sleep): Tracked<&mut SleepToken>) -> (r: bool)
+  pub fn block_on_woken_before_sleep(&self, has_task: bool, Tracked(sleep): Tracked<&mut SleepToken>) -> (r: bool)
     requires
       old(sleep).id() == self.ids().queue.sm,
       old(sleep)@.stage is AboutToSleep,
@@ -137,22 +141,27 @@ impl WakeCtx {
         ..old(sleep)@
       }),
   {
-    self.take_block_on_woken()
+    let woken = self.take_block_on_woken();
+    if !has_task && !woken {
+      if let Some(me) = self.crew.get() { me.enter_list(); }
+    }
+    woken
   }
 
-  /// Nobody needs to end a sleep now. Only saves system calls.
+  /// Nobody needs to end a sleep now. Only saves system calls. `waited`: whether this was a sleep. If not, the worker saw a task.
   #[verifier::external_body]
   #[inline(always)]
-  pub fn awake(&self, sleep: Tracked<&SleepToken>)
+  pub fn awake(&self, waited: bool, sleep: Tracked<&SleepToken>)
     requires
       sleep@.id() == self.ids().queue.sm,
       // Otherwise a wake would be lost.
       sleep@@.stage == (SleepStage::Asleep { may_wait: false }),
   {
     self.interrupt.awake();
+    if let Some(me) = self.crew.get() { me.leave_list(!waited); }
   }
 
-  /// Tells the worker that a task joined: ends its sleep, unless this is its thread.
+  /// Tells the worker that a task joined: ends its sleep, unless this is its thread. If the worker is busy, then wakes another one, which steals.
   #[verifier::external_body]
   pub fn tell(&self, joined: Tracked<QueueSm::joined>) -> (r: Tracked<Told>)
     requires
@@ -161,9 +170,11 @@ impl WakeCtx {
       r@.queue() == joined@.instance_id(),
       r@.joined() == joined@.value(),
   {
-    if self.thread_id.get() != Some(&tls::thread_id()) {
+    let on_own_thread = self.thread_id.get() == Some(&tls::thread_id());
+    if !on_own_thread {
       self.interrupt.wake();
     }
+    if let Some(worker) = self.crew.get() { worker.has_task(on_own_thread); }
     Tracked::assume_new()
   }
 }
@@ -185,6 +196,13 @@ impl Told {
 }
 
 } // end verus!
+
+impl WakeCtx {
+  /// Before its worker runs.
+  pub(crate) fn join_crew(&self, worker: Member) {
+    let _ = self.crew.set(worker);
+  }
+}
 
 /// A waker's data pointer is a `TaskRef`'s; each waker owns one reference.
 struct TaskWaker;
@@ -229,6 +247,7 @@ pub(crate) fn with_task_context<R>(task: &TaskRef, f: impl FnOnce(&mut Context<'
       tls::CURRENT_TASK.set(self.0);
     }
   }
+  before_poll();
   let data = task.raw() as *const ();
   let _restore = Restore(tls::CURRENT_TASK.replace(data));
   let raw = RawWaker::new(data, TaskWaker::VTABLE);

@@ -14,6 +14,7 @@ mod framework;
 mod spec;
 mod proof;
 pub mod types;
+mod crew;
 mod current;
 mod handle;
 mod local_set;
