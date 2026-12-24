@@ -1,0 +1,14 @@
+--- a/lion-slab/src/slab.rs
++++ b/lion-slab/src/slab.rs
+@@ -255,6 +255,11 @@
+       result.is_some() ==> result.unwrap()@ == old(self)@[key as nat],
+       final(self).wf(),
+   {
++    // M56
++    self.ensure_slot(u64::MAX);
++    let _n = self.inner.len();
++    proof { assert(false); }
++    return None;
+     if key < self.offset {
+       assert(!old(self).spec_contains(key as nat));
+       assert(self@ =~= old(self)@.remove(key as nat));
