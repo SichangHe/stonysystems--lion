@@ -16,6 +16,9 @@ pub trait Invariant: Sized {
   type Id;
 
   spec fn inv(self, id: Self::Id) -> bool;
+
+  /// Whether one who has the lock may leave `after` where it found `self`.
+  spec fn may_become(self, after: Self) -> bool;
 }
 
 /// `std::sync::Mutex`, for which vstd has no specs.
@@ -45,7 +48,7 @@ impl<T: Invariant> Lock<T> {
     requires
       forall |value: &mut T| value.inv(self.id()) ==> #[trigger] f.requires((value,)),
       forall |value: &mut T, r: R| value.inv(self.id()) && #[trigger] f.ensures((value,), r)
-        ==> final(value).inv(self.id()),
+        ==> final(value).inv(self.id()) && value.may_become(*final(value)),
     ensures
       exists |value: &mut T| value.inv(self.id()) && #[trigger] f.ensures((value,), r)
         && self.has_changed(*value, *final(value)),

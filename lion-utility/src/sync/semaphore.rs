@@ -69,6 +69,13 @@ impl Invariant for State {
     &&& self.permits.wf() && self.permits.id() == id
     &&& self.queue.wf() && self.queue.gives() == grants_of(id) && !self.queue.has_permit()
     &&& none_missed(self.queue.next(), self.permits)
+    // Nobody waits for more than `PermitKernel::give` can give at once.
+    &&& forall |i: int| 0 <= i < self.queue.line().len() ==> (#[trigger] self.queue.line()[i]).n <= u32::MAX
+  }
+
+  /// So that `served::everyone_is_served` is about this code.
+  closed spec fn may_become(self, after: Self) -> bool {
+    exists |m: Move| #[trigger] moved(self, after, m)
   }
 }
 
@@ -170,6 +177,8 @@ spec fn polled(before: State, after: State, waits: Option<u64>, n: u32, step: St
     (None, Step::Waits(id)) => !is_in(line, id) && exists |waker: Waker|
       line_after == line.push(#[trigger] waiting(id, n as u64, waker)),
     (None, Step::Closed) => before.is_closed && line_after == line,
+    (None, Step::Has(grant)) => line_after == line && grant.n() == n && (n > 0 ==> before.queue.next() is None),
+    (Some(id), _) => line_after == line && exists |i: int| #[trigger] is_at(line, i, id) && line[i].turn is Waits,
     _ => line_after == line,
   }
 }
@@ -184,6 +193,7 @@ impl State {
       r matches Ok(grant) ==> grant.id() == old(self).permits.id() && grant.n() == n,
       final(self).permits.free() == old(self).permits.free() - if r is Ok { n as int } else { 0 },
       final(self).queue == old(self).queue && final(self).is_closed == old(self).is_closed,
+      r is Ok && n > 0 ==> old(self).queue.next() is None,
       (r matches Err(TryAcquireError::Closed)) == old(self).is_closed,
       r matches Err(TryAcquireError::NoPermits) ==>
         n > old(self).permits.free() || n > 0 && old(self).queue.next() is Some,
@@ -385,7 +395,7 @@ impl Semaphore {
         final(state).inv(id),
         r.0 matches Step::Has(grant) ==> grant.id() == id,
         own is Some ==> !(r.0 is NeedsWaker),
-        polled(*old(state), *final(state), waits, n, r.0),
+        moved(*old(state), *final(state), Move::Poll(waits, n, r.0)),
       {
         let mut own = own;
         let step = state.poll(waits, n, waker, &mut own);
@@ -443,7 +453,7 @@ impl Semaphore {
       ensures
         final(state).inv(id),
         r matches Ok(grant) ==> grant.id() == id && grant.n() == n,
-        final(state).queue == old(state).queue,
+        moved(*old(state), *final(state), if r is Ok { Move::Take(n as int) } else { Move::Look }),
       { state.try_take(n) })
   }
 
@@ -457,7 +467,7 @@ impl Semaphore {
     let ghost id = self.id();
     wake(self.state.with(|state: &mut State| -> (r: Option<Wakers>)
       requires old(state).inv(id),
-      ensures final(state).inv(id) && served(*old(state), *final(state), grant.n() as int, all_of(r)),
+      ensures final(state).inv(id) && moved(*old(state), *final(state), Move::Come(grant.n() as int, all_of(r))),
       { state.give_back(grant) }))
   }
 
@@ -468,7 +478,7 @@ impl Semaphore {
     let ghost id = self.id();
     let (wakers, _waker) = self.state.with(|state: &mut State| -> (r: (Option<Wakers>, Option<Waker>))
       requires old(state).inv(id),
-      ensures final(state).inv(id) && left(*old(state), *final(state), waiter, all_of(r.0)),
+      ensures final(state).inv(id) && moved(*old(state), *final(state), Move::Leave(waiter, all_of(r.0))),
       { state.leave(waiter) });
     wake(wakers)
   }
@@ -479,7 +489,7 @@ impl Semaphore {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: ())
       requires old(state).inv(id),
-      ensures final(state).inv(id) && final(state).queue == old(state).queue,
+      ensures final(state).inv(id) && moved(*old(state), *final(state), Move::Look),
       { state.permits.forget_held(grant) })
   }
 
@@ -495,7 +505,7 @@ impl Semaphore {
       requires old(state).inv(id),
       ensures
         final(state).inv(id),
-        r matches Ok(wakers) ==> served(*old(state), *final(state), n as int, all_of(wakers)),
+        moved(*old(state), *final(state), if let Ok(wakers) = r { Move::Come(n as int, all_of(wakers)) } else { Move::Look }),
       { state.add(n) })?;
     Ok(wake(wakers))
   }
@@ -505,7 +515,7 @@ impl Semaphore {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: usize)
       requires old(state).inv(id),
-      ensures final(state).inv(id) && final(state).queue == old(state).queue,
+      ensures final(state).inv(id) && moved(*old(state), *final(state), Move::Forget),
       { state.permits.forget_free(n as u64) as usize })
   }
 
@@ -513,7 +523,7 @@ impl Semaphore {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: usize)
       requires old(state).inv(id),
-      ensures final(state).inv(id) && *final(state) == *old(state),
+      ensures final(state).inv(id) && moved(*old(state), *final(state), Move::Look),
       { state.permits.free() as usize })
   }
 
@@ -524,7 +534,7 @@ impl Semaphore {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: Wakers)
       requires old(state).inv(id),
-      ensures final(state).inv(id) && closed(*old(state), *final(state), r.all()),
+      ensures final(state).inv(id) && moved(*old(state), *final(state), Move::Close(r.all())),
       { state.close() }).wake()
   }
 
@@ -532,7 +542,7 @@ impl Semaphore {
     let ghost id = self.id();
     self.state.with(|state: &mut State| -> (r: bool)
       requires old(state).inv(id),
-      ensures final(state).inv(id) && *final(state) == *old(state),
+      ensures final(state).inv(id) && moved(*old(state), *final(state), Move::Look),
       { state.is_closed })
   }
 
@@ -823,6 +833,12 @@ impl<S: HasSemaphore> Drop for Acquire<S> {
     }
   }
 }
+
+#[cfg(verus_keep_ghost)]
+#[path = "served.rs"]
+mod served;
+#[cfg(verus_keep_ghost)]
+use served::{moved, Move};
 
 pub type SemaphorePermit<'a> = Permit<&'a Semaphore>;
 pub type OwnedSemaphorePermit = Permit<Arc<Semaphore>>;

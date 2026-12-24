@@ -620,7 +620,7 @@ so its behavior is still invisible to verification.
 |---|---|---|---|
 | src/sync/guarded.rs:22 | `struct Lock` | view | `std::sync::Mutex` with an invariant; vstd has none |
 | src/sync/guarded.rs:32 | `Lock::new` | semantic | requires the invariant |
-| src/sync/guarded.rs:42 | `Lock::with` | semantic | runs a closure on the contents, which satisfy the invariant; Verus checks that the closure keeps it. Also says that the contents have changed so at some time (`has_changed`, uninterpreted). Trusted: the closure runs none of the user's code (a waker's `clone`, `drop` and `wake` are), which may take the lock again or panic. `tests/waker_code.rs` tests it |
+| src/sync/guarded.rs:42 | `Lock::with` | semantic | runs a closure on the contents, which satisfy the invariant; Verus checks that the closure keeps it, and changes the contents only as `Invariant::may_become` allows. Also says that the contents have changed so at some time (`has_changed`, uninterpreted). Trusted: the closure runs none of the user's code (a waker's `clone`, `drop` and `wake` are), which may take the lock again or panic. `tests/waker_code.rs` tests it |
 | src/sync/guarded.rs:65 | `struct Data` | view | a mutex's data. Not a `PCell`: then an `Arc<Mutex<[u8; 3]>>` would not turn into an `Arc<Mutex<[u8]>>` |
 | src/sync/guarded.rs:70 | `Data::new` | semantic | belongs to the semaphore that it is told |
 | src/sync/guarded.rs:86 | `Data::whole` | semantic | a pointer to the data, of the same semaphore |
@@ -718,7 +718,7 @@ Under the lock it is proven who is in the line after each step (`served`, `left`
 `sync/semaphore.rs`): a waiter that leaves takes nobody else along, a poll takes only the grant of the ID that it was
 given, and all others stay until they are served or the semaphore is closed. No step loses a permit: the stock, which is the free permits and
 those of waiters that were served but did not look yet, falls only by what a poll hands out, and what a leaver got but did not
-see goes back (`stocked`; not promised beyond 2^64 permits). `try_acquire`, `forget` and `forget_permits` do not say what they do to the stock. Also checked: whoever is served there, or sent away, has
+see goes back (`stocked`; not promised beyond 2^64 permits). Also checked: whoever is served there, or sent away, has
 its waker called after the lock is released, also if another one panics. `Wakers::wake` gives a receipt
 (`Called`), and the functions of `Semaphore` that serve must return one for the wakers of a step that this lock has seen.
 Verus does not check that it is the step which served: code written to deceive could name any other step of this lock, also an
@@ -728,6 +728,13 @@ Not proven: that a user ever gives a permit back, that an `Acquire` polls with i
 who asked for as many,
 and what plain Rust promises: `add_permits` needs a semaphore that may grow, so a mutex's semaphore
 must not be reachable from outside (`sync/owner.rs`); `Notify` and `mpsc` call the queue unchecked.
+
+**Everyone in the semaphore's line is served**, or leaves, or the semaphore is closed (`everyone_is_served` in `sync/served.rs`). This is proven
+for each endless run of moves, and Verus checks that whoever takes the semaphore's lock makes one of these moves (`State::may_become`). That
+what the lock holds forms such a run is argued: it lets in one at a time. The theorem assumes four things, which this code cannot promise: there are
+never 2^64 permits; nobody takes away free permits (`forget_permits`); as long as one waits, some day a permit
+comes, or the first in line leaves; and whoever was served polls again some day with its own ID, or leaves. The last one covers the waker, the runtime,
+and that a dropped `Acquire` leaves the line. The theorem names a waiter by its ID, so it takes that each `Acquire` uses its own.
 
 **The queue** (`sync/queue.rs`) is verified, with its search: all waiters are in one line in order of their
 IDs, which are distinct; the first that waits is served (by `notify_last` the last), with what was given for its number, and its

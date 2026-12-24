@@ -130,9 +130,11 @@ pub(crate) open spec fn none_missed<G, S: Gives<G>>(next: Option<u64>, source: S
   next matches Some(n) ==> source.gave(source, n, false)
 }
 
-/// Who got its turn between `before` and `after` has its waker in `wakers`. Nothing else changed.
+/// Who got its turn between `before` and `after` has its waker in `wakers`, and nobody before it still waits. Nothing else changed.
 pub(crate) open spec fn woken<G>(before: Seq<Waiter<G>>, after: Seq<Waiter<G>>, wakers: Seq<Waker>) -> bool {
   &&& after.len() == before.len()
+  &&& forall |i: int, j: int| 0 <= i < j < before.len() && before[j].turn is Waits && (#[trigger] after[j]).turn is Served
+        ==> (#[trigger] after[i]).turn is Served
   &&& forall |i: int| 0 <= i < before.len() ==> {
     let (old, new) = (before[i], #[trigger] after[i]);
     &&& new.id == old.id && new.n == old.n
@@ -199,7 +201,7 @@ pub(crate) proof fn lemma_unseen_push<G>(line: Seq<Waiter<G>>, waiter: Waiter<G>
 
 proof fn lemma_woken<G>(before: Seq<Waiter<G>>, line: Seq<Waiter<G>>, wakers: Seq<Waker>, i: int, served: Waiter<G>)
   requires
-    woken(before, line, wakers) && 0 <= i < line.len() && line[i].turn is Waits,
+    woken(before, line, wakers) && is_first(line, i),
     served.turn is Served && served.id == line[i].id && served.n == line[i].n,
   ensures woken(before, line.update(i, served), wakers.push(line[i].turn->Waits_0)),
 {
@@ -316,6 +318,31 @@ impl<G> Queue<G> {
     self.next_id == u64::MAX
   }
 
+  pub(crate) proof fn lemma_distinct(self)
+    requires self.wf(),
+    ensures forall |i: int, j: int| 0 <= i < j < self.line().len() ==> #[trigger] self.line()[i].id != #[trigger] self.line()[j].id,
+  {
+  }
+
+  /// Who was served got what was given for its number.
+  pub(crate) proof fn lemma_got(self, i: int)
+    requires self.wf() && 0 <= i < self.line().len(),
+    ensures self.line()[i].turn matches Turn::Served(given) ==> self.gives()(self.line()[i].n, given),
+  {
+  }
+
+  /// `next` is about the first that waits.
+  pub(crate) proof fn lemma_next(self)
+    requires self.wf(),
+    ensures
+      self.next() matches Some(n) ==> exists |i: int| #[trigger] is_first(self.line(), i) && self.line()[i].n == n,
+      self.next() is None ==> forall |i: int| 0 <= i < self.line().len() ==> !(#[trigger] self.line()[i].turn is Waits),
+  {
+    if self.first < self.waiters@.len() {
+      assert(is_first(self.line(), self.first as int));
+    }
+  }
+
   pub(crate) const fn new(gives: Ghost<spec_fn(u64, G) -> bool>) -> (r: Self)
     ensures r.wf() && r.gives() == gives@ && !r.has_permit() && r.next() is None && r.line().len() == 0,
   {
@@ -376,7 +403,8 @@ impl<G> Queue<G> {
               id, n: old_waiter.n, turn: Turn::Waits((*old(own)).unwrap()) })
               && *final(own) == Some(old_waiter.turn->Waits_0)
         },
-        Look::NeedsWaker => final(self).line() == old(self).line(),
+        Look::NeedsWaker => final(self).line() == old(self).line()
+          && exists |i: int| #[trigger] is_at(old(self).line(), i, id) && old(self).line()[i].turn is Waits,
       },
       (*old(own)) is Some ==> !(r is NeedsWaker),
       !(r is Pending) ==> *final(own) == *old(own),

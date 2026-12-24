@@ -1,12 +1,12 @@
 --- a/lion-utility/src/sync/semaphore.rs
 +++ b/lion-utility/src/sync/semaphore.rs
-@@ -240,6 +240,9 @@
-     ensures final(self).inv(old(self).permits.id()) && left(*old(self), *final(self), id, all_of(r.0)),
+@@ -283,6 +283,9 @@
    {
+     let ghost line = self.queue.line();
      let (unseen, waker) = self.queue.leave(id);
 +    if id < u64::MAX {
 +      let _ = self.queue.leave(id + 1);
 +    }
-     if let Some(unseen) = unseen {
-       self.permits.give_back(unseen);
-     }
+     proof {
+       if is_in(line, id) {
+         let i = choose |i: int| #[trigger] is_at(line, i, id) && self.queue.line() == line.remove(i)

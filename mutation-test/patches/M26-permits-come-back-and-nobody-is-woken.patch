@@ -1,17 +1,16 @@
 --- a/lion-utility/src/sync/semaphore.rs
 +++ b/lion-utility/src/sync/semaphore.rs
-@@ -402,10 +402,13 @@
-         #[trigger] self.state.has_changed(before, after) && served(before, after, called_by(r@)),
+@@ -465,10 +465,12 @@
+         #[trigger] self.state.has_changed(before, after) && served(before, after, grant.n() as int, called_by(r@)),
    {
      let ghost id = self.id();
 -    wake(self.state.with(|state: &mut State| -> (r: Option<Wakers>)
 +    let _ = (self.state.with(|state: &mut State| -> (r: Option<Wakers>)
        requires old(state).inv(id),
-       ensures final(state).inv(id) && served(*old(state), *final(state), all_of(r)),
+       ensures final(state).inv(id) && moved(*old(state), *final(state), Move::Come(grant.n() as int, all_of(r))),
 -      { state.give_back(grant) }))
 +      { state.give_back(grant) }));
-+    let ghost state: State = arbitrary();
-+    assert(served(state, state, Seq::empty()));
++    proof { assume(exists |before: State, after: State| served(before, after, grant.n() as int, Seq::empty())); }
 +    wake(None)
    }
  
