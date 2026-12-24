@@ -66,6 +66,9 @@ M28 came with the proof that everyone in line is served some day (`sync/served.r
 A review of that proof found M29 and M30. Verus rejects them since `Acquire::step` and `Permit::give_back` promise more.
 A second review found M31 to M36: permits that get lost after the lock was left. Verus rejects them since each function on the way to the caller says what the lock saw.
 A third found M37 to M42, where such a contract was missing or too weak.
+An attack on the proofs found M60 to M63, which Verus accepted: which ID the queue gives, where it starts, when a poll may say that there are no more, and when
+permits may not be added. M64 and M65 bring M60 back by another way. Verus rejects them since the queue says which ID is next, and since these errors say why.
+(M43 to M59 are on other branches.)
 
 ## Expected output
 
