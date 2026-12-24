@@ -138,7 +138,12 @@ impl Notify {
       if let Some(found) = poll_fn(|cx| coop::limited(cx, coop::CHEAP, |_| Poll::Ready(look()))).await {
         return found;
       }
-      notified.await;
+      let mut notified = notified;
+      poll_fn(|cx| coop::limited(cx, coop::CHEAP, |cx| {
+        // Before the lock, which is then taken only once. Nobody leaves a permit here that a panic could lose.
+        let own = matches!(notified.step, Step::Made(_)).then(|| cx.waker().clone());
+        notified.poll_with(cx.waker(), own)
+      })).await;
     }
   }
 }
@@ -166,9 +171,8 @@ impl<N: Deref<Target = Notify> + Unpin> NotifiedBy<N> {
     NotifiedBy { notify, step: Step::Made(n_broadcasts) }
   }
 
-  fn poll_with(&mut self, waker: &Waker) -> Poll<()> {
-    // Declared before the lock is taken, so dropped after it is released. The first poll mostly waits, and then needs it.
-    let mut own = matches!(self.step, Step::Made(_)).then(|| waker.clone());
+  /// `own` is a clone of `waker`, if there is one yet. It is dropped after the lock is released.
+  fn poll_with(&mut self, waker: &Waker, mut own: Option<Waker>) -> Poll<()> {
     loop {
       let mut queue = self.notify.lock();
       let is_done = match self.step {
@@ -202,7 +206,7 @@ impl<N: Deref<Target = Notify> + Unpin> NotifiedBy<N> {
 
   /// Waits from now on, without a poll. `true` if it is notified already.
   pub fn enable(self: Pin<&mut Self>) -> bool {
-    self.get_mut().poll_with(Waker::noop()).is_ready()
+    self.get_mut().poll_with(Waker::noop(), None).is_ready()
   }
 }
 
@@ -211,7 +215,7 @@ impl<N: Deref<Target = Notify> + Unpin> Future for NotifiedBy<N> {
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
     let this = self.get_mut();
-    coop::limited(cx, coop::CHEAP, |cx| this.poll_with(cx.waker()))
+    coop::limited(cx, coop::CHEAP, |cx| this.poll_with(cx.waker(), None))
   }
 }
 

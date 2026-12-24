@@ -1,4 +1,5 @@
-//! Two threads tell each other of changes, each only after it heard of the last one. If one wake is lost, both wait forever.
+//! `Notify` and the channels on it. Two threads tell each other of changes, each only after it heard of the last one: if one
+//! wake is lost, both wait forever.
 
 use lion_executor::Runtime;
 use lion_utility::sync::{broadcast, watch, Notify};
@@ -6,7 +7,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{mpsc, Arc};
-use std::task::{Context, Waker};
+use std::task::{Context, RawWaker, RawWakerVTable, Waker};
 use std::thread;
 use std::time::Duration;
 
@@ -106,4 +107,26 @@ fn notify_waiters_reaches_only_earlier_ones() {
   let mut after = pin!(notify.notified());
   assert!(before.as_mut().poll(cx).is_ready() && waiting.as_mut().poll(cx).is_ready());
   assert!(after.as_mut().poll(cx).is_pending());
+}
+
+/// Without receivers, `send` does not wait for the value's lock, which the `Ref` holds.
+#[test]
+fn a_watch_without_receivers_refuses_during_a_borrow() {
+  let (ended, end) = mpsc::channel();
+  thread::spawn(move || {
+    let sender = watch::Sender::new(1);
+    let value = sender.borrow();
+    ended.send(sender.send(*value + 1).unwrap_err().0).unwrap();
+  });
+  assert_eq!(end.recv_timeout(Duration::from_secs(10)).expect("deadlock"), 2);
+}
+
+/// Where the permit is there already, no code of the user's waker runs.
+#[test]
+fn a_permit_needs_no_waker() {
+  const TABLE: RawWakerVTable = RawWakerVTable::new(|_| panic!("cloned"), |_| (), |_| (), |_| ());
+  let waker = unsafe { Waker::new(std::ptr::null(), &TABLE) };
+  let notify = Notify::new();
+  notify.notify_one();
+  assert!(pin!(notify.notified()).poll(&mut Context::from_waker(&waker)).is_ready());
 }
