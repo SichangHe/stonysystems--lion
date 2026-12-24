@@ -267,13 +267,15 @@ theorems:
 - **The task budget** (`lion-executor/src/coop.rs`, plain Rust) lets a task pause after many operations in a row that
   were ready at once. A poll has 1024 units. A lock, channel or timer that was ready costs 1, a read or write of a socket 8. With
   none left, the next one says `Pending` before it does anything, and wakes the caller's waker, as `yield_now` does. For
-  the theorem that is a yield. *Trusted*: that each poll starts with a full budget, and that the wake comes in
+  the theorem that is a yield. *Trusted*: that each poll starts with a full budget, and that each refusal wakes in
   the poll that says `Pending`. Tests: `lion/tests/budget.rs`. Each pause costs one more poll of the task, for which the
   theorem's `max_polls` must have room. Missing, though `everything` has them: `consume_budget`, `unconstrained` and the
   like. The timer in a `timeout` has no limit, so a task that is busy with counted operations cannot outrun it.
-  Looking for a change in a `watch` or `broadcast` costs 1 even if there is none. Only a new poll of the task brings a new
-  budget: **another executor inside a task**, such as `futures::executor::block_on`, polls without end once the budget is
-  used up. Tokio has the same limit.
+  Looking for a change in a `watch` or `broadcast` costs 1 even if there is none. After 1024 refusals in the same poll,
+  the poll gets a new budget: that is most likely another executor inside the task, such as `futures::executor::block_on`, which polls until its
+  future ends, and would never end without one, as in Tokio. Meanwhile its worker serves nobody else, as before there was a budget. A task of
+  more than 1024 parts that are polled in one turn may also get there, and each 1024 parts then make its turn longer by one budget.
+  What must hold: if the poll ends `Pending` because of a refusal, the wake of that refusal has reached the task.
 - **Memory errors in safe code, fixed** in cd9b122, c3e5a74, 849a2b4 and 0971dfe: a mutex guard that
   threads shared though its data is not `Sync`, the counter of the blocking pool, sockets that two
   threads use at once, and a second guard from a `lock()` that is polled again. The branch

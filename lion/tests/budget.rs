@@ -10,8 +10,9 @@ use lion::time::{sleep_until, timeout, Instant};
 use std::cell::RefCell;
 use std::future::Future;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 /// Far more than a turn may have.
@@ -51,7 +52,7 @@ unsafe impl<F> Send for Unsent<F> {}
 impl<F: Future> Future for Unsent<F> {
   type Output = F::Output;
 
-  fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
+  fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
     self.0.as_mut().poll(cx)
   }
 }
@@ -226,4 +227,112 @@ fn a_part_of_a_task_goes_on_after_a_pause() {
     timeout(Duration::from_secs(if cfg!(miri) { 100 } else { 10 }), all).await.expect("a part was forgotten");
     assert_eq!(*n_done.borrow(), 3);
   });
+}
+
+/// As `futures::executor::block_on`: polls again as soon as it is woken, in the same turn of the task around it.
+fn other_executor<T>(future: impl Future<Output = T>) -> T {
+  struct Woken(AtomicBool);
+  impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+      self.0.store(true, Relaxed);
+    }
+  }
+  let woken = Arc::new(Woken(AtomicBool::new(true)));
+  let waker = Waker::from(woken.clone());
+  let mut future = std::pin::pin!(future);
+  loop {
+    // Else it would wait for ever: nothing else can wake it here.
+    assert!(woken.0.swap(false, Relaxed), "refused, but not woken");
+    if let Poll::Ready(output) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
+      return output;
+    }
+  }
+}
+
+/// Many more operations than a turn has: in one executor, and in many short ones in the same turn.
+#[test]
+fn another_executor_inside_a_task_ends() {
+  async fn receive(n: usize) {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    for _ in 0..n {
+      tx.send(1).unwrap();
+      rx.recv().await.unwrap();
+    }
+  }
+  Runtime::new().unwrap().block_on(async {
+    spawn(async { other_executor(receive(5000)) }).await.unwrap();
+    spawn(async { (0..5000).for_each(|_| other_executor(receive(1))) }).await.unwrap();
+    other_executor(receive(5000));
+  });
+}
+
+/// Polls all parts each time, also those that nobody woke.
+struct PollsAll<F>(Vec<std::pin::Pin<Box<F>>>);
+
+impl<F: Future<Output = ()>> Future for PollsAll<F> {
+  type Output = ();
+
+  fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+    self.0.retain_mut(|part| part.as_mut().poll(cx).is_pending());
+    if self.0.is_empty() { Poll::Ready(()) } else { Poll::Pending }
+  }
+}
+
+/// Each part is always ready, and is refused at most once in a turn. With more parts than refusals before a new budget, a turn is
+/// longer, but it ends. Gives the most operations between two turns of another task.
+fn most_operations_in_a_turn(n_parts: usize, polls_all: bool) -> usize {
+  const N_TURNS: usize = 5;
+  let (n_operations, n_turns) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+  Runtime::new().unwrap().block_on(async {
+    let parts = (0..n_parts).map(|_| {
+      let (n_operations, n_turns) = (n_operations.clone(), n_turns.clone());
+      async move {
+        let mutex = Mutex::new(());
+        while n_turns.load(Relaxed) < N_TURNS {
+          drop(mutex.lock().await);
+          // If the other task never came, this would not end.
+          assert!(n_operations.fetch_add(1, Relaxed) < 1_000_000, "the other task had no turn");
+        }
+      }
+    });
+    let busy = async {
+      if polls_all {
+        PollsAll(parts.map(Box::pin).collect()).await;
+      } else {
+        parts.collect::<FuturesUnordered<_>>().collect::<()>().await;
+      }
+    };
+    // `block_on` polls the busy one, and the other is a task.
+    let other = spawn({
+      let (n_operations, n_turns) = (n_operations.clone(), n_turns.clone());
+      async move {
+        let (mut most, mut before) = (0, 0);
+        while n_turns.fetch_add(1, Relaxed) < N_TURNS {
+          lion::task::yield_now().await;
+          let now = n_operations.load(Relaxed);
+          most = most.max(now - before);
+          before = now;
+        }
+        most
+      }
+    });
+    busy.await;
+    other.await.unwrap()
+  })
+}
+
+#[test]
+fn a_task_of_many_parts_still_gives_way() {
+  const BUDGET: usize = 1024;
+  for (n_parts, polls_all, n_budgets) in [
+    (1000, true, 1),
+    (1000, false, 1),
+    // Each 1024 parts that are refused bring one more budget.
+    (3000, true, 3),
+    // `FuturesUnordered` itself gives way after two parts that woke themselves.
+    (3000, false, 1),
+  ] {
+    let most = most_operations_in_a_turn(n_parts, polls_all);
+    assert_eq!(most, n_budgets * BUDGET, "{n_parts} parts, polls all: {polls_all}");
+  }
 }

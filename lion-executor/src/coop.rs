@@ -3,9 +3,8 @@
 //! `Pending`, and the task goes on after the others, as if it had called `yield_now`. As Tokio's `task::coop`, but
 //! cheap operations use less: the end of a turn takes about as long as 40 of them.
 //!
-//! Only a new poll of the task brings a new budget. So another executor inside a task, such as
-//! `futures::executor::block_on`, polls without end once the budget is used up. Tokio has the same limit.
-//! It works in `block_in_place`, in `spawn_blocking` and with a `Runtime` of its own.
+//! A poll that goes on after `MAX_REFUSALS` gets a new budget: that is most likely another executor inside the task, such as
+//! `futures::executor::block_on`, which would else poll without end, as in Tokio. Its worker serves nobody meanwhile.
 //!
 //! TODO: slow: about 1 ns for each operation that is ready, so up to a tenth where a task handles many messages in a row.
 
@@ -13,21 +12,26 @@ use std::cell::Cell;
 use std::task::{Context, Poll};
 
 /// So a turn has at most 128 reads and writes, as many as Tokio's.
-const BUDGET: u32 = 1024;
+const BUDGET: i32 = 1024;
+
+/// More than most tasks have parts that are polled in one turn, as each may be refused once. With more parts, a turn is
+/// longer: by one budget for each so many.
+const MAX_REFUSALS: i32 = 1024;
 
 /// What an operation costs.
-pub const CHEAP: u32 = 1;
-pub const SYSTEM_CALL: u32 = 8;
+pub const CHEAP: i32 = 1;
+pub const SYSTEM_CALL: i32 = 8;
 
 /// Never counted down: a thread that polls no task gets no new budget.
-const NO_LIMIT: u32 = u32::MAX;
+const NO_LIMIT: i32 = i32::MAX;
 
 thread_local! {
-  static N_LEFT: Cell<u32> = const { Cell::new(NO_LIMIT) };
+  /// Below 0: how often the poll was refused since the budget was used up.
+  static N_LEFT: Cell<i32> = const { Cell::new(NO_LIMIT) };
 }
 
 /// Sets the budget back when dropped.
-pub(crate) struct Restore(u32);
+pub(crate) struct Restore(i32);
 
 impl Drop for Restore {
   #[inline(always)]
@@ -45,28 +49,37 @@ pub(crate) fn start_turn() -> Restore {
 #[inline]
 pub fn limited<T>(
   cx: &mut Context<'_>,
-  cost: u32,
+  cost: i32,
   operation: impl FnOnce(&mut Context<'_>) -> Poll<T>,
 ) -> Poll<T> {
-  if N_LEFT.get() == 0 {
-    return give_way(cx);
+  if N_LEFT.get() <= 0 && gives_way(cx) {
+    return Poll::Pending;
   }
   let result = operation(cx);
   if result.is_ready() {
     // Read again: `operation` may have run code that costs, too.
     let n_left = N_LEFT.get();
     if n_left != NO_LIMIT {
-      N_LEFT.set(n_left.saturating_sub(cost));
+      // Not more if `operation` was refused inside, but is ready all the same.
+      N_LEFT.set(if n_left > 0 { (n_left - cost).max(0) } else { n_left });
     }
   }
   result
 }
 
-/// As `yield_now`: wakes the caller's waker, which may be of a part of the task, as in `FuturesUnordered`.
+/// Whether the caller must say `Pending`. Then this has woken the caller's waker, as `yield_now` does. That may be the waker of
+/// a part of the task, as in `FuturesUnordered`.
 #[cold]
-fn give_way<T>(cx: &Context<'_>) -> Poll<T> {
+fn gives_way(cx: &Context<'_>) -> bool {
+  let n_left = N_LEFT.get();
+  if n_left <= -MAX_REFUSALS {
+    N_LEFT.set(BUDGET);
+    return false;
+  }
+  // Before the wake, which may run any code.
+  N_LEFT.set(n_left - 1);
   cx.waker().wake_by_ref();
-  Poll::Pending
+  true
 }
 
 /// Runs `f` without a limit.
@@ -78,7 +91,9 @@ pub fn without_limit<T>(f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use std::task::Waker;
+  use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+  use std::sync::Arc;
+  use std::task::{Wake, Waker};
 
   fn spend() -> bool {
     limited(&mut Context::from_waker(Waker::noop()), SYSTEM_CALL, |_| Poll::Ready(())).is_ready()
@@ -101,6 +116,32 @@ mod tests {
     assert!(!spend());
     drop(turn);
     assert!(spend());
+  }
+
+  #[test]
+  fn each_refusal_wakes_and_many_bring_a_new_budget() {
+    struct Counts(AtomicUsize);
+    impl Wake for Counts {
+      fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Relaxed);
+      }
+    }
+    let counts = Arc::new(Counts(AtomicUsize::new(0)));
+    let waker = counts.clone().into();
+    let mut poll = || limited(&mut Context::from_waker(&waker), CHEAP, |_| Poll::Ready(())).is_ready();
+    let _turn = start_turn();
+    for round in 0..3 {
+      assert!((0..BUDGET).all(|_| poll()));
+      for n in 1..=MAX_REFUSALS {
+        assert!(!poll());
+        assert_eq!(counts.0.load(Relaxed), (round * MAX_REFUSALS + n) as usize);
+      }
+    }
+    // A new turn starts anew, whatever the one around it was refused.
+    let inner = start_turn();
+    assert!((0..BUDGET).all(|_| poll()) && !poll());
+    drop(inner);
+    assert!(poll());
   }
 
   #[test]
