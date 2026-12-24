@@ -246,7 +246,8 @@ theorems:
   `tests/sleep_and_wake.rs` as a whole. So Miri never sees the code of `UdpSocket`. It does run the tests with TCP and Unix sockets. `tests/block_on_wake.rs` and
   `tests/spawn_wakes_park.rs` measure time and fail under Miri, as it is too slow. `tests/waker_panics.rs`
   leaks all panics of a park but the first on purpose, so it needs `-Zmiri-ignore-leaks`,
-  and so does `lion-utility/tests/blocking_threads.rs`, as the threads of the pool never end.
+  and so do `lion-utility/tests/{blocking_threads,join,sync_breadth,panic_abort}.rs`, as the threads of the pool never end.
+  `tests/socket_threads.rs` needs at least 4 of them, so no lower `LION_BLOCKING_THREADS`.
 - **What was reviewed**: agents other than the author reviewed lion-executor's code at
   9d834d9: its trusted functions and axiom, `Send` and `Sync`, shutdown and panics, reference
   cycles, and what the ticket proof rules out. Another agent reviewed the atomic bits and the
