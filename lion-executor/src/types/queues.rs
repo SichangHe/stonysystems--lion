@@ -10,7 +10,7 @@
 //! TODO: slow: each turn takes the lock once, and so does each task that joins, two atomic
 //! changes each time, also if the worker is alone. A thread that is stopped while it has the lock
 //! holds up all others. The worst case measured: beside one thread that wakes tasks without pause, 10 busy
-//! tasks get 5.8 instead of 21.9 million polls per second. Better: a slot for the next task that
+//! tasks get 4.8 instead of 21.9 million polls per second. Better: a slot for the next task that
 //! only the worker uses, or the worker takes all entries at once, but then other workers could not
 //! easily steal them. For a lock that is proven instead of trusted, see branch
 //! `own-lock`.
