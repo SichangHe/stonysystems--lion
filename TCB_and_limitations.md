@@ -260,6 +260,8 @@ theorems:
     of that park are lost: their tasks may wait for ever.
   - If the destructor of a waker panics while `park` frees a socket that was dropped before (`free_released`), the park ends before it asks
     the OS. That loses no event: the next park gets them. A destructor that runs inside the waker's own call is caught with it.
+  - On a worker of a runtime of several threads, that panic ends the worker. Nobody is told but by the panic's message: its tasks
+    are cancelled, and so are all that it gets later.
 - **If a waker panics in a channel or lock** (`lion-utility/src/sync`), the others are woken, and a value that is being received
   is not lost: tested, in `lion-utility/tests/waker_panics.rs`. **Known limits**, only with wakers that are not Lion's own. Nothing is
   proven of them, and no test here runs them:
@@ -313,6 +315,13 @@ theorems:
   Each such thread has an executor of its own, `CALLER` in `lion-executor/src/lib.rs`, until it ends. So several threads may be
   inside `block_on` at once. Inside another `block_on` or a task, both `MultiRuntime::block_on` and dropping the
   runtime panic: a worker could wait for itself. `lion/tests/callers.rs` tests this; nothing of it is proven.
+  `block_in_place` makes an inner `block_on` possible. The worker that waits there runs no task meanwhile: `spawn` leaves it out, unless
+  there is no other. With one worker, whoever waits there for a task waits forever.
+- **A `LocalSet` belongs to the thread and runtime that first run it**; in others it panics, where Tokio's may move. Until its first
+  `run_until` or `block_on` it keeps its tasks. Then they go into the queue of that thread's executor, and run whenever that runs, also
+  while nobody waits in the set. Dropping the set drops their futures at once. `lion-executor/src/local_set.rs`, plain Rust, does this;
+  `lion/tests/local_set.rs` tests it. To the proofs, such a task is any other that ends when it is cancelled. A task of
+  `spawn_local` without a set stays, also when the runtime of several threads is gone, until its thread ends.
 - **Each worker watches only its own sockets and timers.** While one task runs for long without a pause, no socket of its worker is
   looked at: tasks on other workers that wait for such a socket wait as well. So give long work to `spawn_blocking`, which has
   threads of its own. `block_in_place` does not help: its worker waits until the closure is done.
@@ -672,6 +681,7 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 - The `RawWaker` vtable and `CURRENT_TASK`: a data pointer stands for one `TaskRef`.
 - The vtable functions behind the leaves above, and `block_on`.
 - `src/workers.rs`: which worker gets a new task or socket.
+- `src/local_set.rs`: `LocalSet`.
 - `src/lib.rs`: `block_on_beside`, the `block_on` of a runtime of several threads.
 - `src/current.rs`: which runtime is the current one. It shares each reactor of the thread through an
   `Rc<RefCell<..>>`. A waker that is not Lion's own and uses a timer or socket inside a park panics.

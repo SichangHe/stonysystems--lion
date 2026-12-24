@@ -18,44 +18,7 @@ pub mod task {
   pub use crate::{JoinError, JoinHandle};
   pub use lion_executor::{AbortHandle, Id};
 
-  // Trusted compat glue: a LocalSet API mirroring tokio's surface so the SAME
-  // source can run on Lion. A task that is spawned "locally" is just a task on
-  // this thread's executor; run_until awaits the future (spawned tasks are
-  // driven by the executor regardless of whether the LocalSet is being polled).
-  #[derive(Default)]
-  pub struct LocalSet;
-
-  impl LocalSet {
-    pub fn new() -> Self {
-      LocalSet
-    }
-
-    pub fn spawn_local<F>(&self, future: F) -> JoinHandle<F::Output>
-    where
-      F: core::future::Future + Send + 'static,
-      F::Output: Send + 'static,
-    {
-      lion_executor::spawn_local_early(future)
-    }
-
-    pub async fn run_until<F: core::future::Future>(&self, future: F) -> F::Output {
-      future.await
-    }
-
-    pub fn enter(&self) -> LocalEnterGuard {
-      LocalEnterGuard
-    }
-
-    pub fn block_on<F: core::future::Future>(
-      &self,
-      rt: &crate::runtime::RuntimeInstance,
-      future: F,
-    ) -> F::Output {
-      rt.block_on(future)
-    }
-  }
-
-  pub struct LocalEnterGuard;
+  pub use lion_executor::{LocalEnterGuard, LocalSet};
 
   pub fn spawn_local<F>(future: F) -> JoinHandle<F::Output>
   where
@@ -201,6 +164,12 @@ pub mod runtime {
   pub enum RuntimeInstance {
     Single(Runtime),
     Multi(MultiRuntime),
+  }
+
+  impl lion_executor::BlockOn for RuntimeInstance {
+    fn block_on<F: std::future::Future>(&self, future: F) -> F::Output {
+      self.block_on(future)
+    }
   }
 
   impl RuntimeInstance {

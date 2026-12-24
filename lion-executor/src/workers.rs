@@ -44,6 +44,13 @@ impl Workers {
   fn in_turn(&self) -> &Worker {
     &self.all()[self.next.fetch_add(1, Ordering::Relaxed) % self.all().len()]
   }
+
+  /// One in turn, but none that waits in `block_in_place` until this thread is done.
+  fn pick(&self) -> Option<&Worker> {
+    let may = |worker: &&Worker| !worker.reactor.stands_still();
+    // Others may take turns meanwhile, so that this misses one.
+    self.all().iter().map(|_| self.in_turn()).find(may).or_else(|| self.all().iter().find(may))
+  }
 }
 
 impl ExecutorHandle {
@@ -56,11 +63,11 @@ impl ExecutorHandle {
     ExecutorHandle(To::InTurn(workers))
   }
 
-  /// Who gets the next task.
+  /// Who gets the next task. If all workers wait until this thread is done, one of them.
   pub(crate) fn next(&self) -> &InnerHandle {
     match &self.0 {
       To::One(executor) => executor,
-      To::InTurn(workers) => &workers.in_turn().executor,
+      To::InTurn(workers) => &workers.pick().unwrap_or_else(|| workers.in_turn()).executor,
     }
   }
 
@@ -90,10 +97,9 @@ impl Home {
     with_current(|current| current.and_then(|current| current.worker_of.as_ref()).is_some_and(|of| Arc::ptr_eq(of, &self.0)))
   }
 
-  /// One in turn, but none that waits until this thread is done.
+  /// See `Workers::pick`.
   pub fn pick(&self) -> Option<&Worker> {
-    (0..self.0.all().len()).map(|_| self.0.in_turn()).find(|worker| !worker.reactor.stands_still())
-      .or_else(|| self.0.all().iter().find(|worker| !worker.reactor.stands_still()))
+    self.0.pick()
   }
 }
 

@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::sync::Arc;
+use std::task::Waker;
 use crate::types::join_handle::{Joined, Shared};
 use crate::types::{waker_of, JoinHandle, NewTask, WakeCtx};
 use vstd::prelude::*;
@@ -39,10 +40,22 @@ impl InnerHandle {
     -> (JoinHandle<T>, Option<NewTask>)
   {
     let shared = Shared::new();
-    let task = NewTask::new(Joined::new(future, shared.clone()), self.ctx.clone());
-    let waker = waker_of(task.task());
-    shared.name_after(&waker);
-    let refused = spawn(&self.ctx, task);
-    (shared.handle(Some(waker)), refused)
+    let mut own = None;
+    let refused = self.spawn_joined(Joined::new(future, shared.clone()), |waker| {
+      shared.name_after(&waker);
+      own = Some(waker);
+    });
+    (shared.handle(own), refused)
+  }
+
+  /// `note` gets the task's waker before the task can run. Drop the result when nothing is borrowed.
+  pub(crate) fn spawn_joined<T: Send + 'static>(
+    &self,
+    joined: Joined<impl Future<Output = T> + Send + 'static>,
+    note: impl FnOnce(Waker),
+  ) -> Option<NewTask> {
+    let task = NewTask::new(joined, self.ctx.clone());
+    note(waker_of(task.task()));
+    spawn(&self.ctx, task)
   }
 }

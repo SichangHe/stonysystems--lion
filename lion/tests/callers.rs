@@ -160,12 +160,12 @@ fn local_tasks_rest_until_the_next_block_on() {
     let set = LocalSet::new();
     let early = set.spawn_local(async { sleep(SHORT).await; thread::current().id() });
     rt.block_on(async {});
-    assert_eq!(rt.block_on(async { timeout(BOUND, early).await.unwrap() }).unwrap(), thread::current().id());
-    // One that is left ends with the thread.
+    assert_eq!(rt.block_on(set.run_until(async { timeout(BOUND, early).await.unwrap() })).unwrap(), thread::current().id());
+    // One that is left ends with its set, one without a set with the thread.
     let left = set.spawn_local(std::future::pending::<()>());
-    rt.block_on(yield_now());
-    left
-  }).join().map(|left| assert!(runtime(1).block_on(left).unwrap_err().is_cancelled())).unwrap();
+    let free = rt.block_on(async { yield_now().await; lion::task::spawn_local(std::future::pending::<()>()) });
+    [left, free]
+  }).join().unwrap().map(|task| assert!(runtime(1).block_on(task).unwrap_err().is_cancelled()));
 }
 
 #[test]

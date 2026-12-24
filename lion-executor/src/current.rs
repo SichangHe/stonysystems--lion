@@ -20,6 +20,12 @@ pub(crate) struct Entry {
   pub(crate) reactor: Rc<RefCell<Reactor>>,
 }
 
+impl Entry {
+  pub(crate) fn is_worker(&self) -> bool {
+    self.worker_of.is_some()
+  }
+}
+
 struct Entries {
   /// Those in `block_on`, or being dropped. The innermost is last.
   running: Vec<Entry>,

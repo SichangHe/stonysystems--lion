@@ -16,6 +16,7 @@ mod proof;
 pub mod types;
 mod current;
 mod handle;
+mod local_set;
 mod workers;
 pub mod tls;
 pub mod coop;
@@ -30,6 +31,7 @@ use lion_reactor::{Reactor, ReactorId};
 use config::RuntimeConfig;
 use current::{Built, Entry};
 use handle::InnerHandle;
+pub use local_set::{BlockOn, LocalEnterGuard, LocalSet};
 pub use workers::{ExecutorHandle, Home, Worker, Workers};
 use types::{NewTask, WakeCtx};
 use executor::Executor;
@@ -119,7 +121,7 @@ fn new_caller() -> Runtime {
 }
 
 /// `block_on` of a runtime of several threads: tasks that `future` spawns go to `workers`. This thread runs only `future` and
-/// the tasks of `spawn_local`. What is left of these stays until its next call, or until it ends.
+/// the tasks of `spawn_local`. What is left of these stays until its next call, until it ends, or until their `LocalSet` is dropped.
 ///
 /// # Panics
 ///
@@ -160,26 +162,20 @@ pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static
   spawn_with(|current| Ok(current.handle.next()), future)
 }
 
-/// As `spawn`, but the task runs on this thread, while the current runtime runs here.
+const NO_LOCAL_TASK: &str = "`spawn_local` or a `LocalSet` on a worker of a runtime of several threads: use it in `block_on`";
+
+/// As `spawn`, but the task runs on this thread, while the current runtime runs here. In a `LocalSet`, the task belongs to that.
 ///
 /// # Panics
 ///
 /// As `spawn`, and on a worker of a runtime of several threads: its tasks may go to another worker one day.
 pub fn spawn_local<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
-  spawn_with(|current| match current {
-    Entry { worker_of: Some(_), .. } => Err("`spawn_local` on a worker of a runtime of several threads: call it in `block_on`"),
-    Entry { here, .. } => Ok(here),
-  }, future)
-}
-
-/// As `spawn_local`, but without a current runtime the task waits for the next `block_on_beside` of this thread.
-pub fn spawn_local_early<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
-  if current::with_current(|current| current.is_some()) {
-    return spawn_local(future);
+  if !current::with_current(|current| current.is_some_and(Entry::is_worker)) {
+    if let Some(set) = local_set::current() {
+      return set.spawn(future);
+    }
   }
-  let here = CALLER.with(|caller| caller.get_or_init(new_caller).built.entry().here.clone());
-  let (handle, _refused) = here.spawn(future);
-  handle
+  spawn_with(|current| if current.is_worker() { Err(NO_LOCAL_TASK) } else { Ok(&current.here) }, future)
 }
 
 fn spawn_with<T: Send + 'static>(

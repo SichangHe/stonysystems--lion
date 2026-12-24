@@ -41,6 +41,6 @@ fn spawn_local_on_a_worker_panics() {
   for call in calls {
     let error = rt.block_on(rt.handle().spawn(async move { call() })).unwrap_err();
     let message = *error.into_panic().downcast::<&str>().unwrap();
-    assert!(message.contains("`spawn_local` on a worker"), "{message}");
+    assert!(message.contains("on a worker"), "{message}");
   }
 }

@@ -23,7 +23,7 @@ impl MultiHandle {
 /// `block_on` is none of them: it runs the future that it is given, and the tasks of `spawn_local`.
 ///
 /// `lion::spawn` gives a task to the workers in turn if it is called in `block_on`, and to its own worker if it is called
-/// in a task. When the runtime is dropped, each worker ends the poll that it is in, and all tasks are cancelled.
+/// in a task. When the runtime is dropped, each worker may first go on for up to one turn of polls, and then all tasks are cancelled.
 /// The drop waits for that. Inside `block_on`, also in a task, it panics instead, and the workers end by themselves.
 ///
 /// **Each worker watches only its own sockets.** While a task runs for long without a pause, all sockets of its worker wait,
@@ -76,7 +76,9 @@ impl MultiRuntime {
   ///
   /// # Panics
   ///
-  /// Inside another `block_on`, also in a task. `block_in_place` makes it possible.
+  /// Inside another `block_on`, also in a task. `block_in_place` makes it possible. But a worker that waits in `block_in_place` for
+  /// this call runs no task meanwhile. `spawn` in `future` leaves it out, unless there is no other: **with one
+  /// worker, do not wait there for a task**, as that would never end. Nor for one that is on that worker already.
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
     block_on_beside(&self.handle.0, future)
   }
@@ -89,7 +91,7 @@ impl Drop for Threads {
     }
     if is_inside_block_on() {
       // A worker that waits for itself would wait for ever. A second panic would end the process.
-      assert!(thread::panicking(), "a runtime of several threads is dropped inside `block_on`: use `block_in_place` or `spawn_blocking`");
+      assert!(thread::panicking(), "a runtime of several threads is dropped inside `block_on`: drop it outside, or in `spawn_blocking`");
       return;
     }
     for thread in self.threads.drain(..) {
