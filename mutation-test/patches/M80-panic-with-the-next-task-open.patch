@@ -1,0 +1,13 @@
+diff --git a/lion-executor/src/executor/next_task.rs b/lion-executor/src/executor/next_task.rs
+index 6e478bf..201ac99 100644
+--- a/lion-executor/src/executor/next_task.rs
++++ b/lion-executor/src/executor/next_task.rs
+@@ -129,7 +129,7 @@ impl Executor {
+     let ghost mut mid = *self;
+     let mut next = None;
+     // After a panic no poll may be open, as whoever catches it may use the runtime.
+-    if wants_next && panic.is_none() {
++    if wants_next { // M80: also after a panic
+       locked.look(Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()));
+       self.log = Ghost(with_news(self.log@, self.seen@.value().news(pre.seen@.value())));
+       proof {

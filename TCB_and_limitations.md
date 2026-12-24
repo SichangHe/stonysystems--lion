@@ -121,7 +121,7 @@ theorems:
     theorem assumes that the task is in the queue in time (`called_wakers_wake` and `somebody_wakes_in_time` in
     lion-liveness), counted in ticks of the worker that owns the task.
   - Which of two entries comes first in the worker's log: a poll, or that the task joined again after it. The code logs the poll
-    first (`Executor::poll_task`), but Verus would also accept the other order.
+    first (`Executor::next_task`), but Verus would also accept the other order.
   - That shutdown and the last reference free everything. Tests under Miri check that.
 - **Memory ordering is only tested.** vstd's atomics, which hold a task's count and the word that says whether it is live, are
   sequentially consistent, but its contracts say nothing about what else one thread sees of another's writes.
@@ -343,7 +343,7 @@ theorems:
   cycles, and what the ticket proof of that time ruled out. Another agent reviewed the atomic flags of that time and the
   trusted items at 0e73a26, by reading only, and found no lost or doubled wake. Both are replaced by plain flags under the lock of the queue. Nobody has reviewed
   the commits between 9d834d9 and 0e73a26 as a whole.
-- **The lock of the queue may hold a thread up.** The worker takes it twice at every turn and twice in each
+- **The lock of the queue may hold a thread up.** The worker takes it once per turn, once more in each loop of turns, and twice in each
   park, any thread for each new task and for each wake of a live task, also if that task was woken already. No user code runs while it is held, only a few steps. But the system may stop a
   thread just then, and `std::sync::Mutex` does not promise who gets it next. That the worker gets it falls under
   the assumption that a tick ends. That others get it, and in what time, is not assumed anywhere yet.

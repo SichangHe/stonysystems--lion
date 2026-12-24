@@ -49,6 +49,8 @@ those that are woken while idle, and M09 polls the newest task first. Verus catc
 stress, C1, M05–M08 and M12 hang 3 times out of 3. M09, which only breaks the order, and M11, which changes only
 the proof, pass.
 
+M80 came when one hold began to end a poll and to take the next task. Verus rejects it.
+
 M13 is new too. A review found that Verus accepted it; since `OneWake`, Verus rejects it. The test `queue_from_threads` in lion-utility hangs on it.
 
 M14 came with the flag that says that the worker sleeps. Verus rejects it.

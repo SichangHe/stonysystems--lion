@@ -17,7 +17,7 @@ pub(crate) use ids::IdLog;
 pub(crate) use task_raw::PanicPayload;
 pub(crate) use queue_state::{Entry, QueueSm, Seen, Sleep, SleepStage, SleepToken};
 pub(crate) use queues::ExecutorTokens;
-pub(crate) use task::{LiveTask, NewTask, TaskRef, Turn};
+pub(crate) use task::{Ended, LiveTask, NewTask, TaskRef, Turn};
 pub(crate) use lion_executor_spec::types::TaskView;
 pub(crate) use waker::{waker_of, with_task_context, WakeCtx};
 pub(crate) use reactor::Reactor;

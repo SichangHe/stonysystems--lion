@@ -8,7 +8,7 @@
 //! 🧑 "The local queue would be a mutex wrapping a vec deck"
 //! No waker, destructor or future runs while the lock is held.
 //!
-//! TODO: slow: each turn takes the lock twice, and each wake and each new task once, two atomic
+//! TODO: slow: each turn takes the lock once, and each wake and each new task once, two atomic
 //! changes each time, also if the worker is alone. A thread that is stopped while it has the lock
 //! holds up all others. The worst case measured: beside one thread that wakes tasks without pause, 10 busy
 //! tasks get 4.8 instead of 21.9 million polls per second. Better: a slot for the next task that
@@ -26,7 +26,7 @@ use vstd::resource::Loc;
 use vstd::thread::IsThread;
 use vstd::tokens::{ElementToken, InstanceId, KeyValueToken, UniqueElementToken, UniqueValueToken, ValueToken};
 use lion_executor_spec::events::{How, Joined};
-use super::task::{LiveTask, NewTask, Newcomer, OwnerToken, TaskRef, Turn};
+use super::task::{Finished, LiveTask, NewTask, Newcomer, OwnerToken, TaskRef, Turn};
 use super::task_raw::{Polled, TaskHeader};
 use super::task_state::*;
 use super::ids::{IdLog, IdSm, IdSource};
@@ -1118,12 +1118,13 @@ impl Locked<'_> {
 
   /// Ends the poll that `turn` was for. If the future finished, the task leaves the list; the caller drops the
   /// reference once the lock is free. If the task was woken meanwhile, it goes to the back of the queue. `polled` shows
-  /// that there was a poll in this turn.
+  /// that there was a poll in this turn, `finished` that it was the last.
   pub fn end_poll(
     &mut self,
     turn: Turn,
     is_finished: bool,
     Tracked(polled): Tracked<Polled>,
+    Tracked(finished): Tracked<Option<Finished>>,
     Tracked(seen): Tracked<&mut QueueSm::seen>,
     Tracked(ids): Tracked<&mut IdLog>,
   ) -> (r: Option<Turn>)
@@ -1131,7 +1132,7 @@ impl Locked<'_> {
       old(self).wf(),
       turn.wf(),
       turn.has_receipt(polled),
-      if is_finished { turn.finished() } else { turn.pollable() },
+      if is_finished { turn.has_finished(finished) } else { turn.pollable() },
       old(seen).instance_id() == old(self).key().queue.sm,
       old(seen).value().polling == Some(turn.header()),
       old(ids).id() == old(self).key().tasks,

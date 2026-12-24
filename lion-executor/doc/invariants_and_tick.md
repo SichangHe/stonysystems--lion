@@ -77,13 +77,14 @@ They are proven in two ways:
    each of its parts adds to the log, and `executor_inv_after_tick`
    (`src/proof/preservation.rs`) derives all rules for the longer log.
 
-So `park`, `poll_task` and `next_task` carry `inv` but not `executor_inv`. Only `tick()` requires
+So `park` and `next_task` carry `inv` but not `executor_inv`. Only `tick()` requires
 and ensures both.
 
 ## A tick
 
 1. Log the begin.
-2. Poll until the tick had its turns (`event_interval`, 128) or the queue is empty.
+2. Poll until the tick had its turns (`event_interval`, 128) or the queue is empty. `next_task` ends one poll and takes the
+   next task in the same hold of the lock. A poll that panicked is ended alone, so that no poll is open when the panic goes on.
 3. `park`: run the reactor. Sleep only if there is nothing to do.
 4. Poll again, with the turns that are left.
 5. Log the end.

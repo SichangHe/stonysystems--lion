@@ -1,5 +1,7 @@
 use super::Executor;
 use super::inv::*;
+#[cfg(verus_keep_ghost)]
+use super::next_task::with_ended;
 use crate::types::QueueSm;
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
@@ -79,6 +81,28 @@ proof fn parts_of_inv(e: Executor)
 {
 }
 
+/// `l2` is `l`, then what joined, and then that the queue was found empty.
+proof fn found_empty_ends(l0: Log, l: Log, l2: Log)
+  requires
+    grows_by(l0, l, in_loop()),
+    l2.len() > l.len(),
+    grows_by(l, l2.drop_last(), is_prep()),
+    is_found_empty(l2.last()),
+  ensures
+    grows_by(l0, l2, in_loop()),
+    n_polls(l2) == n_polls(l),
+    finds_empty_between(l2, l0.len() as int, l2.len() as int),
+{
+  let m = l2.drop_last();
+  after_push(m, l2.last());
+  assert(m.push(l2.last()) =~= l2);
+  queue_grows(l, m, is_prep());
+  assert(grows_by(m, l2, in_loop()));
+  grows_trans(l, m, l2, is_prep(), in_loop());
+  grows_trans(l0, l, l2, in_loop(), in_loop());
+  assert(is_found_empty_at(l2, l2.len() - 1));
+}
+
 impl Executor {
   /// Polls until this tick had all its turns, or nothing is left to poll.
   fn poll_loop(&mut self, count: &mut usize)
@@ -96,44 +120,58 @@ impl Executor {
         || finds_empty_between(final(self).log@, old(self).log@.len() as int, final(self).log@.len() as int),
       old(self).queue().len() > 0 && *old(count) < old(self).event_interval ==> *final(count) > *old(count),
   {
-    while *count < self.event_interval
+    if *count == self.event_interval {
+      return;
+    }
+    let mut next = self.next_task(None, true);
+    let ghost l0 = old(self).log@;
+    proof {
+      let l = self.log@;
+      if next is Some {
+        grows_trans(l0, l, l, is_prep(), in_loop());
+        queue_grows(l0, l, is_prep());
+      } else {
+        found_empty_ends(l0, l0, l);
+      }
+    }
+    loop
       invariant
-        self.inv(),
         self.event_interval == old(self).event_interval,
         self.wake_ctx.ids() == old(self).wake_ctx.ids(),
         *old(count) <= *count <= self.event_interval,
-        grows_by(old(self).log@, self.log@, in_loop()),
-        n_polls(self.log@) - n_polls(old(self).log@) == *count - *old(count),
-        *count == *old(count) ==> self.queue() == old(self).queue(),
+        l0 == old(self).log@,
+        grows_by(l0, self.log@, in_loop()),
+        n_polls(self.log@) - n_polls(l0) == *count - *old(count),
+        match next {
+          Some(turn) => self.is_open(turn) && turn.pollable() && *count < self.event_interval,
+          None => {
+            &&& self.inv()
+            &&& *count == self.event_interval
+              || finds_empty_between(self.log@, l0.len() as int, self.log@.len() as int)
+            &&& *count > *old(count) || old(self).queue().len() == 0
+          },
+        },
       decreases self.event_interval - *count,
     {
+      let Some(turn) = next else { return };
       let ghost pre = self.log@;
-      let next = self.next_task();
-      let ghost mid = self.log@;
-      let Some(turn) = next else {
-        proof {
-          let l = mid.drop_last();
-          after_push(l, mid.last());
-          assert(l.push(mid.last()) =~= mid);
-          queue_grows(pre, l, is_prep());
-          assert(grows_by(l, mid, in_loop()));
-          grows_trans(pre, l, mid, is_prep(), in_loop());
-          grows_trans(old(self).log@, pre, mid, in_loop(), in_loop());
-          assert(is_found_empty_at(mid, mid.len() - 1));
-        }
-        return;
-      };
-      proof {
-        grows_trans(pre, mid, mid, is_prep(), in_loop());
-        grows_trans(old(self).log@, pre, mid, in_loop(), in_loop());
-        queue_grows(pre, mid, is_prep());
-      }
-      self.poll_task(turn);
-      proof {
-        after_push(mid, self.log@.last());
-        grows_trans(old(self).log@, mid, self.log@, in_loop(), in_loop());
-      }
+      let ended = turn.poll();
       *count += 1;
+      let ghost l = with_ended(pre, Some(ended));
+      next = self.next_task(Some(ended), *count < self.event_interval);
+      proof {
+        after_push(pre, l.last());
+        assert(l.drop_last() =~= pre);
+        assert(grows_by(pre, l, in_loop()));
+        grows_trans(l0, pre, l, in_loop(), in_loop());
+        let l2 = self.log@;
+        if next is Some {
+          queue_grows(l, l2, is_prep());
+          grows_trans(l0, l, l2, in_loop(), in_loop());
+        } else if *count < self.event_interval {
+          found_empty_ends(l0, l, l2);
+        }
+      }
     }
   }
 
