@@ -111,8 +111,8 @@ spec fn bits_of(event: IoEvent) -> u32 {
   }
 }
 
-/// Shows that the event was counted, that its bits, and no others with them, were then set in its
-/// resource, and who was found waiting for it afterwards. Any thread may have cleared the bits since.
+/// Shows that the event's bits, and no others with them, were set in its resource, after a count that
+/// serves no other event but may be older than this one, and who was found waiting for it afterwards. Any thread may have cleared the bits since.
 pub tracked struct Marked {
   ghost event: IoEvent,
   ghost elsewhere: Option<WakerView>,

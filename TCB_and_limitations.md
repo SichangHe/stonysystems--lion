@@ -227,8 +227,8 @@ theorems:
     can stall a read**: what came after it is not read before more comes (measured). The OS also caps each call at about 2 GiB. And `try_io` and `async_io` believe the closure that says `WouldBlock`. **`clear` takes away only that one bit, and only while
     the word has the count of that look**, so not the bit of an event that was counted since. Each change of the word is one of the three steps in
     `readiness/word.rs`: an event is counted, bits are set, or a bit is cleared so. An event is whatever the code counts as one. The count begins again after 2^27 events: if exactly so many come in between, or a multiple,
-    `clear` does not notice. *Not proven*: that `clear` clears anything; one that does nothing verifies, and costs a core. `Marked` shows that the event was counted and that exactly its bits were set after that (`BitsSet`, which only `readiness/word.rs` makes, and which uses up one count for each event), but another thread may
-    have cleared them since. A second call of `set` could set more bits. That loses no wake, but tasks may ask the OS in vain.
+    `clear` does not notice. *Not proven*: that `clear` clears anything; one that does nothing verifies, and costs a core. `Marked` shows that exactly the event's bits were set (`BitsSet`, which only `readiness/word.rs` makes),
+    after a count that serves no other event. *Not proven*: that this count was made after the event came. With an older one, `clear` could take the event's bits away. `note_event` counts just before it sets them. Another thread may have cleared the bits since. A second call of `set` could set more bits. That loses no wake, but tasks may ask the OS in vain.
   - *Not covered*: that `park` reads the clock (the time in the log is only not before the last one), that a kept panic
     goes on at all, and that the poll waits as long as it may: a park that never waits verifies, and burns a core.
     Tests catch all three: those of lion-reactor hang without a clock; `lion-utility/tests/waker_panics.rs`, and
