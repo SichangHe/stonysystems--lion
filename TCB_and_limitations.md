@@ -172,6 +172,10 @@ theorems:
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
     than its reactor's can miss an event between the failed read and `set_waker`, and then
     sleeps forever.
+  - *Shown* (Miri): `TimerWheel::contains`, `get` and `renew` are safe to call, but if the timer is
+    another wheel's, two threads can use its memory at once. Lion's own code asks `owns` first, so
+    this needs a program that uses lion-reactor or lion-timer-wheel directly.
+  - *Shown*: `JoinHandle::abort` does nothing: the task goes on.
   - *Only reasoned*: a socket holds one waker per direction, so of two tasks in `recv_from` or
     `accept` on one socket, the first is never woken.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped. Their memory
@@ -179,6 +183,10 @@ theorems:
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
     the next deadline. `park` also looks for due timers with the time from before its poll, so a
     timer that became due during the poll needs one more `park`.
+- **Memory errors in safe code, fixed** in cd9b122, c3e5a74, 849a2b4 and 0971dfe: a mutex guard that
+  threads shared though its data is not `Sync`, the counter of the blocking pool, sockets that two
+  threads use at once, and a second guard from a `lock()` that is polled again. The branch
+  `one-queue-arc` still has all four. It is a step in the history and stays as it is.
 - **What Miri does not run** (`cargo +nightly miri test`, with `-Zmiri-disable-isolation`). It has no UDP, so six tests
   are marked to be ignored there: `threads_share_a_udp_socket` in `lion-utility/tests/socket_races.rs`, `a_socket_dropped_in_another_runtime_silences_no_other`,
   `a_socket_polled_in_another_runtime_silences_no_other` and
