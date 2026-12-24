@@ -5,6 +5,9 @@
 //!
 //! Only a new poll of the task brings a new budget. So another executor inside a task, such as
 //! `futures::executor::block_on`, polls without end once the budget is used up. Tokio has the same limit.
+//! It works in `block_in_place`, in `spawn_blocking` and with a `Runtime` of its own.
+//!
+//! TODO: slow: about 1 ns for each operation that is ready, so up to a tenth where a task handles many messages in a row.
 
 use std::cell::Cell;
 use std::task::{Context, Poll};

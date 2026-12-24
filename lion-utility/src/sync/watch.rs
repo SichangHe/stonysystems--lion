@@ -3,6 +3,10 @@
 //! TODO: slow: with 1 receiver, a message costs 146 ns instead of 112 in the version before, which had one lock for all. This
 //! one takes four locks to send and six to wait, wake up and read. To try: keep the version and the number of senders in
 //! atomic numbers too, so that `look` needs no lock and `borrow` only that of the value.
+//!
+//! TODO: slow: the budget of a turn (`coop`) makes a message cost 149 ns instead of 141 with 1 receiver, 95 instead of 89
+//! with 64. `Notify::wait_until` looks at it up to four times for each message, but to look only once for all steps, or not while it
+//! waits, did not help. Neither the cause nor a better way is known.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::sync::notify::Notify;
