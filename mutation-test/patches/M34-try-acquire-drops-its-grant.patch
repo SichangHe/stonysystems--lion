@@ -1,0 +1,10 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -804,6 +804,7 @@
+         semaphore.id() == owner.permits_id() && #[trigger] semaphore.has_refused(n, error),
+   {
+     let grant = owner.semaphore().try_take(n)?;
++    if n > 1 { return Err(TryAcquireError::NoPermits); }
+     Ok(Permit { owner, grant })
+   }
+ 

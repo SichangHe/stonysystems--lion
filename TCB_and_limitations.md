@@ -723,10 +723,9 @@ that the semaphore is closed. That this never happens is argued (the queue finds
 `Acquire` keeps the ID that a poll gave it, and polls with it (`Acquire::step`).
 Under the lock it is proven who is in the line after each step (`served`, `left`, `closed` and `polled` in
 `sync/semaphore.rs`): a waiter that leaves takes nobody else along, a poll takes only the grant of the ID that it was
-given, and all others stay until they are served or the semaphore is closed. **No step under the lock loses a permit; for the way from the lock to the caller this is not proven.** For the steps: the stock, which is the free permits and
+given, and all others stay until they are served or the semaphore is closed. **No step under the lock loses a permit. For the way from the lock to the caller this is proven only in part**, see below. For the steps: the stock, which is the free permits and
 those of waiters that were served but did not look yet, falls only by what a poll hands out, and what a leaver got but did not
-see goes back (`stocked`; not promised beyond 2^64 permits). A dropped `Permit` gives back what it had (`has_got_back`); the grant that
-`Permit::try_merge` cannot take is given back too, but Verus does not check that. Also checked: whoever is served there, or sent away, has
+see goes back (`stocked`; not promised beyond 2^64 permits). Also checked: whoever is served there, or sent away, has
 its waker called after the lock is released, also if another one panics. `Wakers::wake` gives a receipt
 (`Called`), and the functions of `Semaphore` that serve today must return one for the wakers of a step that this lock has seen.
 Nothing makes a new function that serves ask for one.
@@ -760,6 +759,20 @@ not checked (§3).
 
 Which move a function makes is what its contract says. `may_become` alone allows any, so a new function could throw away free permits, as
 `forget_permits` does; today's `is_closed`, `available_permits` and `forget` promise that they do not (`has_looked`).
+
+**Between the semaphore's lock and the caller** it is proven that
+- a poll and an `Acquire` say what a step under the lock came to: they hand on the permits that it gave, and say that the semaphore is closed only if the
+  step said so, or if the number was wrong and the permits went back (`may_say`); who is in line polls with its ID;
+- `try_acquire` fails only if a step under the lock refused (`has_refused`);
+- `split` and `merge` keep the number of permits, and what is too much for a merge goes back;
+- a dropped `Permit` gives back what it had (`has_got_back`).
+
+Not proven there:
+- That a function does nothing else. A contract can say which step the lock saw, but not that there was no other. So Verus accepts an
+  `available_permits` that also forgets a permit, and a first poll that enters the line twice. It would need a stronger promise from the trusted `Lock`. Tests
+  catch both (`tests/cancel.rs`, `tests/sync_breadth.rs`).
+- That a permit of another semaphore, which `merge` refuses, is dropped and not leaked.
+- What is plain Rust: the `Drop` of `Permit` and `Acquire`, `Future::poll`, `close`, `add_permits`, and the functions that only pass a call on.
 
 **The queue** (`sync/queue.rs`) is verified, with its search: all waiters are in one line in order of their
 IDs, which are distinct; the first that waits is served (by `notify_last` the last), with what was given for its number, and its

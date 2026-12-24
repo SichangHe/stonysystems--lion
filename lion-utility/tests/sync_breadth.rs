@@ -48,6 +48,45 @@ fn a_semaphore_serves_large_requests_in_turn() {
   });
 }
 
+/// Between the semaphore and its user no permit gets lost, whatever the way.
+#[test]
+fn all_permits_come_back() {
+  run(async {
+    let semaphore = Semaphore::new(3);
+    let mut all = semaphore.try_acquire_many(3).unwrap();
+    let two = all.split(2).unwrap();
+    assert_eq!((all.num_permits(), two.num_permits()), (1, 2));
+    all.merge(two);
+    assert_eq!(semaphore.available_permits(), 0);
+
+    // Who was served takes what it was given, also if others are free by now.
+    let mut waiter = pin!(semaphore.acquire_many(2));
+    assert!(is_pending(&mut waiter).await);
+    drop(all);
+    semaphore.add_permits(2);
+    assert_eq!(semaphore.available_permits(), 3);
+    let served = waiter.await.unwrap();
+    assert_eq!((served.num_permits(), semaphore.available_permits()), (2, 3));
+    drop(served);
+    assert_eq!(semaphore.available_permits(), 5);
+  });
+}
+
+/// A permit cannot count more than `u32::MAX`. What is too much goes back.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn a_merge_that_fails_loses_nothing() {
+  let semaphore = Semaphore::new(u32::MAX as usize + 2);
+  let mut most = semaphore.try_acquire_many(u32::MAX).unwrap();
+  let one = semaphore.try_acquire().unwrap();
+  assert_eq!(semaphore.available_permits(), 1);
+  let merged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| most.merge(one)));
+  assert!(merged.is_err());
+  assert_eq!((most.num_permits(), semaphore.available_permits()), (u32::MAX as usize, 2));
+  drop(most);
+  assert_eq!(semaphore.available_permits(), u32::MAX as usize + 2);
+}
+
 /// A large request that is given up must not keep holding up the ones behind it.
 #[test]
 fn a_cancelled_large_request_lets_the_next_ones_go() {

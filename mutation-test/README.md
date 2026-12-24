@@ -64,6 +64,7 @@ returns a receipt for the wakers that it called. A review found M26, which a fir
 M27 is in the semaphore too. Verus accepted it before, and rejects it since each step says what it does to the stock of permits.
 M28 came with the proof that everyone in line is served some day (`sync/served.rs`). Verus rejects it.
 A review of that proof found M29 and M30. Verus rejects them since `Acquire::step` and `Permit::give_back` promise more.
+A second review found M31 to M36: permits that get lost after the lock was left. Verus rejects them since each function on the way to the caller says what the lock saw.
 
 ## Expected output
 
