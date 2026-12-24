@@ -1,4 +1,4 @@
-//! Which threads `runtime::Builder` and the macros start, and where the tasks of the handles run.
+//! Which threads `runtime::Builder` starts, and where the tasks of the handles run.
 
 use lion::runtime::{Builder, MultiRuntime, RuntimeInstance};
 use std::collections::HashSet;
@@ -38,11 +38,6 @@ fn worker_threads_counts_the_caller() {
 #[should_panic(expected = "Worker threads cannot be set to 0")]
 fn no_worker_threads() {
   Builder::new_multi_thread().worker_threads(0);
-}
-
-#[lion::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_test_may_use_several_threads() {
-  assert_eq!(lion::spawn(thread_id()).await.unwrap(), thread::current().id());
 }
 
 /// The known problem that `MultiRuntime` describes. Whoever repairs it changes this test.

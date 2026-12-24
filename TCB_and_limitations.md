@@ -253,7 +253,8 @@ theorems:
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
   - *Shown* by the ignored test in `lion/tests/old_bugs.rs`:
     - In a runtime of several threads, a task given to the thread that calls `block_on` runs only while somebody is inside
-      `block_on`: one of N tasks of `MultiHandle::spawn`, and all of `RuntimeInstance::handle`.
+      `block_on`: one of N tasks of `MultiHandle::spawn`, all of `RuntimeInstance::handle`, and all that `lion::spawn`
+      starts in `block_on` or in such a task.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped. It means that
     somebody else closed the descriptor. Their memory
     then stays as long as the reactor.

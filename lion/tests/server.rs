@@ -13,7 +13,7 @@ use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 const N_CONNECTIONS: usize = 12;
-const N_ROUNDS: usize = 50;
+const N_ROUNDS: usize = if cfg!(miri) { 3 } else { 50 };
 
 type Serve = Pin<Box<dyn Future<Output = ThreadId> + Send>>;
 
@@ -25,7 +25,7 @@ async fn echo(mut stream: TcpStream) -> ThreadId {
   thread::current().id()
 }
 
-/// Each answer comes late enough that the server waits for the next request.
+/// Pauses before each request, so that the server mostly has to wait for it.
 fn client(address: SocketAddr) {
   let mut stream = std::net::TcpStream::connect(address).unwrap();
   stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();

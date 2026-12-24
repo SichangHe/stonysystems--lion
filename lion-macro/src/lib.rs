@@ -14,6 +14,9 @@ impl Parse for Builder {
     while !input.is_empty() {
       let ident: syn::Ident = input.parse()?;
       input.parse::<Token![=]>()?;
+      if (ident == "flavor" && multi_thread.is_some()) || (ident == "worker_threads" && worker_threads.is_some()) {
+        return Err(Error::new_spanned(&ident, format!("`{ident}` is given twice")));
+      }
       if ident == "flavor" {
         let flavor: LitStr = input.parse()?;
         multi_thread = Some(match flavor.value().as_str() {
@@ -91,7 +94,9 @@ mod tests {
     for args in ["worker_threads = 3", "flavor = \"multi_thread\", worker_threads = 3"] {
       assert_eq!(built(args).unwrap(), format!("{multi}.worker_threads(3)"));
     }
-    for args in ["flavor = \"other\"", "worker_threads = 0", "flavor = \"current_thread\", worker_threads = 3", "other = 1"] {
+    let twice = ["flavor = \"multi_thread\", flavor = \"current_thread\"", "worker_threads = 2, worker_threads = 3"];
+    let wrong = ["flavor = \"other\"", "worker_threads = 0", "flavor = \"current_thread\", worker_threads = 3", "other = 1"];
+    for args in wrong.into_iter().chain(twice) {
       assert!(built(args).is_err(), "{args}");
     }
   }
