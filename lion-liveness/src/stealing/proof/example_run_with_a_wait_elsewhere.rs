@@ -7,9 +7,11 @@ use crate::utilities::spec::{events as ue, log as ul};
 
 // A third whole run, in which ours was stolen and then waits for a socket of its old worker. It keeps to everything that the theorem assumes.
 //
-// Both workers do the same as in `example_run_with_a_timer.rs`, only ours asks for something else: in its first poll at worker 1, it waits to
-// read from socket 5 of worker 0. The timer in the log of worker 1 is that of somebody else now. At step 15, ours is woken. No log shows who
-// did it, as in Lion: that it happens in time is number 6 of the assumptions.
+// Both workers do the same as in `example_run_with_a_timer.rs`. Only ours asks for something else: in its first poll at worker 1, it waits to
+// read from socket 5 of worker 0. At step 15, ours is woken.
+//
+// This shows that the assumptions fit together. It is NOT a real run of Lion: the wake comes from nowhere. Worker 0 hangs all along,
+// so it does not hear the socket, and nobody is there who set the timer in the log of worker 1. The assumptions do not ask who wakes ours.
 
 verus! {
 

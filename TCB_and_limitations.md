@@ -431,12 +431,14 @@ theorems:
     It falls under the assumption for waits for another task or thread (`somebody_wakes_in_time`). So it is assumed of Lion's own code,
     too: that worker goes on, hears that the socket is ready, and wakes all in the socket's list (`Waiters`). Only tests check it
     (`lion-utility/tests/{socket_threads,socket_threads_review,other_thread}.rs`).
-  - **Not covered:** the second of two tasks that wait for one direction of a socket of their own worker, and a task that polls only some
+  - **Not covered:** the second of two tasks that wait for one direction of a socket of their own worker; a task that waits for a quiet
+    socket of its own worker and a busy one of another; and a task that polls only some
     of its futures and asks for nothing new, as with `FuturesUnordered`. The original Lion does not cover the latter either, also with one
     worker.
   - Three whole runs show that the assumptions do not contradict each other. In each, a task is stolen. In `stealing/proof/example_run.rs`
     it yields once, in `example_run_with_a_timer.rs` it then waits for a timer, and in `example_run_with_a_wait_elsewhere.rs` for a socket
-    of its old worker. No run has a socket of the task's own worker.
+    of its old worker. In the last one the old worker hangs, so the wake
+    comes from nowhere: it shows only that the assumptions fit together, and is no run of Lion. No run has a socket of the task's own worker.
 - **The top theorem holds under assumptions.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
   of workers (`every_task_finishes`), and `composed/proof/every_task_finishes.rs` proves it. The proof speaks of logs. That the
   code writes such logs is proven only where that file says PROVEN. The assumptions do not contradict each other. Three whole
@@ -444,11 +446,14 @@ theorems:
   `the_assumptions_can_hold_with_a_socket` with a socket, a timeout dropped early, and a wake by another
   thread, and `the_assumptions_can_hold_for_a_server`, where the future of `block_on` accepts connections
   and spawns a task for each. There a connection is registered as it is accepted; in the code, when its task first waits for it. That a called waker puts the task into its queue in time is assumed. That a
-  woken task joins only the queue that it was spawned into is proven at the code (`WokenQueue::wake` in lion-executor),
+  woken task joins only the queue of its owner is proven at the code (`WokenQueue::wake` in lion-executor),
   and is no part of the theorem. The theorem
   before fits an older executor; a version for exactly one worker is on branch `one-worker-theorem`. What this file says
   below about the theorem, its assumptions and its environment is about the version before. What the new statement assumes
   is marked ASSUMED in that file. Known limits:
+  - **It assumes that nobody steals our task** (`stays_with_its_worker`). A runtime with several workers now steals of itself, and nothing in it
+    keeps our task from it. So the theorem holds only where the runtime has one worker, or stealing is switched off
+    (`Builder::never_steal`), or nobody happens to steal our task. Other tasks may be stolen. The theorem above is the one for a task that may be stolen.
   - In this theorem, each worker has its own reactor and its own task numbers. In the code, all workers of a runtime take their numbers from one source, which gives none twice. One reactor for all workers does not fit.
   - **Nobody may take a socket or timer away while our task waits for it.** A task may use a socket that another one opened,
     one may read while another writes, and nothing is asked of sockets that our task does not wait for. But until our waker

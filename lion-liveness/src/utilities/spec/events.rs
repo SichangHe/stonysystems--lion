@@ -4,7 +4,7 @@ verus! {
 
 /// A timer or a socket. Each reactor numbers its own, so two of them may give the same number. A stolen task may use both.
 ///
-/// PLANNED: today lion-utility logs only the number. As no task moves yet, all are of one worker.
+/// lion-utility logs only the number, not the worker. PLANNED: the worker, too, as a task that moves can use timers and sockets of several.
 #[derive(PartialEq, Eq)]
 pub ghost struct ResourceId {
   pub worker: int,

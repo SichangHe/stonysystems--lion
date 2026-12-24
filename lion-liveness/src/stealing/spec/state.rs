@@ -48,7 +48,7 @@ pub ghost struct Limits {
 pub ghost struct RuntimeState {
   pub workers: Seq<Worker>,
   /// What each task did in its polls, on whatever worker.
-  /// PLANNED: one source of task IDs for the whole runtime. Today each worker numbers its tasks on its own.
+  /// PROVEN in lion-executor: all workers take their task IDs from one source, which gives none twice.
   pub tasks: Map<TaskId, TaskLog>,
   /// Operation i of a task on a timer or socket is event `events[(tid, i)].1` in the reactor's log of worker `events[(tid, i)].0`.
   pub events: Map<(TaskId, int), (WorkerId, int)>,

@@ -50,10 +50,14 @@ pub open spec fn is_at_owner(s: RuntimeState, tid: TaskId, t: int) -> bool {
 }
 
 /// While tid waits for a timer or a socket of its owner, the log of that reactor shows this wait. An idle task is not stolen, so its owner
-/// stays. Only what tid asked for in its last poll counts as a wait.
+/// stays. Only what tid asked for in its last poll counts as a wait. Each poll of a timer sets it anew at the owner, so tid never waits for a
+/// timer of another worker.
 ///
-/// NOT COVERED: a wait for a socket of the owner that this log does not show, as for the second of two tasks that read from one socket. Its
-/// waker is in a list (`Waiters` in lion-utility).
+/// NOT COVERED:
+/// - a wait for a socket of the owner that this log does not show, as for the second of two tasks that read from one socket. Its waker is in
+///   a list (`Waiters` in lion-utility).
+/// - a task that waits for a quiet socket of its owner and a busy one of another worker, as a proxy may. Only the wait at the owner counts,
+///   and number 4 fails.
 pub open spec fn waits_have_events(s: RuntimeState, tid: TaskId) -> bool {
   let l = s.tasks[tid];
   forall |t: int| #[trigger] waits_since(l, t) && is_at_owner(s, tid, t) ==> {

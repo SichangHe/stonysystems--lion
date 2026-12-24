@@ -46,12 +46,11 @@ pub enum OutboundCall {
 pub enum QueueEvent {
   /// A task got its place at the back. One that was woken was idle until this step, or its poll ended in it.
   Joined(Joined),
-  /// Another worker stole these tasks: the first ones of the queue, in order. PLANNED: no code does this yet. The thief will log it
-  /// in the log of this queue, in the hold of the lock in which it takes them.
+  /// Another worker stole these tasks: the first ones of the queue, in order. The thief logs it in the log of this
+  /// queue, in the hold of the lock in which it takes them.
   StolenBy { ids: Seq<TID>, thief: WorkerId },
   /// The worker of this queue stole tasks from another one. `first` goes straight to its poll and never joins this queue. `rest`, which
-  /// may be empty, goes before all that is in this queue, in order. PLANNED, too: it will log this in the hold of the lock of
-  /// its own queue.
+  /// may be empty, goes before all that is in this queue, in order. It logs this in the hold of the lock of its own queue.
   StolenFrom { first: TID, rest: Seq<TID>, victim: WorkerId },
   /// The worker looked, and nothing was there.
   FoundEmpty,
