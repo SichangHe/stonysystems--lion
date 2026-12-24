@@ -1,0 +1,13 @@
+diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
+index 7470b52..bda9b73 100644
+--- a/lion-executor/src/types/queues.rs
++++ b/lion-executor/src/types/queues.rs
+@@ -577,7 +577,7 @@ impl WokenQueue {
+       locked.unlock();
+       return Woken::Elsewhere(now, Tracked(now_seen.tracked_unwrap()), Tracked(unused.tracked_unwrap()));
+     }
+-    if is_moving(now) {
++    if false { // M82: the mark does not matter
+       // This worker stole the task and will put it into the queue, so it is polled in any case. But it must see then what this thread
+       // wrote before the wake. This hold does that: the worker takes the lock after it. NO PROOF SHOWS THIS: a
+       // return before the lock would verify, too.
