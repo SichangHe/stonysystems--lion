@@ -17,6 +17,7 @@ use vstd::tokens::InstanceId;
 use super::task::{drop_owner, drop_ref, LiveTask, OwnerToken, RefToken, TaskRef};
 use super::queues::WokenQueue;
 use super::task_state::{Flags, HeaderPerm, TaskShared, TaskSm};
+use crate::crew::before_poll;
 use super::waker::with_task_context;
 use super::table::Table;
 use super::{PollResult, TID};
@@ -179,6 +180,8 @@ pub fn poll_future(
 {
   // Not counted, and never dropped: `owner` keeps the task.
   let task = ManuallyDrop::new(TaskRef::from_raw(ptr, Tracked::assume_new()));
+  // Not for `block_on`'s future: that is polled after each tick, also if the worker found no task.
+  before_poll();
   let poll = || with_task_context(&task, |cx| unsafe { ((*ptr).vtable.poll)(ptr, cx) });
   match catch_unwind(AssertUnwindSafe(poll)) {
     Ok(result) => (result.into(), None, Tracked::assume_new()),

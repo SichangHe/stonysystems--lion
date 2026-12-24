@@ -152,7 +152,7 @@ theorems:
     Whoever sends a task looks at the list of sleepers after the task joined; a worker looks at all queues after it entered the list. The first is so in
     `tell`, which needs the proof that the task joined. The second is so in `Executor::park`, by reading. Miri tests both on a
     copy of these steps (`crew.rs`, 32 seeds), and finds each of them turned round. `lion/tests/wakes_end_sleeps.rs` tests the real ones, also that
-    a task does not wait for a woken worker that has one of its own.
+    a task does not wait for a woken worker that has one of its own. `lion/tests/idle.rs` tests that workers without tasks sleep, and do not wake each other for ever.
     With one worker or `never_steal` there is no crew.
   - **Known cost, not measured in detail:** before a sleep, an idle worker takes the lock of each other queue. Two tasks that wake each other in turn, beside
     idle workers, are stolen again and again.
@@ -725,17 +725,17 @@ invariants, which every function of `Reactor` keeps:
 | src/types/duration.rs:45 | `Duration::into_reactor` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:53 | `From<ReactorDuration>` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:61 | `From<Duration> for ReactorDuration` | raw | no ensures (opaque effect) |
-| src/types/task_raw.rs:43 | `struct TaskVTable` | view | the three functions that know the type of the future |
-| src/types/task_raw.rs:51 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
-| src/types/task_raw.rs:74 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
-| src/types/task_raw.rs:107 | `deallocate` | raw | no ensures; requires both permissions back |
-| src/types/task_raw.rs:118 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
-| src/types/task_raw.rs:154 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn. The caller lends the owner's reference, which the count includes, so the memory stays during the call even if all wakers go |
-| src/types/task_raw.rs:189 | `struct PanicPayload` | view | opaque panic payload |
-| src/types/task_raw.rs:194 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
-| src/types/task_raw.rs:215 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
-| src/types/task_raw.rs:234 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/task_raw.rs:248 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop` |
+| src/types/task_raw.rs:44 | `struct TaskVTable` | view | the three functions that know the type of the future |
+| src/types/task_raw.rs:52 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
+| src/types/task_raw.rs:75 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
+| src/types/task_raw.rs:108 | `deallocate` | raw | no ensures; requires both permissions back |
+| src/types/task_raw.rs:119 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
+| src/types/task_raw.rs:155 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn. The caller lends the owner's reference, which the count includes, so the memory stays during the call even if all wakers go. Before the poll it notes that this worker no longer searches (`crew.rs`, nothing proven) |
+| src/types/task_raw.rs:192 | `struct PanicPayload` | view | opaque panic payload |
+| src/types/task_raw.rs:197 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
+| src/types/task_raw.rs:218 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
+| src/types/task_raw.rs:237 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:251 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop` |
 | src/types/waker.rs:33 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> table -> context -> queue -> task; uninterpreted `ids`: the worker's number, and which queue, log and sets are its own |
 | src/types/waker.rs:51 | `WakeCtx::from_parts` | semantic | the context carries the IDs given |
 | src/types/waker.rs:84 | `WakeCtx::queue` | semantic | returns the queue that the IDs name; does not unwind |

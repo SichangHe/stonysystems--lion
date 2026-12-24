@@ -187,7 +187,8 @@ impl Member {
   }
 }
 
-/// This thread is about to poll. If it is a worker that searched, it has found something.
+/// This thread is about to poll a task. If it is a worker that searched, it has found something. Not to be called without a task: then workers that find
+/// nothing would wake each other for ever.
 #[inline(always)]
 pub(crate) fn before_poll() {
   if SEARCHES.get() { found_task(); }
