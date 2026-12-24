@@ -121,6 +121,8 @@ QueueSm {
     #[sharding(map)] pub on_the_way: Map<nat, TID>,
     /// At this place in the log, this task joined.
     #[sharding(persistent_map)] pub joined: Map<nat, Joined>,
+    /// What the log was at some times before.
+    #[sharding(persistent_set)] pub logged: Set<Seq<QueueEvent>>,
     /// Held by the executor. Each `Executor::park_action` goes through `fall_asleep`. The next one,
     /// and `Executor::inv`, need `look_after_sleep` first.
     #[sharding(variable)] pub sleep: Sleep,
@@ -143,6 +145,11 @@ QueueSm {
           i < self.log.len() && self.log[i as int] == QueueEvent::Joined(self.joined[i])
   }
 
+  #[invariant]
+  pub fn log_only_grows(&self) -> bool {
+    forall |l: Seq<QueueEvent>| #[trigger] self.logged.contains(l) ==> l.is_prefix_of(self.log)
+  }
+
   init! {
     initialize() {
       init log = Seq::empty();
@@ -151,6 +158,7 @@ QueueSm {
       init seen = Seen::empty();
       init on_the_way = Map::empty();
       init joined = Map::empty();
+      init logged = Set::empty();
       init sleep = Sleep { stage: SleepStage::Awake, n_over: 0 };
     }
   }
@@ -178,6 +186,13 @@ QueueSm {
       update log = pre.log.push(QueueEvent::Joined(e.joined()));
       update queue = pre.queue.push(e);
       add joined (union)= [pre.log.len() => e.joined()];
+    }
+  }
+
+  /// Keeps what the log is now, to compare it with later ones.
+  transition! {
+    note_log() {
+      add logged (union)= set { pre.log };
     }
   }
 
@@ -231,6 +246,13 @@ QueueSm {
   }
 
   property! {
+    grew_since(l: Seq<QueueEvent>) {
+      have logged >= set { l };
+      assert(l.is_prefix_of(pre.log));
+    }
+  }
+
+  property! {
     count_is_bounded() {
       assert(pre.n_seen <= pre.queue.len());
     }
@@ -257,6 +279,7 @@ QueueSm {
   }
   #[inductive(join_new)] fn join_new_inductive(pre: Self, post: Self, e: Entry) { Self::joined_one(pre, post, e); }
   #[inductive(join_woken)] fn join_woken_inductive(pre: Self, post: Self, e: Entry, i: nat) { Self::joined_one(pre, post, e); }
+  #[inductive(note_log)] fn note_log_inductive(pre: Self, post: Self) { }
   #[inductive(look)] fn look_inductive(pre: Self, post: Self) { Self::all_seen(post); }
   #[inductive(fall_asleep)] fn fall_asleep_inductive(pre: Self, post: Self) { }
   #[inductive(look_after_sleep)] fn look_after_sleep_inductive(pre: Self, post: Self) { Self::all_seen(post); }
@@ -406,6 +429,14 @@ impl QueueLog {
   {
     use_type_invariant(self);
     self.log.borrow()
+  }
+
+  pub(super) proof fn note(tracked &self, tracked log: &QueueSm::log) -> (tracked r: QueueSm::logged)
+    requires log.instance_id() == self.id(),
+    ensures r.instance_id() == self.id() && r.element() == log.value(),
+  {
+    use_type_invariant(self);
+    self.sm.note_log(log)
   }
 
   pub(super) proof fn wake(tracked &self, tid: TID, tracked log: &mut QueueSm::log) -> (tracked r: QueueSm::on_the_way)
