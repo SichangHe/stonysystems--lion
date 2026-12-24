@@ -1,0 +1,26 @@
+diff --git a/lion-executor/src/types/task.rs b/lion-executor/src/types/task.rs
+index 661120b..35ad190 100644
+--- a/lion-executor/src/types/task.rs
++++ b/lion-executor/src/types/task.rs
+@@ -1234,6 +1234,21 @@ impl LiveTasks {
+   {
+     proof { use_type_invariant(&ticket); }
+     proof { use_type_invariant(&ticket.task); }
++    if true {
++      // Planted: takes the ticket off the set, polls nothing, and says `Pending`.
++      let Turn { task, token: Tracked(ticket), member: _ } = ticket;
++      let (ptr, Tracked(token)) = task.into_parts();
++      let tracked shared = token.shared.dup();
++      assert(shared.wf(token.token.element()));
++      open_atomic_invariant!(shared.bits.borrow() => bits => {
++        proof {
++          shared.sm.ticket_means_woken(ticket.value(), &bits.state, &ticket, &bits.holder);
++          let tracked ticket = bits.leave(token.bits_key(), &shared.sm, ticket, set);
++          let tracked _t = shared.sm.move_ticket(None, Some(Place::Sent), ticket, &mut bits.holder);
++        }
++      });
++      return (PollResult::Pending, None);
++    }
+     let tracked here = *self.here.borrow();
+     let ghost i = self.lemma_index_of(ticket@);
+     proof { self.lemma_same_task(ticket.task.token.borrow(), ticket.task.ptr, i); }

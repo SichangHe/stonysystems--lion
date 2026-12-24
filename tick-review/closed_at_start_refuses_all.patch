@@ -1,0 +1,54 @@
+diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
+index da564f2..e2f4eb4 100644
+--- a/lion-executor/src/types/queues.rs
++++ b/lion-executor/src/types/queues.rs
+@@ -203,13 +203,13 @@ impl Woken {
+   pub open spec fn tokens_ok(self, k: CtxIds) -> bool {
+     &&& self.perm.id() == k.queue.cell && self.closed.id() == k.queue.closed
+     &&& self.sm.id() == k.queue.sm
++    &&& self.gone matches Some(gone) && gone.instance_id() == k.queue.sm
+     &&& self.queue.instance_id() == k.queue.sm && self.n_seen.instance_id() == k.queue.sm
+     &&& self.ptrs().len() == self.contents().len()
+     &&& forall |i: int, j: int| 0 <= i < j < self.ptrs().len() ==> #[trigger] self.differ(i, j)
+     &&& if *self.closed.value() {
+       &&& self.ptrs().len() == 0 && self.set is None
+       &&& self.seen matches Some(seen) && seen.instance_id() == k.queue.sm
+-      &&& self.gone matches Some(gone) && gone.instance_id() == k.queue.sm
+     } else {
+       &&& self.set matches Some(set) && set.id() == k.queue.set
+       &&& forall |r: nat| #[trigger] self.set->0@.contains(r) ==>
+@@ -573,10 +573,16 @@ impl QueueParts {
+     let tracked (set, _) = TaskSet::new(Set::empty());
+     let tracked (Tracked(sm), Tracked(log), Tracked(queue), Tracked(n_seen), Tracked(seen), _, _, _, _, Tracked(sleep)) =
+       QueueSm::Instance::initialize();
++    // Planted: `closed` is made at the start, while queue and log are empty. `take_all` changes nothing then.
++    let tracked mut queue = queue;
++    let tracked mut n_seen = n_seen;
++    let tracked mut seen = seen;
++    let tracked early = sm.take_all(&log, &mut queue, &mut n_seen, &mut seen);
++    assert(seen.value().queue =~= Seen::empty().queue);
+     let tracked sleep = SleepToken::new(sm.clone(), sleep);
+     let tracked log = QueueLog::new(sm.clone(), log);
+     let tracked tokens = Woken {
+-      perm, closed: closed_perm, set: Some(set), entries: Map::tracked_empty(), sm, queue, n_seen, seen: None, gone: None,
++      perm, closed: closed_perm, set: Some(set), entries: Map::tracked_empty(), sm, queue, n_seen, seen: None, gone: Some(early),
+     };
+     (QueueParts { cell, closed, tokens: Tracked(tokens), log: Tracked(log) }, Tracked(seen), Tracked(sleep))
+   }
+@@ -677,7 +683,7 @@ impl WokenQueue {
+       },
+   {
+     let mut locked = self.lock();
+-    if locked.is_closed() {
++    if true {
+       let gone = locked.gone();
+       locked.unlock();
+       return Err((new, gone));
+@@ -916,7 +922,6 @@ impl Locked<'_> {
+   fn gone(&self) -> (r: Tracked<QueueSm::closed>)
+     requires
+       self.wf(),
+-      self.closed(),
+     ensures
+       r@.instance_id() == self.key().queue.sm,
+   {
