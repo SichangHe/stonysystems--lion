@@ -35,11 +35,26 @@ use executor::Executor;
 #[derive(Clone)]
 pub struct ExecutorHandle {
   inner: InnerHandle,
+  /// Who gets the tasks instead, in turn.
+  others: Option<Arc<Others>>,
+}
+
+struct Others {
+  handles: Vec<ExecutorHandle>,
+  next: std::sync::atomic::AtomicUsize,
+}
+
+impl ExecutorHandle {
+  fn spawner(&self) -> &InnerHandle {
+    let Some(others) = &self.others else { return &self.inner };
+    let i = others.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % others.handles.len();
+    &others.handles[i].inner
+  }
 }
 
 impl ExecutorHandle {
   pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> types::JoinHandle<T> {
-  self.inner.spawn(future).0
+  self.spawner().spawn(future).0
   }
 }
 
@@ -55,7 +70,7 @@ impl Runtime {
   RuntimeBuilder::new().build()
   }
 
-  fn with_config(config: RuntimeConfig) -> std::io::Result<Self> {
+  fn with_config(config: RuntimeConfig, others: Option<Arc<Others>>) -> std::io::Result<Self> {
   let (reactor, interrupt_handle) = match Reactor::new() {
     lion_reactor::IoResult::Ok(r) => r,
     lion_reactor::IoResult::Err(_) => {
@@ -68,7 +83,7 @@ impl Runtime {
 
   let mut executor = Box::new(Executor::new(reactor, interrupt_handle, config));
   let inner_handle = InnerHandle::new(executor.wake_ctx.clone());
-  let handle = ExecutorHandle { inner: inner_handle };
+  let handle = ExecutorHandle { inner: inner_handle, others };
 
   let built = Built::new(handle.clone(), executor.reactor.share());
   Ok(Runtime {
@@ -122,7 +137,7 @@ impl Drop for Runtime {
 
 pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
   let (handle, _refused) = current::with_handle(|h| {
-    h.expect("lion::spawn() called outside Lion runtime context").inner.spawn(future)
+    h.expect("lion::spawn() called outside Lion runtime context").spawner().spawn(future)
   });
   handle
 }
@@ -135,6 +150,7 @@ pub use lion_reactor::Role;
 pub struct RuntimeBuilder {
   config: RuntimeConfig,
   role: Role,
+  others: Option<Arc<Others>>,
 }
 
 impl RuntimeBuilder {
@@ -142,6 +158,7 @@ impl RuntimeBuilder {
   Self {
     config: RuntimeConfig::default(),
     role: Role::Alone,
+    others: None,
   }
   }
 
@@ -157,8 +174,14 @@ impl RuntimeBuilder {
   self
   }
 
+  /// Tasks that are spawned here go to these in turn. TRIAL: not for merging.
+  pub fn spawn_on(mut self, handles: Vec<ExecutorHandle>) -> Self {
+  self.others = Some(Arc::new(Others { handles, next: Default::default() }));
+  self
+  }
+
   pub fn build(self) -> std::io::Result<Runtime> {
-  let runtime = Runtime::with_config(self.config)?;
+  let runtime = Runtime::with_config(self.config, self.others)?;
   runtime.built.reactor().borrow().set_role(self.role);
   Ok(runtime)
   }

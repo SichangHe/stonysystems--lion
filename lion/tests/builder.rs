@@ -18,7 +18,7 @@ fn worker_threads_does_not_make_one_thread_several() {
 }
 
 #[test]
-fn worker_threads_counts_the_caller() {
+fn worker_threads_does_not_count_the_caller() {
   for n in 1..4 {
     let RuntimeInstance::Multi(rt) = Builder::new_multi_thread().worker_threads(n).build().unwrap() else {
       panic!("one thread only");
@@ -30,7 +30,7 @@ fn worker_threads_counts_the_caller() {
       }
       threads
     });
-    assert!(threads.len() == n && threads.contains(&thread::current().id()), "{n}: {threads:?}");
+    assert!(threads.len() == n && !threads.contains(&thread::current().id()), "{n}: {threads:?}");
   }
 }
 
@@ -40,21 +40,17 @@ fn no_worker_threads() {
   Builder::new_multi_thread().worker_threads(0);
 }
 
-/// The known problem that `MultiRuntime` describes. Whoever repairs it changes this test.
 #[test]
-fn tasks_of_the_caller_stand_still_outside_of_block_on() {
+fn tasks_go_on_outside_of_block_on() {
   let rt = MultiRuntime::new(2).unwrap();
   let (tx, rx) = mpsc::channel();
-  let mut tasks: Vec<_> = (0..2).map(|_| {
+  for _ in 0..2 {
     let tx = tx.clone();
-    rt.handle().spawn(async move { tx.send(thread::current().id()).unwrap() })
-  }).collect();
-  // The first is the caller's.
-  assert_ne!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), thread::current().id());
-  assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
-  rt.block_on(tasks.remove(0)).unwrap();
-  assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), thread::current().id());
-  let waits = rt.handle().spawn(async {});
-  drop(rt);
-  assert!(Builder::new_current_thread().build().unwrap().block_on(waits).unwrap_err().is_cancelled());
+    drop(rt.handle().spawn(async move {
+      lion::time::sleep(Duration::from_millis(5)).await;
+      tx.send(thread::current().id()).unwrap()
+    }));
+  }
+  let ids = [(); 2].map(|_| rx.recv_timeout(Duration::from_secs(5)).unwrap());
+  assert!(ids[0] != ids[1] && !ids.contains(&thread::current().id()));
 }

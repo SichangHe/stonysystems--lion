@@ -6,7 +6,7 @@ use lion::net::{TcpListener, TcpStream};
 use lion::runtime::MultiRuntime;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
 /// The tests count what the whole process has.
@@ -89,4 +89,48 @@ fn two_workers_wait_first_at_the_same_time() {
     theirs.write_all(b"x").unwrap();
     rt.block_on(async { for task in tasks { lion::time::timeout(BOUND, task).await.expect("a task sleeps on").unwrap(); } });
   }
+}
+
+/// `block_on` waits for the listener and a connection first, then tasks get them, and nobody is inside `block_on`.
+#[test]
+fn what_block_on_waited_for_goes_on_in_tasks() {
+  let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+  let rt = MultiRuntime::new(2).unwrap();
+  for _ in 0..100 {
+    let (addr_tx, addr_rx) = mpsc::channel();
+    let client = std::thread::spawn(move || {
+      let mut first = std::net::TcpStream::connect(addr_rx.recv().unwrap()).unwrap();
+      std::thread::sleep(Duration::from_millis(1));
+      first.write_all(b"a").unwrap();
+      first
+    });
+    let (listener, mut stream) = rt.block_on(async {
+      let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+      addr_tx.send(listener.local_addr().unwrap()).unwrap();
+      let mut stream = listener.accept().await.unwrap().0;
+      assert_eq!(stream.read_u8().await.unwrap(), b'a');
+      (listener, stream)
+    });
+    let mut first = client.join().unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let tx2 = tx.clone();
+    drop(rt.handle().spawn(async move { tx.send(stream.read_u8().await.unwrap()).unwrap() }));
+    drop(rt.handle().spawn(async move {
+      let mut stream = listener.accept().await.unwrap().0;
+      tx2.send(stream.read_u8().await.unwrap()).unwrap();
+    }));
+    std::thread::sleep(Duration::from_millis(1));
+    first.write_all(b"b").unwrap();
+    std::net::TcpStream::connect(addr).unwrap().write_all(b"b").unwrap();
+    for _ in 0..2 { assert_eq!(rx.recv_timeout(BOUND).expect("it stands still"), b'b'); }
+  }
+}
+
+#[test]
+fn spawn_in_block_on_goes_to_the_workers() {
+  let rt = MultiRuntime::new(2).unwrap();
+  let id = || async { std::thread::current().id() };
+  let ids = rt.block_on(async { [lion::spawn(id()).await.unwrap(), lion::spawn(id()).await.unwrap(), lion::spawn(id()).await.unwrap()] });
+  assert!(ids[0] != ids[1] && ids[0] == ids[2] && !ids.contains(&std::thread::current().id()));
 }
