@@ -106,7 +106,7 @@ impl Runtime {
         return result;
       }
       let mut exec = self.executor.borrow_mut();
-      let earlier = self.handle.inner.ctx.queue().note_log();
+      let earlier = ctx.queue().note_log();
       exec.tick(earlier);
     }
   }
