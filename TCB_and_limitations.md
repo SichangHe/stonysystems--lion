@@ -263,17 +263,18 @@ theorems:
     last waker, so this task may really wait for ever. If the sockets give the reactor one waker for all tasks that wait, as
     on branch `everything`, such runs fit.
   - Other tasks can still break it for ours if they block the thread, put more than `max_local_q` tasks into the queue, or
-    use a socket of another worker's reactor (see the point on that below).
+    use a socket of another runtime on the same thread (see the point on that below).
   - It assumes that the reactor does one round per tick, and that each timer or socket operation of a task has its event in
     the reactor's log. No proof links the logs of the crates.
   - Within one worker the logs fit for timers that are set again, dropped early, or dropped after they fired. This is
     checked by reading the code and against the statement, not proven. `SleepKernel` gives the utility log
     `result: true` in each case, also for a timer that had fired. The rules ignore that field.
   - **A socket or sleep used on another worker than its own.** The operation has no event in the right reactor, so the
-    theorem says nothing about the task that does it. For a socket it is worse: `ReactorHandle::set_waker` gives the waker to
-    the reactor of the current thread, which may not know this number, or knows it as another socket. That breaks the rules of that
-    reactor, and the theorem says nothing about any task of that worker. The socket may never wake its task. So a server
-    whose connections go to tasks of other workers is not covered, and does not work with this code yet.
+    theorem says nothing about the task that does it. Other tasks are not affected. If such a task would have to wait for the
+    socket, it gets an error. So a server whose connections go to tasks of other workers is not covered, and does not work with
+    this code yet. Worse is a socket of another runtime on the same thread: there, `ReactorHandle::set_waker` still gives the
+    waker to the reactor that is current, which may not know this number, or knows it as another socket. That breaks the rules
+    of that reactor, and the theorem says nothing about any task of that worker.
   - **Wakers without a log entry are not covered.** Our code sets none. Branch `everything` does, if a socket is used on
     another thread than its reactor's (`set_waker_elsewhere`). If that comes to this line, either it gets an entry, or such
     runs stay outside.
