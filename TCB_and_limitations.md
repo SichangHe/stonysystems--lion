@@ -148,7 +148,8 @@ theorems:
   executor's, but rarely hits the few nanoseconds that matter.
 - **Several runtimes on one thread**: inside `block_on`, `lion::spawn`, timers and sockets use the runtime
   that runs. In a closure of `spawn_blocking` or `block_in_place`, `lion::spawn` uses the runtime that called it, also if the closure has
-  built another one. Else, outside of any `block_on`, they use the latest one that was built on the thread and still
+  built another one. Sockets, timers and `spawn_local` there, outside of any `block_on`, still use the one that was built last on
+  the thread, where Tokio's all use the runtime that called the closure. Else, outside of any `block_on`, all use the latest one that was built on the thread and still
   lives. If nobody drives that one, what is spawned there does not run. `src/current.rs` does this in plain
   Rust. `lion-utility/tests/runtime_context.rs` tests it.
 - **In a runtime of several threads, a socket gets its worker when somebody first waits for it**, not when it is made:
