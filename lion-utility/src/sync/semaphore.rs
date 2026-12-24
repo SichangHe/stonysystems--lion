@@ -277,13 +277,24 @@ pub struct Semaphore {
   state: Lock<State>,
 }
 
+/// Not inlined, so that a release for which nobody waits saves fewer registers.
+///
+/// TODO: with 64 tasks that wait, an acquire and release takes 3 to 5% longer (4 to 7 of 126 ns) than before a panic of
+/// one waker spared the others. Inlined, a free semaphore takes 2 to 5% longer instead (0.5 of 14 ns). The cause of the first is not known.
+#[inline(never)]
+fn wake_all(wakers: Wakers) -> (r: Tracked<Called>)
+  ensures r@.wakers() == wakers.all(),
+{
+  wakers.wake()
+}
+
 #[inline(always)]
 fn wake(wakers: Option<Wakers>) -> (r: Tracked<Option<Called>>)
   ensures called_by(r@) == all_of(wakers),
 {
   match wakers {
     Some(wakers) => {
-      let Tracked(called) = wakers.wake();
+      let Tracked(called) = wake_all(wakers);
       Tracked(Some(called))
     }
     None => Tracked(None),

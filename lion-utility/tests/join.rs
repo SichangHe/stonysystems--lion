@@ -118,7 +118,8 @@ fn an_error_has_the_id_of_the_handle() {
         let task = handle.spawn(async { std::panic::resume_unwind(Box::new(())) });
         let id = task.id();
         while !task.is_finished() {
-          std::hint::spin_loop();
+          // Not only spinning: on one CPU, the runtime would wait for the end of this thread's turn each time.
+          std::thread::yield_now();
         }
         let result: Result<(), _> = Runtime::new().unwrap().block_on(task);
         result.unwrap_err().id() != id
