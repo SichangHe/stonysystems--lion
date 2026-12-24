@@ -1,10 +1,8 @@
 //! What the proofs know about the queue of one executor: its log, which every thread writes, and
 //! what waits in it.
 //!
-//! - Both logged steps happen while the thread holds the lock. `Joined` goes into the log together with the entry in the
-//!   queue. So the order in the log is the order in the queue.
-//! - A task that was woken gets `Waking` just before that. It gives out a token, and joining as a woken task uses one up. So
-//!   each such `Joined` has a `Waking` of its own before it.
+//! - `Joined` goes into the log while the thread holds the lock, together with the entry in the queue. So the order in the
+//!   log is the order in the queue.
 //! - The executor copies what is new into its own log each time it looks, and it looks each time it
 //!   has the lock.
 
@@ -125,9 +123,6 @@ QueueSm {
     #[sharding(variable)] pub polling: Option<HeaderPerm>,
     /// The executor has this. Only with it may a task be taken out.
     #[sharding(variable)] pub seen: Seen,
-    /// The wakes that are won, by their place in the log, while the task has not joined yet.
-    /// Whoever won one has its token.
-    #[sharding(map)] pub on_the_way: Map<nat, TID>,
     /// At this place in the log, this task joined.
     #[sharding(persistent_map)] pub joined: Map<nat, Joined>,
     /// What the log was at some times before.
@@ -153,10 +148,8 @@ QueueSm {
 
   #[invariant]
   pub fn tokens_are_logged(&self) -> bool {
-    &&& forall |i: nat| #[trigger] self.on_the_way.dom().contains(i) ==>
-          i < self.log.len() && self.log[i as int] == QueueEvent::Waking(self.on_the_way[i])
-    &&& forall |i: nat| #[trigger] self.joined.dom().contains(i) ==>
-          i < self.log.len() && self.log[i as int] == QueueEvent::Joined(self.joined[i])
+    forall |i: nat| #[trigger] self.joined.dom().contains(i) ==>
+      i < self.log.len() && self.log[i as int] == QueueEvent::Joined(self.joined[i])
   }
 
   #[invariant]
@@ -171,7 +164,6 @@ QueueSm {
       init n_seen = 0;
       init polling = None;
       init seen = Seen::empty();
-      init on_the_way = Map::empty();
       init joined = Map::empty();
       init logged = Set::empty();
       init sleep = Sleep { stage: SleepStage::Awake, n_over: 0 };
@@ -179,25 +171,7 @@ QueueSm {
   }
 
   transition! {
-    wake(tid: TID) {
-      update log = pre.log.push(QueueEvent::Waking(tid));
-      add on_the_way += [pre.log.len() => tid];
-    }
-  }
-
-  transition! {
-    join_new(e: Entry) {
-      require(e.spawned);
-      update log = pre.log.push(QueueEvent::Joined(e.joined()));
-      update queue = pre.queue.push(e);
-      add joined (union)= [pre.log.len() => e.joined()];
-    }
-  }
-
-  transition! {
-    join_woken(e: Entry, i: nat) {
-      require(!e.spawned);
-      remove on_the_way -= [i => e.id];
+    join(e: Entry) {
       update log = pre.log.push(QueueEvent::Joined(e.joined()));
       update queue = pre.queue.push(e);
       add joined (union)= [pre.log.len() => e.joined()];
@@ -340,12 +314,7 @@ QueueSm {
     assert(joined_of(post.queue.skip(0)) =~= Seq::empty());
     assert(post.queue.take(0) =~= Seq::empty());
   }
-  #[inductive(wake)] fn wake_inductive(pre: Self, post: Self, tid: TID) {
-    let n = pre.seen.log.len() as int;
-    assert(post.log.skip(n).drop_last() =~= pre.log.skip(n));
-  }
-  #[inductive(join_new)] fn join_new_inductive(pre: Self, post: Self, e: Entry) { Self::joined_one(pre, post, e); }
-  #[inductive(join_woken)] fn join_woken_inductive(pre: Self, post: Self, e: Entry, i: nat) { Self::joined_one(pre, post, e); }
+  #[inductive(join)] fn join_inductive(pre: Self, post: Self, e: Entry) { Self::joined_one(pre, post, e); }
   #[inductive(note_log)] fn note_log_inductive(pre: Self, post: Self) { }
   #[inductive(look)] fn look_inductive(pre: Self, post: Self) { Self::all_seen(post); }
   #[inductive(say_asleep)] fn say_asleep_inductive(pre: Self, post: Self) { }
@@ -522,18 +491,6 @@ impl QueueLog {
   {
     use_type_invariant(self);
     self.sm.note_log(log)
-  }
-
-  pub(super) proof fn wake(tracked &self, tid: TID, tracked log: &mut QueueSm::log) -> (tracked r: QueueSm::on_the_way)
-    requires
-      old(log).instance_id() == self.id(),
-    ensures
-      final(log).instance_id() == self.id(),
-      final(log).value() == old(log).value().push(QueueEvent::Waking(tid)),
-      r.instance_id() == self.id() && r.value() == tid,
-  {
-    use_type_invariant(self);
-    self.sm.wake(tid, log)
   }
 }
 

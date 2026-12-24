@@ -106,7 +106,7 @@ theorems:
   finished before this wake, that this thread put it into the queue of the task's own worker and told that worker, or that the
   executor is gone. Trusted: the plain Rust of the waker makes one `OneWake` per call. A task woken during its poll cannot go
   idle. This holds for wakes from any thread. In the hold in which a task that was woken gets its place, the log of the queue
-  gets the entries `Waking` and `Joined`. A turn that ends takes a proof (`Polled`) that `poll_future` ran in this very turn. A
+  gets the entry `Joined`. A turn that ends takes a proof (`Polled`) that `poll_future` ran in this very turn. A
   task leaves the live task list only after its future returned `Ready` or panicked, or as the executor goes. Not covered:
   - A wake that nobody sends.
   - The delay when a thread is paused while it tells the worker: `InterruptHandle::wake` lowers a flag and then makes
@@ -346,8 +346,7 @@ theorems:
 - **The lock of the queue may hold a thread up.** The worker takes it twice at every turn and twice in each
   park, any thread for each new task and for each wake of a live task, also if that task was woken already. No user code runs while it is held, only a few steps. But the system may stop a
   thread just then, and `std::sync::Mutex` does not promise who gets it next. That the worker gets it falls under
-  the assumption that a tick ends, and that others get it under the one that each `Waking` is
-  followed by its `Joined` in time.
+  the assumption that a tick ends. That others get it, and in what time, is not assumed anywhere yet.
   When an executor goes away, it holds the lock until all its tasks are marked as done, however many there are.
 - **The top theorem holds under assumptions.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
   of workers (`every_task_finishes`), and `composed/proof/every_task_finishes.rs` proves it. The proof speaks of logs. That the
@@ -395,9 +394,9 @@ theorems:
   parameters clear them. The response-filter witnesses instantiate the poll
   budget at `cap ∈ {1, 2}`; the theorem itself is proven for all `cap >= 1`.
 - **That a wake reaches the run queue was assumed in the model** (lion-liveness does not see the
-  waker's code). In lion-executor it is proven for wakes from any thread: whoever wins a wake puts
-  the task at the back of the queue, and the log of the queue has `Waking` and later `Joined`. The worker copies
-  that log to its own whenever it holds the lock, so its log has the same events in the same order.
+  waker's code). In lion-executor it is proven for wakes from any thread: whoever wakes an idle task puts
+  it at the back of the queue, and the log of the queue has `Joined`. The worker copies
+  that log to its own whenever it looks, so its log has the same events in the same order.
   Only the worker takes tasks out. `Executor::park` sleeps at most once, and what joined before the look that follows
   the sleep is in the worker's log right after `Park`. Trusted: `park_raw` sleeps once. The log does not tell wakes in the sleep from those just before it. The two
   crates share only the logs. The theorem before assumed:

@@ -460,7 +460,7 @@ impl QueueParts {
     let (ptrs, Tracked(ptrs_perm)) = PCell::new(VecDeque::new());
     let (closed, Tracked(closed_perm)) = PCell::new(false);
     let tracked (names, _) = TaskSet::new(Set::empty());
-    let tracked (Tracked(sm), Tracked(log), Tracked(queue), Tracked(n_seen), Tracked(polling), Tracked(seen), _, _, _, Tracked(sleep)) =
+    let tracked (Tracked(sm), Tracked(log), Tracked(queue), Tracked(n_seen), Tracked(polling), Tracked(seen), _, _, Tracked(sleep)) =
       QueueSm::Instance::initialize();
     let tracked sleep = SleepToken::new(sm.clone(), sleep);
     let tracked log = QueueLog::new(sm.clone(), log);
@@ -987,12 +987,7 @@ impl Locked<'_> {
       proof {
         let tracked g = self.tokens.borrow_mut();
         g.sm.count_is_bounded(&g.queue, &g.n_seen);
-        if entry.spawned {
-          joined = Some(g.sm.join_new(entry, &mut events, &mut g.queue));
-        } else {
-          let tracked slot = log.wake(entry.id, &mut events);
-          joined = Some(g.sm.join_woken(entry, slot.key(), &mut events, &mut g.queue, slot));
-        }
+        joined = Some(g.sm.join(entry, &mut events, &mut g.queue));
       }
     });
     proof {
@@ -1400,7 +1395,7 @@ impl Locked<'_> {
       proof {
         let tracked g = self.tokens.borrow_mut();
         // The queue keeps the executor's token, which gets a useless one.
-        let tracked (_, _, _, _, _, Tracked(mut other), _, _, _, _) = QueueSm::Instance::initialize();
+        let tracked (_, _, _, _, _, Tracked(mut other), _, _, _) = QueueSm::Instance::initialize();
         vstd::modes::tracked_swap(seen, &mut other);
         g.sm.take_all(&log, &mut g.queue, &mut g.n_seen, &mut other);
         g.seen = Some(other);
