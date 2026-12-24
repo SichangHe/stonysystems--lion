@@ -4,6 +4,7 @@ use lion_executor::{spawn, Runtime};
 use lion_utility::net::{TcpListener, TcpStream, UdpSocket};
 use lion_utility::time::{sleep, Sleep};
 use lion_utility::yield_now;
+use std::cell::Cell;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::{pin, Pin};
@@ -71,6 +72,25 @@ fn runtimes_may_be_dropped_in_any_order() {
     first.block_on(async { yield_now().await; yield_now().await });
     drop(first);
     second.block_on(use_all());
+  });
+}
+
+/// Whether or not the inner future has to wait.
+#[test]
+fn block_on_inside_a_task_of_the_same_runtime_panics() {
+  thread_local!(static RUNTIME: Cell<Option<&'static Runtime>> = const { Cell::new(None) });
+  run(|| {
+    let rt: &Runtime = Box::leak(Box::new(Runtime::new().unwrap()));
+    RUNTIME.set(Some(rt));
+    let task = async {
+      let panics = |inner: fn()| catch_unwind(inner).is_err();
+      let at_once = panics(|| RUNTIME.get().unwrap().block_on(async {}));
+      let waits = panics(|| RUNTIME.get().unwrap().block_on(yield_now()));
+      (at_once, waits)
+    };
+    assert_eq!(rt.block_on(rt.handle().spawn(task)).unwrap(), (true, true));
+    rt.block_on(async { rt.block_on(use_all()) });
+    rt.block_on(use_all());
   });
 }
 

@@ -82,7 +82,13 @@ impl Runtime {
   &self.handle
   }
 
+  /// # Panics
+  ///
+  /// Inside a task of this runtime, whose other tasks would stand still meanwhile. Works inside the future of
+  /// another `block_on` of it.
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+    // At once, not only when `future` has to wait.
+    assert!(self.executor.try_borrow_mut().is_ok(), "`block_on` inside a task of the same runtime");
     // Before `future` is pinned, so that its destructor runs in this runtime too.
     let _entered = self.built.enter();
     let mut future = pin!(future);
