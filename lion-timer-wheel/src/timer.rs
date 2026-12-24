@@ -25,6 +25,9 @@ pub struct Timer {
   made_by: Tracked<(WheelNumber, GhostPersistentPointsTo<CellId, ()>)>,
 }
 
+/// The number of its wheel, and the timer's own cell.
+pub type TimerId = (u64, CellId);
+
 impl Timer {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
@@ -34,8 +37,8 @@ impl Timer {
   }
 
   /// Tells timers apart, also after they are freed.
-  pub closed spec fn id(&self) -> CellId {
-    self.place.id()
+  pub closed spec fn id(&self) -> TimerId {
+    (self.wheel, self.place.id())
   }
 }
 
@@ -128,16 +131,26 @@ pub struct TimerPlaces {
 
 /// By `Timer::id`, for every timer that this wheel ever made.
 impl View for TimerPlaces {
-  type V = Map<CellId, WheelPos>;
+  type V = Map<TimerId, WheelPos>;
 
-  closed spec fn view(&self) -> Map<CellId, WheelPos> {
-    self.places@.map_values(|p: PointsTo<WheelPos>| *p.value())
+  closed spec fn view(&self) -> Map<TimerId, WheelPos> {
+    Map::new(
+      self.places@.dom().map_by(|c: CellId| (self.number, c), |t: TimerId| t.1),
+      |t: TimerId| *self.places@[t.1].value(),
+    )
   }
 }
 
 impl TimerPlaces {
+  proof fn keys(self)
+    ensures forall |t: TimerId| #![trigger self@.contains_key(t)] #![trigger self.places@.contains_key(t.1)]
+      self@.contains_key(t) <==> t.0 == self.number && self.places@.contains_key(t.1),
+  {
+    broadcast use Set::lemma_map_by_contains;
+  }
+
   /// The wheel has an entry for this timer.
-  pub open spec fn holds(&self, timer: CellId) -> bool {
+  pub open spec fn holds(&self, timer: TimerId) -> bool {
     self@.contains_key(timer) && self@[timer] != NOWHERE
   }
 
@@ -152,7 +165,7 @@ impl TimerPlaces {
   /// next one is higher.
   pub(crate) fn new() -> (r: Option<Self>)
     ensures
-      r matches Some(places) ==> places.wf() && places@ == Map::<CellId, WheelPos>::empty(),
+      r matches Some(places) ==> places.wf() && places@ == Map::<TimerId, WheelPos>::empty(),
   {
     let tracked (made, _) = GhostMapAuth::new(Map::empty());
     let next = numbers_static();
@@ -197,7 +210,8 @@ impl TimerPlaces {
             made: Tracked(made),
             places: Tracked(Map::tracked_empty()),
           };
-          assert(r@ =~= Map::<CellId, WheelPos>::empty());
+          proof { r.keys(); }
+          assert(r@ =~= Map::<TimerId, WheelPos>::empty());
           return Some(r);
         }
         Err(now) => number = now,
@@ -216,6 +230,7 @@ impl TimerPlaces {
     let (place, Tracked(mut perm)) = PCell::new(NOWHERE);
     let ghost id = place.id();
     proof {
+      self.keys();
       if self.places@.contains_key(id) {
         perm.is_exclusive(self.places.borrow().tracked_borrow(id));
       }
@@ -227,7 +242,8 @@ impl TimerPlaces {
     proof {
       self.places.borrow_mut().tracked_insert(id, perm);
       assert(self.made@@.dom() =~= self.places@.dom());
-      assert(self@ =~= old(self)@.insert(id, NOWHERE));
+      self.keys();
+      assert(self@ =~= old(self)@.insert((self.number, id), NOWHERE));
     }
     let tracked made_by = (self.is_number.borrow().duplicate(), made);
     Arc::new(Timer { wheel: self.number, place, made_by: Tracked(made_by) })
@@ -236,19 +252,22 @@ impl TimerPlaces {
   #[inline(always)]
   pub(crate) fn owns(&self, timer: &Timer) -> (r: bool)
     requires self.wf(),
-    ensures r ==> self@.contains_key(timer.id()),
+    ensures r == self@.contains_key(timer.id()),
   {
     proof {
+      self.keys();
       use_type_invariant(timer);
       if timer.wheel == self.number {
         self.is_number.borrow().agree(&timer.made_by.borrow().0, self.number);
         timer.made_by.borrow().1.agree(self.made.borrow());
-        assert(self.made@@.dom().contains(timer.id()));
+        assert(self.made@@.dom().contains(timer.id().1));
       }
     }
     timer.wheel == self.number
   }
 
+  /// `NOWHERE` for a timer of another wheel, which another thread may be changing. Verified code
+  /// has none, but any code may call the wheel.
   #[inline(always)]
   pub(crate) fn get(&self, timer: &Timer) -> (r: WheelPos)
     requires
@@ -256,9 +275,14 @@ impl TimerPlaces {
       self@.contains_key(timer.id()),
     ensures r == self@[timer.id()],
   {
-    timer.place.read(Tracked(self.places.borrow().tracked_borrow(timer.id())))
+    if !self.owns(timer) {
+      return NOWHERE;
+    }
+    proof { self.keys(); }
+    timer.place.read(Tracked(self.places.borrow().tracked_borrow(timer.id().1)))
   }
 
+  /// Leaves a timer of another wheel alone, as `get` does.
   #[inline(always)]
   pub(crate) fn set(&mut self, timer: &Timer, place: WheelPos)
     requires
@@ -268,11 +292,16 @@ impl TimerPlaces {
       final(self).wf(),
       final(self)@ == old(self)@.insert(timer.id(), place),
   {
-    let tracked mut perm = self.places.borrow_mut().tracked_remove(timer.id());
+    if !self.owns(timer) {
+      return;
+    }
+    proof { self.keys(); }
+    let tracked mut perm = self.places.borrow_mut().tracked_remove(timer.id().1);
     timer.place.write(Tracked(&mut perm), place);
     proof {
-      self.places.borrow_mut().tracked_insert(timer.id(), perm);
+      self.places.borrow_mut().tracked_insert(timer.id().1, perm);
       assert(self.places@.dom() =~= old(self).places@.dom());
+      self.keys();
       assert(self@ =~= old(self)@.insert(timer.id(), place));
     }
   }
