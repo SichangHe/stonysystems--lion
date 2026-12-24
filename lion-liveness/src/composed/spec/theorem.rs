@@ -119,7 +119,7 @@ pub open spec fn environment_ok(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
 
 // === The theorem ===
 
-/// tid is in w's queue with k tasks before it, and has not finished.
+/// THE FIRST START. tid is in w's queue with k tasks before it, and has not finished.
 pub open spec fn has_arrived(s: RuntimeState, w: Wid, tid: TaskId, k: nat) -> bool {
   let l = s.workers[w];
   &&& owns(s, w, tid)
@@ -127,11 +127,20 @@ pub open spec fn has_arrived(s: RuntimeState, w: Wid, tid: TaskId, k: nat) -> bo
   &&& !tid_returned_ready_before(l.worker, l.worker.len() as int, tid)
 }
 
+/// THE SECOND START. w has polled tid before. It does not matter where tid is now: in the queue, or waiting for something. A worker with
+/// little to do often polls a task in the same tick in which it was spawned or woken. Such a task may never be in the queue between
+/// two ticks, so the first start alone would leave it out.
+pub open spec fn was_polled_before(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
+  owns(s, w, tid) && has_poll_for_id(s.workers[w].worker, tid)
+}
+
+/// The states are those between two ticks of w. One of the two starts holds from the end of the tick on in which tid joins the queue as
+/// a new task (`a_spawned_task_has_a_start`, proven). For the second start any k will do, so take 0.
 pub open spec fn theorem_applies(s: RuntimeState, w: Wid, tid: TaskId, k: nat) -> bool {
   &&& runtime_ok(s, w)
   &&& task_logs_fit(s, w, tid)
   &&& environment_ok(s, w, tid)
-  &&& has_arrived(s, w, tid, k)
+  &&& has_arrived(s, w, tid, k) || was_polled_before(s, w, tid)
 }
 
 /// The worker may copy the `Joined` only at the end of the first tick.
@@ -158,8 +167,8 @@ pub open spec fn runs(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n:
     |a: RuntimeState, t: TaskId| environment_ok(a, w, t), tid)
 }
 
-/// THE THEOREM. Proven in `proof::every_task_finishes`. Once a task is in the queue of its owner, it is finished after so many
-/// ticks of the owner.
+/// THE THEOREM. Proven in `proof::every_task_finishes`. Once a task is in the queue of its owner, or was polled before, it is
+/// finished after so many ticks of the owner.
 /// For any number of workers and any limits.
 pub open spec fn every_task_finishes() -> bool {
   forall |s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, k: nat|

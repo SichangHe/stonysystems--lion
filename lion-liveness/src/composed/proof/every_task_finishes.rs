@@ -1,5 +1,5 @@
 use vstd::prelude::*;
-use crate::composed::proof::{back_in_the_queue::*, many_ticks::*, next_poll::*};
+use crate::composed::proof::{back_in_the_queue::*, example_run::*, many_ticks::*, next_poll::*, queue_place::*};
 use crate::composed::spec::assumptions::*;
 use crate::composed::spec::runtime::*;
 use crate::composed::spec::theorem::*;
@@ -110,8 +110,8 @@ proof fn finished_or_n_more_polls(s: RuntimeState, s2: RuntimeState, w: Wid, tid
   }
 }
 
-/// The theorem for one task and one run. Why: the first poll comes in time, then `max_polls` more, and a task with so many
-/// polls is finished.
+/// The theorem for one task and one run. Why: the first poll comes in time, if it was not before. Then come `max_polls` more, and a
+/// task with so many polls is finished.
 proof fn this_task_finishes(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, k: nat)
   requires
     theorem_applies(s, w, tid, k),
@@ -124,15 +124,21 @@ proof fn this_task_finishes(s: RuntimeState, s2: RuntimeState, w: Wid, tid: Task
   a_run_is_ticks(s, s2, w, tid, first + rest);
   let polled = cut_ticks(s, s2, w, tid, first, rest);
   ticks_keep_all(s, polled, w, tid, first);
-  first_poll_comes_in_time(s, polled, w, tid, k);
   let (l, m) = (s.workers[w].worker, polled.workers[w].worker);
-  let i = choose |i: int| #![trigger m[i]] l.len() <= i < m.len() && is_poll_task_for_id_at(m, i, tid);
+  let i = if was_polled_before(s, w, tid) {
+    let i = choose |i: int| #![trigger l[i]] 0 <= i < l.len() && is_poll_task_for_id_at(l, i, tid);
+    assert(m[i] == l[i]);
+    i
+  } else {
+    first_poll_comes_in_time(s, polled, w, tid, k);
+    choose |i: int| #![trigger m[i]] l.len() <= i < m.len() && is_poll_task_for_id_at(m, i, tid)
+  };
   assert(has_poll_for_id(m, tid)) by { assert(m[i] == m[i]); }
   finished_or_n_more_polls(polled, s2, w, tid, s.limits.max_polls);
   ticks_keep_all(polled, s2, w, tid, rest);
 }
 
-/// THE THEOREM. Once a task is in the queue of its worker, it is finished after `ticks_to_finish` ticks of that worker, for any
+/// THE THEOREM. Once a task is in the queue of its worker, or was polled before, it is finished after `ticks_to_finish` ticks of that worker, for any
 /// number of workers and any limits, if all that `theorem_applies` and `runs` ask for holds.
 pub proof fn every_task_finishes_is_true()
   ensures
@@ -143,6 +149,45 @@ pub proof fn every_task_finishes_is_true()
     implies task_polled_to_ready(s2.workers[w].worker, tid) by {
     this_task_finishes(s, s2, w, tid, k);
   }
+}
+
+// === Which tasks the theorem covers, and from when ===
+
+/// What it says: a new task that has joined the queue of w and has not finished has one of the two starts of the theorem, at each
+/// moment between two ticks of w. So the theorem covers it from the end of the tick on in which it joined.
+/// Why: its entry stays in the queue until its poll. So it is still there, or it was polled.
+pub proof fn a_spawned_task_has_a_start(s: RuntimeState, w: Wid, tid: TaskId) -> (k: nat)
+  requires
+    runtime_ok(s, w),
+    owns(s, w, tid),
+    !tid_returned_ready_before(s.workers[w].worker, s.workers[w].worker.len() as int, tid),
+  ensures
+    has_arrived(s, w, tid, k) || was_polled_before(s, w, tid),
+{
+  let l = s.workers[w];
+  let j = l.queue.index_of(QueueEvent::Joined(Joined { id: tid, how: How::Spawned }));
+  assert(copied(l.worker.take(0)) =~= seq![]);
+  joined_task_waits_or_was_polled(l, s.limits.per_tick, tid, 0, j);
+  if waiting(l).contains(tid) { waiting(l).index_of(tid) as nat } else { 0 }
+}
+
+/// What it says: the case that the first start alone would leave out. In the first example run, the task is polled in tick 1 and woken and
+/// polled in tick 3. After ticks 1 and 2 it is not in the queue, but the second start holds.
+proof fn the_second_start_is_needed(tid: TaskId, limits: Limits, n: nat, k: nat)
+  requires
+    1 <= n < 3,
+    enough_for_the_run(limits),
+  ensures
+    !has_arrived(state_after(tid, limits, n), 1, tid, k),
+    theorem_applies(state_after(tid, limits, n), 1, tid, k),
+{
+  let s = state_after(tid, limits, n);
+  assert(s.workers[1] == logs_after(tid, n));
+  queue_facts(tid, n);
+  only_one_owned(tid, limits, n);
+  last_poll_facts(tid, n);
+  state_is_ok(tid, limits, n);
+  logs_fit(tid, limits, n);
 }
 
 }

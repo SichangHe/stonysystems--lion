@@ -903,7 +903,7 @@ proof fn task_log_rules(l: ul::Log)
 
 // === Each state of the run ===
 
-proof fn queue_facts(tid: TaskId, n: nat)
+pub proof fn queue_facts(tid: TaskId, n: nat)
   ensures
     joined_ids(queue_after(tid, n)) == if n < 3 { seq![tid] } else { seq![tid, tid] },
     waiting(logs_after(tid, n)) == if n == 0 { seq![tid] } else { seq![] },
@@ -923,7 +923,7 @@ proof fn queue_facts(tid: TaskId, n: nat)
   assert(waiting(logs_after(tid, n)) =~= if n == 0 { seq![tid] } else { seq![] });
 }
 
-proof fn only_one_owned(tid: TaskId, limits: Limits, n: nat)
+pub proof fn only_one_owned(tid: TaskId, limits: Limits, n: nat)
   ensures
     forall |t: TaskId| #[trigger] owns(state_after(tid, limits, n), 1, t) <==> t == tid,
 {
@@ -932,7 +932,7 @@ proof fn only_one_owned(tid: TaskId, limits: Limits, n: nat)
   assert(s.workers[1].queue[0] == joined(tid, How::Spawned));
 }
 
-proof fn last_poll_facts(tid: TaskId, n: nat)
+pub proof fn last_poll_facts(tid: TaskId, n: nat)
   ensures
     n == 0 ==> !has_poll_for_id(worker_log(tid, n), tid),
     1 <= n < 3 ==> last_poll_is_pending(worker_log(tid, n), tid),
@@ -960,7 +960,7 @@ proof fn last_poll_facts(tid: TaskId, n: nat)
 }
 
 /// The only operation of the task made the first event of the reactor.
-proof fn logs_fit(tid: TaskId, limits: Limits, n: nat)
+pub proof fn logs_fit(tid: TaskId, limits: Limits, n: nat)
   requires
     n >= 1,
   ensures
@@ -976,7 +976,7 @@ proof fn logs_fit(tid: TaskId, limits: Limits, n: nat)
 }
 
 #[verifier::rlimit(60)]
-proof fn state_is_ok(tid: TaskId, limits: Limits, n: nat)
+pub proof fn state_is_ok(tid: TaskId, limits: Limits, n: nat)
   requires
     n >= 1,
     enough_for_the_run(limits),

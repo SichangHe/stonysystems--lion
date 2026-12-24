@@ -20,7 +20,8 @@ verus! {
 /// `per_tick` tasks in line, and all others join behind. The first tick is for the worker to see the task.
 pub proof fn first_poll_comes_in_time(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, k: nat)
   requires
-    theorem_applies(s, w, tid, k),
+    state_ok(s, w, tid),
+    has_arrived(s, w, tid, k),
     ticks(s, s2, w, tid, ticks_to_first_poll(s.limits, k)),
   ensures
     polled_since(s, s2, w, tid),

@@ -223,4 +223,37 @@ pub proof fn waiting_task_is_polled_in_time(
   }
 }
 
+/// What it says: a task that joined at j is in the queue, or it was polled after any place i of the worker's log that comes before
+/// the copy of j. Why: its entry stays until its poll. Used in `every_task_finishes.rs`, for the start of the theorem.
+pub proof fn joined_task_waits_or_was_polled(l: WorkerLogs, per_tick: nat, tid: TaskId, i: int, j: int)
+  requires
+    executor_inv(l.worker, per_tick),
+    copy_is_right(l),
+    0 <= i <= l.worker.len(),
+    copied(l.worker.take(i)).len() <= j < l.queue.len(),
+    l.queue[j] is Joined && l.queue[j]->Joined_0.id == tid,
+    !tid_returned_ready_before(l.worker, l.worker.len() as int, tid),
+  ensures
+    waiting(l).contains(tid) || has_poll_task_for_id_after(l.worker, tid, i),
+{
+  let len = l.worker.len() as int;
+  if !has_poll_task_for_id_after(l.worker, tid, i) {
+    let all = joined_ids(l.queue);
+    let a = joined_ids(l.queue.take(j)).len() as int;
+    assert(l.queue.take(j + 1).drop_last() =~= l.queue.take(j));
+    joined_ids_prefix(l.queue.take(j + 1), l.queue);
+    assert(joined_ids(l.queue.take(j + 1))[a] == tid);
+    assert(all[a] == tid);
+    copied_prefix(l.worker, i, len);
+    assert(l.worker.take(len) =~= l.worker);
+    assert(copied(l.worker.take(i)).is_prefix_of(l.queue.take(j)));
+    joined_ids_prefix(copied(l.worker.take(i)), l.queue.take(j));
+    fifo_is_copy_without_taken(l.worker, per_tick, i);
+    joined_ids_prefix(copied(l.worker), l.queue);
+    entry_stays(l.worker, per_tick, all, a, tid, i, len);
+    let n = n_taken(l.worker);
+    assert(waiting(l)[a - n] == tid);
+  }
+}
+
 }
