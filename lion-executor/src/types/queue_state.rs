@@ -134,6 +134,8 @@ QueueSm {
     #[sharding(persistent_map)] pub joined: Map<nat, Joined>,
     /// What the log was at some times before.
     #[sharding(persistent_set)] pub logged: Set<Seq<QueueEvent>>,
+    /// Not empty once the executor went away. Only `take_all` gives out its token.
+    #[sharding(persistent_set)] pub closed: Set<()>,
     /// Held by the executor. It must go through all the stages for each sleep. It may wait only if it
     /// found nothing to do after it said that it will sleep.
     #[sharding(variable)] pub sleep: Sleep,
@@ -170,6 +172,7 @@ QueueSm {
       init on_the_way = Map::empty();
       init joined = Map::empty();
       init logged = Set::empty();
+      init closed = Set::empty();
       init sleep = Sleep { stage: SleepStage::Awake, n_over: 0 };
     }
   }
@@ -278,9 +281,10 @@ QueueSm {
     }
   }
 
-  /// For an executor that goes away.
+  /// For an executor that goes away. Needs `seen`, which only the executor has.
   transition! {
     take_all() {
+      add closed (union)= set { () };
       update queue = Seq::empty();
       update seen = Seen { log: pre.log, queue: Seq::empty() };
       update n_seen = 0;

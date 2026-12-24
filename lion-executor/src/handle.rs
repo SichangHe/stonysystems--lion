@@ -17,7 +17,7 @@ fn spawn(ctx: &WakeCtx, new: NewTask) -> (refused: Option<NewTask>)
       ctx.tell(joined);
       None
     },
-    Err(new) => Some(new),
+    Err((new, _gone)) => Some(new),
   }
 }
 
