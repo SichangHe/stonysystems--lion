@@ -1,0 +1,12 @@
+diff --git a/lion-executor/src/types/waker.rs b/lion-executor/src/types/waker.rs
+index dcc2102..fcc9b3d 100644
+--- a/lion-executor/src/types/waker.rs
++++ b/lion-executor/src/types/waker.rs
+@@ -247,6 +247,7 @@ pub(crate) fn with_task_context<R>(task: &TaskRef, f: impl FnOnce(&mut Context<'
+       tls::CURRENT_TASK.set(self.0);
+     }
+   }
++  crate::crew::before_poll(); // M96: also for the future of block_on
+   let data = task.raw() as *const ();
+   let _restore = Restore(tls::CURRENT_TASK.replace(data));
+   let raw = RawWaker::new(data, TaskWaker::VTABLE);

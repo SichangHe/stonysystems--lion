@@ -13,7 +13,7 @@ use vstd::tokens::{InstanceId, KeyValueToken, ValueToken};
 use super::ids::IdSource;
 use super::queue_state::{QueueSm, Sleep, SleepStage, SleepToken};
 use lion_executor_spec::events::Joined;
-use crate::crew::{before_poll, Member};
+use crate::crew::Member;
 use crate::tls;
 use super::WorkerId;
 
@@ -247,7 +247,6 @@ pub(crate) fn with_task_context<R>(task: &TaskRef, f: impl FnOnce(&mut Context<'
       tls::CURRENT_TASK.set(self.0);
     }
   }
-  before_poll();
   let data = task.raw() as *const ();
   let _restore = Restore(tls::CURRENT_TASK.replace(data));
   let raw = RawWaker::new(data, TaskWaker::VTABLE);

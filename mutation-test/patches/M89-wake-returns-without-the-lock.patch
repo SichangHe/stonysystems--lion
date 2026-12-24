@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
-index 3d91964..6282f63 100644
+index 9613c67..46bf9f9 100644
 --- a/lion-executor/src/types/queues.rs
 +++ b/lion-executor/src/types/queues.rs
-@@ -559,13 +559,28 @@ impl WokenQueue {
+@@ -561,13 +561,28 @@ impl WokenQueue {
        },
    {
      proof { use_type_invariant(self); }
