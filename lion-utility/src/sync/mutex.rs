@@ -88,7 +88,7 @@ impl<'a, T: ?Sized> Future for Lock<'a, T> {
   }
 }
 
-/// Threads may share it only if they may share a `T`, though they may always share the `Mutex`.
+/// Threads may share it only if they may share a `T`, though they may share the `Mutex` if `T` is `Send`.
 ///
 /// ```
 /// let mutex = lion_utility::sync::Mutex::new(0);
