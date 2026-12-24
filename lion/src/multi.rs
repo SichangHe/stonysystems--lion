@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use lion_executor::{Runtime, ExecutorHandle, JoinHandle};
+use lion_executor::{ExecutorHandle, JoinHandle, Runtime, RuntimeBuilder};
 use std::future::Future;
 use lion_utility_verified::sync::oneshot;
 
@@ -64,7 +64,7 @@ impl MultiRuntime {
       let (tx, rx) = std::sync::mpsc::channel::<ExecutorHandle>();
 
       let worker = thread::spawn(move || {
-        let rt = Runtime::new().expect("failed to create worker runtime");
+        let rt = RuntimeBuilder::new().worker().build().expect("failed to create worker runtime");
         tx.send(rt.handle().clone()).unwrap();
         let _ = rt.block_on(shutdown_rx);
       });

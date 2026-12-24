@@ -27,7 +27,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use lion_reactor::Reactor;
 use config::RuntimeConfig;
-use current::Built;
+use current::{Built, Entry};
 use handle::InnerHandle;
 use types::{NewTask, WakeCtx};
 use executor::Executor;
@@ -55,7 +55,7 @@ impl Runtime {
   RuntimeBuilder::new().build()
   }
 
-  fn with_config(config: RuntimeConfig) -> std::io::Result<Self> {
+  fn with_config(config: RuntimeConfig, is_worker: bool) -> std::io::Result<Self> {
   let (reactor, interrupt_handle) = match Reactor::new() {
     lion_reactor::IoResult::Ok(r) => r,
     lion_reactor::IoResult::Err(_) => {
@@ -67,10 +67,10 @@ impl Runtime {
   };
 
   let mut executor = Box::new(Executor::new(reactor, interrupt_handle, config));
-  let inner_handle = InnerHandle::new(executor.wake_ctx.clone());
-  let handle = ExecutorHandle { inner: inner_handle };
+  let here = InnerHandle::new(executor.wake_ctx.clone());
+  let handle = ExecutorHandle { inner: here.clone() };
 
-  let built = Built::new(handle.clone(), executor.reactor.share());
+  let built = Built::new(Entry { handle: handle.clone(), here, is_worker, reactor: executor.reactor.share() });
   Ok(Runtime {
     executor: RefCell::new(executor),
     handle,
@@ -127,17 +127,41 @@ impl Drop for Runtime {
   }
 }
 
+/// # Panics
+///
+/// Without a current runtime.
 pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
-  let spawned = current::with_handle(|handle| match handle {
-    Some(handle) => Ok(handle.inner.spawn(future)),
-    None => Err(future),
+  spawn_with(|current| Ok(&current.handle.inner), future)
+}
+
+/// As `spawn`, but the task runs on this thread, while the current runtime runs here.
+///
+/// # Panics
+///
+/// As `spawn`, and on a worker of a runtime of several threads: its tasks may go to another worker one day.
+pub fn spawn_local<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
+  spawn_with(|current| match current {
+    Entry { is_worker: true, .. } => Err("`spawn_local` on a worker of a runtime of several threads: call it in `block_on`"),
+    Entry { here, .. } => Ok(here),
+  }, future)
+}
+
+fn spawn_with<T: Send + 'static>(
+  choose: impl FnOnce(&Entry) -> Result<&InnerHandle, &'static str>,
+  future: impl Future<Output = T> + Send + 'static,
+) -> JoinHandle<T> {
+  let spawned = current::with_current(|current| {
+    match current.ok_or("lion::spawn() called outside Lion runtime context").and_then(choose) {
+      Ok(handle) => Ok(handle.spawn(future)),
+      Err(message) => Err((message, future)),
+    }
   });
   match spawned {
     Ok((handle, _refused)) => handle,
-    Err(future) => {
-      // Not inside `with_handle`, and before the panic: its destructor may make a runtime, spawn, or panic.
+    Err((message, future)) => {
+      // Not inside `with_current`, and before the panic: its destructor may make a runtime, spawn, or panic.
       drop(future);
-      panic!("lion::spawn() called outside Lion runtime context")
+      std::panic::panic_any(message)
     }
   }
 }
@@ -148,12 +172,14 @@ pub use blocking::spawn_blocking;
 
 pub struct RuntimeBuilder {
   config: RuntimeConfig,
+  is_worker: bool,
 }
 
 impl RuntimeBuilder {
   pub fn new() -> Self {
   Self {
     config: RuntimeConfig::default(),
+    is_worker: false,
   }
   }
 
@@ -163,8 +189,14 @@ impl RuntimeBuilder {
   self
   }
 
+  /// Its thread is one of several that run the tasks of one runtime, and waits for no result in `block_on`.
+  pub fn worker(mut self) -> Self {
+  self.is_worker = true;
+  self
+  }
+
   pub fn build(self) -> std::io::Result<Runtime> {
-  Runtime::with_config(self.config)
+  Runtime::with_config(self.config, self.is_worker)
   }
 }
 

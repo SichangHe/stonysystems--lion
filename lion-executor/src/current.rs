@@ -6,12 +6,18 @@ use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::Arc;
+use crate::handle::InnerHandle;
 use crate::ExecutorHandle;
 
 #[derive(Clone)]
-struct Entry {
-  handle: ExecutorHandle,
-  reactor: Rc<RefCell<Reactor>>,
+pub(crate) struct Entry {
+  /// Of `spawn`.
+  pub(crate) handle: ExecutorHandle,
+  /// Of `spawn_local`: the runtime's own queue, which this thread empties.
+  pub(crate) here: InnerHandle,
+  /// See `RuntimeBuilder::worker`.
+  pub(crate) is_worker: bool,
+  pub(crate) reactor: Rc<RefCell<Reactor>>,
 }
 
 struct Entries {
@@ -34,8 +40,8 @@ thread_local! {
   static ENTRIES: ManuallyDrop<RefCell<Entries>> = const { ManuallyDrop::new(RefCell::new(Entries::EMPTY)) };
 }
 
-pub(crate) fn with_handle<R>(f: impl FnOnce(Option<&ExecutorHandle>) -> R) -> R {
-  ENTRIES.with(|entries| f(entries.borrow().current().map(|entry| &entry.handle)))
+pub(crate) fn with_current<R>(f: impl FnOnce(Option<&Entry>) -> R) -> R {
+  ENTRIES.with(|entries| f(entries.borrow().current()))
 }
 
 /// Changes the entries, and the current reactor with them.
@@ -55,8 +61,7 @@ fn change(f: impl FnOnce(&mut Entries)) {
 pub(crate) struct Built(Entry);
 
 impl Built {
-  pub(crate) fn new(handle: ExecutorHandle, reactor: Rc<RefCell<Reactor>>) -> Self {
-    let entry = Entry { handle, reactor };
+  pub(crate) fn new(entry: Entry) -> Self {
     change(|entries| entries.built.push(entry.clone()));
     Built(entry)
   }
@@ -78,7 +83,7 @@ impl Drop for Entered<'_> {
 
 impl Drop for Built {
   fn drop(&mut self) {
-    let ctx = &self.0.handle.inner.ctx;
-    change(|entries| entries.built.retain(|entry| !Arc::ptr_eq(&entry.handle.inner.ctx, ctx)));
+    let ctx = &self.0.here.ctx;
+    change(|entries| entries.built.retain(|entry| !Arc::ptr_eq(&entry.here.ctx, ctx)));
   }
 }
