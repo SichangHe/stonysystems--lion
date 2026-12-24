@@ -5,7 +5,7 @@ use crate::spec::log::*;
 use crate::types::queue_state::{joined_in, joined_of, spawned_in};
 #[cfg(verus_keep_ghost)]
 use crate::types::queues::looked;
-use crate::types::{Entry, IdPair, TID};
+use crate::types::{Entry, IdPair, Polled, TID};
 #[cfg(verus_keep_ghost)]
 use crate::types::Place;
 use super::Executor;
@@ -79,6 +79,27 @@ pub open spec fn grows_by(l1: Log, l2: Log, ok: spec_fn(ExecutorEvent) -> bool) 
   &&& l1.len() <= l2.len()
   &&& l1 =~= l2.subrange(0, l1.len() as int)
   &&& forall |k: int| l1.len() <= k < l2.len() ==> ok(#[trigger] l2[k])
+}
+
+/// Each poll that the log has from `from` on was a real one: its receipt is in `polls`, at the poll's place in the log.
+/// Nobody can copy a receipt, and only `poll_future` makes one.
+pub open spec fn has_receipts(l: Log, from: int, polls: Map<int, Polled>) -> bool {
+  forall |i: int| from <= i && #[trigger] is_poll_task_at(l, i) ==> polls.contains_key(i)
+}
+
+pub proof fn receipts_kept(l1: Log, l2: Log, from: int, polls: Map<int, Polled>)
+  requires
+    has_receipts(l1, from, polls),
+    l1.len() <= l2.len(),
+    l1 =~= l2.subrange(0, l1.len() as int),
+    forall |k: int| l1.len() <= k < l2.len() ==> !is_poll_task(#[trigger] l2[k]),
+  ensures
+    has_receipts(l2, from, polls),
+{
+  assert forall |i: int| from <= i && #[trigger] is_poll_task_at(l2, i) implies polls.contains_key(i) by {
+    assert(l1[i] == l2.subrange(0, l1.len() as int)[i]);
+    assert(is_poll_task_at(l1, i));
+  }
 }
 
 /// An event before a poll: what other code did to the queue.
