@@ -143,6 +143,7 @@ mod tests {
   use crate::types::Duration;
   use std::panic::{catch_unwind, AssertUnwindSafe};
   use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+  use std::sync::Mutex;
 
   struct Count { wakes: AtomicUsize, panics: bool }
 
@@ -213,5 +214,41 @@ mod tests {
       reactor.borrow_mut().park(Some(Duration::from_millis(5)));
     }
     assert_eq!(waker.wakes.load(SeqCst), woken + 3);
+  }
+
+  #[test]
+  fn the_current_reactor_needs_no_other_owner() {
+    let waker = count(false);
+    let guard = ReactorGuard::new(&reactor());
+    register(Instant { inner: 5 }, &waker);
+    assert_eq!(Arc::strong_count(&waker), 2);
+    drop(guard);
+    assert_eq!(Arc::strong_count(&waker), 1);
+  }
+
+  /// A timer that such a waker drops stays in the wheel until its time.
+  #[test]
+  fn a_waker_cannot_use_the_reactor_during_a_park() {
+    struct Uses(Mutex<Option<(ResourceId, Arc<Timer>)>>, Mutex<Vec<bool>>);
+    impl std::task::Wake for Uses {
+      fn wake(self: Arc<Self>) {
+        let register = || register(Instant { inner: 5 }, &count(false));
+        self.1.lock().unwrap().push(catch_unwind(AssertUnwindSafe(register)).is_err());
+        let (id, timer) = self.0.lock().unwrap().take().unwrap();
+        ReactorHandle::new().deregister_timer(id, timer);
+      }
+    }
+    let reactor = reactor();
+    let _guard = ReactorGuard::new(&reactor);
+    let waker = count(false);
+    let other = register(Instant { inner: u64::MAX / 2 }, &waker);
+    let uses = Arc::new(Uses(Mutex::new(Some(other)), Mutex::default()));
+    let IoResult::Ok(_timer) = ReactorHandle::new()
+      .register_timer(Instant { inner: 0 }, Waker::from_std(uses.clone().into())) else { panic!() };
+    while uses.1.lock().unwrap().is_empty() {
+      reactor.borrow_mut().park(Some(Duration::from_millis(5)));
+    }
+    assert_eq!(*uses.1.lock().unwrap(), [true]);
+    assert_eq!(Arc::strong_count(&waker), 2);
   }
 }

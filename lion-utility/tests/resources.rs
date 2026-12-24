@@ -129,3 +129,23 @@ fn a_socket_outlives_its_runtime_or_leaves_its_thread() {
   drop(runtime);
   drop(second);
 }
+
+/// As the runtime's timer wheel is dropped, it drops the waker, and that a sleep of the same wheel.
+#[test]
+fn a_waker_in_a_dropped_runtime_may_own_a_sleep() {
+  struct Owns(#[allow(dead_code)] Sleep);
+  impl Wake for Owns {
+    fn wake(self: Arc<Self>) {}
+  }
+  let token = Arc::new(Token);
+  let runtime = Runtime::new().unwrap();
+  let waker = Waker::from(Arc::new(Owns(started(&runtime, &token))));
+  let mut outer = sleep(LONG);
+  runtime.block_on(async {
+    assert!(Pin::new(&mut outer).poll(&mut Context::from_waker(&waker)).is_pending());
+  });
+  drop(waker);
+  drop(runtime);
+  assert_only_owner(&token);
+  drop(outer);
+}

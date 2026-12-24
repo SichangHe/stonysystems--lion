@@ -111,17 +111,18 @@ theorems:
   that runs. Outside of any `block_on` they use the latest one that was built on the thread and still
   lives. If nobody drives that one, what is spawned there does not run. `src/current.rs` does this in plain
   Rust. `lion-utility/tests/runtime_context.rs` tests it.
+- **A socket gets events only while its own runtime runs**, the one in which it was made. If a task of
+  another runtime on the thread waits for it, it waits until somebody calls `block_on` of the socket's
+  runtime. If nobody does, it waits forever. Tokio has the same limit.
 - **What the reactor proves about its storage**: a timer that fires is one that was
   registered, not before its deadline, and the waker woken is the one it was registered with.
   An event wakes the waker that was set last for its socket, and a socket's memory is not used
   after the reactor may have freed it. Not covered: a socket used or dropped outside its own
   runtime. One that is dropped there is deregistered from the OS, but its reactor's proofs do
   not hear of it, and its wakers live until that reactor polls again. One that is polled there
-  stores its waker, but the log entry goes to the wrong reactor. Its wake comes only when its own
-  runtime runs, as in Tokio, and between threads it can be lost. A sleep that is polled in
-  another runtime moves there; the old timer stays in the first until its time. Several
-  runtimes on one thread are tested in `lion-utility/tests/runtime_context.rs`. Also not
-  covered: `reactor/enter.rs`, which holds the current reactor.
+  stores its waker, but the log entry goes to the wrong reactor. Between threads, its wake
+  can be lost. A sleep that is polled in another runtime moves there; the old timer stays in the
+  first until its time. Also not covered: `reactor/enter.rs`, which holds the current reactor.
 - **What nothing proves about a `park`**: that it handles every event it polled, waits no longer
   than asked, or frees what was released. A `park` that skips its events verifies. The proofs
   say what a handled event does.
