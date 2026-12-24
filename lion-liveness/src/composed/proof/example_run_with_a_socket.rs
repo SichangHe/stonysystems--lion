@@ -47,8 +47,9 @@ use crate::utilities::spec::{events as ue, log as ul};
 //
 // The other thread may be worker 0, which hangs in the middle of a tick all along. The logs do not say who it is.
 //
-// DEPENDS ON THE OWNER RULE (`wakes_go_to_owner`): in tick 5 the other thread puts the task into the queue of worker 1. If
-// the worker that wakes a task could keep it, worker 0 would poll the task here. The other ticks do not depend on it.
+// DEPENDS ON THE OWNER RULE (`wakes_go_to_owner`): `Waking` in tick 4 and `Joined` in tick 5 are in the log of worker 1's
+// queue, though another thread wakes the task. If the worker that wakes a task could keep it, both would be in that
+// worker's log, and it would poll the task. The ticks before do not depend on the rule.
 
 verus! {
 
