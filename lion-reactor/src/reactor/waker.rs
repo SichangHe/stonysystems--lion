@@ -92,8 +92,8 @@ impl Reactor {
       io_currently_active(old(self).log@, resource@),
       old(self).resources@.contains_key(resource@),
       old(self).resources@[resource@].is_io(),
-      wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
-      old(self).wakers_held(),
+      old(self).timers_held(),
+      old(self).io_wakers_held(),
       old(self).is_registered(*resource),
     ensures
       final(self).resources.slab_wf(),
@@ -106,8 +106,8 @@ impl Reactor {
         final(self).resources.timer_wakers_view(), final(self).resources.read_wakers_view(), final(self).resources.write_wakers_view(),
         final(self).log@,
       ),
-      wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
-      final(self).wakers_held(),
+      final(self).timers_held(),
+      final(self).io_wakers_held(),
       final(self).is_registered(*resource),
   {
     let ghost old_log = self.log@;

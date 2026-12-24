@@ -2,6 +2,7 @@
 
 use lion_executor::Runtime;
 use lion_utility::net::UdpSocket;
+use lion_utility::task::yield_now;
 use lion_utility::time::{sleep, Duration, Instant, Sleep};
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
@@ -147,4 +148,27 @@ fn a_waker_in_a_dropped_runtime_may_own_a_sleep() {
   drop(runtime);
   assert_only_owner(&token);
   drop(outer);
+}
+
+/// The last sleep that was dropped leaves the reactor just before the next `park`.
+#[test]
+fn a_waker_that_goes_before_a_park_may_own_a_sleep() {
+  struct Owns { _sleep: Sleep, _token: Arc<Token> }
+  impl Wake for Owns {
+    fn wake(self: Arc<Self>) {}
+  }
+  let (inner, outer) = (Arc::new(Token), Arc::new(Token));
+  let runtime = Runtime::new().unwrap();
+  let owns = Arc::new(Owns { _sleep: started(&runtime, &inner), _token: outer.clone() });
+  let mut sleep = sleep(LONG);
+  let start = Instant::now();
+  runtime.block_on(async {
+    let waker = Waker::from(owns);
+    assert!(Pin::new(&mut sleep).poll(&mut Context::from_waker(&waker)).is_pending());
+    drop(waker);
+    drop(sleep);
+    while Arc::strong_count(&outer) > 1 && start.elapsed() < LONG / 10 { yield_now().await; }
+  });
+  assert_only_owner(&outer);
+  assert_only_owner(&inner);
 }

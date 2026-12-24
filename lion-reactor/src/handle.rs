@@ -88,32 +88,7 @@ impl ReactorHandle {
     // The old waker is dropped when nothing borrows the reactor: that can run any code.
     let (result, _old_waker) = with_current_reactor(|reactor| {
       let deadline = Instant { inner: deadline.inner.max(reactor.wheel.elapsed + 1) };
-      let mut old_waker = None;
-      let timer = match reactor.pending_deregister.take() {
-        Some((id, timer)) => {
-          debug_assert!(reactor.wheel.owns(&timer));
-          match reactor.wheel.get(&timer).map(|entry| entry.deadline) {
-            Some(d) if d == deadline.inner => {
-              let (result, old_waker) = reactor.renew_timer(id, &timer, deadline, waker);
-              return match result {
-                IoResult::Ok(id) => (IoResult::Ok((id, timer)), old_waker),
-                IoResult::Err(e) => (IoResult::Err(e), old_waker),
-              };
-            }
-            Some(_) => {
-              old_waker = reactor.deregister_timer(id, &timer).map(|e| Waker::from_std(e.waker));
-            }
-            None => {}
-          }
-          timer
-        }
-        None => reactor.wheel.new_timer(),
-      };
-      let result = match reactor.register_timer(&timer, deadline, waker) {
-        IoResult::Ok(id) => IoResult::Ok((id, timer)),
-        IoResult::Err(e) => IoResult::Err(e),
-      };
-      (result, old_waker)
+      reactor.register_timer(deadline, waker)
     })
       .expect("ReactorHandle used outside reactor context");
     result
@@ -125,11 +100,7 @@ impl ReactorHandle {
     // What this returns is dropped when nothing borrows the reactor: it may hold the last
     // reference to a waker.
     let _old = with_current_reactor(|reactor| {
-      if !reactor.wheel.owns(&timer) {
-        return None;
-      }
-      let (id, timer) = reactor.pending_deregister.replace((id, timer))?;
-      if reactor.wheel.contains(&timer) { reactor.deregister_timer(id, &timer) } else { None }
+      if reactor.wheel.owns(&timer) { reactor.deregister_timer(id, timer) } else { None }
     });
   }
 }

@@ -727,6 +727,21 @@ impl TimerWheel {
     reveal(TimerWheel::timers_wf);
   }
 
+  pub proof fn pair(&self, timer: &Timer, rid: u64)
+    requires
+      self.full_wf(),
+      self.is_pair(*timer, rid),
+    ensures
+      self.entries@.contains_key(rid) == self.places.holds(timer.id()),
+      forall |e: Entry| #[trigger] self.is_entry(e) && e.timer.id() == timer.id() ==> e.id@ == rid,
+  {
+    reveal(TimerWheel::timers_wf);
+    if self.entries@.contains_key(rid) { self.placed(rid); }
+    assert forall |e: Entry| #[trigger] self.is_entry(e) && e.timer.id() == timer.id() implies e.id@ == rid by {
+      self.placed(e.id@);
+    };
+  }
+
   // ---- public methods ----
 
   /// `None` if there are no numbers for wheels left.

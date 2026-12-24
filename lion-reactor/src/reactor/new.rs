@@ -28,9 +28,10 @@ impl Reactor {
             reactor.resources.timer_wakers_view(), reactor.resources.read_wakers_view(), reactor.resources.write_wakers_view(),
             reactor.log@,
           ) &&
-          wheel_slab_consistent(reactor.wheel@, reactor.resources.timer_map_view()) &&
-          reactor.wakers_held() &&
+          reactor.timers_held() &&
+          reactor.io_wakers_held() &&
           reactor.wheel.full_wf() &&
+          reactor.wheel.pending@.len() == 0 &&
           reactor.resources.slab_wf()
         },
         IoResult::Err(_) => true,
@@ -88,9 +89,9 @@ impl Reactor {
         l,
       ));
 
-      // wheel_slab_consistent: both maps are empty (TimerWheel::new /
+      // timers_held: both maps are empty (TimerWheel::new /
       // ResourceSlab::new ensures).
-      assert(wheel_slab_consistent(reactor.wheel@, reactor.resources.timer_map_view()));
+      assert(reactor.timers_held());
     }
 
     IoResult::Ok((reactor, interrupt_handle))

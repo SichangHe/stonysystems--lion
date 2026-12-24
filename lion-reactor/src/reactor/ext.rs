@@ -33,6 +33,7 @@ macro_rules! reactor_log_action {
             final(self).free_rids == old(self).free_rids,
             final(self).registrations == old(self).registrations,
             final(self).io_wakers == old(self).io_wakers,
+            final(self).pending_deregister == old(self).pending_deregister,
         { }
       }
     }
@@ -114,10 +115,10 @@ reactor_log_action! {
 
 reactor_log_action! {
   #[inline]
-  pub fn deregister_timer_begin_action(&mut self, resource_id: ResourceId) =>
+  pub fn deregister_timer_begin_action(&mut self, resource_id: ResourceId, result: Ghost<bool>) =>
     ReactorEvent::Inbound(InboundCall::DeregisterTimer {
       resource_id: resource_id@,
-      result: true,
+      result: result@,
     })
 }
 
@@ -163,6 +164,7 @@ impl Reactor {
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
       final(self).io_wakers == old(self).io_wakers,
+      final(self).pending_deregister == old(self).pending_deregister,
   {
     self.registrations.driver().register(resource, source, interest)
   }
@@ -188,6 +190,7 @@ impl Reactor {
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
       final(self).io_wakers == old(self).io_wakers,
+      final(self).pending_deregister == old(self).pending_deregister,
   {
     self.registrations.driver().deregister(resource, source)
   }
@@ -217,6 +220,7 @@ impl Reactor {
       final(self).registrations.resources() == old(self).registrations.resources(),
       final(self).registrations.sources() == old(self).registrations.sources(),
       final(self).io_wakers == old(self).io_wakers,
+      final(self).pending_deregister == old(self).pending_deregister,
   {
     self.registrations.poll(timeout)
   }
@@ -233,6 +237,7 @@ impl Reactor {
       final(self).free_rids == old(self).free_rids,
       final(self).registrations == old(self).registrations,
       final(self).io_wakers == old(self).io_wakers,
+      final(self).pending_deregister == old(self).pending_deregister,
   { }
 
   // Publishes the park-cycle clock observation to the thread-local cache in
@@ -262,6 +267,7 @@ impl Reactor {
       final(self).free_rids == old(self).free_rids,
       final(self).registrations == old(self).registrations,
       final(self).io_wakers == old(self).io_wakers,
+      final(self).pending_deregister == old(self).pending_deregister,
       result.inner >= old(self).wheel.elapsed,
   {
     let raw = Instant::now();
@@ -288,6 +294,7 @@ impl Reactor {
       final(self).free_rids == old(self).free_rids,
       final(self).registrations == old(self).registrations,
       final(self).io_wakers == old(self).io_wakers,
+      final(self).pending_deregister == old(self).pending_deregister,
   {
     crate::types::waker::wake_in_park(waker);
   }
