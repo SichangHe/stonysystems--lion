@@ -849,13 +849,10 @@ proof fn server_waiting(tid: TaskId, n: nat)
 proof fn server_owns(tid: TaskId, limits: Limits, n: nat)
   ensures
     owns(server_after(tid, limits, n), 1, tid),
-    wakes_go_to_owner(server_after(tid, limits, n), 1),
 {
   let s = server_after(tid, limits, n);
   assert(s.workers[1] == server_logs(tid, n));
-  let q = s.workers[1].queue;
-  assert(q[0] == joined(tid, How::Spawned));
-  if n >= 1 { assert(q[1] == joined(second(tid), How::Spawned)); }
+  assert(s.workers[1].queue[0] == joined(tid, How::Spawned));
 }
 
 #[verifier::rlimit(60)]

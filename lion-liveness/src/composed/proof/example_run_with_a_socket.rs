@@ -46,7 +46,7 @@ use crate::utilities::spec::{events as ue, log as ul};
 //
 // The other thread may be worker 0, which hangs in the middle of a tick all along. The logs do not say who it is.
 //
-// The task goes into the queue of worker 1, though another thread wakes it (`wakes_go_to_owner`).
+// The task goes into the queue of worker 1, though another thread wakes it.
 
 verus! {
 
@@ -928,7 +928,6 @@ proof fn what_the_queue_has(tid: TaskId, n: nat)
 proof fn all_belongs_to_worker_1(tid: TaskId, limits: Limits, n: nat)
   ensures
     forall |t: TaskId| #[trigger] owns(after(tid, limits, n), 1, t) <==> t == tid,
-    wakes_go_to_owner(after(tid, limits, n), 1),
 {
   let s = after(tid, limits, n);
   assert(s.workers[1] == worker_logs_after(tid, n));

@@ -72,29 +72,15 @@ impl RuntimeState {
 
 // === The owner of a task ===
 
-/// A queue's log says something about tid.
-pub open spec fn names(e: QueueEvent, tid: TaskId) -> bool {
-  match e {
-    QueueEvent::Waking(id) => id == tid,
-    QueueEvent::Joined(j) => j.id == tid,
-    QueueEvent::FoundEmpty => false,
-  }
-}
-
 /// Task tid of worker w: it joined w's queue when it was new. So w is its owner.
 /// It stays the owner for the whole life of the task.
+/// PROVEN in lion-executor (`WokenQueue::push_woken`): a woken task joins only the queue that it was spawned into. The theorem does
+/// not need it, since `called_wakers_wake` and `somebody_wakes_in_time` already say that the task is in w's queue.
 /// The theorem starts when the task is in some queue, so it holds however that worker was chosen. If a thread that is no worker
 /// spawns the task, the workers take turns.
 pub open spec fn owns(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
   0 <= w < s.workers.len()
     && s.workers[w].queue.contains(QueueEvent::Joined(Joined { id: tid, how: How::Spawned }))
-}
-
-/// Every wake sends the task to its owner, whoever wakes it. So w's queue and its log have only tasks of w, and only
-/// w polls them. The code does this today: a task keeps the queue that it was spawned into.
-pub open spec fn wakes_go_to_owner(s: RuntimeState, w: Wid) -> bool {
-  forall |i: int, tid: TaskId|
-    0 <= i < s.workers[w].queue.len() && #[trigger] names(s.workers[w].queue[i], tid) ==> owns(s, w, tid)
 }
 
 // === The queue and its two logs ===

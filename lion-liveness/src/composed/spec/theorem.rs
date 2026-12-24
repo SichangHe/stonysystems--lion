@@ -34,7 +34,6 @@ pub open spec fn runtime_ok(s: RuntimeState, w: Wid) -> bool {
   let l = s.workers[w];
   &&& s.has_worker(w)
   &&& s.limits.per_tick >= 1
-  &&& wakes_go_to_owner(s, w)
   // PROVEN in lion-executor.
   &&& copy_is_right(l)
   &&& executor_inv(l.worker, s.limits.per_tick)
@@ -158,7 +157,8 @@ pub open spec fn runs(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n:
     |a: RuntimeState, t: TaskId| environment_ok(a, w, t), tid)
 }
 
-/// THE THEOREM. Proven in `proof::every_task_finishes`. Once a task is in the queue of its owner, it is finished after so many ticks of the owner.
+/// THE THEOREM. Proven in `proof::every_task_finishes`. Once a task is in the queue of its owner, it is finished after so many
+/// ticks of the owner.
 /// For any number of workers and any limits.
 pub open spec fn every_task_finishes() -> bool {
   forall |s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, k: nat|

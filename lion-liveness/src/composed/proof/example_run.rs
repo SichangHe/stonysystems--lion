@@ -926,7 +926,6 @@ proof fn queue_facts(tid: TaskId, n: nat)
 proof fn only_one_owned(tid: TaskId, limits: Limits, n: nat)
   ensures
     forall |t: TaskId| #[trigger] owns(state_after(tid, limits, n), 1, t) <==> t == tid,
-    wakes_go_to_owner(state_after(tid, limits, n), 1),
 {
   let s = state_after(tid, limits, n);
   assert(s.workers[1] == logs_after(tid, n));
