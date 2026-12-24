@@ -38,7 +38,7 @@ pub struct ExecutorHandle {
 
 impl ExecutorHandle {
   pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> types::JoinHandle<T> {
-  self.inner.spawn(future)
+  self.inner.spawn(future).0
   }
 }
 
@@ -120,7 +120,10 @@ impl Drop for Runtime {
 }
 
 pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
-  current::with_handle(|h| h.expect("lion::spawn() called outside Lion runtime context").spawn(future))
+  let (handle, _refused) = current::with_handle(|h| {
+    h.expect("lion::spawn() called outside Lion runtime context").inner.spawn(future)
+  });
+  handle
 }
 
 pub use types::JoinHandle;

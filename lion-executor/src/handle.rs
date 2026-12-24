@@ -5,14 +5,18 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Puts a new task at the back of the queue. If the executor is gone, drops it, after the lock is
-/// free.
-fn spawn(ctx: &WakeCtx, new: NewTask)
+/// Puts a new task at the back of the queue. If the executor is gone, gives it back: dropping its future
+/// can run any code.
+fn spawn(ctx: &WakeCtx, new: NewTask) -> (refused: Option<NewTask>)
   requires
     new.ctx_ids() == ctx.ids(),
 {
-  if let Ok(joined) = ctx.queue().push_new(new) {
-    ctx.tell(joined);
+  match ctx.queue().push_new(new) {
+    Ok(joined) => {
+      ctx.tell(joined);
+      None
+    },
+    Err(new) => Some(new),
   }
 }
 
@@ -28,10 +32,13 @@ impl InnerHandle {
     Self { ctx }
   }
 
-  pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
+  /// Drop the second result when nothing is borrowed.
+  pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static)
+    -> (JoinHandle<T>, Option<NewTask>)
+  {
     let (handle, sender) = JoinHandle::new();
     let future = async move { sender.complete(future.await) };
-    spawn(&self.ctx, NewTask::new(future, self.ctx.clone()));
-    handle
+    let refused = spawn(&self.ctx, NewTask::new(future, self.ctx.clone()));
+    (handle, refused)
   }
 }
