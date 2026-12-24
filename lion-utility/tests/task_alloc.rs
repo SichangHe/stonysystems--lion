@@ -137,6 +137,47 @@ fn runtime_drop_drops_futures_whose_wakers_live_on() {
 }
 
 #[test]
+fn runtime_drop_frees_tasks_that_yielded() {
+  let round = || {
+    let (count, out) = <(Arc<AtomicUsize>, Arc<Mutex<Vec<Waker>>>)>::default();
+    let rt = Runtime::new().unwrap();
+    rt.block_on(async {
+      for _ in 0..100 {
+        let (held, out) = (CountDrop(count.clone()), out.clone());
+        drop(spawn(async move {
+          let _held = held;
+          poll_fn(|cx| {
+            out.lock().unwrap().push(cx.waker().clone());
+            Poll::Ready(())
+          }).await;
+          loop {
+            yield_now().await;
+          }
+        }));
+      }
+      // Keeps the queue busy.
+      drop(spawn(poll_fn(|cx| -> Poll<()> {
+        cx.waker().wake_by_ref();
+        Poll::Pending
+      })));
+      yield_now().await;
+      yield_now().await;
+    });
+    assert_eq!((count.load(Ordering::SeqCst), out.lock().unwrap().len()), (0, 100));
+    drop(rt);
+    assert_eq!(count.load(Ordering::SeqCst), 100);
+    std::mem::take(&mut *out.lock().unwrap()).into_iter().for_each(Waker::wake);
+  };
+  round();
+  let before = LIVE_BYTES.get();
+  for _ in 0..5 {
+    round();
+  }
+  let grown = LIVE_BYTES.get() - before;
+  assert!(grown < 1000, "{grown} bytes left behind by 500 tasks");
+}
+
+#[test]
 fn wakes_from_other_threads_arrive() {
   let rt = Runtime::new().unwrap();
   rt.block_on(async {
@@ -275,4 +316,48 @@ fn runtime_dropped_with_queued_tasks_frees_them() {
   round();
   let kept = LIVE_BYTES.get() - before;
   assert!(kept <= 0, "a dropped runtime kept {kept} bytes");
+}
+
+struct SpawnOnDrop(lion_executor::ExecutorHandle, CountDrop, usize);
+impl Drop for SpawnOnDrop {
+  fn drop(&mut self) {
+    if self.2 > 0 {
+      let next = SpawnOnDrop(self.0.clone(), CountDrop(self.1.0.clone()), self.2 - 1);
+      drop(self.0.spawn(async move {
+        let _next = next;
+        std::future::pending::<()>().await
+      }));
+    }
+  }
+}
+
+/// New tasks that never ran wait in the local queue, and destructors spawn more meanwhile.
+#[test]
+fn tasks_spawned_before_and_during_shutdown_are_dropped() {
+  let round = |ran: bool| {
+    let n_drops = Arc::new(AtomicUsize::new(0));
+    let rt = Runtime::new().unwrap();
+    if !ran {
+      rt.block_on(yield_now());
+    }
+    for _ in 0..8 {
+      let guard = SpawnOnDrop(rt.handle().clone(), CountDrop(n_drops.clone()), 3);
+      drop(rt.handle().spawn(async move {
+        let _guard = guard;
+        std::future::pending::<()>().await
+      }));
+    }
+    if ran {
+      rt.block_on(yield_now());
+    }
+    drop(rt);
+    assert_eq!(n_drops.load(Ordering::SeqCst), 8 * 4);
+  };
+  for ran in [false, true] {
+    round(ran);
+    let before = LIVE_BYTES.get();
+    round(ran);
+    let kept = LIVE_BYTES.get() - before;
+    assert!(kept <= 0, "a dropped runtime kept {kept} bytes");
+  }
 }

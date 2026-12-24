@@ -1,121 +1,128 @@
-use crate::types::{IdPair, Joins, TaskView, TID, WakeQueue};
+use crate::types::{Entry, IdPair, Popped, Seen, TID};
+#[cfg(verus_keep_ghost)]
+use crate::types::queue_state::{joined_of, spawned_in};
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
-use crate::proof::invariants::*;
-use crate::proof::helpers::*;
-use crate::proof::fifo_helpers::*;
+use crate::proof::log_steps::*;
 use super::Executor;
 use super::inv::*;
 use vstd::prelude::*;
-use vstd::tokens::{UniqueValueToken, ValueToken};
+use vstd::tokens::ValueToken;
 
 verus! {
 
+/// The first task leaves the queue. If it was new, it is live now.
+proof fn inv_after_pop(pre: Executor, post: Executor, entry: Entry)
+  requires
+    pre.inv(),
+    ({
+      let queue = pre.seen@.value().queue;
+      &&& queue.len() > 0 && queue[0] == entry
+      &&& post.seen@.value() == (Seen { log: pre.seen@.value().log, queue: queue.drop_first() })
+    }),
+    post == (Executor { task_slab: post.task_slab, turn: post.turn, seen: post.seen, ..pre }),
+    post.parts_ok(),
+    if entry.spawned {
+      &&& !pre.task_slab@.contains(entry.addr) && post.task_slab@ == pre.task_slab@.insert(entry.addr)
+      &&& post.task_slab.keeps(pre.task_slab) && post.task_slab.id(entry.addr) == entry.id
+    } else {
+      post.task_slab == pre.task_slab
+    },
+  ensures
+    post.inv_with(drop_n(post.queue(), 1)),
+    poll_ok_at(post.log@, post.log@.len() as int, entry.id, 1),
+    post.task_slab@.contains(entry.addr) && post.task_slab.id(entry.addr) == entry.id,
+    forall |i: int| 0 <= i < post.seen@.value().queue.len() ==>
+      (#[trigger] post.seen@.value().queue[i]).addr != entry.addr,
+{
+  let (q0, q) = (pre.seen@.value().queue, post.seen@.value().queue);
+  let queue = pre.queue();
+  assert(ids(joined_of(q0)).len() == q0.len());
+  assert(pre.task_slab.names_one(q0[0]));
+  assert(queue[0] == entry.id);
+  assert forall |i: int| 0 <= i < q.len() implies #[trigger] q[i] == q0[i + 1] by { }
+  assert(ids(joined_of(q)) =~= drop_n(queue, 1));
+  assert forall |id: TID| #[trigger] spawned_in(q0, id) <==> spawned_in(q, id) || (entry.spawned && entry.id == id) by {
+    if spawned_in(q0, id) {
+      let i = choose |i: int| 0 <= i < q0.len() && (#[trigger] q0[i]).spawned && q0[i].id == id;
+      if i > 0 { assert(q[i - 1] == q0[i]); }
+    }
+    if spawned_in(q, id) {
+      let i = choose |i: int| 0 <= i < q.len() && (#[trigger] q[i]).spawned && q[i].id == id;
+      assert(q0[i + 1] == q[i]);
+    }
+  }
+  assert forall |id: TID| #[trigger] post.task_slab.has_id(id) <==>
+    pre.task_slab.has_id(id) || (entry.spawned && entry.id == id) by {
+    if post.task_slab.has_id(id) {
+      let r = choose |r: nat| #[trigger] post.task_slab@.contains(r) && post.task_slab.id(r) == id;
+      if r != entry.addr || !entry.spawned { assert(pre.task_slab@.contains(r) && pre.task_slab.id(r) == id); }
+    }
+    if pre.task_slab.has_id(id) {
+      let r = choose |r: nat| #[trigger] pre.task_slab@.contains(r) && pre.task_slab.id(r) == id;
+      assert(post.task_slab@.contains(r) && post.task_slab.id(r) == id);
+    }
+    if entry.spawned && entry.id == id { assert(post.task_slab@.contains(entry.addr)); }
+  }
+  assert forall |id: TID| #[trigger] post.live(id) <==> pre.live(id) by { }
+  assert forall |i: int| 0 <= i < q.len() implies post.task_slab.names_one(#[trigger] q[i]) by {
+    assert(q0[0].differs(q0[i + 1]));
+    assert(pre.task_slab.names_one(q0[i + 1]));
+  }
+  assert forall |i: int| 0 <= i < q.len() implies (#[trigger] q[i]).addr != entry.addr by {
+    assert(q0[0].differs(q0[i + 1]));
+  }
+  assert forall |i: int, j: int| 0 <= i < j < q.len() implies (#[trigger] q[i]).differs(#[trigger] q[j]) by {
+    assert(q0[i + 1].differs(q0[j + 1]));
+  }
+}
+
 impl Executor {
-  /// Pops the next task. Every entry is live, so its poll uses up exactly one entry of `queue()`.
-  /// First logs the tasks that joined since the last event, if there are any.
-  fn pop_current(&mut self) -> (ret: Option<(IdPair, Ghost<nat>)>)
+  /// The task to poll in this turn: the first in the queue, if there is one. Its poll uses up
+  /// exactly one entry of `queue()`. First logs what came into the queue since the last look.
+  pub fn next_task(&mut self) -> (ret: Option<IdPair>)
     requires
       old(self).inv(),
     ensures
-      final(self).same_tasks(*old(self)),
-      old(self).log@.len() <= final(self).log@.len(),
-      old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
-      forall |k: int| old(self).log@.len() <= k < final(self).log@.len() ==> is_wakes(#[trigger] final(self).log@[k]),
+      final(self).event_interval == old(self).event_interval,
       old(self).queue().len() > 0 ==> ret is Some,
       match ret {
-        Some((p, c)) => final(self).is_live(p)
-          && final(self).inv_with(drop_n(final(self).queue(), c@))
-          && poll_ok_at(final(self).log@, final(self).log@.len() as int, p.ghost_id@, c@),
-        None => final(self).inv() && !has_live_entry(final(self).log@, final(self).log@.len() as int),
+        Some(p) => final(self).is_live(p)
+          && final(self).inv_with(drop_n(final(self).queue(), 1))
+          && grows_by(old(self).log@, final(self).log@, is_prep())
+          && poll_ok_at(final(self).log@, final(self).log@.len() as int, p.ghost_id@, 1),
+        None => final(self).inv()
+          && final(self).log@.len() > old(self).log@.len()
+          && grows_by(old(self).log@, final(self).log@.drop_last(), is_prep())
+          && is_found_empty(final(self).log@.last()),
       },
   {
-    let local = self.wake_ctx.queue(WakeQueue::Local);
-    let popped = local.pop_front(&self.task_slab, Tracked(self.local.borrow_mut()), Tracked(self.turn.borrow_mut()));
-    // The queue just before the pop.
-    let ghost now = match popped {
-      Some(_) => Joins { history: self.local@.value().history, taken: old(self).local@.value().taken },
-      None => self.local@.value(),
+    let mut locked = self.wake_ctx.queue().lock();
+    locked.look(&self.task_slab, Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()));
+    self.log = Ghost(with_news(self.log@, self.seen@.value().news(old(self).seen@.value())));
+    proof {
+      inv_after_look(*old(self), *self);
+    }
+    let ghost mid = *self;
+    let popped = locked.pop_front(&self.task_slab, Tracked(self.seen.borrow_mut()), Tracked(self.turn.borrow_mut()));
+    locked.unlock();
+    proof { assert(ids(joined_of(mid.seen@.value().queue)).len() == mid.seen@.value().queue.len()); }
+    let Some(popped) = popped else {
+      let ghost pre = *self;
+      self.found_empty_action();
+      proof {
+        inv_after_quiet_event(pre, *self, self.log@.last());
+        assert(self.log@.drop_last() =~= mid.log@);
+      }
+      return None;
     };
-    let ghost joined = old(self).names(now.since(old(self).local@.value()));
-    self.log = Ghost(with_wakes(self.log@, joined));
-    proof {
-      inv_after_wakes(*old(self), Executor { turn: old(self).turn, ..*self }, now);
-      assert(self.queue().len() == now.queue().len());
-    }
-    let ticket = popped?;
-    let ghost id = self.live_map@[ticket@];
-    proof {
-      let queue = self.queue();
-      live_unfinished(*old(self), old(self).queue(), ticket@);
-      assert(queue[0] == id);
-      assert forall |k: int| 0 <= k < queue.len() - 1 implies
-        #[trigger] self.local@.value().queue()[k] == now.queue()[k + 1] by { }
-    }
-    Some((IdPair { exec_id: ticket, ghost_id: Ghost(id) }, Ghost(1)))
-  }
-
-  pub fn next_task(&mut self) -> (result: Option<(IdPair, Ghost<nat>)>)
-    requires
-      old(self).inv(),
-    ensures
-      inv_valid_task_polling(final(self).log@),
-      old(self).log@.len() <= final(self).log@.len(),
-      old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
-      forall |k: int| old(self).log@.len() as int <= k < final(self).log@.len() as int ==>
-        !is_tick_begin(final(self).log@[k]) && !is_tick_end(final(self).log@[k]) &&
-        !is_park(final(self).log@[k]) && !is_poll_task(final(self).log@[k]),
-      has_live_entry(old(self).log@, old(self).log@.len() as int) ==> result.is_some(),
-      result.is_none() ==>
-        forall |k: int| old(self).log@.len() as int <= k < final(self).log@.len() as int &&
-          is_pop_injection_at(final(self).log@, k) ==>
-          !get_pop_injection_task(final(self).log@[k]).is_some(),
-      match result {
-        Some((p, c)) => final(self).is_live(p)
-          && final(self).inv_with(drop_n(final(self).queue(), c@))
-          && tid_was_injected_before(final(self).log@, final(self).log@.len() as int, p.ghost_id@)
-          && poll_ok_at(final(self).log@, final(self).log@.len() as int, p.ghost_id@, c@),
-        None => final(self).inv(),
-      },
-  {
-    let mut next = self.pop_current();
-    let ghost after_first = self.log@;
-    if next.is_none() {
-      self.take_cross_thread_wakes();
-      next = self.pop_current();
-    }
-    let ghost before_injection = self.log@;
-    let mut accepted = false;
-    if next.is_none() {
-      accepted = self.pop_injection_action();
-    }
-    let ghost after_injection = self.log@;
-    if accepted {
-      next = self.pop_current();
-    }
-    proof {
-      assert forall |k: int| old(self).log@.len() <= k < self.log@.len() implies {
-        let e = #[trigger] self.log@[k];
-        is_wakes(e) || is_pop_injection(e) && (accepted || get_pop_injection_task(e) is None)
-      } by {
-        if k < after_first.len() {
-          prefix_preserves_at(after_first, before_injection, k);
-          assert(is_wakes(after_first[k]));
-        }
-        if k < before_injection.len() {
-          prefix_preserves_at(before_injection, after_injection, k);
-          assert(is_wakes(before_injection[k]));
-        }
-        if k < after_injection.len() {
-          prefix_preserves_at(after_injection, self.log@, k);
-        }
-      }
-      if next is Some {
-        let (p, c) = next->0;
-        live_unfinished(*self, drop_n(self.queue(), c@), p.exec_id@);
-      }
-    }
-    next
+    let ghost entry = popped.entry();
+    let ticket = match popped {
+      Popped::Woken(ticket) => ticket,
+      Popped::New(new) => self.task_slab.accept(new, Tracked(self.turn.borrow_mut())),
+    };
+    proof { inv_after_pop(mid, *self, entry); }
+    Some(IdPair { exec_id: ticket, ghost_id: Ghost(entry.id) })
   }
 }
 

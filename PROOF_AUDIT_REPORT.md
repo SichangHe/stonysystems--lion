@@ -1,5 +1,8 @@
 # Proof Audit Report
 
+**This reports an earlier state** (commit c3dca99, 2026-07-12). Much of lion-executor and lion-liveness has
+changed since. For what is trusted now, see `TCB_and_limitations.md`.
+
 Executed against PROOF_AUDIT_CHECKLIST.md (English revision, rlimit items removed) over
 all 9 verified crates. Method: §0 mechanical gate run in full (ci.sh, forced per-crate
 re-verification, mutation regression, all inventories); §1–§3 audited semantically by

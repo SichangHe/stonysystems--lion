@@ -10,12 +10,10 @@ verus! {
 //
 // Paper reference: §4 names this contract `input_queue_poll` and its queue the
 // "input queue". That is Example 1's deliberately simplified executor, whose one
-// input queue is this injection queue (the Injection Queue of §3). Lion's other
-// arrival paths carry their own contracts: bounded_deferred_poll,
-// bounded_drain_poll.
+// input queue is the Injection Queue of §3. Today there is one queue for all tasks.
 //
 // Semantics:
-// - acceptance: Task T appears in a PopInjection result (i.e., popped from queue)
+// - acceptance: Task T joins the queue as a new task
 // - fulfillment: Task T is polled by the executor
 // - assumption: Task IDs are unique (no duplicate spawns)
 
@@ -23,9 +21,7 @@ verus! {
 pub open spec fn trigger_fn(l_start: Log, l: Log, tid: TID) -> bool {
   exists |i: int| #![trigger l[i]]
     l_start.len() as int <= i < l.len() &&
-    is_pop_injection_at(l, i) &&
-    get_pop_injection_task(l[i]).is_some() &&
-    get_pop_injection_task(l[i]).unwrap().id == tid
+    spawns(l[i], tid)
 }
 
 pub open spec fn response_fn(l_start: Log, l: Log, tid: TID) -> bool {
