@@ -294,8 +294,9 @@ fn flavor_is_ignored() -> Check {
   async fn n_threads() -> usize {
     std::fs::read_dir("/proc/self/task").unwrap().count()
   }
-  let n = n_threads();
-  check(n >= 3, format!("{n} threads instead of at least 3"))
+  let before = std::fs::read_dir("/proc/self/task").unwrap().count();
+  let n = n_threads() - before;
+  check(n == 3, format!("{n} new threads instead of 3"))
 }
 
 type Code = Arc<dyn Fn() + Send + Sync>;

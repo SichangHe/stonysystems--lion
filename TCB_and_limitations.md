@@ -221,6 +221,9 @@ theorems:
     deregistered. `Registration` cannot be copied and `deregister` uses it up, so this happens at most once.
   - `read_into` gives memory that is not initialized to a read of the OS (2 `unsafe` lines).
   - Missing, though `everything` has them: Unix sockets, pipes, `AsyncFd`, and moving a socket to the worker that uses it.
+- **`lion::spawn` keeps a task on its thread**, also in a runtime of several threads. So a task that is spawned that way in
+  `MultiRuntime::block_on` does not use the workers, and runs only during `block_on`. `MultiHandle::spawn` gives tasks to the
+  workers in turn, but `runtime::RuntimeInstance::handle` names only one of them. Tokio spreads all these tasks.
 - **Known problems, not fixed yet.** All are older than the task, timer and socket proofs, and
   outside what they cover. "Shown": a run or test showed it. "Only reasoned": found by reading.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped. It means that
@@ -243,7 +246,8 @@ theorems:
   `tests/sleep_and_wake.rs` as a whole. So Miri never sees the code of `UdpSocket`. It does run the tests with TCP and Unix sockets. `tests/block_on_wake.rs` and
   `tests/spawn_wakes_park.rs` measure time and fail under Miri, as it is too slow. `tests/waker_panics.rs`
   leaks all panics of a park but the first on purpose, so it needs `-Zmiri-ignore-leaks`,
-  and so does `lion-utility/tests/blocking_threads.rs`, as the threads of the pool never end.
+  and so do `lion-utility/tests/{blocking_threads,join,sync_breadth,panic_abort}.rs`, as the threads of the pool never end.
+  `tests/socket_threads.rs` needs at least 4 of them, so no lower `LION_BLOCKING_THREADS`.
 - **What was reviewed**: agents other than the author reviewed lion-executor's code at
   9d834d9: its trusted functions and axiom, `Send` and `Sync`, shutdown and panics, reference
   cycles, and what the ticket proof rules out. Another agent reviewed the atomic bits and the
