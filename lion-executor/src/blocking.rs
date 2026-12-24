@@ -19,6 +19,7 @@
 //!   TODO: remember how many were useful before.
 //! - If other programs compete for the cores, few threads get a smaller part of them than many would. So then
 //!   there are up to `MAX_CROWD` threads for each core, but only after some `CROWD_TIME`s.
+//! - Closures that sleep on the same lock get many threads, too, which does no good. Tokio's pool does the same.
 //! - If more closures than cores compute for `MAX_TURN` or longer, the next one waits so long.
 //!
 //! Invariant, whenever the lock is free: for each waiting closure there is a worker that was started or
@@ -53,9 +54,13 @@ const MAX_ASKED: usize = 32;
 /// If closures wait for so long, but the process does not get most of the cores, other programs compete for them.
 /// Far longer than the steps in which the OS counts the time of threads that run, up to 4 ms.
 const CROWD_TIME: Duration = Duration::from_millis(20);
-/// Of the cores. Less if about three other programs compete for four cores. A server that alone fills its cores
-/// can fall to 0.8 for a moment, and more threads would then only slow its workers down.
+/// The process gets less than this part of the cores if some three other threads compete for four cores. A server
+/// that alone fills its cores can fall below for a moment, if its workers sleep. So it only counts if as many
+/// closures as cores do not sleep.
 const MIN_SHARE: f64 = 0.65;
+/// More than it gets with `MAX_CROWD` threads for each core beside two others.
+const ALONE_SHARE: f64 = 0.95;
+/// Threads for each core.
 const MAX_CROWD: usize = 4;
 /// On average. To ask the OS takes about 1 us, or 10 us if exactly.
 const MEASURE_EVERY: u32 = 64;
@@ -559,8 +564,19 @@ impl Pool {
       if elapsed >= CROWD_TIME {
         crowd_time = (Instant::now(), cpu_time(OfWhom::Process));
         let n_cores = self.config.n_eager;
-        if crowd_time.1 - cpu_start < MIN_SHARE * n_cores as f64 * elapsed.as_secs_f64() {
-          state.n_crowd = (2 * state.n_crowd.max(n_cores)).min(MAX_CROWD * n_cores);
+        let share = (crowd_time.1 - cpu_start) / elapsed.as_secs_f64() / n_cores as f64;
+        // 0 where the OS does not tell.
+        if share > 0.0 && share < MIN_SHARE && state.n_running >= n_cores {
+          let running = state.workers.iter().flatten().filter(|worker| worker.does == Does::Run);
+          let stats: Vec<_> = running.map(|worker| worker.stat.clone()).take(MAX_ASKED).collect();
+          drop(state);
+          let n_awake = stats.iter().filter(|stat| !is_sleeping(stat)).count();
+          state = self.lock();
+          if n_awake >= n_cores {
+            state.n_crowd = (2 * state.n_crowd.max(n_cores)).min(MAX_CROWD * n_cores);
+          }
+        } else if share > ALONE_SHARE {
+          state.n_crowd = 0;
         }
       }
       let mut steps = Vec::new();
@@ -1036,6 +1052,31 @@ mod tests {
     (0..200).for_each(|_| rx.recv_timeout(LONG).unwrap());
     let n_threads = pool.lock().n_threads;
     assert!(n_threads <= 16, "{n_threads} threads");
+  }
+
+  /// Also if the queue never empties. Real competition would need other programs on the same cores.
+  #[test]
+  #[cfg_attr(not(target_os = "linux"), ignore)]
+  #[cfg_attr(miri, ignore)]
+  fn threads_against_other_programs_go_once_those_are_gone() {
+    let pool = pool(2, 100, IDLE);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    fn work(pool: Arc<Pool>, stop: Arc<std::sync::atomic::AtomicBool>) {
+      let start = Instant::now();
+      while start.elapsed() < Duration::from_micros(500) {}
+      if !stop.load(SeqCst) {
+        let next = pool.clone();
+        pool.push(Box::new(move || work(next, stop)));
+      }
+    }
+    for _ in 0..200 {
+      let (next, stop) = (Arc::clone(&pool), stop.clone());
+      pool.push(Box::new(move || work(next, stop)));
+    }
+    pool.lock().n_crowd = MAX_CROWD * 2;
+    until(|| pool.lock().n_crowd == 0);
+    assert!(!pool.lock().tasks.is_empty());
+    stop.store(true, SeqCst);
   }
 
   /// Else a closure that waits so for a later one would hang.
