@@ -1,11 +1,15 @@
 //! Which runtime `spawn`, timers and sockets use.
 
 use lion_executor::{spawn, Runtime};
-use lion_utility::net::{TcpListener, TcpStream};
-use lion_utility::time::sleep;
+use lion_utility::net::{TcpListener, TcpStream, UdpSocket};
+use lion_utility::time::{sleep, Sleep};
 use lion_utility::yield_now;
+use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::mpsc;
+use std::pin::{pin, Pin};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
+use std::task::{Context, Wake};
 use std::time::Duration;
 
 const SHORT: Duration = Duration::from_millis(5);
@@ -162,5 +166,119 @@ fn a_dropped_runtime_leaves_the_timers_of_others_alone() {
     let task = start(&second, Duration::from_millis(50));
     drop(first);
     second.block_on(task).unwrap();
+  });
+}
+
+#[derive(Default)]
+struct CountWakes(AtomicUsize);
+
+impl Wake for CountWakes {
+  fn wake(self: Arc<Self>) {
+    self.0.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
+impl CountWakes {
+  /// Polls `future`, which must not be ready, so that it waits with this waker.
+  fn wait_for(self: &Arc<Self>, future: Pin<&mut impl Future>) {
+    let waker = self.clone().into();
+    assert!(future.poll(&mut Context::from_waker(&waker)).is_pending());
+  }
+}
+
+/// The first timers of two runtimes, whose reactors number them alike. `leave` gets that of the first runtime,
+/// inside the second one.
+/// What `leave` returns stays until the second runtime's own sleep is over.
+fn a_foreign_sleep_leaves_the_own_one_alone<R>(leave: impl FnOnce(Pin<Box<Sleep>>) -> R + Send + 'static) {
+  run(|| {
+    let (first, second) = (Runtime::new().unwrap(), Runtime::new().unwrap());
+    let wakes = Arc::new(CountWakes::default());
+    let mut foreign = Box::pin(sleep(Duration::from_secs(100)));
+    first.block_on(async { wakes.wait_for(foreign.as_mut()) });
+    let own = second.handle().spawn(sleep(SHORT * 10));
+    second.block_on(async move {
+      yield_now().await;
+      yield_now().await;
+      let _kept = leave(foreign);
+      sleep(SHORT).await;
+      own.await.unwrap();
+    });
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
+  });
+}
+
+#[test]
+fn a_sleep_dropped_in_another_runtime_stops_no_other() {
+  a_foreign_sleep_leaves_the_own_one_alone(drop);
+}
+
+#[test]
+fn a_sleep_polled_in_another_runtime_stops_no_other() {
+  a_foreign_sleep_leaves_the_own_one_alone(|mut foreign| {
+    let wakes = Arc::new(CountWakes::default());
+    wakes.wait_for(foreign.as_mut());
+    foreign
+  });
+}
+
+#[test]
+fn a_sleep_ends_in_the_runtime_that_polls_it() {
+  run(|| {
+    let (first, second) = (Runtime::new().unwrap(), Runtime::new().unwrap());
+    let mut moved = Box::pin(sleep(SHORT * 4));
+    let wakes = Arc::new(CountWakes::default());
+    first.block_on(async { wakes.wait_for(moved.as_mut()) });
+    second.block_on(moved);
+    first.block_on(use_all());
+  });
+}
+
+/// As above, with the first socket of each runtime.
+#[test]
+fn a_socket_dropped_in_another_runtime_silences_no_other() {
+  a_foreign_socket_leaves_the_own_one_alone(false);
+}
+
+#[test]
+fn a_socket_polled_in_another_runtime_silences_no_other() {
+  a_foreign_socket_leaves_the_own_one_alone(true);
+}
+
+fn a_foreign_socket_leaves_the_own_one_alone(polls: bool) {
+  run(move || {
+    let (first, second) = (Runtime::new().unwrap(), Runtime::new().unwrap());
+    let foreign = first.block_on(UdpSocket::bind("127.0.0.1:0")).unwrap();
+    second.block_on(async {
+      let own = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+      let address = own.local_addr().unwrap();
+      let received = spawn(async move { own.recv_from(&mut [0; 1]).await.unwrap().0 });
+      sleep(SHORT).await;
+      if polls {
+        let wakes = Arc::new(CountWakes::default());
+        wakes.wait_for(pin!(foreign.recv_from(&mut [0; 1])));
+      } else {
+        drop(foreign);
+      }
+      std::net::UdpSocket::bind("127.0.0.1:0").unwrap().send_to(b"x", address).unwrap();
+      assert_eq!(received.await.unwrap(), 1);
+    });
+  });
+}
+
+/// Only its own runtime sees the event, as in Tokio. The waker is the one set last, in the other runtime.
+#[test]
+fn a_socket_polled_in_another_runtime_is_woken_when_its_own_runs() {
+  run(|| {
+    let (first, second) = (Runtime::new().unwrap(), Runtime::new().unwrap());
+    let socket = first.block_on(UdpSocket::bind("127.0.0.1:0")).unwrap();
+    first.block_on(sleep(SHORT));
+    let wakes = Arc::new(CountWakes::default());
+    let mut buf = [0; 1];
+    let mut receive = pin!(socket.recv_from(&mut buf));
+    second.block_on(async { wakes.wait_for(receive.as_mut()) });
+    std::net::UdpSocket::bind("127.0.0.1:0").unwrap().send_to(b"x", socket.local_addr().unwrap()).unwrap();
+    first.block_on(sleep(SHORT));
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+    assert_eq!(first.block_on(receive).unwrap().0, 1);
   });
 }
