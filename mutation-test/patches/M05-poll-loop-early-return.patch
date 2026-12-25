@@ -1,7 +1,7 @@
 diff --git a/lion-executor/src/executor/tick.rs b/lion-executor/src/executor/tick.rs
 --- a/lion-executor/src/executor/tick.rs
 +++ b/lion-executor/src/executor/tick.rs
-@@ -93,6 +93,7 @@ impl Executor {
+@@ -93,6 +93,7 @@
      let ghost entry_log = self.log@;
      let ghost entry_len = self.log@.len();
      let ghost mut poll_witness: int = 0;

@@ -56,7 +56,7 @@ can print their own results, including 18 verified for `lion-utility-spec`.
 | lion-timer-wheel | 125 |
 | lion-reactor-spec | 63 |
 | lion-reactor | 226 |
-| lion-executor | 100 |
+| lion-executor | 177 |
 | lion-utility | 94 |
 | lion-liveness | 563 |
 

@@ -14,17 +14,29 @@ These tie the ghost `log@` to the concrete executor state (`local_queue@`, `task
 
 | Invariant | Definition | Meaning |
 |---|---|---|
-| `queue_ok(queue)` | `src/executor/inv.rs` | exec IDs in `local_queue` match the FIFO of ghost IDs derived from `l`, up to entries of finished tasks |
+| `queue_ok(queue)` | `src/executor/inv.rs` | exec IDs in `local_queue` match, one by one, the FIFO of ghost IDs derived from `l`; every entry is live and there is one per task (`LocalQueue::wf`) |
 | `all_queue_tids_injected(l, queue)` | `src/proof/invariants.rs` | every tid in the local queue was popped from injection |
 | `slab_matches_log(slab, l)` | `src/proof/invariants.rs` | the live tasks (`live_tasks`: `task_slab` under ghost IDs) match what the log records |
-| `task_slab.wf()` | (slab type) | the slab is internally well-formed |
+| `task_slab.wf()` | `src/types/task.rs` (`LiveTasks`) | the live set holds the owner token of each of its tasks, at the index the task knows |
 
 **Every exec sub-function carries these in its `requires`/`ensures`**: `park`, `poll_task`,
 `pop_injection`, `next_task`, `wake_deferred`, `tick`
 (`src/executor/{park,poll_task,next_task,wake_deferred,tick}.rs`). They are threaded step by
 step so the concrete state and the ghost log never drift apart.
 
-They are bundled in `Executor::inv` (`src/executor/inv.rs`).
+Five facts about each task hold between any two steps of any thread. They live in the tokens
+of `TaskSm` and in each task's own invariant (`src/types/task_state.rs`), not in `Executor::inv`, so that they need not change
+when a ticket moves to another worker:
+
+- a woken or running, unfinished task has exactly one ticket;
+- one of its executor's queues answers for that ticket, so dropping it does not verify
+  (`LocalInv`, with `WokenInv` and `LocalQueue::no_turn` for the queues);
+- a task that was woken during its poll does not go idle afterwards (`use_up_ticket`), and
+  every wake shows that it took effect (`WakeNoted`);
+- the count equals the references held, and the last one frees the task;
+- a held reference keeps the address from being reused.
+
+The coupling invariants are bundled in `Executor::inv` (`src/executor/inv.rs`).
 
 **This is why `park`'s signature shows `inv`
 but NOT `executor_inv` / `fifo_task_selection`** — those are the *other* kind, below.

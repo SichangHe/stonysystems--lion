@@ -1,12 +1,12 @@
-diff --git a/lion-executor/src/executor/ext.rs b/lion-executor/src/executor/ext.rs
---- a/lion-executor/src/executor/ext.rs
-+++ b/lion-executor/src/executor/ext.rs
-@@ -300,7 +300,7 @@ impl Executor {
-     {
-       let t = ids[i];
-       if self.task_slab.get(t.0).is_some() {
--        self.local_queue.push_back(t);
-+        // M07: enqueue dropped
-         proof {
-           let id = self.live_map@[t@];
-           live_unfinished(*old(self), old(self).queue(), t@);
+diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
+--- a/lion-executor/src/types/queues.rs
++++ b/lion-executor/src/types/queues.rs
+@@ -275,7 +275,7 @@
+     let tracked (task, ticket) = entry.tracked_unwrap();
+     let turn = Turn::new(TaskRef::from_raw(ptr, Tracked(task)), Tracked(ticket));
+     let ghost r = turn@;
+-    self.push_back(turn, live);
++    // M07: enqueue dropped
+     Some(Ghost(r))
+   }
+ }

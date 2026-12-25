@@ -1,12 +1,12 @@
 diff --git a/lion-executor/src/executor/ext.rs b/lion-executor/src/executor/ext.rs
 --- a/lion-executor/src/executor/ext.rs
 +++ b/lion-executor/src/executor/ext.rs
-@@ -187,7 +187,7 @@ impl Executor {
+@@ -124,7 +124,7 @@
+         let ghost r = turn@;
          let ghost id = self.ids@.next();
          self.log_pop_injection_action(Ghost(Some(TaskView { id })));
-         self.task_slab.insert(task_id.0, task);
--        self.local_queue.push_back(task_id);
+-        self.local_queue.push_back(turn, &self.task_slab);
 +        // M08: enqueue dropped
-         self.live_map = Ghost(self.live_map@.insert(task_id@, id));
+         self.live_map = Ghost(self.live_map@.insert(r, id));
          proof {
            self.ids.borrow_mut().take();

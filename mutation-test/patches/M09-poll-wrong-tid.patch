@@ -1,11 +1,12 @@
 diff --git a/lion-executor/src/executor/next_task.rs b/lion-executor/src/executor/next_task.rs
 --- a/lion-executor/src/executor/next_task.rs
 +++ b/lion-executor/src/executor/next_task.rs
-@@ -29,6 +29,7 @@ impl Executor {
-         None => final(self).inv() && !has_live_entry(final(self).log@, final(self).log@.len() as int),
-       },
+@@ -27,6 +27,8 @@
    {
-+    if let Some(head) = self.local_queue.pop_front() { self.local_queue.push_back(head); } // M09
-     loop
-       invariant
-         self.log == old(self).log,
+     let ghost queue = self.queue();
+     proof { self.local_queue.lemma_live(self.task_slab); }
++    let head = self.local_queue.pop_front(&self.task_slab)?;
++    self.local_queue.push_back(head, &self.task_slab); // M09
+     let ticket = self.local_queue.pop_front(&self.task_slab)?;
+     let ghost id = self.live_map@[ticket@];
+     proof {
