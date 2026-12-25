@@ -8,8 +8,9 @@ use crate::io_resource::SocketRecord;
 use crate::spec::types::SourceView;
 use crate::types::{
   Duration, Interest, InterruptHandle, InterruptHandleInner, IoError, IoEvent, IoMode, IoResult,
-  Source,
+  ResourceId, Source,
 };
+use lion_timer_wheel::Timer;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use mio::unix::SourceFd;
@@ -17,7 +18,7 @@ use vstd::prelude::*;
 
 verus! {
 
-/// What a socket needs of its reactor, also on another thread or after the reactor is gone.
+/// What a socket or timer needs of its reactor, also on another thread or after the reactor is gone.
 #[verifier::external_body]
 pub struct IoDriver {
   registry: mio::Registry,
@@ -146,6 +147,7 @@ impl SocketPoller {
     table.closed = true;
     let released = std::mem::take(&mut table.released);
     let abandoned = std::mem::take(&mut table.records);
+    table.timers = Vec::new();
     drop(table);
     drop(released);
     abandoned.iter().for_each(|record| record.abandon());
@@ -212,6 +214,8 @@ struct SocketTable {
   records: Vec<Arc<SocketRecord>>,
   /// Deregistered, but the events of the last poll may still name them.
   released: Vec<Arc<SocketRecord>>,
+  /// Of this reactor, but dropped where it was not at hand. It has not deregistered them yet.
+  timers: Vec<(ResourceId, Arc<Timer>)>,
   /// Nothing will poll again.
   closed: bool,
 }
@@ -272,6 +276,18 @@ impl IoDriver {
       table.release(record);
     }
     IoResult::Ok(())
+  }
+
+  /// `timer` must be of this reactor, and dropped by who waited for it.
+  pub(crate) fn give_back(&self, id: ResourceId, timer: Arc<Timer>) {
+    let mut table = lock(&self.table);
+    if !table.closed {
+      table.timers.push((id, timer));
+    }
+  }
+
+  pub(crate) fn take_timers(&self) -> Vec<(ResourceId, Arc<Timer>)> {
+    std::mem::take(&mut lock(&self.table).timers)
   }
 }
 
