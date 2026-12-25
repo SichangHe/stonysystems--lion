@@ -7,7 +7,6 @@ use lion_utility::yield_now;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::future::poll_fn;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
@@ -199,15 +198,14 @@ fn panicking_task_is_dropped_and_not_polled_again() {
   let held = CountDrop(count.clone());
   let waker = Arc::new(Mutex::new(None::<Waker>));
   let out = waker.clone();
-  let _h = rt.handle().spawn(async move {
+  let task = rt.handle().spawn(async move {
     let _held = held;
     poll_fn(|cx| -> Poll<()> {
       *out.lock().unwrap() = Some(cx.waker().clone());
       panic!("expected")
     }).await
   });
-  let result = catch_unwind(AssertUnwindSafe(|| rt.block_on(std::future::pending::<()>())));
-  assert!(result.is_err());
+  assert!(rt.block_on(task).unwrap_err().is_panic());
   assert_eq!(count.load(Ordering::SeqCst), 1);
   waker.lock().unwrap().take().unwrap().wake();
   assert_eq!(rt.block_on(async { spawn(async { 3 }).await.unwrap() }), 3);
@@ -218,10 +216,9 @@ fn runtime_works_after_a_destructor_panics_at_completion() {
   let count = Arc::new(AtomicUsize::new(0));
   let rt = Runtime::new().unwrap();
   let p = PanicOnDrop;
-  drop(rt.handle().spawn(poll_fn(move |_| { let _p = &p; Poll::Ready(()) })));
+  let task = rt.handle().spawn(poll_fn(move |_| { let _p = &p; Poll::Ready(()) }));
   drop(rt.handle().spawn(hold_own_waker(CountDrop(count.clone()), Arc::default(), Arc::default())));
-  let result = catch_unwind(AssertUnwindSafe(|| rt.block_on(std::future::pending::<()>())));
-  assert!(result.is_err());
+  assert!(rt.block_on(task).unwrap_err().is_panic());
   assert_eq!(rt.block_on(async { spawn(async { 3 }).await.unwrap() }), 3);
   assert_eq!(count.load(Ordering::SeqCst), 0);
   drop(rt);
@@ -239,7 +236,7 @@ fn a_panicking_destructor_does_not_keep_other_futures_alive() {
     yield_now().await;
     yield_now().await;
   });
-  assert!(catch_unwind(AssertUnwindSafe(|| drop(rt))).is_err());
+  drop(rt);
   assert_eq!(count.load(Ordering::SeqCst), 2);
 }
 

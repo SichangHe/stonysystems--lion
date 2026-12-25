@@ -1,7 +1,7 @@
 // A runtime or a waker kept in a thread-local is dropped while the thread's other
 // thread-locals are going away. A panic there would abort the process.
 
-use lion_executor::Runtime;
+use lion_executor::{spawn, Runtime};
 use lion_utility::time::{sleep, Duration};
 use lion_utility::yield_now;
 use std::cell::RefCell;
@@ -78,7 +78,7 @@ fn late_tls_wake_does_not_panic() {
 #[test]
 fn a_runtime_works_while_its_thread_exits() {
   fn use_runtime() {
-    Runtime::new().unwrap().block_on(sleep(Duration::from_millis(1)));
+    Runtime::new().unwrap().block_on(async { spawn(sleep(Duration::from_millis(1))).await.unwrap() });
   }
   struct AtExit;
   impl Drop for AtExit {
