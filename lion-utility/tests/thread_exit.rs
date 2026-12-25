@@ -2,6 +2,7 @@
 // thread-locals are going away. A panic there would abort the process.
 
 use lion_executor::Runtime;
+use lion_utility::time::{sleep, Duration};
 use lion_utility::yield_now;
 use std::cell::RefCell;
 use std::future::poll_fn;
@@ -71,4 +72,23 @@ fn late_tls_wake_does_not_panic() {
     });
   }).join().unwrap();
   assert!(!panicked.load(Ordering::SeqCst), "waking a cancelled task accessed destroyed TLS");
+}
+
+/// In a thread-local's destructor, when Lion's own thread-locals may be gone. Aborts where it fails.
+#[test]
+fn a_runtime_works_while_its_thread_exits() {
+  fn use_runtime() {
+    Runtime::new().unwrap().block_on(sleep(Duration::from_millis(1)));
+  }
+  struct AtExit;
+  impl Drop for AtExit {
+    fn drop(&mut self) {
+      use_runtime();
+    }
+  }
+  thread_local!(static AT_EXIT: AtExit = const { AtExit });
+  std::thread::spawn(|| {
+    AT_EXIT.with(|_| {});
+    use_runtime();
+  }).join().unwrap();
 }
