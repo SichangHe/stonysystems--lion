@@ -223,8 +223,9 @@ fn an_own_wake_that_tells_nobody_is_made_up_for() {
       time
     }).collect();
     print!("{way}: ");
-    // A worker that happens to be awake may take the first task just before the next one comes. Then only one waits, and may do so with this limit.
-    check_most(&times, 5);
+    // With the right code, 0 of 9,000 rounds were late. One is allowed for a case found by reading, not seen: a worker that is awake takes the first task
+    // just before the second comes. Then only one waits, as this limit allows.
+    check_most(&times, if way.ends_with("outside") { 1 } else { 0 });
   }
 }
 
