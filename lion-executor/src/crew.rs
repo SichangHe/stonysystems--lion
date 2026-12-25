@@ -177,6 +177,8 @@ impl Member {
 
   /// Rule 1: a task joined the queue of this worker, whose sleep the caller has ended. `n_waiting`: how many wait there now.
   pub(crate) fn has_task(&self, on_own_thread: bool, n_waiting: usize) {
+    #[cfg(feature = "steal-stats")]
+    crate::steal_stats::joined(n_waiting);
     if self.crew.nobody_sleeps() { return; }
     // Without the lock, if this one is surely not in the list.
     if on_own_thread && !LISTED.get() {
