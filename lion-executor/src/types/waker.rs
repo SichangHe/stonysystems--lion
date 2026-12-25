@@ -161,9 +161,10 @@ impl WakeCtx {
     if let Some(me) = self.crew.get() { me.leave_list(!waited); }
   }
 
-  /// Tells the worker that a task joined: ends its sleep, unless this is its thread. If the worker is busy, then wakes another one, which steals.
+  /// Tells the worker that a task joined: ends its sleep, unless this is its thread. If the worker is busy, then wakes another one, which steals,
+  /// if enough tasks wait: `n_waiting` says how many.
   #[verifier::external_body]
-  pub fn tell(&self, joined: Tracked<QueueSm::joined>) -> (r: Tracked<Told>)
+  pub fn tell(&self, joined: Tracked<QueueSm::joined>, n_waiting: usize) -> (r: Tracked<Told>)
     requires
       joined@.instance_id() == self.ids().queue.sm,
     ensures
@@ -174,7 +175,7 @@ impl WakeCtx {
     if !on_own_thread {
       self.interrupt.wake();
     }
-    if let Some(worker) = self.crew.get() { worker.has_task(on_own_thread); }
+    if let Some(worker) = self.crew.get() { worker.has_task(on_own_thread, n_waiting); }
     Tracked::assume_new()
   }
 }

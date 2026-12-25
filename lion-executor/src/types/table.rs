@@ -65,13 +65,13 @@ impl Table {
     self.workers.len()
   }
 
-  /// Whether a task waits at any worker now. Takes one lock after the other.
-  pub fn has_waiting(&self) -> bool {
+  /// Whether more than `limit` tasks wait at any worker now. Takes one lock after the other.
+  pub fn has_waiting(&self, limit: usize) -> bool {
     for w in 0..self.workers.len() {
       let locked = self.workers[w].queue().lock();
-      let has_task = locked.len() > 0;
+      let has_tasks = locked.len() > limit;
       locked.unlock();
-      if has_task { return true; }
+      if has_tasks { return true; }
     }
     false
   }

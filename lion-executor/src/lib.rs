@@ -245,6 +245,21 @@ impl RuntimeBuilder {
     self
   }
 
+  /// For the workers of one runtime, all with the same `n`: a task that comes to a busy worker wakes a sleeping one, which steals, only if more than `n` tasks
+  /// wait there then, itself included. The default is 0. With 1, two tasks that wake each other in turn stay together. Up to `n` tasks may then wait
+  /// up to 100 ms beside a poll that runs on for long.
+  pub fn wake_limit(mut self, n: usize) -> Self {
+    self.config.wake_limit = n;
+    self
+  }
+
+  /// For the workers of one runtime, all with the same `n`: the tasks of one busy worker wake a sleeping one at most once in `n` ticks of that worker. If more came
+  /// meanwhile, it wakes one as soon as it may again. The default is 0: as often as tasks come. Beside a poll that runs on for long, tasks may then wait up to 100 ms.
+  pub fn wake_every(mut self, n: u32) -> Self {
+    self.config.wake_every = n;
+    self
+  }
+
   /// This worker takes no tasks of others.
   pub fn never_steal(mut self) -> Self {
     self.config.steal_limit = 0;

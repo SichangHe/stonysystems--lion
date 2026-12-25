@@ -161,6 +161,18 @@ pub mod runtime {
       self
     }
 
+    /// See `RuntimeBuilder::wake_limit`. Tokio has no such method.
+    pub fn wake_limit(&mut self, n: usize) -> &mut Self {
+      self.worker = self.worker.clone().wake_limit(n);
+      self
+    }
+
+    /// See `RuntimeBuilder::wake_every`. Tokio has no such method.
+    pub fn wake_every(&mut self, n: u32) -> &mut Self {
+      self.worker = self.worker.clone().wake_every(n);
+      self
+    }
+
     /// Each task stays with the worker that got it first. Tokio has no such method.
     pub fn never_steal(&mut self) -> &mut Self {
       self.worker = self.worker.clone().never_steal();

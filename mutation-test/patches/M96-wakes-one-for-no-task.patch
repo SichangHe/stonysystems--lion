@@ -1,14 +1,13 @@
 diff --git a/lion-executor/src/crew.rs b/lion-executor/src/crew.rs
-index 04d73a7..52a243f 100644
+index f22f4d5..0494168 100644
 --- a/lion-executor/src/crew.rs
 +++ b/lion-executor/src/crew.rs
-@@ -141,7 +141,8 @@ fn look(task_waits: impl FnOnce() -> bool) {
-   let _ = LEAVES.try_with(|leaves| {
-     let Some(Leaves(Member { crew, .. })) = leaves.get() else { return };
+@@ -201,7 +201,7 @@ fn look(tasks_wait: impl FnOnce(usize) -> bool) {
+     let Some(Leaves(me)) = leaves.get() else { return };
+     let crew = &me.crew;
      // Who enters the list from now on sees all that waits.
--    if !crew.nobody_sleeps() && task_waits() { crew.wake_any(); }
-+    if !crew.nobody_sleeps() && (task_waits() || true) { // M96
-+      crew.wake_any(); }
+-    if !crew.nobody_sleeps() && tasks_wait(if any { 0 } else { crew.limit }) && (any || me.may_wake(usize::MAX)) { crew.wake_any(); }
++    if !crew.nobody_sleeps() && (tasks_wait(if any { 0 } else { crew.limit }) || true) /* M96 */ && (any || me.may_wake(usize::MAX)) { crew.wake_any(); }
    });
  }
  

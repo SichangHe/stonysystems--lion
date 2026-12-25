@@ -1,5 +1,5 @@
 diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
-index 9613c67..46bf9f9 100644
+index 20d8227..3d7b40e 100644
 --- a/lion-executor/src/types/queues.rs
 +++ b/lion-executor/src/types/queues.rs
 @@ -561,13 +561,28 @@ impl WokenQueue {

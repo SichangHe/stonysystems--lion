@@ -1,5 +1,5 @@
 diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
-index 9613c67..49eaebd 100644
+index 20d8227..3f76f08 100644
 --- a/lion-executor/src/types/queues.rs
 +++ b/lion-executor/src/types/queues.rs
 @@ -628,6 +628,13 @@ impl WokenQueue {
@@ -14,5 +14,5 @@ index 9613c67..49eaebd 100644
 +        return Woken::Already(Tracked(again.tracked_unwrap()));
 +      }
        let joined = locked.push(TaskPtr { ptr: task.raw() }, Ghost(Joined { id, how: How::Woken }), Tracked(None));
+       let n_waiting = locked.len();
        locked.unlock();
-       Woken::Joined(joined)
