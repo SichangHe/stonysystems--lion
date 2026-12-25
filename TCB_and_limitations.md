@@ -6,6 +6,7 @@
 - Two threads that use one listener or UDP socket, or the two halves of one stream, at once: a data race, or two exclusive references to one value. Repaired there too.
 - A `lock()` that had to wait, gave its guard and is polled again gives a second guard to the same data. So data can be read after it was freed. Plain `.await` never does this. Repaired there too.
 - The pointer to a thread's current reactor can outlive the reactor: a use after free. Repaired in `woken_tasks_straight_into_the_queue`.
+- *Only reasoned*: a waker that is not Lion's own, and that uses a timer or socket when the reactor calls, clones or drops it, gets a second exclusive reference to the reactor. Repaired in `woken_tasks_straight_into_the_queue`.
 
 Every verification claim in this repository is machine-checked **modulo** the trusted
 base inventoried here. This file lists, per item, exactly what is trusted and not
