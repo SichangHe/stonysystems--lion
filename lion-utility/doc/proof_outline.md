@@ -139,6 +139,6 @@ and carries the cancellation (`Drop`) paths — all guarded by regression tests
 
 ## Completion status
 
-`./verify.sh`: 96 verified / 0 errors / 0 assume / 0 admit. §1a/§1b/§1c all have
+`./verify.sh` (counts: `EXPECTED_OUTPUT.md`): 0 errors / 0 assume / 0 admit. §1a/§1b/§1c all have
 theorems. `cargo test`: 24/24 (12 cancellation + 11 decision-consumption + 1
 interval-ledger regression tests guarding the trusted-glue conventions).

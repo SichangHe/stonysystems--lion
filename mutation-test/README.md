@@ -48,6 +48,9 @@ milder now: M09 takes the second task and puts the head last, which only breaks 
 C1 loses only wakes from other threads. Both pass stress; under C1,
 `lion-utility/tests/task_alloc.rs::wakes_from_other_threads_arrive` hangs. M05–M08 hang stress.
 
+**When**: what Verus says of each mutant was checked again on the code of this branch. The runs under stress were made when each
+mutant was fitted, on earlier states of the code, and not repeated.
+
 ## Expected output
 
 Traceability matrix:

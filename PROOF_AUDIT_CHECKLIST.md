@@ -40,21 +40,19 @@
       item, that each postcondition matches the implementation's semantics.
 - [ ] Inventory `#[verifier::external]` / `#[verifier::external_fn_specification]` /
       `assume_specification`: the parts that bypass verification entirely.
-- [ ] Inventory **file-level `verus::trusted` markers** (`grep -rln "verus::trusted"`,
-      currently 27 files): confirm one by one that each file's content really belongs
+- [ ] Inventory **file-level `verus::trusted` markers** (`grep -rln "verus::trusted"`): confirm one by one that each file's content really belongs
       to its declared trust category (utility whole-module glue / type wrappers / OS
       boundary), that it contains **no verus!{} proof code counted as verified**, and
       no undisclosed executable logic.
-- [ ] Inventory `#[verifier::exec_allows_no_decreases_clause]` (currently 1 site: the
-      drain loop in executor's `pop_injection`): an exec loop is allowed to skip its
+- [ ] Inventory `#[verifier::exec_allows_no_decreases_clause]` (currently 2 sites: the
+      drain loop in executor's `pop_injection`, and `TimerPlaces::new` in the timer wheel): an exec loop is allowed to skip its
       termination proof — for a liveness project this is a sensitive point. Every site
-      must have a comment stating its termination argument (this one relies on the
+      must have a comment stating its termination argument (the first one relies on the
       injection queue being finite / the injection schedule, an implicit assumption
       that must be written down both in the comment and in TCB_and_limitations.md).
 - [ ] `grep -rn "Ghost::assume_new"` returns empty (ghost values must be legitimately
       constructed via Ghost(..)).
-- [ ] Full unsafe inventory (not just slab): `grep -rn "unsafe" <crate>/src` — currently
-      executor 15 sites / utility 31 sites (waker vtable and glue), reactor 1 site.
+- [ ] Full unsafe inventory (not just slab): `grep -rn "unsafe" <crate>/src`.
       Confirm each site is within a disclosed trust category; TCB_and_limitations.md
       should summarize the distribution of these unsafe blocks.
 - [ ] **Plain-build warning budget**: `cargo build` warning count (currently 219 for
