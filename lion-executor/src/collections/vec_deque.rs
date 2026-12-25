@@ -29,10 +29,15 @@ impl<T: View> VecDeque<T> {
   VecDeque { inner: StdVecDeque::new() }
   }
 
+  /// `no_unwind`: running out of memory aborts, and the capacity cannot overflow before that
+  /// unless `T` has size zero.
   #[verifier::external_body]
   pub exec fn push_back(&mut self, value: T)
     ensures final(self)@ =~= old(self)@.push(value@),
+    opens_invariants none
+    no_unwind
   {
+  const { assert!(std::mem::size_of::<T>() > 0) };
   self.inner.push_back(value)
   }
 
@@ -54,6 +59,8 @@ impl<T: View> VecDeque<T> {
         result.is_none() &&
         final(self)@ =~= old(self)@
       ),
+    opens_invariants none
+    no_unwind
   {
   self.inner.pop_front()
   }
@@ -74,6 +81,8 @@ impl<T: View> VecDeque<T> {
   #[verifier::external_body]
   pub exec fn len(&self) -> (result: usize)
     ensures result as int == self@.len(),
+    opens_invariants none
+    no_unwind
   {
   self.inner.len()
   }

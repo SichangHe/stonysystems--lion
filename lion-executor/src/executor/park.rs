@@ -1,9 +1,9 @@
-use crate::types::TaskId;
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;
 use crate::proof::helpers::*;
 use crate::proof::fifo_helpers::*;
+use crate::types::WakeQueue;
 use super::Executor;
 use super::inv::*;
 use vstd::prelude::*;
@@ -22,14 +22,18 @@ impl Executor {
       is_drain_reactor_wake_at(final(self).log@, (old(self).log@.len() + 1) as int),
       is_drain_task_wake_at(final(self).log@, (old(self).log@.len() + 2) as int),
   {
-    let has_deferred = self.has_deferred_action();
-    let has_reactor_ready = self.has_reactor_ready_action();
-    self.reset_and_drain_cross_thread_action();
-    let has_task_ready = self.has_task_ready_action();
+    let tracked here = self.task_slab.here();
+    let has_deferred = self.wake_ctx.queue(WakeQueue::Deferred).len(Tracked(here)) > 0;
+    let has_reactor_ready = self.wake_ctx.queue(WakeQueue::Reactor).len(Tracked(here)) > 0;
+    // Also true if a task was spawned since `pop_injection`: its `wake` interrupts no park if
+    // an earlier one set the flag already.
+    let was_interrupted = self.reset_interrupt_action();
+    self.take_cross_thread_wakes();
+    let has_task_ready = self.wake_ctx.queue(WakeQueue::Task).len(Tracked(here)) > 0;
     let has_local_tasks = self.local_queue.len() > 0;
 
-    let block_on_yielded = self.take_block_on_yielded_action();
-    let require_timeout = !block_on_yielded && !has_deferred && !has_reactor_ready && !has_task_ready && !has_local_tasks;
+    let block_on_woken = self.take_block_on_woken_action();
+    let require_timeout = !was_interrupted && !block_on_woken && !has_deferred && !has_reactor_ready && !has_task_ready && !has_local_tasks;
 
     self.park_action(require_timeout);
     proof { inv_after_event(*old(self), *self, self.log@.last(), old(self).queue()); }

@@ -65,7 +65,7 @@ Aggregated in `proof/invariants.rs`, in two groups (`executor_inv = structural_i
   cannot be verified, so they can only be trusted this way.
 - **`vec_deque`** (`collections/vec_deque.rs`): an `external_body` thin wrapper, but carrying faithful `Seq`
   contracts (push_back→`@.push`, pop_front→`@[0]`, len, is_empty).
-- **Opaque views**: `Instant` / `Duration` / `BoxedFuture` etc. with `view=unimplemented!()`.
+- **Opaque views**: `Instant`, `Duration` etc. with `view=unimplemented!()`.
 - What is trusted is listed in `TCB_and_limitations.md`. There is no `assume` and no `admit`.
 
 ## Consistency with what lion-liveness consumes (key point)

@@ -1,12 +1,11 @@
 use vstd::prelude::*;
-use super::{TaskId, TID};
+use super::{Turn, TID};
 
 verus! {
 
-/// A task's exec (runtime) ID together with its ghost ID.
-#[derive(Clone, Copy)]
+/// A task, whose exec ID is its address, together with its ghost ID.
 pub struct IdPair {
-  pub exec_id: TaskId,
+  pub exec_id: Turn,
   pub ghost_id: Ghost<TID>,
 }
 

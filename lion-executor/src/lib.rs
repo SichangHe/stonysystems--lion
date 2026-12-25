@@ -20,13 +20,14 @@ pub mod blocking;
 
 use std::future::Future;
 use std::pin::pin;
-use std::task::{Context, Poll};
+use std::task::Poll;
 use std::cell::RefCell;
+use std::sync::Arc;
 use lion_reactor::Reactor;
 use config::RuntimeConfig;
 use handle::InnerHandle;
 use collections::mpsc_queue;
-use types::{BoxedFuture, ReactorGuard, Task, TaskId, WakeSource};
+use types::{NewTask, ReactorGuard, WakeCtx};
 use executor::Executor;
 
 #[derive(Clone)]
@@ -66,17 +67,19 @@ impl Runtime {
     }
   };
 
-  let cross_thread_queue = tls::CrossThreadQueue::new();
-  tls::set_cross_thread_ctx(
-    cross_thread_queue,
-    interrupt_handle.clone(),
-    std::thread::current().id(),
-  );
+  let (cross_thread_tx, cross_thread_rx) = mpsc_queue();
 
   let (injection_sender, injection_receiver) = mpsc_queue();
-  let mut executor = Box::new(Executor::new(reactor, injection_receiver, config));
+  let mut executor = Box::new(Executor::new(
+    reactor,
+    injection_receiver,
+    cross_thread_tx,
+    cross_thread_rx,
+    interrupt_handle,
+    config,
+  ));
   let guard = executor.enter();
-  let inner_handle = InnerHandle::new(injection_sender, interrupt_handle);
+  let inner_handle = InnerHandle::new(injection_sender, executor.wake_ctx.clone());
   let handle = ExecutorHandle { inner: inner_handle };
 
   CURRENT_HANDLE.with(|h| {
@@ -96,15 +99,15 @@ impl Runtime {
 
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
     let mut future = pin!(future);
-    let block_on_task_id = TaskId(u64::MAX);
-    let waker = types::create_waker(block_on_task_id, WakeSource::Task, false);
-    let mut context = Context::from_waker(&waker);
+    // Stands in for `future`, which stays on this stack.
+    let task = NewTask::new(std::future::ready(()), self.handle.inner.ctx.clone()).into_block_on();
 
     loop {
-      tls::set_current_task(block_on_task_id);
-      let poll_result = future.as_mut().poll(&mut context);
-      tls::clear_current_task();
+      tls::set_block_on_woken(false);
+      let poll_result = types::with_task_context(&task, |cx| future.as_mut().poll(cx));
       if let Poll::Ready(result) = poll_result {
+        // If this call is nested in another `block_on`, that one's wakes used the same flag.
+        tls::set_block_on_woken(true);
         return result;
       }
       let mut exec = self.executor.borrow_mut();
@@ -115,10 +118,9 @@ impl Runtime {
 
 impl Drop for Runtime {
   fn drop(&mut self) {
-  CURRENT_HANDLE.with(|h| {
-    *h.borrow_mut() = None;
-  });
-  tls::clear_cross_thread_ctx();
+  // A runtime kept in a thread-local may outlive this one.
+  let _ = CURRENT_HANDLE.try_with(|h| h.take());
+  self.executor.get_mut().shut_down();
   }
 }
 

@@ -1,22 +1,13 @@
-use crate::types::{TaskId, IdPair, PollResult, Task, TID, TaskView};
+use crate::types::{IdPair, PollResult, TID, TaskView};
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
 use crate::proof::invariants::*;
 use crate::proof::helpers::*;
-use crate::tls;
 use super::Executor;
 use super::inv::*;
 use vstd::prelude::*;
 
 verus! {
-
-/// The notified flag is keyed by exec ID and mutes further wakes while set. Clear
-/// it for every entry that leaves a wake queue, polled or not: a flag left by a
-/// finished task would mute the next task that reuses its exec ID.
-#[verifier::external_body]
-pub(super) fn clear_task_notified(task_id: TaskId) {
-  tls::clear_notified(task_id);
-}
 
 impl Executor {
   pub fn poll_task(&mut self, pair: IdPair, consumed: Ghost<nat>)
@@ -42,18 +33,20 @@ impl Executor {
           tid_is_invalid(final(self).log@, pos, pair.ghost_id@)
       }),
   {
-    clear_task_notified(pair.exec_id);
-    if let Some(task) = self.task_slab.remove(pair.exec_id.0) {
-      let (result, task_back) = self.poll_task_action(pair, consumed, Some(task));
-      match result {
-        PollResult::Ready(()) => {
-          self.live_map = Ghost(self.live_map@.remove(pair.exec_id@));
-        }
-        _ => {
-          self.task_slab.insert(pair.exec_id.0, task_back.unwrap());
-        }
-      }
-      proof { inv_after_poll(*old(self), *self, pair, self.log@.last(), drop_n(old(self).queue(), consumed@)); }
+    let IdPair { exec_id: ticket, ghost_id } = pair;
+    let ghost r = ticket@;
+    let set = self.local_queue.lend_set(Ghost(self.task_slab), Ghost(r));
+    let (result, panic) = self.task_slab.poll(ticket, set);
+    self.log_poll_task_action(ghost_id, consumed, &result);
+    if let PollResult::Ready(()) = result {
+      self.live_map = Ghost(self.live_map@.remove(r));
+    }
+    proof {
+      self.local_queue.lemma_live_changed(old(self).task_slab, self.task_slab);
+      inv_after_poll(*old(self), *self, pair, self.log@.last(), drop_n(old(self).queue(), consumed@));
+    }
+    if let Some(payload) = panic {
+      self.continue_panic(payload);
     }
   }
 }
