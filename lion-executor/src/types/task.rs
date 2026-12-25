@@ -1,5 +1,3 @@
-//! 🧑 "we should put the task and the future in the same allocation"
-//! 🧑 "Some sort of arc thing by hand."
 //! One system allocation per task: a header with the reference count and the flags the
 //! executor needs, then the future.
 //!

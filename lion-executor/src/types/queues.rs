@@ -5,7 +5,6 @@
 //! list, too, whose reference keeps it. So the queue has only pointers. While a task is polled, the worker has
 //! the list's reference (`Turn`), and the list only the task's flags and index.
 //!
-//! 🧑 "The local queue would be a mutex wrapping a vec deck"
 //! No waker, destructor or future runs while the lock is held.
 //!
 //! TODO: slow: each turn takes the lock once, and each wake and each new task once, two atomic
