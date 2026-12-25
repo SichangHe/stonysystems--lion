@@ -2,9 +2,12 @@
 
 use std::cell::Cell;
 use std::thread::ThreadId;
+use crate::types::table::Table;
 
 thread_local! {
   pub(crate) static CURRENT_TASK: Cell<*const ()> = const { Cell::new(std::ptr::null()) };
+  /// TRIAL. The table of the runtime whose worker this thread is now, and the worker's number.
+  static WORKER_HERE: Cell<(*const Table, u16)> = const { Cell::new((std::ptr::null(), 0)) };
   static THREAD_ID: ThreadId = std::thread::current().id();
 }
 
@@ -30,4 +33,19 @@ pub fn may_block() -> bool {
 
 pub(crate) fn thread_id() -> ThreadId {
   THREAD_ID.with(|id| *id)
+}
+
+/// TRIAL. The number of the worker on this thread, if it is one of the runtime with this table.
+#[inline(always)]
+pub(crate) fn worker_here(table: &Table) -> Option<u16> {
+  let (here, worker) = WORKER_HERE.get();
+  std::ptr::eq(here, table).then_some(worker)
+}
+
+pub(crate) fn no_worker_here() {
+  set_worker_here(std::ptr::null(), 0);
+}
+
+pub(crate) fn set_worker_here(table: *const Table, worker: u16) {
+  WORKER_HERE.set((table, worker));
 }

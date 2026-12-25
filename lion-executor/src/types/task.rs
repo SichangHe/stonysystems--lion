@@ -18,7 +18,7 @@ use super::task_raw::*;
 use super::task_state::*;
 use super::table::{RuntimeIds, Table};
 use super::ids::{IdSm, IdSource};
-use super::queues::Woken;
+use super::queues::{trial, Woken};
 use super::{PollResult, TID, WorkerId};
 
 verus! {
@@ -220,7 +220,12 @@ impl TaskRef {
       decreases MAX_STEALS - place_in(word).n_steals,
     {
       let ctx = header.ctx.worker(owner_in(word));
-      match ctx.queue().wake(self, word, Tracked(seen.tracked_unwrap()), Tracked(unused.tracked_unwrap())) {
+      let here = trial::takes_over(&header.ctx, owner_in(word));
+      let (ctx, woken) = match here {
+        Some(here) => (header.ctx.worker(here), trial::take_over(&header.ctx, owner_in(word), here, self)),
+        None => (ctx, ctx.queue().wake(self, word, Tracked(seen.tracked_unwrap()), Tracked(unused.tracked_unwrap()))),
+      };
+      match woken {
         Woken::Already(noted) => return noted,
         Woken::Joined(joined, n_waiting) => {
           let Tracked(told) = ctx.tell(joined, n_waiting);

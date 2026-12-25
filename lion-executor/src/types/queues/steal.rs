@@ -211,6 +211,7 @@ impl Locked<'_> {
     let ghost thief = me.table_ids().of(me.number())->0;
     let ghost before = self.tokens@;
     let ghost q0 = before.contents();
+    let hidden = self.hide_slot();
     let len = self.len();
     let half = len - len / 2;
     let n = if half < limit { half } else { limit };
@@ -341,6 +342,7 @@ impl Locked<'_> {
         }
         if let Some(h) = g.polling.value() { assert(g.same_entry(before, h.value().id@)); }
       }
+      self.show_slot(hidden);
       return Err(Tracked(seen));
     }
     let ghost mid = self.tokens@;
@@ -360,12 +362,13 @@ impl Locked<'_> {
       assert forall |j: int| 0 <= j < ids.len() implies #[trigger] ids[j] == q0[j] by { }
     }
     let tracked loot = Loot { entries, seen, receipt: receipt.tracked_unwrap(), thief };
+    self.show_slot(hidden);
     Ok(Tracked(loot))
   }
 
   /// Puts a stolen task at the end of the live task list, and takes the mark out of its word. Both happen in this hold, so a wake
   /// that found the mark and then took the lock comes before the task's next poll.
-  fn enlist(&mut self, ptr: *mut TaskHeader, Ghost(id): Ghost<TID>, Tracked(e): Tracked<Listed>)
+  pub(super) fn enlist(&mut self, ptr: *mut TaskHeader, Ghost(id): Ghost<TID>, Tracked(e): Tracked<Listed>)
     requires
       old(self).held_ok(),
       old(self).guarded().tokens_ok(old(self).key()) && old(self).guarded().list_ok(),

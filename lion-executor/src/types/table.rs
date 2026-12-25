@@ -69,7 +69,7 @@ impl Table {
   pub fn has_waiting(&self) -> bool {
     for w in 0..self.workers.len() {
       let locked = self.workers[w].queue().lock();
-      let has_task = locked.len() > 0;
+      let has_task = locked.n_stealable() > 0;
       locked.unlock();
       if has_task { return true; }
     }
@@ -277,5 +277,12 @@ impl Seat {
 impl WorkerRef {
   pub fn is_same(&self, other: &Self) -> bool {
     Arc::ptr_eq(&self.table, &other.table) && self.worker == other.worker
+  }
+}
+
+impl WorkerRef {
+  /// TRIAL. This thread runs the worker from now on.
+  pub(crate) fn say_here(&self) {
+    crate::tls::set_worker_here(Arc::as_ptr(&self.table), self.worker);
   }
 }

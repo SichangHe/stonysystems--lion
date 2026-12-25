@@ -63,6 +63,11 @@ fn change(f: impl FnOnce(&mut Entries)) {
     if entries.current().is_none() {
       *entries = Entries::EMPTY;
     }
+    // Whoever is in `running` keeps the table.
+    match entries.running.last() {
+      Some(entry) if entry.is_worker() => entry.here.worker.say_here(),
+      _ => crate::tls::no_worker_here(),
+    }
     entries.current().map(|entry| entry.reactor.clone())
   });
   set_current_reactor(reactor);

@@ -5,7 +5,7 @@ pub(crate) mod queue_state;
 mod task;
 mod task_raw;
 mod task_state;
-mod table;
+pub(crate) mod table;
 pub(crate) mod waker;
 pub(crate) mod queues;
 mod receipts;

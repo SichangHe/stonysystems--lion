@@ -38,6 +38,7 @@ use std::collections::VecDeque;
 use lion_executor_spec::fifo_queue::queue_after;
 
 mod steal;
+pub mod trial;
 pub use steal::Loot;
 
 verus! {
@@ -419,6 +420,8 @@ pub struct WokenQueue {
   tasks: PCell<Vec<TaskPtr>>,
   /// Those that wait for a poll.
   ptrs: PCell<VecDeque<TaskPtr>>,
+  /// TRIAL.
+  slot: trial::Slot,
   /// Set when the executor goes away. A task that joined after that would never be dropped.
   closed: PCell<bool>,
   log: Tracked<QueueLog>,
@@ -500,7 +503,7 @@ impl WokenQueue {
       r.key() == k@,
   {
     let QueueParts { tasks, ptrs, closed, tokens, log } = parts;
-    WokenQueue { worker, lock: Mutex::new(k, tokens), tasks, ptrs, closed, log, ids }
+    WokenQueue { worker, lock: Mutex::new(k, tokens), tasks, ptrs, slot: trial::Slot::new(), closed, log, ids }
   }
 
   #[inline(always)]
@@ -530,7 +533,7 @@ impl WokenQueue {
       return Err(new.turn_away(None).0);
     }
     let joined = locked.push_new(new);
-    let n_waiting = locked.len();
+    let n_waiting = locked.after_push();
     locked.unlock();
     Ok((joined, n_waiting))
   }
@@ -629,7 +632,7 @@ impl WokenQueue {
     }
     if let Flags::Idle = flags {
       let joined = locked.push(TaskPtr { ptr: task.raw() }, Ghost(Joined { id, how: How::Woken }), Tracked(None));
-      let n_waiting = locked.len();
+      let n_waiting = locked.after_push();
       locked.unlock();
       Woken::Joined(joined, n_waiting)
     } else {
@@ -645,6 +648,7 @@ impl WokenQueue {
       old(seen).instance_id() == self.key().queue.sm,
       old(seen).value().polling is None,
   {
+    crate::tls::no_worker_here();
     let mut locked = self.lock();
     // The caller drops the futures, and this function the memory, once the lock is free.
     let (tasks, _list, _queue) = locked.close(Tracked(seen));
@@ -833,6 +837,7 @@ impl Locked<'_> {
       g.sm.polling_is_seen(&g.polling, seen);
     }
     let ghost old_g = self.tokens@;
+    self.before_pop();
     let Some(TaskPtr { ptr }) = self.queue.ptrs.borrow_mut(Tracked(&mut self.tokens.borrow_mut().ptrs)).pop_front() else {
       proof {
         let tracked g = self.tokens.borrow_mut();

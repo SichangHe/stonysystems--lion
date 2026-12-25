@@ -193,7 +193,7 @@ impl Executor {
       if v > u16::MAX as usize { return false; }
       if let Some(ctx) = self.me.other(v as u16) {
         let locked = ctx.queue().lock();
-        let has_task = locked.len() > 0;
+        let has_task = locked.n_stealable() > 0;
         locked.unlock();
         if has_task { return true; }
       }
