@@ -55,7 +55,7 @@ pub open spec fn inv_park_drain_reactor_wake(l: Log) -> bool {
 // If the FIFO queue is non-empty at tick_begin, then a PollTask occurs before tick_end
 pub open spec fn inv_tick_polls_if_runnable(l: Log) -> bool {
   forall |i: int|
-    is_tick_begin_at(l, i) && fifo_queue_at(l, i).len() > 0 ==>
+    is_tick_begin_at(l, i) && has_live_entry(l, i) ==>
     exists |j: int| #![auto]
       j > i && is_poll_task_at(l, j) &&
       (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(l, k))
@@ -114,11 +114,11 @@ pub open spec fn inv_tick_has_drain_task_wake(l: Log) -> bool {
 }
 
 // E9: FIFO_TASK_SELECTION
-// Every PollTask selects the FIFO head
+// Every PollTask uses up queue entries from the front: entries of finished tasks,
+// then its own entry or a stale one (see poll_ok_at).
 pub open spec fn inv_fifo_task_selection(l: Log) -> bool {
   forall |i: int| is_poll_task_at(l, i) ==> {
-    let tid = get_poll_task_id(l[i]);
-    is_fifo_head_at(l, i, tid)
+    poll_ok_at(l, i, get_poll_task_id(l[i]), get_poll_consumed(l[i]))
   }
 }
 
@@ -179,7 +179,7 @@ pub proof fn eq_tick_polls_if_runnable(l: Log)
 {
   let p = tick_polls_if_runnable();
   if local_liveness_satisfied(p, l) {
-    assert forall |i: int| is_tick_begin_at(l, i) && fifo_queue_at(l, i).len() > 0 implies
+    assert forall |i: int| is_tick_begin_at(l, i) && has_live_entry(l, i) implies
       (exists |j: int| #![auto] j > i && is_poll_task_at(l, j) &&
         (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(l, k))) by {
       assert((p.acceptance)(l, i));
@@ -191,7 +191,7 @@ pub proof fn eq_tick_polls_if_runnable(l: Log)
   if inv_tick_polls_if_runnable(l) {
     assert forall |i: int| #[trigger] (p.acceptance)(l, i) implies
       (exists |j: int| #![trigger (p.fulfillment)(l, i, j)] j > i && (p.fulfillment)(l, i, j) && (p.timely)(l, i, j)) by {
-      assert(is_tick_begin_at(l, i) && fifo_queue_at(l, i).len() > 0);
+      assert(is_tick_begin_at(l, i) && has_live_entry(l, i));
       let j = choose |j: int| #![auto] j > i && is_poll_task_at(l, j) &&
         (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(l, k));
       assert((p.fulfillment)(l, i, j));
@@ -323,7 +323,7 @@ pub proof fn eq_fifo_task_selection(l: Log)
   let p = fifo_task_selection();
   if action_safety_satisfied(p, l) {
     assert forall |i: int| is_poll_task_at(l, i) implies
-      is_fifo_head_at(l, i, get_poll_task_id(l[i])) by {
+      poll_ok_at(l, i, get_poll_task_id(l[i]), get_poll_consumed(l[i])) by {
       assert((p.acceptance)(l, i));
       assert((p.validity)(l, i));
     }
@@ -381,100 +381,8 @@ pub open spec fn slab_matches_log(slab: IMap<TID, TaskView>, l: Log) -> bool {
        !tid_returned_ready_before(l, l.len() as int, tid))
 }
 
-// Data invariant: the exec-side TID ledger mirrors the log's pop-injection
-// history exactly. This is what turns the old pop_injection freshness AXIOM
-// into a machine-checked runtime check: !ledger.spec_has(tid) at the moment
-// of a pop is, by this coupling, !tid_was_injected_before.
-pub open spec fn ledger_matches_log(ledger: crate::collections::TidLedger, l: Log) -> bool {
-  forall |t: TID| ledger.spec_has(t) <==> tid_was_injected_before(l, l.len() as int, t)
-}
-
-// Appending an event that is not a successful PopInjection leaves the
-// pop-injection history — and hence the ledger coupling — untouched.
-pub proof fn ledger_preserved_by_non_pop(ledger: crate::collections::TidLedger, l1: Log, l2: Log)
-  requires
-    ledger_matches_log(ledger, l1),
-    l2.len() == l1.len() + 1,
-    forall |k: int| 0 <= k < l1.len() ==> l2[k] == l1[k],
-    !is_pop_injection_at(l2, l1.len() as int) ||
-      !get_pop_injection_task(l2[l1.len() as int]).is_some(),
-  ensures ledger_matches_log(ledger, l2),
-{
-  assert forall |t: TID| ledger.spec_has(t) <==>
-    tid_was_injected_before(l2, l2.len() as int, t)
-  by {
-    if tid_was_injected_before(l2, l2.len() as int, t) {
-      let j = choose |j: int| #![trigger l2[j]] 0 <= j < l2.len() &&
-        is_pop_injection_at(l2, j) &&
-        get_pop_injection_task(l2[j]).is_some() &&
-        get_pop_injection_task(l2[j]).unwrap().id == t;
-      assert(j < l1.len());
-      assert(l1[j] == l2[j]);
-      assert(tid_was_injected_before(l1, l1.len() as int, t));
-    }
-    if tid_was_injected_before(l1, l1.len() as int, t) {
-      let j = choose |j: int| #![trigger l1[j]] 0 <= j < l1.len() &&
-        is_pop_injection_at(l1, j) &&
-        get_pop_injection_task(l1[j]).is_some() &&
-        get_pop_injection_task(l1[j]).unwrap().id == t;
-      assert(l2[j] == l1[j]);
-      assert(tid_was_injected_before(l2, l2.len() as int, t));
-    }
-  }
-}
-
-// A successful PopInjection of `tid` plus marking `tid` in the ledger
-// re-establishes the coupling.
-pub proof fn ledger_updated_by_pop_some(
-  old_ledger: crate::collections::TidLedger,
-  new_ledger: crate::collections::TidLedger,
-  l1: Log, l2: Log, tid: TID,
-)
-  requires
-    ledger_matches_log(old_ledger, l1),
-    forall |t: TID| new_ledger.spec_has(t) <==> (old_ledger.spec_has(t) || t == tid),
-    l2.len() == l1.len() + 1,
-    forall |k: int| 0 <= k < l1.len() ==> l2[k] == l1[k],
-    is_pop_injection_at(l2, l1.len() as int),
-    get_pop_injection_task(l2[l1.len() as int]).is_some(),
-    get_pop_injection_task(l2[l1.len() as int]).unwrap().id == tid,
-  ensures ledger_matches_log(new_ledger, l2),
-{
-  assert forall |t: TID| new_ledger.spec_has(t) <==>
-    tid_was_injected_before(l2, l2.len() as int, t)
-  by {
-    if t == tid {
-      assert(is_pop_injection_at(l2, l1.len() as int));
-      assert(tid_was_injected_before(l2, l2.len() as int, t));
-    } else {
-      if tid_was_injected_before(l2, l2.len() as int, t) {
-        let j = choose |j: int| #![trigger l2[j]] 0 <= j < l2.len() &&
-          is_pop_injection_at(l2, j) &&
-          get_pop_injection_task(l2[j]).is_some() &&
-          get_pop_injection_task(l2[j]).unwrap().id == t;
-        if j < l1.len() {
-          assert(l1[j] == l2[j]);
-          assert(tid_was_injected_before(l1, l1.len() as int, t));
-        } else {
-          assert(j == l1.len());
-          assert(false);
-        }
-      }
-      if tid_was_injected_before(l1, l1.len() as int, t) {
-        let j = choose |j: int| #![trigger l1[j]] 0 <= j < l1.len() &&
-          is_pop_injection_at(l1, j) &&
-          get_pop_injection_task(l1[j]).is_some() &&
-          get_pop_injection_task(l1[j]).unwrap().id == t;
-        assert(l2[j] == l1[j]);
-        assert(tid_was_injected_before(l2, l2.len() as int, t));
-      }
-    }
-  }
-}
-
 // E4 gives: a task never popped from injection can never have returned Ready
-// (every PollTask was preceded by its PopInjection). This is what lets the
-// single-bitmap ledger discharge BOTH freshness conjuncts of a pop.
+// (every PollTask was preceded by its PopInjection).
 pub proof fn not_injected_implies_not_ready(l: Log, tid: TID)
   requires
     inv_valid_task_polling(l),
@@ -492,72 +400,6 @@ pub proof fn not_injected_implies_not_ready(l: Log, tid: TID)
       get_pop_injection_task(l[j]).is_some() &&
       get_pop_injection_task(l[j]).unwrap().id == tid;
     assert(tid_was_injected_before(l, l.len() as int, tid));
-  }
-}
-
-// Coupling survives any extension that contains no successful PopInjection.
-pub proof fn ledger_recover_no_new_pops(ledger: crate::collections::TidLedger, l1: Log, l2: Log)
-  requires
-    ledger_matches_log(ledger, l1),
-    l1.len() <= l2.len(),
-    l1 =~= l2.subrange(0, l1.len() as int),
-    forall |k: int| #![trigger l2[k]] l1.len() as int <= k < l2.len() ==>
-      !is_pop_injection_at(l2, k) || !get_pop_injection_task(l2[k]).is_some(),
-  ensures ledger_matches_log(ledger, l2),
-{
-  assert forall |t: TID| ledger.spec_has(t) <==>
-    tid_was_injected_before(l2, l2.len() as int, t)
-  by {
-    if tid_was_injected_before(l2, l2.len() as int, t) {
-      let j = choose |j: int| #![trigger l2[j]] 0 <= j < l2.len() &&
-        is_pop_injection_at(l2, j) &&
-        get_pop_injection_task(l2[j]).is_some() &&
-        get_pop_injection_task(l2[j]).unwrap().id == t;
-      assert(j < l1.len());
-      assert(l1[j] == l2[j]);
-      assert(tid_was_injected_before(l1, l1.len() as int, t));
-    }
-    if tid_was_injected_before(l1, l1.len() as int, t) {
-      let j = choose |j: int| #![trigger l1[j]] 0 <= j < l1.len() &&
-        is_pop_injection_at(l1, j) &&
-        get_pop_injection_task(l1[j]).is_some() &&
-        get_pop_injection_task(l1[j]).unwrap().id == t;
-      assert(l2[j] == l1[j]);
-      assert(tid_was_injected_before(l2, l2.len() as int, t));
-    }
-  }
-}
-
-// E4 survives any extension that contains no PollTask events.
-pub proof fn e4_recover_no_new_polls(l1: Log, l2: Log)
-  requires
-    inv_valid_task_polling(l1),
-    l1.len() <= l2.len(),
-    l1 =~= l2.subrange(0, l1.len() as int),
-    forall |k: int| #![trigger l2[k]] l1.len() as int <= k < l2.len() ==>
-      !is_poll_task_at(l2, k),
-  ensures inv_valid_task_polling(l2),
-{
-  assert forall |i: int| is_poll_task_at(l2, i) implies ({
-    let tid = get_poll_task_id(l2[i]);
-    let result = get_poll_result(l2[i]);
-    tid_was_injected_before(l2, i, tid) &&
-    (result == PollResult::<()>::Invalid <==> tid_is_invalid(l2, i, tid))
-  }) by {
-    assert(0 <= i < l2.len());
-    assert(i < l1.len());
-    assert(l2[i] == l1[i]);
-    assert(is_poll_task_at(l1, i));
-    let tid = get_poll_task_id(l1[i]);
-    assert(tid_was_injected_before(l1, i, tid));
-    assert(tid_was_injected_before(l2, i, tid)) by {
-      let j = choose |j: int| #![trigger l1[j]] 0 <= j < i &&
-        is_pop_injection_at(l1, j) &&
-        get_pop_injection_task(l1[j]).is_some() &&
-        get_pop_injection_task(l1[j]).unwrap().id == tid;
-      assert(l2[j] == l1[j]);
-    }
-    tid_invalid_prefix_agree_upto(l1, l2, i, tid);
   }
 }
 

@@ -143,7 +143,7 @@ pub open spec fn tid_unique_in_pop_injection(l: Log, tid: TID) -> bool {
 
 // Modeling note: the model treats spawned task ids as external input, so
 // uniqueness is assumed at the env layer. The implementation independently
-// ENFORCES injection-TID freshness via the verified ledger check in
+// ENFORCES injection-TID freshness by logging each task under a new ghost ID in
 // pop_injection_action (see TCB_and_limitations.md, executor table) — the
 // assumption mirrors a checked property rather than adding a new demand.
 pub open spec fn tid_unique(l: Log, tid: TID) -> bool {

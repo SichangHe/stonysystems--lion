@@ -1,7 +1,7 @@
 use vstd::prelude::*;
 use crate::log::*;
 #[cfg(verus_keep_ghost)]
-use crate::fifo_queue::fifo_queue_at;
+use crate::fifo_queue::has_live_entry;
 use lion_framework_spec::local_liveness::*;
 
 verus! {
@@ -12,7 +12,7 @@ verus! {
 // Trigger is non-prophetic: only checks queue state at tick begin.
 
 pub open spec fn trigger_fn(l: Log, i: int) -> bool {
-  is_tick_begin_at(l, i) && fifo_queue_at(l, i).len() > 0
+  is_tick_begin_at(l, i) && has_live_entry(l, i)
 }
 
 pub open spec fn response_fn(l: Log, i: int, j: int) -> bool {

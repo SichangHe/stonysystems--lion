@@ -63,7 +63,7 @@ pub open spec fn texec2(tid: TID) -> el::Log {
       source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty(),
     }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()),
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1
     }),
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
   ]
@@ -78,7 +78,7 @@ pub proof fn texec2_idx(tid: TID)
       source: ee::DrainSource::TaskWake, task_ids: seq![tid] }),
     texec2(tid)[12] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
     texec2(tid)[14] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()) }),
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1 }),
     texec2(tid)[15] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
 {
   bexec1_idx(tid);
@@ -219,8 +219,8 @@ pub proof fn texec2_exec_inv(tid: TID)
   assert(crate::framework::action_safety::action_safety_satisfied(p_fifo, l)) by {
     assert forall |i: int| #[trigger] (p_fifo.acceptance)(l, i) implies (p_fifo.validity)(l, i) by {
       texec2_flags(tid, i);
-      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::is_fifo_head_at(l, 6, tid)); }
-      else if i == 14 { assert(crate::executor::invariants::fifo_task_selection::is_fifo_head_at(l, 14, tid)); }
+      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 6, tid, 1)); }
+      else if i == 14 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 14, tid, 1)); }
     }
   }
   let p_vtp = crate::executor::invariants::valid_task_polling::valid_task_polling();

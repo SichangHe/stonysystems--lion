@@ -161,17 +161,6 @@ pub proof fn tid_not_invalid_survives_extension(old_log: Log, new_log: Log, i: i
   }
 }
 
-pub proof fn tid_invalid_survives_one_step(old_log: Log, new_log: Log, tid: TID)
-  requires
-    new_log.len() == old_log.len() + 1,
-    old_log =~= new_log.subrange(0, old_log.len() as int),
-    tid_is_invalid(old_log, old_log.len() as int, tid),
-  ensures
-    tid_is_invalid(new_log, old_log.len() as int, tid),
-{
-  tid_invalid_survives_extension(old_log, new_log, old_log.len() as int, tid);
-}
-
 pub proof fn not_ready_in_old_from_new(old_log: Log, new_log: Log, t: TID)
   requires
     new_log.len() == old_log.len() + 1,
@@ -408,118 +397,6 @@ pub proof fn slab_inv_preserved_by_poll_pending(
   }
 }
 
-pub proof fn slab_inv_preserved_by_poll_ready(
-  old_slab: IMap<TID, TaskView>,
-  old_log: Log,
-  new_log: Log,
-  tid: TID,
-)
-  requires
-    slab_matches_log(old_slab, old_log),
-    new_log.len() == old_log.len() + 1,
-    old_log =~= new_log.subrange(0, old_log.len() as int),
-    is_poll_task_at(new_log, old_log.len() as int),
-    get_poll_task_id(new_log[old_log.len() as int]) == tid,
-    get_poll_result(new_log[old_log.len() as int]) == PollResult::<()>::Ready(()),
-    old_slab.contains_key(tid),
-  ensures
-    slab_matches_log(old_slab.remove(tid), new_log),
-{
-  let new_slab = old_slab.remove(tid);
-  assert forall |t: TID|
-    new_slab.contains_key(t) <==>
-      (tid_was_injected_before(new_log, new_log.len() as int, t) &&
-       !tid_returned_ready_before(new_log, new_log.len() as int, t))
-  by {
-    if t == tid {
-      assert(!new_slab.contains_key(t));
-      assert(tid_returned_ready_before(new_log, new_log.len() as int, t)) by {
-        assert(is_poll_task_at(new_log, old_log.len() as int));
-        assert(get_poll_task_id(new_log[old_log.len() as int]) == t);
-        assert(get_poll_result(new_log[old_log.len() as int]) == PollResult::<()>::Ready(()));
-      }
-    } else {
-      assert(new_slab.contains_key(t) == old_slab.contains_key(t));
-      if old_slab.contains_key(t) {
-        assert(tid_was_injected_before(old_log, old_log.len() as int, t));
-        assert(!tid_returned_ready_before(old_log, old_log.len() as int, t));
-        e4_witness_survives_extension(old_log, new_log, old_log.len() as int, t);
-        not_ready_extends_poll_other(old_log, new_log, t, tid);
-      }
-      if tid_was_injected_before(new_log, new_log.len() as int, t) &&
-         !tid_returned_ready_before(new_log, new_log.len() as int, t) {
-        let j = choose |j: int| 0 <= j < new_log.len() as int &&
-          is_pop_injection_at(new_log, j) &&
-          get_pop_injection_task(new_log[j]).is_some() &&
-          get_pop_injection_task(new_log[j]).unwrap().id == t;
-        assert(j < old_log.len() as int) by {
-          if j == old_log.len() as int {
-            assert(is_poll_task(new_log[j]));
-            poll_task_not_pop_injection(new_log[j]);
-          }
-        }
-        assert(old_log[j] == new_log[j]);
-        assert(is_pop_injection_at(old_log, j));
-        assert(get_pop_injection_task(old_log[j]).is_some());
-        assert(get_pop_injection_task(old_log[j]).unwrap().id == t);
-        assert(tid_was_injected_before(old_log, old_log.len() as int, t));
-        not_ready_in_old_from_new_poll(old_log, new_log, t, tid);
-      }
-    }
-  }
-}
-
-pub proof fn slab_inv_preserved_by_poll_invalid(
-  slab: IMap<TID, TaskView>,
-  old_log: Log,
-  new_log: Log,
-  tid: TID,
-)
-  requires
-    slab_matches_log(slab, old_log),
-    new_log.len() == old_log.len() + 1,
-    old_log =~= new_log.subrange(0, old_log.len() as int),
-    is_poll_task_at(new_log, old_log.len() as int),
-    get_poll_task_id(new_log[old_log.len() as int]) == tid,
-    get_poll_result(new_log[old_log.len() as int]) == PollResult::<()>::Invalid,
-    !slab.contains_key(tid),
-  ensures
-    slab_matches_log(slab, new_log),
-{
-  assert forall |t: TID|
-    slab.contains_key(t) <==>
-      (tid_was_injected_before(new_log, new_log.len() as int, t) &&
-       !tid_returned_ready_before(new_log, new_log.len() as int, t))
-  by {
-    if slab.contains_key(t) {
-      assert(t != tid);
-      assert(tid_was_injected_before(old_log, old_log.len() as int, t));
-      assert(!tid_returned_ready_before(old_log, old_log.len() as int, t));
-      e4_witness_survives_extension(old_log, new_log, old_log.len() as int, t);
-      not_ready_extends_poll_other(old_log, new_log, t, tid);
-    }
-    if tid_was_injected_before(new_log, new_log.len() as int, t) &&
-       !tid_returned_ready_before(new_log, new_log.len() as int, t) {
-      let j = choose |j: int| 0 <= j < new_log.len() as int &&
-        is_pop_injection_at(new_log, j) &&
-        get_pop_injection_task(new_log[j]).is_some() &&
-        get_pop_injection_task(new_log[j]).unwrap().id == t;
-      assert(j < old_log.len() as int) by {
-        if j == old_log.len() as int {
-          assert(is_poll_task(new_log[j]));
-          poll_task_not_pop_injection(new_log[j]);
-        }
-      }
-      assert(old_log[j] == new_log[j]);
-      assert(is_pop_injection_at(old_log, j));
-      assert(get_pop_injection_task(old_log[j]).is_some());
-      assert(get_pop_injection_task(old_log[j]).unwrap().id == t);
-      assert(tid_was_injected_before(old_log, old_log.len() as int, t));
-      not_ready_in_old_from_new_poll(old_log, new_log, t, tid);
-    }
-  }
-}
-
 pub proof fn not_ready_extends_poll_pending(old_log: Log, new_log: Log, t: TID, poll_tid: TID)
   requires
     new_log.len() == old_log.len() + 1,
@@ -544,35 +421,6 @@ pub proof fn not_ready_extends_poll_pending(old_log: Log, new_log: Log, t: TID, 
     } else {
       assert(j == old_log.len() as int);
       assert(get_poll_result(new_log[j]) == PollResult::<()>::Pending);
-    }
-  }
-}
-
-pub proof fn not_ready_extends_poll_other(old_log: Log, new_log: Log, t: TID, poll_tid: TID)
-  requires
-    new_log.len() == old_log.len() + 1,
-    old_log =~= new_log.subrange(0, old_log.len() as int),
-    is_poll_task_at(new_log, old_log.len() as int),
-    get_poll_task_id(new_log[old_log.len() as int]) == poll_tid,
-    t != poll_tid,
-    !tid_returned_ready_before(old_log, old_log.len() as int, t),
-  ensures
-    !tid_returned_ready_before(new_log, new_log.len() as int, t),
-{
-  if tid_returned_ready_before(new_log, new_log.len() as int, t) {
-    let j = choose |j: int| 0 <= j < new_log.len() as int &&
-      is_poll_task_at(new_log, j) && get_poll_task_id(new_log[j]) == t &&
-      get_poll_result(new_log[j]) == PollResult::<()>::Ready(());
-    if j < old_log.len() as int {
-      assert(new_log[j] == old_log[j]);
-      assert(is_poll_task_at(old_log, j));
-      assert(get_poll_task_id(old_log[j]) == t);
-      assert(get_poll_result(old_log[j]) == PollResult::<()>::Ready(()));
-      assert(tid_returned_ready_before(old_log, old_log.len() as int, t));
-    } else {
-      assert(j == old_log.len() as int);
-      assert(get_poll_task_id(new_log[j]) == poll_tid);
-      assert(t == poll_tid);
     }
   }
 }

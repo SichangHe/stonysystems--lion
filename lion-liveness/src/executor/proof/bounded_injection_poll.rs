@@ -695,19 +695,9 @@ proof fn non_empty_queue_has_entry_event(l: Log, i: int)
       assert(is_drain_at(l, i - 1));
       assert(get_drain_task_ids(l[i - 1]).len() > 0);
     } else if is_poll_task(e) {
-      // PollTask removes one from queue (if present)
-      // prev_queue.len() >= queue.len()
-      // Since queue.len() > 0, prev_queue must have had at least one element
-      // (because remove_first_occurrence can only reduce or maintain length)
-      // So prev_queue.len() > 0, and we recurse
-      //
-      // Note: remove_first_occurrence(s, tid) has len(s) - 1 if tid in s, else len(s)
-      // Since queue.len() > 0, prev_queue.len() >= queue.len() > 0 or prev_queue had the tid
-      // Either way, prev_queue.len() > 0
-
+      // PollTask only drops entries, so prev_queue was non-empty too.
       // If prev_queue was empty, queue would be empty (contradiction)
       if prev_queue.len() == 0 {
-        // remove_first_occurrence on empty queue is empty
         assert(queue.len() == 0);
         assert(false);
       }
@@ -717,85 +707,6 @@ proof fn non_empty_queue_has_entry_event(l: Log, i: int)
       assert(queue =~= prev_queue);
       assert(prev_queue.len() > 0);
       non_empty_queue_has_entry_event(l, i - 1);
-    }
-  }
-}
-
-// Helper: Non-PollTask events preserve queue head
-// PopInjection appends to end, Drain appends to end, other events don't change queue
-proof fn non_poll_event_preserves_head(l: Log, i: int, head: TID)
-  requires
-    0 <= i < l.len(),
-    !is_poll_task_at(l, i),
-    ({
-      let queue = invariants::fifo_task_selection::fifo_queue_at(l, i);
-      queue.len() > 0 && queue[0] == head
-    }),
-  ensures
-    ({
-      let queue_after = invariants::fifo_task_selection::fifo_queue_at(l, i + 1);
-      queue_after.len() > 0 && queue_after[0] == head
-    }),
-{
-  let queue_before = invariants::fifo_task_selection::fifo_queue_at(l, i);
-  let queue_after = invariants::fifo_task_selection::fifo_queue_at(l, i + 1);
-  let e = l[i];
-
-  // By definition of fifo_queue_at:
-  // - PopInjection(Some): prev.push(tid) - appends to end, preserves head
-  // - Drain: prev + tids - appends to end, preserves head
-  // - PollTask: removes head - but we excluded this case
-  // - Other: no change
-
-  if is_pop_injection(e) && get_pop_injection_task(e).is_some() {
-    // queue_after = queue_before.push(new_tid)
-    // Head is preserved
-    assert(queue_after =~= queue_before.push(get_pop_injection_task(e).unwrap().id));
-    assert(queue_after[0] == queue_before[0]);
-  } else if is_drain(e) {
-    // queue_after = queue_before + tids
-    // Head is preserved
-    let tids = get_drain_task_ids(e);
-    assert(queue_after =~= queue_before + tids);
-    assert(queue_after[0] == queue_before[0]);
-  } else if is_poll_task(e) {
-    // Excluded by precondition
-    assert(false);
-  } else {
-    // queue_after = queue_before
-    assert(queue_after =~= queue_before);
-  }
-}
-
-// Helper: Queue head is preserved across a range with no PollTask
-pub proof fn queue_head_preserved_in_range(l: Log, start: int, end: int, head: TID)
-  requires
-    0 <= start <= end,
-    end <= l.len(),
-    // No PollTask in [start, end)
-    forall |j: int| start <= j < end ==> !#[trigger] is_poll_task_at(l, j),
-    // Queue at start has head
-    ({
-      let queue = invariants::fifo_task_selection::fifo_queue_at(l, start);
-      queue.len() > 0 && queue[0] == head
-    }),
-  ensures
-    ({
-      let queue = invariants::fifo_task_selection::fifo_queue_at(l, end);
-      queue.len() > 0 && queue[0] == head
-    }),
-  decreases end - start
-{
-  if start >= end {
-    // Base case: trivial
-  } else {
-    // Step: show head is preserved at start, then recurse
-    // No PollTask at start, so head is preserved to start+1
-    non_poll_event_preserves_head(l, start, head);
-
-    // Recurse for [start+1, end)
-    if start + 1 < end {
-      queue_head_preserved_in_range(l, start + 1, end, head);
     }
   }
 }
@@ -842,35 +753,6 @@ pub proof fn find_first_poll_task_valid(l: Log, start: int, end: int)
     // Since exists j in [start, end) with PollTask, and start is not PollTask,
     // exists j in [start+1, end) with PollTask
     find_first_poll_task_valid(l, start + 1, end);
-  }
-}
-
-// Helper: First PollTask in a range polls the queue head at that position
-pub proof fn first_poll_polls_head(l: Log, poll_idx: int, range_start: int)
-  requires
-    invariants::executor_inv(l),
-    range_start <= poll_idx < l.len(),
-    is_poll_task_at(l, poll_idx),
-    // No PollTask before poll_idx in the range
-    forall |j: int| range_start <= j < poll_idx ==> !#[trigger] is_poll_task_at(l, j),
-  ensures
-    // The queue at poll_idx has the same head as at range_start
-    // (because no PollTask happened between to change it)
-    ({
-      let queue_at_start = invariants::fifo_task_selection::fifo_queue_at(l, range_start);
-      let queue_at_poll = invariants::fifo_task_selection::fifo_queue_at(l, poll_idx);
-      queue_at_start.len() > 0 ==>
-        (queue_at_poll.len() > 0 && queue_at_poll[0] == queue_at_start[0])
-    }),
-{
-  let queue_at_start = invariants::fifo_task_selection::fifo_queue_at(l, range_start);
-
-  if queue_at_start.len() == 0 {
-    // Trivially true - antecedent is false
-  } else {
-    let head = queue_at_start[0];
-    // Use helper to show head is preserved from range_start to poll_idx
-    queue_head_preserved_in_range(l, range_start, poll_idx, head);
   }
 }
 
