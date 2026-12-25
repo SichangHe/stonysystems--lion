@@ -56,7 +56,7 @@ Aggregated in `proof/invariants.rs`, in two groups (`executor_inv = structural_i
 - **Closing the loop on exec**: the public API `tick` (`executor/tick.rs`) **requires & ensures `executor_inv`**,
   and its body witnesses that the appended segment preserves the invariant.
 - **0 `assume` / 0 `admit`** (verified by `grep`).
-- `verify.sh`: 78 verified, 0 errors; `cargo build` passes.
+- `verify.sh` gives 0 errors (counts: `EXPECTED_OUTPUT.md`); `cargo build` passes.
 
 ## Trust base (justified and minimal)
 
