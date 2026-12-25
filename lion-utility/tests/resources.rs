@@ -1,0 +1,131 @@
+//! Timers and sockets that outlive the place where they were made.
+
+use lion_executor::Runtime;
+use lion_reactor::{Duration, Instant};
+use lion_utility::net::UdpSocket;
+use lion_utility::time::{sleep, Sleep};
+use std::future::{poll_fn, Future};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+
+const LONG: Duration = Duration { inner: 100_000 };
+
+struct Token;
+
+impl Wake for Token {
+  fn wake(self: Arc<Self>) {}
+}
+
+/// A sleep that is in the timer wheel of `runtime`, with a waker that holds the token.
+fn started(runtime: &Runtime, token: &Arc<Token>) -> Sleep {
+  let mut sleep = sleep(LONG);
+  let waker = Waker::from(token.clone());
+  runtime.block_on(async {
+    assert!(Pin::new(&mut sleep).poll(&mut Context::from_waker(&waker)).is_pending());
+  });
+  sleep
+}
+
+fn assert_only_owner(token: &Arc<Token>) {
+  assert_eq!(Arc::strong_count(token), 1, "a waker is still held");
+}
+
+#[test]
+fn a_sleep_outlives_its_runtime() {
+  let token = Arc::new(Token);
+  let runtime = Runtime::new().unwrap();
+  let sleep = started(&runtime, &token);
+  drop(runtime);
+  drop(sleep);
+  assert_only_owner(&token);
+}
+
+#[test]
+fn a_sleep_is_dropped_on_another_thread() {
+  let token = Arc::new(Token);
+  let runtime = Runtime::new().unwrap();
+  let sleep = started(&runtime, &token);
+  std::thread::spawn(move || drop(sleep)).join().unwrap();
+  runtime.block_on(async {});
+  drop(runtime);
+  assert_only_owner(&token);
+}
+
+#[test]
+fn a_sleep_moves_to_another_runtime() {
+  let token = Arc::new(Token);
+  let first = Runtime::new().unwrap();
+  let second = Runtime::new().unwrap();
+  let mut sleep = started(&first, &token);
+  second.block_on(async {
+    sleep.reset(Instant::now() + Duration::from_millis(2));
+    (&mut sleep).await;
+  });
+  drop((first, second, sleep));
+  assert_only_owner(&token);
+}
+
+#[test]
+fn dropped_sleeps_free_their_wakers() {
+  let token = Arc::new(Token);
+  let runtime = Runtime::new().unwrap();
+  let mut sleeps: Vec<Sleep> = (0..50).map(|_| started(&runtime, &token)).collect();
+  while let Some(sleep) = sleeps.pop() {
+    runtime.block_on(async { drop(sleep) });
+  }
+  // The last one leaves at the next park, so this sleep must not be over at its first poll.
+  runtime.block_on(sleep(Duration::from_millis(if cfg!(miri) { 500 } else { 5 })));
+  assert_only_owner(&token);
+}
+
+#[test]
+fn a_finished_sleep_can_be_used_again() {
+  Runtime::new().unwrap().block_on(async {
+    let mut sleep = sleep(Duration::from_millis(1));
+    for _ in 0..5 {
+      (&mut sleep).await;
+      let deadline = Instant::now() + Duration::from_millis(3);
+      sleep.reset(deadline);
+      (&mut sleep).await;
+      assert!(Instant::now() >= deadline);
+      sleep.reset(Instant::now() + Duration::from_millis(1));
+    }
+  });
+}
+
+#[test]
+fn sleeps_finish_in_time_among_dropped_ones() {
+  Runtime::new().unwrap().block_on(async {
+    let start = Instant::now();
+    let mut kept: Vec<_> = (0..40u64).map(|i| (i, sleep(Duration::from_millis(1 + i * 7 % 40)))).collect();
+    let mut dropped: Vec<_> = (0..40u64).map(|i| sleep(Duration::from_millis(1 + i * 3 % 40))).collect();
+    poll_fn(|cx| {
+      for sleep in &mut dropped {
+        let _ = Pin::new(sleep).poll(cx);
+      }
+      dropped.pop();
+      kept.retain_mut(|(i, sleep)| match Pin::new(sleep).poll(cx) {
+        Poll::Pending => true,
+        Poll::Ready(()) => {
+          assert!(Instant::now() >= start + Duration::from_millis(1 + *i * 7 % 40));
+          false
+        }
+      });
+      if kept.is_empty() { Poll::Ready(()) } else { Poll::Pending }
+    }).await;
+    assert!(Instant::now() < start + Duration::from_millis(if cfg!(miri) { 20_000 } else { 1000 }));
+  });
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri has no UDP")]
+fn a_socket_outlives_its_runtime_or_leaves_its_thread() {
+  let runtime = Runtime::new().unwrap();
+  let first = runtime.block_on(UdpSocket::bind("127.0.0.1:0")).unwrap();
+  let second = runtime.block_on(UdpSocket::bind("127.0.0.1:0")).unwrap();
+  std::thread::spawn(move || drop(first)).join().unwrap();
+  runtime.block_on(sleep(Duration::from_millis(2)));
+  drop(runtime);
+  drop(second);
+}
