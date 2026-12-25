@@ -23,6 +23,7 @@ fn spawn(ctx: &WakeCtx, new: NewTask) -> (refused: Option<LiveTask>)
 
 }
 
+/// Of one executor.
 #[derive(Clone)]
 pub(crate) struct InnerHandle {
   pub(crate) ctx: Arc<WakeCtx>,
@@ -89,7 +90,7 @@ mod test {
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
       let runtime = Runtime::new().unwrap();
-      let ctx = &runtime.handle.inner.ctx;
+      let ctx = &runtime.built.entry().here.ctx;
       let (own, other, n_polls) = (Slot::default(), Slot::default(), Arc::new(AtomicUsize::new(0)));
       let (other2, n_polls2) = (other.clone(), n_polls.clone());
       let waits = poll_fn(move |cx| {
@@ -139,7 +140,7 @@ mod test {
   fn a_panic_of_a_bare_task_comes_out_and_no_other_task_is_lost() {
     for (in_poll, n_before) in [(false, 0), (true, 0), (false, 126), (false, 127), (true, 127), (true, 128)] {
       let runtime = Runtime::new().unwrap();
-      let ctx = &runtime.handle.inner.ctx;
+      let ctx = &runtime.built.entry().here.ctx;
       let n_run = Arc::new(AtomicUsize::new(0));
       let spawn_counting = |n| for _ in 0..n {
         let n_run = n_run.clone();

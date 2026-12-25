@@ -45,7 +45,7 @@ use crate::utilities::spec::{events as ue, log as ul};
 //   4 and later: nothing to do. The second task waits for its idle client for ever.
 //
 // The thread of `block_on` is no worker, but its listener belongs to worker 1, so the reactor of worker 1 logs what that future does.
-// A connection is registered when it is accepted, as in the code.
+// In the code, a connection is registered when its task first waits for it. Here, when it is accepted.
 //
 // Worker 0 hangs in the middle of a tick all along.
 

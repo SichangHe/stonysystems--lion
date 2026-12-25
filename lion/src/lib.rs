@@ -19,10 +19,10 @@ pub mod task {
   pub use lion_executor::{AbortHandle, Id};
 
   // Trusted compat glue: a LocalSet API mirroring tokio's surface so the SAME
-  // source can run on Lion. Lion is current-thread (thread-per-core), so a task
-  // spawned "locally" is just a task on this thread's executor; the shim maps
-  // spawn_local -> spawn and run_until -> awaiting the future (spawned tasks are
-  // driven by the executor regardless of whether the LocalSet is being polled).
+  // source can run on Lion. A task spawned "locally" is just a task on this
+  // thread's executor: spawn_local ignores the set, and run_until awaits the
+  // future. So these tasks run regardless of whether the LocalSet is being
+  // polled, and outlive the set.
   #[derive(Default)]
   pub struct LocalSet;
 
@@ -36,7 +36,7 @@ pub mod task {
       F: core::future::Future + Send + 'static,
       F::Output: Send + 'static,
     {
-      crate::spawn(future)
+      lion_executor::spawn_local(future)
     }
 
     pub async fn run_until<F: core::future::Future>(&self, future: F) -> F::Output {
@@ -63,7 +63,7 @@ pub mod task {
     F: core::future::Future + Send + 'static,
     F::Output: Send + 'static,
   {
-    crate::spawn(future)
+    lion_executor::spawn_local(future)
   }
 
   // Trusted compat glue: block_in_place mirrors tokio's API. Tokio runs the
@@ -158,10 +158,11 @@ pub mod runtime {
       Self { num_threads: None }
     }
 
+    /// With one worker for each CPU that this process may use, unless `worker_threads` says otherwise.
     pub fn new_multi_thread() -> Self {
       let num_cpus = std::thread::available_parallelism()
         .map(|n| n.get())
-        .unwrap_or(4);
+        .unwrap_or(1);
       Self { num_threads: Some(num_cpus) }
     }
 
@@ -181,8 +182,8 @@ pub mod runtime {
       self
     }
 
-    /// For `new_multi_thread`; without effect for `new_current_thread`. Counts the thread that calls `block_on`, so it
-    /// starts `n - 1`: Tokio starts `n`. Panics if `n` is 0.
+    /// How many threads run tasks, for `new_multi_thread`; without effect for `new_current_thread`. The thread that calls
+    /// `block_on` comes on top. Panics if `n` is 0.
     #[track_caller]
     pub fn worker_threads(&mut self, n: usize) -> &mut Self {
       assert!(n > 0, "Worker threads cannot be set to 0");
@@ -211,8 +212,7 @@ pub mod runtime {
       }
     }
 
-    /// Of the thread that calls `block_on`, also with several threads: its tasks run there, and only while somebody is
-    /// inside `block_on` (see `MultiRuntime`). To spread tasks, use `MultiRuntime::handle`.
+    /// With several threads, gives tasks to the workers in turn.
     pub fn handle(&self) -> &crate::Handle {
       match self {
         RuntimeInstance::Single(rt) => rt.handle(),

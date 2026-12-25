@@ -9,7 +9,7 @@ use lion_timer_wheel::Timer;
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::os::fd::RawFd;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 // Park-cycle clock cache. `get_current_time_action` (the reactor's one real
 // clock read per park cycle) stores its observation here; `cached_now()` lets
@@ -48,6 +48,27 @@ impl StandStill {
   pub fn note(self) {
     WAIT_FOR_US.set(self.0);
   }
+}
+
+/// Names a reactor, also of another thread or after its end. Does not keep it.
+#[derive(Clone)]
+pub struct ReactorId(Weak<IoDriver>);
+
+impl ReactorId {
+  /// Of the current reactor.
+  pub fn here() -> Self {
+    ReactorId(Arc::downgrade(&with_current_reactor(|reactor| reactor.registrations.driver().clone()).expect(NO_REACTOR)))
+  }
+
+  /// Whether this thread would wait for itself if it waited for that reactor.
+  pub fn stands_still(&self) -> bool {
+    waits_for_us(self.0.as_ptr())
+  }
+}
+
+fn waits_for_us(driver: *const IoDriver) -> bool {
+  // Fails in destructors of other thread-locals.
+  WAIT_FOR_US.try_with(|drivers| drivers.borrow().iter().any(|ours| Arc::as_ptr(ours) == driver)).unwrap_or(false)
 }
 
 const NO_REACTOR: &str = "no Lion runtime is running here, or a waker used its reactor during a park";
@@ -118,6 +139,11 @@ impl ReactorHandle {
     }
   }
 
+  /// Whether there is a current reactor, and it is not in use, as in a waker that a park calls.
+  pub fn is_at_hand(&self) -> bool {
+    with_current_reactor(|_| ()).is_some()
+  }
+
   /// Whether `set_waker` would take a waker for `resource` here.
   pub fn is_here(&self, resource: &IoResource) -> bool {
     with_current_reactor(|reactor| Arc::ptr_eq(reactor.registrations.driver(), resource.driver())).unwrap_or(false)
@@ -159,10 +185,7 @@ impl ReactorHandle {
 
   /// Whether this thread would wait for itself if it waited for an event of `resource`.
   pub fn stands_still(&self, resource: &IoResource) -> bool {
-    // Fails in destructors of other thread-locals.
-    WAIT_FOR_US
-      .try_with(|drivers| drivers.borrow().iter().any(|driver| Arc::ptr_eq(driver, resource.driver())))
-      .unwrap_or(false)
+    waits_for_us(Arc::as_ptr(resource.driver()))
   }
 
   /// Uses the allocation of the timer that was deregistered last, if it can. A deadline that
