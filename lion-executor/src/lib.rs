@@ -30,6 +30,8 @@ use std::cell::{OnceCell, RefCell};
 use std::sync::Arc;
 use lion_reactor::{InterruptHandle, Reactor, ReactorId};
 use config::RuntimeConfig;
+/// TRIAL.
+pub use types::queues_trial::describe_trial;
 pub use config::DEFAULT_WAKE_LIMIT;
 use current::{Built, Entry};
 use handle::InnerHandle;

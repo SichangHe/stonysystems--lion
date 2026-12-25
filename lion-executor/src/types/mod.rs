@@ -31,3 +31,8 @@ use vstd::prelude::nat;
 pub use lion_executor_spec::types::{TID, WorkerId};
 pub type DurationView = nat;
 pub type InstantView = nat;
+
+/// TRIAL.
+pub mod queues_trial {
+  pub use super::queues::trial::describe_trial;
+}
