@@ -1,12 +1,12 @@
-diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
---- a/lion-executor/src/types/queues.rs
-+++ b/lion-executor/src/types/queues.rs
-@@ -275,7 +275,7 @@
-     let tracked (task, ticket) = entry.tracked_unwrap();
-     let turn = Turn::new(TaskRef::from_raw(ptr, Tracked(task)), Tracked(ticket));
-     let ghost r = turn@;
--    self.push_back(turn, live);
-+    // M07: enqueue dropped
-     Some(Ghost(r))
-   }
- }
+diff --git a/lion-executor/src/executor/ext.rs b/lion-executor/src/executor/ext.rs
+--- a/lion-executor/src/executor/ext.rs
++++ b/lion-executor/src/executor/ext.rs
+@@ -240,7 +240,7 @@ impl Executor {
+       let queue = self.wake_ctx.queue(WakeQueue::Deferred);
+       let Some(turn) = queue.pop_front(
+         &self.task_slab, Tracked(self.deferred.borrow_mut()), Tracked(self.turn.borrow_mut())) else { break; };
+-      turn.requeue(&self.task_slab, Tracked(self.turn.borrow_mut()));
++      // M07: enqueue dropped
+       assert(self.turn@@ =~= Set::<nat>::empty());
+     }
+     self.wake_ctx.queue(WakeQueue::Local).look(&self.task_slab, Tracked(self.local.borrow_mut()));

@@ -44,11 +44,12 @@
       to its declared trust category (utility whole-module glue / type wrappers / OS
       boundary), that it contains **no verus!{} proof code counted as verified**, and
       no undisclosed executable logic.
-- [ ] Inventory `#[verifier::exec_allows_no_decreases_clause]` (currently 2 sites: the
-      drain loop in executor's `pop_injection`, and `TimerPlaces::new` in the timer wheel): an exec loop is allowed to skip its
+- [ ] Inventory `#[verifier::exec_allows_no_decreases_clause]` (currently 3 sites: the
+      drain loops in executor's `pop_injection` and `take_cross_thread_wakes`, and the
+      timer wheel's `TimerPlaces::new`): an exec loop is allowed to skip its
       termination proof — for a liveness project this is a sensitive point. Every site
-      must have a comment stating its termination argument (the first one relies on the
-      injection queue being finite / the injection schedule, an implicit assumption
+      must have a comment stating its termination argument (the first two rely on the
+      two channels being finite / the injection schedule, an implicit assumption
       that must be written down both in the comment and in TCB_and_limitations.md).
 - [ ] `grep -rn "Ghost::assume_new"` returns empty (ghost values must be legitimately
       constructed via Ghost(..)).
@@ -167,7 +168,7 @@
     explanation of "why it cannot be derived", otherwise delete it.
 - [ ] For every (E)/(U): confirm it is **bounded**. An unbounded "eventually" offloads
       the liveness obligation onto the assumption. Focus: the bounds of
-      `taskwake_arrival_within`, the injection schedule, `get_max_timer_deadline_gap`, etc.
+      `task_wake_queued_within`, the injection schedule, `get_max_timer_deadline_gap`, etc.
 
 ### 2.2 Circularity — the most fatal
 - [ ] For every assumption, ask: does it **directly or transitively imply the
@@ -179,9 +180,9 @@
       assumed true by some assumption).
 - [ ] Specifically re-check fairness-style assumptions ("the queue is drained
       infinitely often"): the occurrence of a drain must be **derived**
-      (fire→drain→FIFO→poll), never assumed. Confirm the documented claim (TCB doc) that "on the
-      delivery side only the external arrivals are assumptions, everything else is
-      derived" matches the code (the `*_drain_step` clauses in `wake_queues.rs`).
+      never assumed. Confirm that the TCB doc lists every assumption on how a woken task gets
+      into the run queue (`wake_queues.rs`: `fired_wake_queued_step`, `task_wake_queued_within`,
+      `deferred_drain_step`), and that everything from the run queue to the poll is derived.
 
 ### 2.3 Assumption strength (over-strong)
 - [ ] For every assumption ask: "could it be weaker?" A known positive example:

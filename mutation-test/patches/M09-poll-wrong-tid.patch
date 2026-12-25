@@ -1,12 +1,12 @@
 diff --git a/lion-executor/src/executor/next_task.rs b/lion-executor/src/executor/next_task.rs
 --- a/lion-executor/src/executor/next_task.rs
 +++ b/lion-executor/src/executor/next_task.rs
-@@ -27,6 +27,8 @@
+@@ -31,6 +31,8 @@ impl Executor {
+       },
    {
-     let ghost queue = self.queue();
-     proof { self.local_queue.lemma_live(self.task_slab); }
-+    let head = self.local_queue.pop_front(&self.task_slab)?;
-+    self.local_queue.push_back(head, &self.task_slab); // M09
-     let ticket = self.local_queue.pop_front(&self.task_slab)?;
-     let ghost id = self.live_map@[ticket@];
-     proof {
+     let local = self.wake_ctx.queue(WakeQueue::Local);
++    let head = local.pop_front(&self.task_slab, Tracked(self.local.borrow_mut()), Tracked(self.turn.borrow_mut()))?;
++    head.requeue(&self.task_slab, Tracked(self.turn.borrow_mut())); // M09
+     let popped = local.pop_front(&self.task_slab, Tracked(self.local.borrow_mut()), Tracked(self.turn.borrow_mut()));
+     // The queue just before the pop.
+     let ghost now = match popped {

@@ -256,27 +256,28 @@ constraint their logs could drift into contradictory stories, so a step also req
 \item \textbf{Wakeups are delivered.} Progress is only useful if a wake actually reaches
 the runnable queue. This is the one place a step \emph{assumes} cross-module behavior
 rather than deriving it: when the reactor issues a wake for a task, that task lands in the
-matching pipeline (e.g.\ the \texttt{ReactorWake} queue), which a later executor drain then
-observes. So a step must carry every fired-but-unconsumed wake through to a poll:
+runnable queue. So a step also requires:
   \begin{itemize}
-  \item \emph{Drain delivery.} A fired wake---from a task that yielded (deferred), from an
-    expired timer or ready IO (a reactor \texttt{WakeTask}), or from a waker another task
-    invoked (cross-task)---is picked up by this step's corresponding queue drain. So
-    ``fired $\Rightarrow$ queued this step'' is built into progress, not left as a wish.
+  \item \emph{Wake delivery.} A task whose timer has expired or whose awaited IO got ready (a
+    reactor \texttt{WakeTask} for it), and that was not polled since, is in the runnable queue or
+    joins it during this step (\lstinline|fired_wake_queued_step|).
+  \item \emph{Yield delivery.} A task that yielded is moved to the runnable queue by this step's
+    drain of the deferred queue, unless a wake put it there before
+    (\lstinline|deferred_drain_step|).
   \item \emph{Injection delivery.} The executor's task pops follow the committed injection
     schedule, so a submitted task is really handed to the runtime.
   \item \emph{Park sync.} The executor and reactor agree on when the runtime blocks (equal
     park counts), so no wake is lost across a block.
   \end{itemize}
-We model each pipeline as a trusted boundary rather than a state object shared by two
-modules: a queue enters the model only as its log-derived \emph{pending set}---the wakes
-fired but not yet taken by a drain---and a step requires every pending wake to be included
-in this step's drain of that queue, which takes the set wholesale. No intra-queue order is
-modeled (none is needed: a drain consumes everything at once); the FIFO order that
-scheduling fairness relies on lives in the executor's runnable queue, not in these
-pipelines. The queues are internal to the runtime and never disturbed from outside, so
-this set-level capture is faithful while sidestepping the semantics of cross-module shared
-state.
+A wake adds its task to the runnable queue at once, also while another task runs. The executor's
+log cannot show the moment, so a later event names the tasks that joined: a poll and a park each
+carry a list \texttt{joined}, and a \texttt{Wakes} event carries those that joined at other times.
+The executor's code is proven to log exactly the queue it has. What is assumed here is the link
+between the two logs, that a wake in the reactor's log reaches the queue in the executor's, since
+the model does not contain the waker's code. The deferred queue enters the model only as a
+log-derived set: the tasks that yielded and have not joined the runnable queue since. No order
+within it is modeled, since a drain takes everything at once; the FIFO order that scheduling
+fairness relies on lives in the runnable queue.
 \end{enumerate}
 
 \noindent
@@ -346,7 +347,9 @@ cooperating ends in a state where $\mathit{tid}$ has completed.
 \noindent Formally, writing $\mathit{progress}^{\,n}_{\mathsf{env}_{\mathit{cap}}}$ for the $n$-step
 reachability all of whose states satisfy the trace-level environment (Section~\ref{sec:model};
 $\mathsf{env}_{\mathit{cap}}$ strengthens the single-state $\mathsf{env}$ with the
-$\mathit{cap}$-poll completion bound and the io-readiness and cross-task-wake arrival clauses):
+$\mathit{cap}$-poll completion bound and the io-readiness and cross-task-wake clauses; the latter
+says that a task that waits only for another task is in the runnable queue once
+$\mathit{cap}+1$ ticks have ended since its last poll):
 \[
 \begin{aligned}
   \forall\, s, \mathit{tid}, \mathit{cap} \ge 1.\;\;
@@ -486,9 +489,7 @@ of progress steps under that contract's assumption. In plain language:
 Reactor  & \lstinline|bounded_timer_wakeup|   & Once a timer is registered, the reactor emits a wake for it. \\
 Reactor  & \lstinline|bounded_io_wakeup|      & Once a waker is set for an IO resource, the reactor emits a wake carrying that waker when the resource becomes ready. \\
 Executor & \lstinline|bounded_injection_poll| & Once a task is drawn from the injection queue, the executor polls it. \\
-Executor & \lstinline|bounded_drain_poll|     & Once a task appears in a drain of a runnable queue, the executor polls it; instantiated per queue below. \\
-         & \quad\lstinline|bounded_reactor_wake_poll| & \dots\ for the ReactorWake queue (timer / IO wakeups). \\
-         & \quad\lstinline|bounded_task_wake_poll|    & \dots\ for the TaskWake queue (cross-task wakeups). \\
+Executor & \lstinline|bounded_drain_poll|     & Once a task is drained into the runnable queue, the executor polls it. \\
          & \quad\lstinline|bounded_deferred_poll|    & \dots\ for the Deferred queue (voluntary yields). \\
 \addlinespace
 Utility  & \vcode{passwaker_to_wakewaker_contract} & Once a task hands its waker to a synchronization primitive (a channel, a lock, \dots), that primitive invokes the waker. \\
@@ -510,9 +511,8 @@ form the well-formedness precondition of the theorem.
 
 \paragraph{Executor (\texttt{executor\_inv}).} Every tick has a fixed shape: it parks once
 (\lstinline|tick_has_park|) and services all of its intake queues---popping the injection
-queue (\lstinline|tick_has_pop_injection|) and draining the deferred, task-wake, and
-reactor-wake queues (\lstinline|tick_has_drain_deferred|, \lstinline|tick_has_drain_task_wake|,
-\lstinline|park_drain_reactor_wake|). Scheduling is fair and sound: runnable tasks are taken
+queue (\lstinline|tick_has_pop_injection|) and draining the deferred queue
+(\lstinline|tick_has_drain_deferred|). Scheduling is fair and sound: runnable tasks are taken
 first-in-first-out (\lstinline|fifo_task_selection|), only valid tasks are ever polled
 (\lstinline|valid_task_polling|) and only from inside a tick
 (\lstinline|poll_within_tick|), and any task that is runnable is actually polled within the
@@ -574,7 +574,7 @@ is reached within a bounded number of cycles.'' It is the difference between the
 
 \paragraph{One outer induction.} Stitched together, the whole proof rests on a single
 induction. Within one poll the chain of module contracts (Table~\ref{tab:contracts}) is
-\emph{acyclic}---a submitted or woken task is drained and then polled, and a poll that returns
+\emph{acyclic}---a submitted or woken task is queued and then polled, and a poll that returns
 \texttt{Pending} registers a fresh wake source---so there is no circular dependence to
 untangle inside a poll. The only loop is the outer back-edge: a task returns \texttt{Pending},
 becomes runnable again, and is polled once more.
@@ -669,8 +669,8 @@ Non-vacuity: io path & \vcode{bio_domain_inhabited} & \vcode{composed/proof/inha
 Non-vacuity: deferred path & \vcode{d_domain_inhabited} & \vcode{composed/proof/inhabitation_goal_defer.rs} \\
 Non-vacuity: cross-task path & \vcode{t_domain_inhabited} & \vcode{composed/proof/inhabitation_goal_taskwake.rs} \\
 Non-vacuity: depth variant & \vcode{depth_domain_inhabited} & \vcode{composed/proof/inhabitation_depth.rs} \\
-Cross-task arrival clause non-vacuous & \vcode{taskwake_arrival_within_nonvacuous_witness} & \vcode{composed/proof/inhabitation_goal_taskwake.rs} \\
-Drain occurrence derived & \vcode{single_progress_has_drain_*} & \vcode{executor/proof/bounded_drain_poll.rs} \\
+Cross-task wake clause non-vacuous & \vcode{task_wake_queued_within_nonvacuous_witness} & \vcode{composed/proof/inhabitation_goal_taskwake.rs} \\
+Drain occurrence derived & \vcode{single_progress_has_drain_deferred} & \vcode{executor/proof/bounded_drain_poll.rs} \\
 \bottomrule
 \end{tabular}
 \caption{Paper claim $\to$ Verus proof item. \texttt{./ci.sh} re-checks all of them.}

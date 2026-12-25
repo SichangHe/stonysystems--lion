@@ -1,12 +1,12 @@
-diff --git a/lion-executor/src/executor/ext.rs b/lion-executor/src/executor/ext.rs
---- a/lion-executor/src/executor/ext.rs
-+++ b/lion-executor/src/executor/ext.rs
-@@ -124,7 +124,7 @@
-         let ghost r = turn@;
-         let ghost id = self.ids@.next();
-         self.log_pop_injection_action(Ghost(Some(TaskView { id })));
--        self.local_queue.push_back(turn, &self.task_slab);
-+        // M08: enqueue dropped
-         self.live_map = Ghost(self.live_map@.insert(r, id));
-         proof {
-           self.ids.borrow_mut().take();
+diff --git a/lion-executor/src/types/task.rs b/lion-executor/src/types/task.rs
+--- a/lion-executor/src/types/task.rs
++++ b/lion-executor/src/types/task.rs
+@@ -712,7 +712,7 @@ impl LiveTasks {
+     }
+     let idx = self.tasks.len();
+     let Tracked(token) = Self::set_live_idx(ptr, Tracked(token), Tracked(self.here.borrow()), idx);
+-    self.admit(task, Tracked(ticket), Tracked(seen));
++    // M08: enqueue dropped
+     self.tasks.push(ptr);
+     proof {
+       let ghost old_tasks = old(self).tasks@;

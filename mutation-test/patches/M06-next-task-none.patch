@@ -1,11 +1,11 @@
 diff --git a/lion-executor/src/executor/next_task.rs b/lion-executor/src/executor/next_task.rs
 --- a/lion-executor/src/executor/next_task.rs
 +++ b/lion-executor/src/executor/next_task.rs
-@@ -59,6 +59,7 @@
+@@ -78,6 +78,7 @@ impl Executor {
          None => final(self).inv(),
        },
    {
 +    return None; // M06
      let mut next = self.pop_current();
+     let ghost after_first = self.log@;
      if next.is_none() {
-       self.drain_reactor_ready_into_local();
