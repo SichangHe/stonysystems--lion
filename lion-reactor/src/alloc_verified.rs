@@ -6,12 +6,8 @@ use vstd::prelude::*;
 verus! {
 
 impl Reactor {
-  // NOTE: the reactor does NOT recycle resource ids. `next_resource_id` is strictly
-  // monotonic and the free-list reuse path is disabled ([RID-REUSE DISABLED] markers),
-  // so each rid is handed out at most once. The ResourceSlab is indexed by rid, so its
-  // window grows with the max live rid ⟹ worst-case UNBOUNDED memory for long-running
-  // reactors. This is an accepted interim regression; bounded-memory recycling will be
-  // reintroduced via generational ids (index, gen) that keep handles logically unique.
+  // Resource ids are never used twice. They name resources in the ghost log; no table is
+  // indexed by them, so they cost no memory.
   #[verifier::rlimit(50)]
   pub fn alloc_resource_id(&mut self) -> (result: IoResult<ResourceId>)
     requires
@@ -24,13 +20,15 @@ impl Reactor {
       final(self).log == old(self).log,
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
+      final(self).registrations == old(self).registrations,
+      final(self).io_wakers == old(self).io_wakers,
       final(self).next_resource_id >= old(self).next_resource_id,
       alloc_inv(final(self).log@, final(self).next_resource_id as nat),
       free_rids_wf(final(self).free_rids@, final(self).log@, final(self).resources@, final(self).next_resource_id as nat),
       match result {
         IoResult::Ok(id) => {
           &&& id@ >= 1
-          &&& id@ < final(self).next_resource_id as nat
+          &&& old(self).next_resource_id <= id@ < final(self).next_resource_id as nat
           &&& !final(self).resources@.contains_key(id@)
           &&& no_prior_timer_registration(final(self).log@, id@, final(self).log@.len() as int)
           &&& no_prior_io_api_registration(final(self).log@, id@, final(self).log@.len() as int)

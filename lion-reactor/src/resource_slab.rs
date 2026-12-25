@@ -1,7 +1,4 @@
-use crate::resource_slot::ResourceSlot;
-use crate::resource_slot_wrapper::ResourceSlotWrapper;
 use crate::spec::types::{InstantView, ResourceIdView, ResourceSlotView, WakerView};
-use crate::types::{Instant, ResourceId, TimerEntry, Waker};
 use vstd::prelude::*;
 use vstd::iset::ISet;
 
@@ -51,8 +48,10 @@ pub closed spec fn derive_write_wakers(m: IMap<nat, ResourceSlotView>)
   )
 }
 
+/// What the registered resources are, for the proofs only. The resources themselves are in
+/// `IoResource` and `lion_timer_wheel::Timer`.
 pub struct ResourceSlab {
-  pub inner: lion_slab::Slab<ResourceSlotWrapper>,
+  pub inner: Ghost<IMap<nat, ResourceSlotView>>,
 }
 
 impl View for ResourceSlab {
@@ -65,7 +64,19 @@ impl View for ResourceSlab {
 
 impl ResourceSlab {
   pub open spec fn slab_wf(&self) -> bool {
-    self.inner.wf()
+    true
+  }
+
+  pub proof fn no_wakers(&self, k: nat)
+    requires !self@.contains_key(k),
+    ensures
+      !self.read_wakers_view().contains_key(k),
+      !self.write_wakers_view().contains_key(k),
+  {
+    reveal(ResourceSlab::read_wakers_view);
+    reveal(ResourceSlab::write_wakers_view);
+    reveal(derive_read_wakers);
+    reveal(derive_write_wakers);
   }
 
   pub proof fn timer_map_key_is_timer(&self, k: nat)
@@ -107,7 +118,7 @@ impl ResourceSlab {
       result.read_wakers_view() == IMap::<ResourceIdView, WakerView>::empty(),
       result.write_wakers_view() == IMap::<ResourceIdView, WakerView>::empty(),
   {
-    let inner = lion_slab::Slab::new();
+    let inner = Ghost(IMap::empty());
     let result = ResourceSlab { inner };
     proof {
       reveal(ResourceSlab::timer_set_view);
@@ -130,160 +141,7 @@ impl ResourceSlab {
     result
   }
 
-  #[inline]
-  pub fn p_insert_timer(&mut self, key: u64, entry: TimerEntry, waker: Waker)
-    requires old(self).slab_wf(),
-    ensures
-      final(self).slab_wf(),
-      final(self)@ == old(self)@.insert(key as nat, ResourceSlotView::Timer {
-        entry: entry@,
-        waker: waker@,
-      }),
-  {
-    let wrapper = ResourceSlotWrapper::new_timer(entry, waker);
-    self.inner.insert(key, wrapper);
-  }
-
-  pub fn p_insert_io(&mut self, key: u64)
-    requires old(self).slab_wf(),
-    ensures
-      final(self).slab_wf(),
-      final(self)@ == old(self)@.insert(key as nat, ResourceSlotView::Io {
-        read_waker: None,
-        write_waker: None,
-      }),
-  {
-    let wrapper = ResourceSlotWrapper::new_io();
-    self.inner.insert(key, wrapper);
-  }
-
-  #[inline]
-  pub fn p_remove(&mut self, key: u64) -> (was_some: bool)
-    requires old(self).slab_wf(),
-    ensures
-      final(self).slab_wf(),
-      final(self)@ == old(self)@.remove(key as nat),
-      was_some <==> old(self)@.contains_key(key as nat),
-  {
-    let result = self.inner.remove(key);
-    result.is_some()
-  }
-
-  pub fn p_set_read_waker(&mut self, key: u64, waker: Waker)
-    requires
-      old(self).slab_wf(),
-      old(self)@.contains_key(key as nat),
-      old(self)@[key as nat].is_io(),
-    ensures
-      final(self).slab_wf(),
-      final(self)@ == old(self)@.insert(key as nat, ResourceSlotView::Io {
-        read_waker: Some(waker@),
-        write_waker: old(self)@[key as nat].get_write_waker(),
-      }),
-  {
-    let ghost old_view = self@;
-    let ghost old_slot = self@[key as nat];
-    let old_wrapper = self.inner.remove(key).unwrap();
-    let new_wrapper = old_wrapper.with_read_waker(waker);
-    self.inner.insert(key, new_wrapper);
-    proof {
-      assert(self@ =~= old_view.insert(key as nat, new_wrapper@));
-    }
-  }
-
-  pub fn p_set_write_waker(&mut self, key: u64, waker: Waker)
-    requires
-      old(self).slab_wf(),
-      old(self)@.contains_key(key as nat),
-      old(self)@[key as nat].is_io(),
-    ensures
-      final(self).slab_wf(),
-      final(self)@ == old(self)@.insert(key as nat, ResourceSlotView::Io {
-        read_waker: old(self)@[key as nat].get_read_waker(),
-        write_waker: Some(waker@),
-      }),
-  {
-    let ghost old_view = self@;
-    let ghost old_slot = self@[key as nat];
-    let old_wrapper = self.inner.remove(key).unwrap();
-    let new_wrapper = old_wrapper.with_write_waker(waker);
-    self.inner.insert(key, new_wrapper);
-    proof {
-      assert(self@ =~= old_view.insert(key as nat, new_wrapper@));
-    }
-  }
-
-  pub fn p_get_timer_waker(&self, key: u64) -> (result: Option<Waker>)
-    ensures
-      (self@.contains_key(key as nat) && self@[key as nat].is_timer()) ==> {
-        result.is_some() &&
-        result.unwrap()@ == self@[key as nat].get_timer_waker()
-      },
-      !(self@.contains_key(key as nat) && self@[key as nat].is_timer()) ==>
-        result.is_none(),
-  {
-    let wrapper_opt = self.inner.get(key);
-    match wrapper_opt {
-      Some(wrapper) => {
-        if wrapper.is_timer() {
-          Some(wrapper.clone_timer_waker())
-        } else {
-          None
-        }
-      }
-      None => None,
-    }
-  }
-
-  pub fn p_get_read_waker(&self, key: u64) -> (result: Option<Waker>)
-    ensures
-      (self@.contains_key(key as nat) && self@[key as nat].is_io()
-        && self@[key as nat].get_read_waker().is_some()) ==> {
-        result.is_some() &&
-        result.unwrap()@ == self@[key as nat].get_read_waker().unwrap()
-      },
-      !(self@.contains_key(key as nat) && self@[key as nat].is_io()
-        && self@[key as nat].get_read_waker().is_some()) ==>
-        result.is_none(),
-  {
-    let wrapper_opt = self.inner.get(key);
-    match wrapper_opt {
-      Some(wrapper) => {
-        if wrapper.is_io() {
-          wrapper.clone_read_waker()
-        } else {
-          None
-        }
-      }
-      None => None,
-    }
-  }
-
-  pub fn p_get_write_waker(&self, key: u64) -> (result: Option<Waker>)
-    ensures
-      (self@.contains_key(key as nat) && self@[key as nat].is_io()
-        && self@[key as nat].get_write_waker().is_some()) ==> {
-        result.is_some() &&
-        result.unwrap()@ == self@[key as nat].get_write_waker().unwrap()
-      },
-      !(self@.contains_key(key as nat) && self@[key as nat].is_io()
-        && self@[key as nat].get_write_waker().is_some()) ==>
-        result.is_none(),
-  {
-    let wrapper_opt = self.inner.get(key);
-    match wrapper_opt {
-      Some(wrapper) => {
-        if wrapper.is_io() {
-          wrapper.clone_write_waker()
-        } else {
-          None
-        }
-      }
-      None => None,
-    }
-  }
-
-  pub fn v_set_read_waker(&mut self, key: u64, waker: Waker)
+  pub fn v_set_read_waker(&mut self, Ghost(key): Ghost<u64>, Ghost(waker): Ghost<WakerView>)
     requires
       old(self).slab_wf(),
       old(self)@.contains_key(key as nat),
@@ -291,8 +149,8 @@ impl ResourceSlab {
     ensures
       final(self).slab_wf(),
       final(self)@ == old(self)@.insert(key as nat,
-        ResourceSlotView::Io { read_waker: Some(waker@), write_waker: old(self)@[key as nat].get_write_waker() }),
-      final(self).read_wakers_view() == old(self).read_wakers_view().insert(key as nat, waker@),
+        ResourceSlotView::Io { read_waker: Some(waker), write_waker: old(self)@[key as nat].get_write_waker() }),
+      final(self).read_wakers_view() == old(self).read_wakers_view().insert(key as nat, waker),
       final(self).write_wakers_view() == old(self).write_wakers_view(),
       final(self).timer_set_view() == old(self).timer_set_view(),
       final(self).timer_map_view() == old(self).timer_map_view(),
@@ -300,8 +158,8 @@ impl ResourceSlab {
   {
     let ghost old_m = self@;
     let ghost k = key as nat;
-    self.p_set_read_waker(key, waker);
     proof {
+      self.inner@ = old_m.insert(k, ResourceSlotView::Io { read_waker: Some(waker), write_waker: old_m[k].get_write_waker() });
       reveal(ResourceSlab::timer_set_view);
       reveal(ResourceSlab::timer_map_view);
       reveal(ResourceSlab::timer_wakers_view);
@@ -319,7 +177,7 @@ impl ResourceSlab {
       assert(derive_timer_map(new_m) =~= derive_timer_map(old_m));
       assert(derive_timer_wakers(new_m) =~= derive_timer_wakers(old_m));
       assert(derive_write_wakers(new_m) =~= derive_write_wakers(old_m));
-      assert(derive_read_wakers(new_m) =~= derive_read_wakers(old_m).insert(k, waker@));
+      assert(derive_read_wakers(new_m) =~= derive_read_wakers(old_m).insert(k, waker));
       assert(derive_timer_set(new_m) =~= derive_timer_set(old_m)) by {
         assert forall |e: (InstantView, ResourceIdView, int)|
           derive_timer_set(new_m).contains(e) <==> derive_timer_set(old_m).contains(e)
@@ -341,7 +199,7 @@ impl ResourceSlab {
     }
   }
 
-  pub fn v_set_write_waker(&mut self, key: u64, waker: Waker)
+  pub fn v_set_write_waker(&mut self, Ghost(key): Ghost<u64>, Ghost(waker): Ghost<WakerView>)
     requires
       old(self).slab_wf(),
       old(self)@.contains_key(key as nat),
@@ -349,8 +207,8 @@ impl ResourceSlab {
     ensures
       final(self).slab_wf(),
       final(self)@ == old(self)@.insert(key as nat,
-        ResourceSlotView::Io { read_waker: old(self)@[key as nat].get_read_waker(), write_waker: Some(waker@) }),
-      final(self).write_wakers_view() == old(self).write_wakers_view().insert(key as nat, waker@),
+        ResourceSlotView::Io { read_waker: old(self)@[key as nat].get_read_waker(), write_waker: Some(waker) }),
+      final(self).write_wakers_view() == old(self).write_wakers_view().insert(key as nat, waker),
       final(self).read_wakers_view() == old(self).read_wakers_view(),
       final(self).timer_set_view() == old(self).timer_set_view(),
       final(self).timer_map_view() == old(self).timer_map_view(),
@@ -358,8 +216,8 @@ impl ResourceSlab {
   {
     let ghost old_m = self@;
     let ghost k = key as nat;
-    self.p_set_write_waker(key, waker);
     proof {
+      self.inner@ = old_m.insert(k, ResourceSlotView::Io { read_waker: old_m[k].get_read_waker(), write_waker: Some(waker) });
       reveal(ResourceSlab::timer_set_view);
       reveal(ResourceSlab::timer_map_view);
       reveal(ResourceSlab::timer_wakers_view);
@@ -376,7 +234,7 @@ impl ResourceSlab {
       assert(derive_timer_map(new_m) =~= derive_timer_map(old_m));
       assert(derive_timer_wakers(new_m) =~= derive_timer_wakers(old_m));
       assert(derive_read_wakers(new_m) =~= derive_read_wakers(old_m));
-      assert(derive_write_wakers(new_m) =~= derive_write_wakers(old_m).insert(k, waker@));
+      assert(derive_write_wakers(new_m) =~= derive_write_wakers(old_m).insert(k, waker));
       assert(derive_timer_set(new_m) =~= derive_timer_set(old_m)) by {
         assert forall |e: (InstantView, ResourceIdView, int)|
           derive_timer_set(new_m).contains(e) <==> derive_timer_set(old_m).contains(e)
@@ -400,9 +258,9 @@ impl ResourceSlab {
   #[inline]
   pub fn v_insert_timer_slot(
     &mut self,
-    key: u64,
-    entry: TimerEntry,
-    waker: Waker,
+    Ghost(key): Ghost<u64>,
+    Ghost(entry): Ghost<(InstantView, ResourceIdView, int)>,
+    Ghost(waker): Ghost<WakerView>,
   )
     requires
       old(self).slab_wf(),
@@ -410,17 +268,17 @@ impl ResourceSlab {
       old(self).timer_set_view().finite(),
     ensures
       final(self).slab_wf(),
-      final(self)@ == old(self)@.insert(key as nat, ResourceSlotView::Timer { entry: entry@, waker: waker@ }),
-      final(self).timer_set_view() == old(self).timer_set_view().insert(entry@),
+      final(self)@ == old(self)@.insert(key as nat, ResourceSlotView::Timer { entry, waker: waker }),
+      final(self).timer_set_view() == old(self).timer_set_view().insert(entry),
       final(self).timer_set_view().finite(),
-      final(self).timer_map_view() == old(self).timer_map_view().insert(key as nat, entry@),
-      final(self).timer_wakers_view() == old(self).timer_wakers_view().insert(key as nat, waker@),
+      final(self).timer_map_view() == old(self).timer_map_view().insert(key as nat, entry),
+      final(self).timer_wakers_view() == old(self).timer_wakers_view().insert(key as nat, waker),
       final(self).read_wakers_view() == old(self).read_wakers_view(),
       final(self).write_wakers_view() == old(self).write_wakers_view(),
   {
     let ghost old_m = self@;
-    self.p_insert_timer(key, entry, waker);
     proof {
+      self.inner@ = old_m.insert(key as nat, ResourceSlotView::Timer { entry, waker });
       reveal(ResourceSlab::timer_set_view);
       reveal(ResourceSlab::timer_map_view);
       reveal(ResourceSlab::timer_wakers_view);
@@ -434,31 +292,31 @@ impl ResourceSlab {
 
       let k = key as nat;
       let new_m = self@;
-      let slot = ResourceSlotView::Timer { entry: entry@, waker: waker@ };
+      let slot = ResourceSlotView::Timer { entry, waker: waker };
 
-      assert(derive_timer_map(new_m) =~= derive_timer_map(old_m).insert(k, entry@));
-      assert(derive_timer_wakers(new_m) =~= derive_timer_wakers(old_m).insert(k, waker@));
+      assert(derive_timer_map(new_m) =~= derive_timer_map(old_m).insert(k, entry));
+      assert(derive_timer_wakers(new_m) =~= derive_timer_wakers(old_m).insert(k, waker));
       assert(derive_read_wakers(new_m) =~= derive_read_wakers(old_m));
       assert(derive_write_wakers(new_m) =~= derive_write_wakers(old_m));
 
-      assert(derive_timer_set(new_m) =~= derive_timer_set(old_m).insert(entry@)) by {
+      assert(derive_timer_set(new_m) =~= derive_timer_set(old_m).insert(entry)) by {
         assert forall |e: (InstantView, ResourceIdView, int)|
-          derive_timer_set(new_m).contains(e) <==> derive_timer_set(old_m).insert(entry@).contains(e)
+          derive_timer_set(new_m).contains(e) <==> derive_timer_set(old_m).insert(entry).contains(e)
         by {
           if derive_timer_set(new_m).contains(e) {
             let witness = choose |w: nat| new_m.contains_key(w) && new_m[w].is_timer() && new_m[w].get_timer_entry() == e;
             if witness == k {
-              assert(e == entry@);
+              assert(e == entry);
             } else {
               assert(old_m.contains_key(witness));
               assert(old_m[witness] == new_m[witness]);
             }
           }
-          if derive_timer_set(old_m).insert(entry@).contains(e) {
-            if e == entry@ {
+          if derive_timer_set(old_m).insert(entry).contains(e) {
+            if e == entry {
               assert(new_m.contains_key(k));
               assert(new_m[k].is_timer());
-              assert(new_m[k].get_timer_entry() == entry@);
+              assert(new_m[k].get_timer_entry() == entry);
             } else {
               assert(derive_timer_set(old_m).contains(e));
               let witness = choose |w: nat| old_m.contains_key(w) && old_m[w].is_timer() && old_m[w].get_timer_entry() == e;
@@ -471,7 +329,7 @@ impl ResourceSlab {
     }
   }
 
-  pub fn v_insert_io_slot(&mut self, key: u64)
+  pub fn v_insert_io_slot(&mut self, Ghost(key): Ghost<u64>)
     requires
       old(self).slab_wf(),
       !old(self)@.contains_key(key as nat),
@@ -485,8 +343,8 @@ impl ResourceSlab {
       final(self).timer_wakers_view() == old(self).timer_wakers_view(),
   {
     let ghost old_m = self@;
-    self.p_insert_io(key);
     proof {
+      self.inner@ = old_m.insert(key as nat, ResourceSlotView::Io { read_waker: None, write_waker: None });
       reveal(ResourceSlab::timer_set_view);
       reveal(ResourceSlab::timer_map_view);
       reveal(ResourceSlab::timer_wakers_view);
@@ -529,7 +387,7 @@ impl ResourceSlab {
   }
 
   #[inline]
-  pub fn v_remove_timer_slot(&mut self, key: u64)
+  pub fn v_remove_timer_slot(&mut self, Ghost(key): Ghost<u64>)
     requires
       old(self).slab_wf(),
       old(self).timer_set_view().finite(),
@@ -555,8 +413,8 @@ impl ResourceSlab {
   {
     let ghost old_m = self@;
     let ghost k = key as nat;
-    let _ = self.p_remove(key);
     proof {
+      self.inner@ = old_m.remove(k);
       reveal(ResourceSlab::timer_set_view);
       reveal(ResourceSlab::timer_map_view);
       reveal(ResourceSlab::timer_wakers_view);
@@ -638,7 +496,7 @@ impl ResourceSlab {
     }
   }
 
-  pub fn v_remove_io_slot(&mut self, key: u64)
+  pub fn v_remove_io_slot(&mut self, Ghost(key): Ghost<u64>)
     requires
       old(self).slab_wf(),
       old(self).timer_set_view().finite(),
@@ -654,8 +512,8 @@ impl ResourceSlab {
   {
     let ghost old_m = self@;
     let ghost k = key as nat;
-    let _ = self.p_remove(key);
     proof {
+      self.inner@ = old_m.remove(k);
       reveal(ResourceSlab::timer_set_view);
       reveal(ResourceSlab::timer_map_view);
       reveal(ResourceSlab::timer_wakers_view);
@@ -693,134 +551,6 @@ impl ResourceSlab {
     }
   }
 
-  #[inline]
-  pub fn v_take_timer_waker(&self, key: u64) -> (result: Option<Waker>)
-    ensures
-      self.timer_wakers_view().contains_key(key as nat) ==> {
-        result.is_some() &&
-        result.unwrap()@ == self.timer_wakers_view()[key as nat]
-      },
-      !self.timer_wakers_view().contains_key(key as nat) ==> result.is_none(),
-  {
-    let result = self.p_get_timer_waker(key);
-    proof {
-      reveal(ResourceSlab::timer_wakers_view);
-      reveal(derive_timer_wakers);
-    }
-    result
-  }
-
-  pub fn v_get_read_waker(&self, key: u64) -> (result: Option<Waker>)
-    ensures
-      self.read_wakers_view().contains_key(key as nat) ==> {
-        result.is_some() &&
-        result.unwrap()@ == self.read_wakers_view()[key as nat]
-      },
-      !self.read_wakers_view().contains_key(key as nat) ==> result.is_none(),
-  {
-    let result = self.p_get_read_waker(key);
-    proof {
-      reveal(ResourceSlab::read_wakers_view);
-      reveal(derive_read_wakers);
-    }
-    result
-  }
-
-  pub fn v_get_write_waker(&self, key: u64) -> (result: Option<Waker>)
-    ensures
-      self.write_wakers_view().contains_key(key as nat) ==> {
-        result.is_some() &&
-        result.unwrap()@ == self.write_wakers_view()[key as nat]
-      },
-      !self.write_wakers_view().contains_key(key as nat) ==> result.is_none(),
-  {
-    let result = self.p_get_write_waker(key);
-    proof {
-      reveal(ResourceSlab::write_wakers_view);
-      reveal(derive_write_wakers);
-    }
-    result
-  }
 }
 
-}
-
-impl ResourceSlab {
-  #[inline]
-  fn get_slot(&self, key: u64) -> Option<&ResourceSlot> {
-    self.inner.get(key).map(|w| &w.inner)
-  }
-
-  #[inline]
-  fn get_slot_mut(&mut self, key: u64) -> Option<&mut ResourceSlot> {
-    self.inner.get_mut(key).map(|w| &mut w.inner)
-  }
-
-  #[inline]
-  pub fn contains(&self, key: u64) -> bool {
-    self.inner.get(key).is_some()
-  }
-
-  pub fn get_timer_entry(&self, key: u64) -> Option<TimerEntry> {
-    match self.get_slot(key) {
-      Some(ResourceSlot::Timer { entry, .. }) => Some(*entry),
-      _ => None,
-    }
-  }
-
-  pub fn take_timer_waker(&mut self, key: u64) -> Option<Waker> {
-    match self.get_slot_mut(key) {
-      Some(ResourceSlot::Timer { waker, .. }) => {
-        let w = waker.clone();
-        Some(w)
-      }
-      _ => None,
-    }
-  }
-
-  pub fn get_read_waker(&self, key: u64) -> Option<&Waker> {
-    match self.get_slot(key) {
-      Some(ResourceSlot::Io { read_waker, .. }) => read_waker.as_ref(),
-      _ => None,
-    }
-  }
-
-  pub fn get_write_waker(&self, key: u64) -> Option<&Waker> {
-    match self.get_slot(key) {
-      Some(ResourceSlot::Io { write_waker, .. }) => write_waker.as_ref(),
-      _ => None,
-    }
-  }
-
-  pub fn set_read_waker(&mut self, key: u64, waker: Waker) {
-    if let Some(ResourceSlot::Io { read_waker, .. }) = self.get_slot_mut(key) {
-      *read_waker = Some(waker);
-    }
-  }
-
-  pub fn set_write_waker(&mut self, key: u64, waker: Waker) {
-    if let Some(ResourceSlot::Io { write_waker, .. }) = self.get_slot_mut(key) {
-      *write_waker = Some(waker);
-    }
-  }
-
-  #[inline]
-  pub fn replace_timer_waker(&mut self, key: u64, new_waker: Waker) -> bool {
-    match self.inner.get_mut(key) {
-      Some(ResourceSlotWrapper { inner: ResourceSlot::Timer { waker, .. } }) => {
-        *waker = new_waker;
-        true
-      }
-      _ => false,
-    }
-  }
-
-  pub fn is_empty_timers(&self) -> bool {
-    for slot in &self.inner.inner {
-      if let Some(ResourceSlotWrapper { inner: ResourceSlot::Timer { .. } }) = slot {
-        return false;
-      }
-    }
-    true
-  }
 }

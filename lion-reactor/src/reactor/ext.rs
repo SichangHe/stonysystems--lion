@@ -1,77 +1,12 @@
 use crate::reactor::Reactor;
+use crate::io_resource::IoResource;
 use crate::spec::log::*;
+use crate::spec::types::ResourceIdView;
+use std::sync::Arc;
 use crate::types::{
-  Duration, Instant, Interest, IoEvent, IoMode, IoResult,
-  IoError, ResourceId, Source, Waker,
+  Duration, Instant, Interest, IoEvent, IoResult, ResourceId, Source, Waker,
 };
 use vstd::prelude::*;
-
-// The rid<->token codec, VERIFIED as an exact roundtrip (for any rid that
-// fits a usize, i.e. always on the 64-bit targets lion supports). Both the
-// registration and the poll-decode paths below go through this pair, so a
-// token seen by the OS decodes to exactly the rid that was registered; the
-// residual poll_events trust is mio itself (tokens returned faithfully,
-// readable/writable flags matching real readiness).
-verus! {
-
-pub fn encode_token_raw(rid: u64) -> (result: usize)
-  requires rid <= usize::MAX as u64,
-  ensures result as u64 == rid,
-{
-  rid as usize
-}
-
-pub fn decode_token_raw(raw: usize) -> (result: u64)
-  ensures result == raw as u64,
-{
-  raw as u64
-}
-
-pub proof fn token_roundtrip(rid: u64)
-  requires rid <= usize::MAX as u64,
-  ensures (rid as usize) as u64 == rid,
-{
-}
-
-}
-
-pub(crate) fn interest_to_mio(interest: Interest) -> mio::Interest {
-  match (interest.readable, interest.writable) {
-    (true, true) => mio::Interest::READABLE.add(mio::Interest::WRITABLE),
-    (true, false) => mio::Interest::READABLE,
-    (false, true) => mio::Interest::WRITABLE,
-    (false, false) => mio::Interest::READABLE,
-  }
-}
-
-fn collect_io_events(mio_events: &mio::event::Events) -> Vec<IoEvent> {
-  let mut events = Vec::with_capacity(64);
-  for e in mio_events.iter() {
-    let resource_id = ResourceId(decode_token_raw(e.token().0));
-    let error = e.is_error();
-    let read_closed = e.is_read_closed();
-    let write_closed = e.is_write_closed();
-    if e.is_readable() {
-      events.push(IoEvent {
-        resource_id,
-        mode: IoMode::Readable,
-        error,
-        read_closed,
-        write_closed,
-      });
-    }
-    if e.is_writable() {
-      events.push(IoEvent {
-        resource_id,
-        mode: IoMode::Writable,
-        error,
-        read_closed,
-        write_closed,
-      });
-    }
-  }
-  events
-}
 
 // Ghost-log action macro: the ONE definition of the "ghost-log shape" trusted
 // on the reactor side. Every expansion is an external_body method whose whole
@@ -96,6 +31,8 @@ macro_rules! reactor_log_action {
             final(self).wheel == old(self).wheel,
             final(self).resources == old(self).resources,
             final(self).free_rids == old(self).free_rids,
+            final(self).registrations == old(self).registrations,
+            final(self).io_wakers == old(self).io_wakers,
         { }
       }
     }
@@ -124,7 +61,7 @@ reactor_log_action! {
 }
 
 reactor_log_action! {
-  pub fn register_io_end_action(&mut self, source: &Source, interest: Interest, result: &IoResult<ResourceId>) =>
+  pub fn register_io_end_action(&mut self, source: &Source, interest: Interest, result: &IoResult<Arc<IoResource>>) =>
     ReactorEvent::Inbound(InboundCall::RegisterIoResource {
       source: source@, interest: interest@, result: Some(result@),
     })
@@ -197,58 +134,71 @@ verus! {
 
 impl Reactor {
   #[verifier::external_body]
-  pub fn register_io_source_action(
+  pub(crate) fn register_io_source_action(
     &mut self,
     source: &mut Source,
-    resource_id: ResourceId,
+    resource: &Arc<IoResource>,
     interest: Interest,
   ) -> (result: IoResult<()>)
+    requires
+      // `poll_events_action` tells resources apart by ID.
+      !old(self).registrations.resources().contains_key(resource@),
     ensures
+      final(self).registrations.resources() == if result is Ok {
+        old(self).registrations.resources().insert(resource@, **resource)
+      } else {
+        old(self).registrations.resources()
+      },
+      final(self).registrations.sources() == if result is Ok {
+        old(self).registrations.sources().insert(resource@, old(source)@)
+      } else {
+        old(self).registrations.sources()
+      },
       final(source)@ == old(source)@,
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::RegisterIoResource {
-        source: final(source)@, resource_id: resource_id@, interest: interest@, result: result@,
+        source: final(source)@, resource_id: resource@, interest: interest@, result: result@,
       })),
       final(self).next_resource_id == old(self).next_resource_id,
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
+      final(self).io_wakers == old(self).io_wakers,
   {
-    let registry = self.poll.inner.registry();
-    let mio_token = mio::Token(encode_token_raw(resource_id.0));
-    let mio_interest = interest_to_mio(interest);
-    match registry.register(source.inner, mio_token, mio_interest) {
-      Ok(()) => IoResult::Ok(()),
-      Err(e) => IoResult::Err(IoError { inner: e }),
-    }
+    self.registrations.driver().register(resource, source, interest)
   }
 
   #[verifier::external_body]
-  pub fn deregister_io_source_action(
+  pub(crate) fn deregister_io_source_action(
     &mut self,
     source: &mut Source,
-    resource_id: ResourceId,
+    resource: &Arc<IoResource>,
   ) -> (result: IoResult<()>)
+    requires
+      old(self).is_registered(**resource),
+      old(self).registrations.sources()[resource@] == old(source)@,
     ensures
+      final(self).registrations.resources() == old(self).registrations.resources(),
+      final(self).registrations.sources() == old(self).registrations.sources().remove(resource@),
       final(source)@ == old(source)@,
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::DeregisterIoResource {
-        source: final(source)@, resource_id: resource_id@, result: result@,
+        source: final(source)@, resource_id: resource@, result: result@,
       })),
       final(self).next_resource_id == old(self).next_resource_id,
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
+      final(self).io_wakers == old(self).io_wakers,
   {
-    let registry = self.poll.inner.registry();
-    match registry.deregister(source.inner) {
-      Ok(()) => IoResult::Ok(()),
-      Err(e) => IoResult::Err(IoError { inner: e }),
-    }
+    // SAFETY: as required.
+    unsafe { self.registrations.driver().deregister(resource, source) }
   }
 
   #[verifier::external_body]
-  pub fn poll_events_action(&mut self, timeout: Option<Duration>)
+  pub(crate) fn poll_events_action(&mut self, timeout: Option<Duration>)
     -> (result: IoResult<Vec<IoEvent>>)
     ensures
+      result matches IoResult::Ok(events) ==> forall |i: int| 0 <= i < events@.len() ==>
+        final(self).registrations.has((#[trigger] events@[i]).resource),
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::PollEvents {
         timeout: timeout.deep_view(),
         result: match result@ {
@@ -265,15 +215,11 @@ impl Reactor {
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
+      final(self).registrations.resources() == old(self).registrations.resources(),
+      final(self).registrations.sources() == old(self).registrations.sources(),
+      final(self).io_wakers == old(self).io_wakers,
   {
-    let std_timeout = timeout.map(|d| std::time::Duration::from_millis(d.as_millis()));
-    match self.poll.inner.poll(&mut self.events.inner, std_timeout) {
-      Ok(()) => {
-        let lion_events: Vec<IoEvent> = collect_io_events(&self.events.inner);
-        IoResult::Ok(lion_events)
-      }
-      Err(e) => IoResult::Err(IoError { inner: e }),
-    }
+    self.registrations.poll(timeout)
   }
 
   #[verifier::external_body]
@@ -286,6 +232,8 @@ impl Reactor {
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
+      final(self).registrations == old(self).registrations,
+      final(self).io_wakers == old(self).io_wakers,
   { }
 
   // Publishes the park-cycle clock observation to the thread-local cache in
@@ -313,6 +261,8 @@ impl Reactor {
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
+      final(self).registrations == old(self).registrations,
+      final(self).io_wakers == old(self).io_wakers,
       result.inner >= old(self).wheel.elapsed,
   {
     let raw = Instant::now();
@@ -328,7 +278,7 @@ impl Reactor {
 
   #[inline]
   #[verifier::external_body]
-  pub fn wake_task_action(&mut self, waker: &Waker, source_rid: ResourceId)
+  pub fn wake_task_action(&mut self, waker: Waker, source_rid: Ghost<ResourceIdView>)
     ensures
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::WakeTask {
         waker: waker@, source_rid: source_rid@,
@@ -337,8 +287,10 @@ impl Reactor {
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
+      final(self).registrations == old(self).registrations,
+      final(self).io_wakers == old(self).io_wakers,
   {
-    waker.inner.wake_by_ref();
+    waker.inner.wake();
   }
 }
 

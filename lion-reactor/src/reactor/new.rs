@@ -1,7 +1,8 @@
 use crate::reactor::Reactor;
 use crate::resource_slab::ResourceSlab;
+use crate::io_driver::Registrations;
 use lion_timer_wheel::TimerWheel;
-use crate::types::{InterruptHandle, InterruptHandleInner, IoError, IoEventQueue, IoResult, Poll};
+use crate::types::{InterruptHandle, IoResult};
 use crate::invariants::*;
 use crate::invariants::data_inv::*;
 use crate::spec::predicates::*;
@@ -10,36 +11,6 @@ use vstd::prelude::*;
 verus! {
 
 impl Reactor {
-  // The only remaining trust in construction: creating the OS handles (mio
-  // poll / event queue / cross-thread waker). No semantic ensures — an opaque
-  // effect. Everything downstream of these handles is assembled and PROVEN in
-  // `new` below.
-  #[verifier::external_body]
-  fn mio_setup() -> (result: IoResult<(Poll, IoEventQueue, InterruptHandle)>)
-  {
-    let poll = match mio::Poll::new() {
-      Ok(p) => p,
-      Err(e) => return IoResult::Err(IoError { inner: e }),
-    };
-
-    let events = mio::Events::with_capacity(1024);
-
-    let waker = match mio::Waker::new(poll.registry(), mio::Token(0)) {
-      Ok(w) => w,
-      Err(e) => return IoResult::Err(IoError { inner: e }),
-    };
-
-    let interrupt_handle = InterruptHandle {
-      inner: InterruptHandleInner::new(waker),
-    };
-
-    IoResult::Ok((
-      Poll { inner: poll },
-      IoEventQueue { inner: events },
-      interrupt_handle,
-    ))
-  }
-
   // VERIFIED base case: all 8 initialization invariants are PROVEN of the
   // freshly assembled reactor (empty ghost log, empty wheel/slab, next_rid = 1)
   // — formerly this whole function was external_body and the ensures were
@@ -58,27 +29,27 @@ impl Reactor {
             reactor.log@,
           ) &&
           wheel_slab_consistent(reactor.wheel@, reactor.resources.timer_map_view()) &&
+          reactor.wakers_held() &&
           reactor.wheel.full_wf() &&
           reactor.resources.slab_wf()
         },
         IoResult::Err(_) => true,
       }
   {
-    let handles = match Self::mio_setup() {
-      IoResult::Ok(t) => t,
+    let (registrations, interrupt_handle) = match Registrations::new() {
+      IoResult::Ok(r) => r,
       IoResult::Err(e) => return IoResult::Err(e),
     };
-    let (poll, events, interrupt_handle) = handles;
 
     let wheel = TimerWheel::new();
     let resources = ResourceSlab::new();
 
     let reactor = Reactor {
       next_resource_id: 1,
-      poll,
-      events,
       wheel,
       resources,
+      registrations,
+      io_wakers: Tracked(Map::tracked_empty()),
       log: Ghost(Seq::empty()),
       free_rids: Vec::new(),
       pending_deregister: None,
@@ -87,6 +58,7 @@ impl Reactor {
     proof {
       let l = reactor.log@;
       let nrid = reactor.next_resource_id as nat;
+      reactor.wheel.ids();
       assert(l.len() == 0);
       assert(reactor.free_rids@ =~= Seq::<u64>::empty());
 

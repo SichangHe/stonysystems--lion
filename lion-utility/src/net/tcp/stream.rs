@@ -10,8 +10,7 @@ use crate::net::addr::ToSocketAddrs;
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
 use lion_executor::create_reactor_waker_for_current;
-use lion_reactor::readiness;
-use lion_reactor::{Interest, IoResult, ReactorHandle, ResourceId, Source, Waker};
+use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source, Waker};
 use std::cell::UnsafeCell;
 use std::future::Future;
 use std::io::{ErrorKind, Read, Result, Write};
@@ -24,7 +23,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 pub struct TcpStream {
   inner: mio::net::TcpStream,
-  resource_id: ResourceId,
+  resource: Arc<IoResource>,
   kernel: IoKernel,
 }
 
@@ -50,14 +49,13 @@ impl TcpStream {
 
   pub(crate) fn from_mio(mut stream: mio::net::TcpStream) -> Result<TcpStream> {
     let handle = ReactorHandle::new();
-    let mut source = Source::new(&mut stream as &mut dyn mio::event::Source);
-    let resource_id = match handle.register_io_resource(&mut source, Interest::READABLE_WRITABLE) {
-      IoResult::Ok(id) => id,
+    let mut source = Source::new(&mut stream);
+    let resource = match handle.register_io_resource(&mut source, Interest::READABLE_WRITABLE) {
+      IoResult::Ok(resource) => resource,
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
     };
-    readiness::init_readiness(resource_id);
-    let kernel = IoKernel::new(resource_id.0);
-    Ok(TcpStream { inner: stream, resource_id, kernel })
+    let kernel = IoKernel::new(resource.id().0);
+    Ok(TcpStream { inner: stream, resource, kernel })
   }
 
   pub fn local_addr(&self) -> Result<SocketAddr> { self.inner.local_addr() }
@@ -65,10 +63,8 @@ impl TcpStream {
   pub fn set_nodelay(&self, nodelay: bool) -> Result<()> { self.inner.set_nodelay(nodelay) }
   pub fn nodelay(&self) -> Result<bool> { self.inner.nodelay() }
 
-  pub fn resource_id(&self) -> ResourceId { self.resource_id }
-
   pub fn poll_read_ready(&self, cx: &mut Context<'_>) -> Poll<Result<()>> {
-    if readiness::is_readable(self.resource_id) {
+    if self.resource.is_readable() {
       Poll::Ready(Ok(()))
     } else {
       cx.waker().wake_by_ref();
@@ -80,7 +76,7 @@ impl TcpStream {
     match f() {
       Ok(v) => Ok(v),
       Err(e) if e.kind() == ErrorKind::WouldBlock => {
-        readiness::clear_readable(self.resource_id);
+        self.resource.clear_readable();
         Err(e)
       }
       Err(e) => Err(e),
@@ -106,7 +102,7 @@ impl AsyncRead for TcpStream {
     let handle = ReactorHandle::new();
 
     // Observe the raw facts; the kernel decides Arm vs Complete.
-    let was_ready = readiness::is_readable(this.resource_id);
+    let was_ready = this.resource.is_readable();
     let mut would_block = false;
     let mut completed: Poll<Result<()>> = Poll::Ready(Ok(()));
     if was_ready {
@@ -117,14 +113,14 @@ impl AsyncRead for TcpStream {
       let len = unfilled.len();
       match this.inner.read(unfilled) {
         Ok(n) => {
-          if 0 < n && n < len { readiness::clear_readable(this.resource_id); }
+          if 0 < n && n < len { this.resource.clear_readable(); }
           unsafe { buf.assume_init(n); }
           buf.advance(n);
           completed = Poll::Ready(Ok(()));
         }
         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
           would_block = true;
-          readiness::clear_readable(this.resource_id);
+          this.resource.clear_readable();
         }
         Err(e) => { completed = Poll::Ready(Err(e)); }
       }
@@ -133,7 +129,7 @@ impl AsyncRead for TcpStream {
     match this.kernel.poll_step(IoMethod::Read, was_ready, would_block) {
       IoAction::Arm => {
         let waker = Waker::from_std(create_reactor_waker_for_current());
-        handle.set_waker(this.resource_id, Interest::READABLE, waker);
+        handle.set_waker(&this.resource, Interest::READABLE, waker);
         Poll::Pending
       }
       IoAction::Complete => completed,
@@ -146,19 +142,19 @@ impl AsyncWrite for TcpStream {
     let this = self.get_mut();
     let handle = ReactorHandle::new();
 
-    let was_ready = readiness::is_writable(this.resource_id);
+    let was_ready = this.resource.is_writable();
     let mut would_block = false;
     let mut completed: Poll<Result<usize>> = Poll::Ready(Ok(0));
     if was_ready {
       let len = buf.len();
       match this.inner.write(buf) {
         Ok(n) => {
-          if 0 < n && n < len { readiness::clear_writable(this.resource_id); }
+          if 0 < n && n < len { this.resource.clear_writable(); }
           completed = Poll::Ready(Ok(n));
         }
         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
           would_block = true;
-          readiness::clear_writable(this.resource_id);
+          this.resource.clear_writable();
         }
         Err(e) => { completed = Poll::Ready(Err(e)); }
       }
@@ -167,7 +163,7 @@ impl AsyncWrite for TcpStream {
     match this.kernel.poll_step(IoMethod::Write, was_ready, would_block) {
       IoAction::Arm => {
         let waker = Waker::from_std(create_reactor_waker_for_current());
-        handle.set_waker(this.resource_id, Interest::WRITABLE, waker);
+        handle.set_waker(&this.resource, Interest::WRITABLE, waker);
         Poll::Pending
       }
       IoAction::Complete => completed,
@@ -232,8 +228,9 @@ impl AsyncWrite for OwnedWriteHalf {
 impl Drop for TcpStream {
   fn drop(&mut self) {
     let handle = ReactorHandle::new();
-    let mut source = Source::new(&mut self.inner as &mut dyn mio::event::Source);
-    let _ = handle.deregister_io_resource(self.resource_id, &mut source);
+    let mut source = Source::new(&mut self.inner);
+    // SAFETY: `inner` was registered with it, and is dropped only once.
+    let _ = unsafe { handle.deregister_io_resource(&self.resource, &mut source) };
     self.kernel.drop_step();
   }
 }
@@ -249,14 +246,13 @@ impl Connect {
 
   fn new(mut mio_stream: mio::net::TcpStream) -> Result<Self> {
     let handle = ReactorHandle::new();
-    let mut source = Source::new(&mut mio_stream as &mut dyn mio::event::Source);
-    let resource_id = match handle.register_io_resource(&mut source, Interest::READABLE_WRITABLE) {
-      IoResult::Ok(id) => id,
+    let mut source = Source::new(&mut mio_stream);
+    let resource = match handle.register_io_resource(&mut source, Interest::READABLE_WRITABLE) {
+      IoResult::Ok(resource) => resource,
       IoResult::Err(e) => return Err(std::io::Error::new(ErrorKind::Other, format!("{:?}", e))),
     };
-    readiness::init_readiness(resource_id);
-    let kernel = IoKernel::new(resource_id.0);
-    Ok(Connect { stream: Some(TcpStream { inner: mio_stream, resource_id, kernel }) })
+    let kernel = IoKernel::new(resource.id().0);
+    Ok(Connect { stream: Some(TcpStream { inner: mio_stream, resource, kernel }) })
   }
 }
 
@@ -267,7 +263,7 @@ impl Future for Connect {
     let stream = self.stream.as_ref().expect("Connect polled after completion");
     let handle = ReactorHandle::new();
 
-    if readiness::is_writable(stream.resource_id) {
+    if stream.resource.is_writable() {
       if let Some(e) = stream.inner.take_error()? {
         return Poll::Ready(Err(e));
       }
@@ -285,14 +281,14 @@ impl Future for Connect {
           // Not connected yet: the flag we saw was the optimistic init (or a
           // stale signal); consume it before arming so the next wake is
           // edge-driven.
-          readiness::clear_writable(stream.resource_id);
+          stream.resource.clear_writable();
         }
         Err(e) => return Poll::Ready(Err(e)),
       }
     }
 
     let waker = Waker::from_std(create_reactor_waker_for_current());
-    handle.set_waker(stream.resource_id, Interest::WRITABLE, waker);
+    handle.set_waker(&stream.resource, Interest::WRITABLE, waker);
     Poll::Pending
   }
 }

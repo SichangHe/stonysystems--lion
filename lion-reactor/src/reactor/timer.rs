@@ -1,5 +1,7 @@
 use crate::reactor::Reactor;
-use crate::types::{Instant, IoResult, ResourceId, TimerEntry, Waker};
+use crate::types::{Instant, IoResult, ResourceId, Waker};
+use lion_timer_wheel::{Entry, Timer};
+use std::sync::Arc;
 use crate::spec::types::{InstantView, ResourceIdView, WakerView};
 use crate::invariants::*;
 use crate::invariants::data_inv::*;
@@ -15,11 +17,9 @@ use vstd::prelude::*;
 verus! {
 
 impl Reactor {
-  #[inline]
-  pub fn register_timer(&mut self, deadline: Instant, waker: Waker)
-    -> (result: IoResult<ResourceId>)
+  /// The part of `register_timer` besides the wheel.
+  fn note_register_timer(&mut self, deadline: Instant, waker: &Waker) -> (result: IoResult<ResourceId>)
     requires
-      old(self).wheel.full_wf(),
       old(self).resources.slab_wf(),
       reactor_wf(old(self).log@, old(self).next_resource_id as nat),
       timer_impl_inv(old(self).resources.timer_set_view(), old(self).resources.timer_map_view(), old(self).next_resource_id as nat),
@@ -31,13 +31,7 @@ impl Reactor {
         old(self).log@,
       ),
       deadline@ > max_timestamp_up_to(old(self).log@, old(self).log@.len() as int),
-      wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
-      old(self).wheel.pending@.len() == 0,
-      deadline.inner > old(self).wheel.elapsed,
     ensures
-      final(self).wheel.full_wf(),
-      final(self).wheel.pending@.len() == 0,
-      final(self).wheel.elapsed == old(self).wheel.elapsed,
       final(self).resources.slab_wf(),
       reactor_wf(final(self).log@, final(self).next_resource_id as nat),
       timer_impl_inv(final(self).resources.timer_set_view(), final(self).resources.timer_map_view(), final(self).next_resource_id as nat),
@@ -48,7 +42,26 @@ impl Reactor {
         final(self).resources.timer_wakers_view(), final(self).resources.read_wakers_view(), final(self).resources.write_wakers_view(),
         final(self).log@,
       ),
-      wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
+      final(self).wheel == old(self).wheel,
+      final(self).registrations == old(self).registrations,
+      final(self).io_wakers == old(self).io_wakers,
+      final(self).next_resource_id >= old(self).next_resource_id,
+      final(self).resources.read_wakers_view() == old(self).resources.read_wakers_view(),
+      final(self).resources.write_wakers_view() == old(self).resources.write_wakers_view(),
+      match result {
+        IoResult::Ok(id) => {
+          let entry = final(self).resources.timer_map_view()[id@];
+          &&& !old(self).resources.timer_map_view().contains_key(id@)
+          &&& id@ >= old(self).next_resource_id
+          &&& entry.0 == deadline@
+          &&& final(self).resources.timer_map_view() == old(self).resources.timer_map_view().insert(id@, entry)
+          &&& final(self).resources.timer_wakers_view() == old(self).resources.timer_wakers_view().insert(id@, waker@)
+        },
+        IoResult::Err(_) => {
+          &&& final(self).resources.timer_map_view() == old(self).resources.timer_map_view()
+          &&& final(self).resources.timer_wakers_view() == old(self).resources.timer_wakers_view()
+        },
+      },
   {
     let ghost old_log = self.log@;
     let ghost old_ts = self.resources.timer_set_view();
@@ -58,7 +71,7 @@ impl Reactor {
     let ghost old_ww = self.resources.write_wakers_view();
     let ghost old_next_rid = self.next_resource_id as nat;
 
-    self.register_timer_begin_action(deadline, &waker);
+    self.register_timer_begin_action(deadline, waker);
 
     let ghost log_mid = self.log@;
 
@@ -80,7 +93,7 @@ impl Reactor {
       IoResult::Ok(resource_id) => {
         let ghost rid = resource_id@;
         let log_index: Ghost<int> = Ghost(self.log@.len() as int);
-        let entry = TimerEntry { deadline, resource_id, log_index };
+        let ghost entry = (deadline@, rid, log_index@);
 
         proof {
           assert(!self.resources@.contains_key(rid));
@@ -91,8 +104,7 @@ impl Reactor {
           assert(!old_tm.contains_key(rid));
         }
 
-        self.resources.v_insert_timer_slot(resource_id.0, entry, waker.clone());
-        self.wheel.insert(resource_id.0, deadline.inner);
+        self.resources.v_insert_timer_slot(Ghost(resource_id.0), Ghost(entry), Ghost(waker@));
 
         proof {
           free_rids_wf_preserved_by_resource_insert(self.free_rids@, log_mid, old(self).resources@, new_next_rid, rid, self.resources@[rid]);
@@ -109,7 +121,7 @@ impl Reactor {
     let ghost pre_end_free_rids = self.free_rids@;
     let ghost pre_end_resources = self.resources@;
 
-    self.register_timer_end_action(deadline, &waker, &result);
+    self.register_timer_end_action(deadline, waker, &result);
 
     let ghost log_final = self.log@;
 
@@ -186,29 +198,6 @@ impl Reactor {
             }
           }
 
-          assert(wheel_slab_consistent(self.wheel@, pre_end_tm)) by {
-            let new_wheel = self.wheel@;
-            assert(new_wheel =~= old(self).wheel@.insert(rid, deadline@ as int));
-            assert(pre_end_tm =~= old_tm.insert(rid, new_entry));
-            assert forall |r: nat| #![auto] new_wheel.contains_key(r) <==> pre_end_tm.contains_key(r) by {
-              if r == rid {
-              } else {
-                assert(new_wheel.contains_key(r) <==> old(self).wheel@.contains_key(r));
-                assert(pre_end_tm.contains_key(r) <==> old_tm.contains_key(r));
-              }
-            };
-            assert forall |r: nat| #![auto] new_wheel.contains_key(r) implies new_wheel[r] == pre_end_tm[r].0 by {
-              if r == rid {
-                assert(new_wheel[r] == deadline@ as int);
-                assert(pre_end_tm[r] == new_entry);
-                assert(new_entry.0 == deadline_val);
-              } else {
-                assert(new_wheel[r] == old(self).wheel@[r]);
-                assert(pre_end_tm[r] == old_tm[r]);
-                assert(old(self).wheel@[r] == old_tm[r].0);
-              }
-            };
-          };
         }
         IoResult::Err(_) => {
           data_inv_preserved_by_harmless_event(old_ts, old_tm, old_tw, old_rw, old_ww, log_mid, end_event);
@@ -226,8 +215,10 @@ impl Reactor {
     result
   }
 
+  /// `timer` is a timer of this wheel, but not in it.
   #[inline]
-  pub fn deregister_timer(&mut self, resource_id: ResourceId)
+  pub fn register_timer(&mut self, timer: &Arc<Timer>, deadline: Instant, waker: Waker)
+    -> (result: IoResult<ResourceId>)
     requires
       old(self).wheel.full_wf(),
       old(self).resources.slab_wf(),
@@ -240,9 +231,13 @@ impl Reactor {
         old(self).resources.timer_wakers_view(), old(self).resources.read_wakers_view(), old(self).resources.write_wakers_view(),
         old(self).log@,
       ),
-      old(self).resources.timer_map_view().contains_key(resource_id@),
+      deadline@ > max_timestamp_up_to(old(self).log@, old(self).log@.len() as int),
       wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
       old(self).wheel.pending@.len() == 0,
+      deadline.inner > old(self).wheel.elapsed,
+      old(self).wakers_held(),
+      old(self).wheel.places@.contains_key(timer.id()),
+      !old(self).wheel.places.holds(timer.id()),
     ensures
       final(self).wheel.full_wf(),
       final(self).wheel.pending@.len() == 0,
@@ -258,6 +253,61 @@ impl Reactor {
         final(self).log@,
       ),
       wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
+      final(self).wakers_held(),
+      result matches IoResult::Ok(id) ==> {
+        &&& final(self).wheel.is_pair(**timer, id.0)
+        &&& final(self).wheel.places.holds(timer.id())
+        &&& final(self).wheel.get_entry(id.0) == Some(
+              Entry { deadline: deadline.inner, timer: *timer, waker: waker.inner, id: Ghost(id.0) })
+      },
+  {
+    let result = self.note_register_timer(deadline, &waker);
+    if let IoResult::Ok(id) = &result {
+      proof {
+        self.wheel.ids();
+        assert(self.wheel@.contains_key(id@) == old(self).resources.timer_map_view().contains_key(id@));
+      }
+      self.wheel.insert(timer.clone(), Ghost(id.0), deadline.inner, waker.inner);
+    }
+    result
+  }
+
+  /// The part of `deregister_timer` besides the wheel.
+  fn note_deregister_timer(&mut self, resource_id: ResourceId)
+    requires
+      old(self).resources.slab_wf(),
+      reactor_wf(old(self).log@, old(self).next_resource_id as nat),
+      timer_impl_inv(old(self).resources.timer_set_view(), old(self).resources.timer_map_view(), old(self).next_resource_id as nat),
+      slab_alloc_inv(old(self).resources@, old(self).next_resource_id as nat),
+      free_rids_wf(old(self).free_rids@, old(self).log@, old(self).resources@, old(self).next_resource_id as nat),
+      data_inv(
+        old(self).resources.timer_set_view(), old(self).resources.timer_map_view(),
+        old(self).resources.timer_wakers_view(), old(self).resources.read_wakers_view(), old(self).resources.write_wakers_view(),
+        old(self).log@,
+      ),
+      old(self).resources.timer_map_view().contains_key(resource_id@),
+    ensures
+      final(self).resources.slab_wf(),
+      reactor_wf(final(self).log@, final(self).next_resource_id as nat),
+      timer_impl_inv(final(self).resources.timer_set_view(), final(self).resources.timer_map_view(), final(self).next_resource_id as nat),
+      slab_alloc_inv(final(self).resources@, final(self).next_resource_id as nat),
+      free_rids_wf(final(self).free_rids@, final(self).log@, final(self).resources@, final(self).next_resource_id as nat),
+      data_inv(
+        final(self).resources.timer_set_view(), final(self).resources.timer_map_view(),
+        final(self).resources.timer_wakers_view(), final(self).resources.read_wakers_view(), final(self).resources.write_wakers_view(),
+        final(self).log@,
+      ),
+      final(self).wheel == old(self).wheel,
+      final(self).registrations == old(self).registrations,
+      final(self).io_wakers == old(self).io_wakers,
+      final(self).next_resource_id >= old(self).next_resource_id,
+      final(self).resources.read_wakers_view() == old(self).resources.read_wakers_view(),
+      final(self).resources.write_wakers_view() == old(self).resources.write_wakers_view(),
+      final(self).resources.timer_map_view() == old(self).resources.timer_map_view().remove(resource_id@),
+      final(self).resources.timer_wakers_view() == old(self).resources.timer_wakers_view().remove(resource_id@),
+      final(self).next_resource_id == old(self).next_resource_id,
+      max_timestamp_up_to(final(self).log@, final(self).log@.len() as int)
+        == max_timestamp_up_to(old(self).log@, old(self).log@.len() as int),
   {
     let ghost old_log = self.log@;
     let ghost old_ts = self.resources.timer_set_view();
@@ -271,12 +321,11 @@ impl Reactor {
 
     let ghost log_after = self.log@;
 
-    self.wheel.remove(resource_id.0);
     proof {
       assert(self.resources.timer_map_view() == old_tm);
       self.resources.timer_map_key_is_timer(rid);
     }
-    self.resources.v_remove_timer_slot(resource_id.0);
+    self.resources.v_remove_timer_slot(Ghost(resource_id.0));
     // [RID-REUSE DISABLED — restore when generational ids are added]
     // self.free_rids.push(resource_id.0);
 
@@ -287,6 +336,8 @@ impl Reactor {
     proof {
       let begin_event = log_after[old_log.len() as int];
       assert(log_after == old_log.push(begin_event));
+      max_timestamp_up_to_push(old_log, begin_event, old_log.len() as int);
+      assert(max_timestamp_up_to(log_after, log_after.len() as int) == max_timestamp_up_to(old_log, old_log.len() as int));
 
       reactor_inv_preserved_by_non_trigger(old_log, begin_event);
       reactor_ext_inv_preserved_by_non_trigger(old_log, begin_event);
@@ -368,21 +419,6 @@ impl Reactor {
         assert(old_tw.remove(rid) =~= old_tw);
       }
 
-      assert(wheel_slab_consistent(self.wheel@, new_tm)) by {
-        let new_wheel = self.wheel@;
-        assert(new_wheel =~= old(self).wheel@.remove(rid));
-        assert forall |r: nat| #![auto] new_wheel.contains_key(r) <==> new_tm.contains_key(r) by {
-          assert(new_wheel.contains_key(r) <==> (r != rid && old(self).wheel@.contains_key(r)));
-          assert(new_tm.contains_key(r) <==> (r != rid && old_tm.contains_key(r)));
-        };
-        assert forall |r: nat| #![auto] new_wheel.contains_key(r) implies new_wheel[r] == new_tm[r].0 by {
-          assert(r != rid);
-          assert(new_wheel[r] == old(self).wheel@[r]);
-          assert(new_tm[r] == old_tm[r]);
-          assert(old(self).wheel@[r] == old_tm[r].0);
-        };
-      };
-
       assert(old_tm.contains_key(rid));
       let entry = old_tm[rid];
       assert(old_ts.contains(entry));
@@ -412,6 +448,119 @@ impl Reactor {
     }
   }
 
+  /// `timer` is in the wheel under this ID. Returns its entry: dropping a waker can run any
+  /// code, so do that when nothing borrows the reactor.
+  #[inline]
+  pub fn deregister_timer(&mut self, resource_id: ResourceId, timer: &Timer) -> (result: Option<Entry>)
+    requires
+      old(self).wheel.full_wf(),
+      old(self).resources.slab_wf(),
+      reactor_wf(old(self).log@, old(self).next_resource_id as nat),
+      timer_impl_inv(old(self).resources.timer_set_view(), old(self).resources.timer_map_view(), old(self).next_resource_id as nat),
+      slab_alloc_inv(old(self).resources@, old(self).next_resource_id as nat),
+      free_rids_wf(old(self).free_rids@, old(self).log@, old(self).resources@, old(self).next_resource_id as nat),
+      data_inv(
+        old(self).resources.timer_set_view(), old(self).resources.timer_map_view(),
+        old(self).resources.timer_wakers_view(), old(self).resources.read_wakers_view(), old(self).resources.write_wakers_view(),
+        old(self).log@,
+      ),
+      old(self).resources.timer_map_view().contains_key(resource_id@),
+      wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
+      old(self).wheel.pending@.len() == 0,
+      old(self).wakers_held(),
+      old(self).wheel.is_pair(*timer, resource_id.0),
+    ensures
+      final(self).wheel.full_wf(),
+      final(self).wheel.pending@.len() == 0,
+      final(self).wheel.elapsed == old(self).wheel.elapsed,
+      final(self).resources.slab_wf(),
+      reactor_wf(final(self).log@, final(self).next_resource_id as nat),
+      timer_impl_inv(final(self).resources.timer_set_view(), final(self).resources.timer_map_view(), final(self).next_resource_id as nat),
+      slab_alloc_inv(final(self).resources@, final(self).next_resource_id as nat),
+      free_rids_wf(final(self).free_rids@, final(self).log@, final(self).resources@, final(self).next_resource_id as nat),
+      data_inv(
+        final(self).resources.timer_set_view(), final(self).resources.timer_map_view(),
+        final(self).resources.timer_wakers_view(), final(self).resources.read_wakers_view(), final(self).resources.write_wakers_view(),
+        final(self).log@,
+      ),
+      wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
+      final(self).wakers_held(),
+      final(self).wheel.is_pair(*timer, resource_id.0),
+      !final(self).wheel.places.holds(timer.id()),
+      final(self).wheel.elapsed == old(self).wheel.elapsed,
+      max_timestamp_up_to(final(self).log@, final(self).log@.len() as int)
+        == max_timestamp_up_to(old(self).log@, old(self).log@.len() as int),
+  {
+    self.note_deregister_timer(resource_id);
+    self.wheel.remove(timer, Ghost(resource_id.0))
+  }
+
+  /// `timer` is in the wheel under `old_id`, with this deadline. It gets a new ID and waker.
+  /// Drop what this returns when nothing borrows the reactor.
+  #[inline]
+  pub fn renew_timer(&mut self, old_id: ResourceId, timer: &Timer, deadline: Instant, waker: Waker)
+    -> (result: (IoResult<ResourceId>, Option<Waker>))
+    requires
+      old(self).wheel.full_wf(),
+      old(self).resources.slab_wf(),
+      reactor_wf(old(self).log@, old(self).next_resource_id as nat),
+      timer_impl_inv(old(self).resources.timer_set_view(), old(self).resources.timer_map_view(), old(self).next_resource_id as nat),
+      slab_alloc_inv(old(self).resources@, old(self).next_resource_id as nat),
+      free_rids_wf(old(self).free_rids@, old(self).log@, old(self).resources@, old(self).next_resource_id as nat),
+      data_inv(
+        old(self).resources.timer_set_view(), old(self).resources.timer_map_view(),
+        old(self).resources.timer_wakers_view(), old(self).resources.read_wakers_view(), old(self).resources.write_wakers_view(),
+        old(self).log@,
+      ),
+      deadline@ > max_timestamp_up_to(old(self).log@, old(self).log@.len() as int),
+      wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
+      old(self).wheel.pending@.len() == 0,
+      deadline.inner > old(self).wheel.elapsed,
+      old(self).wakers_held(),
+      old(self).resources.timer_map_view().contains_key(old_id@),
+      old(self).resources.timer_map_view()[old_id@].0 == deadline@,
+      old(self).wheel.is_pair(*timer, old_id.0),
+    ensures
+      final(self).wheel.full_wf(),
+      final(self).wheel.pending@.len() == 0,
+      final(self).wheel.elapsed == old(self).wheel.elapsed,
+      final(self).resources.slab_wf(),
+      reactor_wf(final(self).log@, final(self).next_resource_id as nat),
+      timer_impl_inv(final(self).resources.timer_set_view(), final(self).resources.timer_map_view(), final(self).next_resource_id as nat),
+      slab_alloc_inv(final(self).resources@, final(self).next_resource_id as nat),
+      free_rids_wf(final(self).free_rids@, final(self).log@, final(self).resources@, final(self).next_resource_id as nat),
+      data_inv(
+        final(self).resources.timer_set_view(), final(self).resources.timer_map_view(),
+        final(self).resources.timer_wakers_view(), final(self).resources.read_wakers_view(), final(self).resources.write_wakers_view(),
+        final(self).log@,
+      ),
+      wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
+      final(self).wakers_held(),
+      result.0 matches IoResult::Ok(id) ==> {
+        &&& final(self).wheel.is_pair(*timer, id.0)
+        &&& final(self).wheel.places.holds(timer.id())
+        &&& final(self).wheel.get_entry(id.0) matches Some(e)
+        &&& e.deadline == deadline.inner && e.timer.id() == timer.id() && e.waker == waker.inner
+      },
+  {
+    proof { self.wheel.ids(); }
+    self.note_deregister_timer(old_id);
+    let result = self.note_register_timer(deadline, &waker);
+    match result {
+      IoResult::Ok(id) => {
+        let old_waker = self.wheel.renew(timer, Ghost(old_id.0), Ghost(id.0), waker.inner);
+        (IoResult::Ok(id), Some(Waker { inner: old_waker }))
+      }
+      IoResult::Err(e) => {
+        let old_waker = match self.wheel.remove(timer, Ghost(old_id.0)) {
+          Some(entry) => Some(Waker { inner: entry.waker }),
+          None => None,
+        };
+        (IoResult::Err(e), old_waker)
+      }
+    }
+  }
+
   #[verifier::external_body]
   pub fn next_deadline(&self) -> (result: Option<Instant>)
   {
@@ -425,11 +574,10 @@ impl Reactor {
   #[inline]
   pub fn flush_pending_deregister(&mut self)
   {
-    if let Some((rid, _)) = self.pending_deregister.take() {
-      self.wheel.remove(rid);
-      self.resources.v_remove_timer_slot(rid);
-      // [RID-REUSE DISABLED — restore when generational ids are added]
-      // self.free_rids.push(rid);
+    if let Some((resource_id, timer)) = self.pending_deregister.take() {
+      if self.wheel.contains(&timer) {
+        self.deregister_timer(resource_id, &timer);
+      }
     }
   }
 }
