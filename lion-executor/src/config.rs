@@ -1,3 +1,4 @@
+use std::sync::OnceLock;
 use vstd::prelude::*;
 
 verus! {
@@ -7,6 +8,8 @@ pub struct RuntimeConfig {
   pub event_interval: usize,
   /// How many tasks a steal takes at most. 0: this worker never steals.
   pub steal_limit: usize,
+  /// A task that comes to a busy worker wakes a sleeping one only if more than so many tasks wait there then, itself included.
+  pub wake_limit: usize,
 }
 
 impl RuntimeConfig {
@@ -24,6 +27,19 @@ impl Default for RuntimeConfig {
   Self {
     event_interval: 128,
     steal_limit: 128,
+    wake_limit: wake_limit(),
   }
   }
+}
+
+/// What `RuntimeBuilder::wake_limit` is if neither the program nor `LION_WAKE_LIMIT` sets it.
+pub const DEFAULT_WAKE_LIMIT: usize = 1;
+
+/// `LION_WAKE_LIMIT`, read once, or the default.
+fn wake_limit() -> usize {
+  static LIMIT: OnceLock<usize> = OnceLock::new();
+  *LIMIT.get_or_init(|| match std::env::var_os("LION_WAKE_LIMIT") {
+    Some(n) => n.to_str().and_then(|n| n.parse().ok()).expect("LION_WAKE_LIMIT must be a number"),
+    None => DEFAULT_WAKE_LIMIT,
+  })
 }

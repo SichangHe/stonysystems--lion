@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/crew.rs b/lion-executor/src/crew.rs
-index 04d73a7..cdceeec 100644
+index c289ddf..7e7b6e1 100644
 --- a/lion-executor/src/crew.rs
 +++ b/lion-executor/src/crew.rs
-@@ -124,7 +124,7 @@ impl Member {
+@@ -134,7 +134,7 @@ impl Member {
      let Some(one) = one else { return };
      // Its reactor has called the waker, so it is awake, and has left the list by this.
      if on_own_thread && one == self.me { return LISTED.set(false); }

@@ -30,6 +30,7 @@ use std::cell::{OnceCell, RefCell};
 use std::sync::Arc;
 use lion_reactor::{InterruptHandle, Reactor, ReactorId};
 use config::RuntimeConfig;
+pub use config::DEFAULT_WAKE_LIMIT;
 use current::{Built, Entry};
 use handle::InnerHandle;
 pub use local_set::{BlockOn, LocalEnterGuard, LocalSet};
@@ -242,6 +243,19 @@ impl RuntimeBuilder {
   pub fn steal_limit(mut self, n: usize) -> Self {
     assert!(n > 0, "steal_limit must be > 0: see `never_steal`");
     self.config.steal_limit = n;
+    self
+  }
+
+  /// For the workers of one runtime, all with the same `n`: a task that comes to a busy worker wakes a sleeping one, which steals, only if more than `n` tasks
+  /// then wait there, itself included. 0: always.
+  ///
+  /// Two tasks that wake each other in turn stay on one worker with 1, which is much faster. The price: beside a poll that runs on for long, up to `n` tasks
+  /// may wait until it ends, or up to 100 ms, though other workers sleep. If your tasks
+  /// block for long, give that work to `spawn_blocking`, or use 0.
+  ///
+  /// The default is `DEFAULT_WAKE_LIMIT`, or the number in the environment variable `LION_WAKE_LIMIT`, for trials. What the program sets goes before both.
+  pub fn wake_limit(mut self, n: usize) -> Self {
+    self.config.wake_limit = n;
     self
   }
 

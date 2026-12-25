@@ -4,14 +4,18 @@
 //! This remembers only who sleeps, and nothing about tasks: for those, workers look into the queues, which are always right. The rules:
 //!
 //! 1. **A task comes** (`has_task`) to a worker in the list of sleepers: whoever sent it takes that worker out, *then* ends its sleep. Is the worker not
-//!    in the list, then any other one from the list. Always in this order, also if the sleep was ended before: a sender may be slow, and the worker sleep again.
+//!    in the list, then any other one from the list, but only if more than `limit` tasks wait there now, the new one included. Always in this order, also if the sleep was ended before: a sender may be slow, and the worker sleep again.
 //! 2. **A worker that somebody took out of the list, or that is about to steal**, looks into all queues, its own too, right before its next poll
 //!    (`before_poll`). If a task waits, it takes the next one out of the list and wakes it. What it stole is in its own queue by then.
 //! 3. **Before a sleep** a worker enters the list, and then looks into the queues of all others (`Executor::park`). If it sees a task, it does not sleep.
 //! 4. **A worker steals** only as its first turn after such a look that saw a task, and once (`Executor::may_steal`). So rule 2 holds for each thief. Else nobody
 //!    would hear of the tasks that it had in its hands, between two locks, while another one looked.
 //!
-//! **Why no task is overlooked.** Whoever sends a task takes a worker out of the list, unless the list is empty. Who enters later looks after that, and sees the
+//! **The limit** keeps tasks that wake each other in turn on one worker. It counts all tasks that wait at the busy worker, wherever they came from. Up to `limit` of
+//! them may wait there, while others sleep, until the poll ends or a sleeper looks by itself, up to 100 ms. Rules 2 and 3 have no limit: once a worker is awake, it
+//! may steal a single task. So a task that came to a sleeper always ends that one's sleep.
+//!
+//! **Why no task is overlooked** (limit 0)**.** Whoever sends a task takes a worker out of the list, unless the list is empty. Who enters later looks after that, and sees the
 //! task. Who was taken out either takes the task, or sees it in the look of rule 2, or somebody has taken it. All orders of these
 //! steps were tried with a program, for 2 and 3 workers. Each rule is needed, as is each half of rule 1.
 //!
@@ -36,6 +40,8 @@ pub(crate) struct Crew {
   sleepers: Mutex<Vec<u16>>,
   /// The length of `sleepers`, to read without the lock.
   n_sleepers: AtomicUsize,
+  /// See rule 1. 0: none.
+  limit: usize,
 }
 
 /// One worker, as its `WakeCtx` knows it.
@@ -65,9 +71,9 @@ impl Drop for Leaves {
 }
 
 impl Crew {
-  pub(crate) fn new(interrupts: Vec<InterruptHandle>) -> Arc<Self> {
+  pub(crate) fn new(interrupts: Vec<InterruptHandle>, limit: usize) -> Arc<Self> {
     let sleepers = Mutex::new(Vec::with_capacity(interrupts.len()));
-    Arc::new(Crew { interrupts, sleepers, n_sleepers: AtomicUsize::new(0) })
+    Arc::new(Crew { interrupts, sleepers, n_sleepers: AtomicUsize::new(0), limit })
   }
 
   fn change<R>(&self, f: impl FnOnce(&mut Vec<u16>) -> R) -> R {
@@ -114,12 +120,16 @@ impl Member {
     MUST_LOOK.set(saw_task || !was_in);
   }
 
-  /// Rule 1: a task joined the queue of this worker, whose sleep the caller has ended.
-  pub(crate) fn has_task(&self, on_own_thread: bool) {
+  /// Rule 1: a task joined the queue of this worker, whose sleep the caller has ended. `n_waiting`: how many wait there now.
+  pub(crate) fn has_task(&self, on_own_thread: bool, n_waiting: usize) {
     if self.crew.nobody_sleeps() { return; }
+    let may_wake_any = n_waiting > self.crew.limit;
+    // It is awake and in no list, so there is nobody to wake.
+    if !may_wake_any && on_own_thread && !LISTED.get() { return; }
     let one = self.crew.change(|sleepers| match sleepers.iter().position(|&one| one == self.me) {
       Some(i) => Some(sleepers.remove(i)),
-      None => sleepers.pop(),
+      None if may_wake_any => sleepers.pop(),
+      None => None,
     });
     let Some(one) = one else { return };
     // Its reactor has called the waker, so it is awake, and has left the list by this.
@@ -198,12 +208,12 @@ mod tests {
   fn each_task_of_a_burst_gets_a_sleeper() {
     let (n_thieves, n_rounds) = if cfg!(miri) { (2, 3) } else { (4, 20_000) };
     let (mut reactors, interrupts): (Vec<_>, Vec<_>) = (0..=n_thieves).map(|_| new_reactor().unwrap()).unzip();
-    let crew = Crew::new(interrupts);
+    let crew = Crew::new(interrupts, 0);
     let queue = Mutex::new(Vec::new());
     let busy = Member::new(crew.clone(), 0);
     let push = |task| {
       queue.lock().unwrap().push(task);
-      busy.has_task(false);
+      busy.has_task(false, 1);
     };
     std::thread::scope(|scope| {
       for (i, reactor) in reactors.drain(1..).enumerate() {
@@ -234,15 +244,15 @@ mod tests {
   fn a_task_does_not_wait_for_one_that_has_its_own() {
     type Case = (&'static str, fn(&Member, &Member));
     let cases: [Case; 5] = [
-      ("its own first", |last, busy| { last.has_task(false); busy.has_task(false); }),
-      ("its own second", |last, busy| { busy.has_task(false); last.has_task(false); }),
-      ("its own second, from its reactor", |last, busy| { busy.has_task(false); last.has_task(true); }),
-      ("both its own", |last, _| { last.has_task(false); last.has_task(false); }),
-      ("it ends", |_, busy| busy.has_task(false)),
+      ("its own first", |last, busy| { last.has_task(false, 1); busy.has_task(false, 1); }),
+      ("its own second", |last, busy| { busy.has_task(false, 1); last.has_task(false, 1); }),
+      ("its own second, from its reactor", |last, busy| { busy.has_task(false, 1); last.has_task(true, 1); }),
+      ("both its own", |last, _| { last.has_task(false, 1); last.has_task(false, 1); }),
+      ("it ends", |_, busy| busy.has_task(false, 1)),
     ];
     for (name, tasks_come) in cases {
       let (_reactors, interrupts): (Vec<_>, Vec<_>) = (0..3).map(|_| new_reactor().unwrap()).unzip();
-      let crew = Crew::new(interrupts);
+      let crew = Crew::new(interrupts, 0);
       let (busy, last) = (Member::new(crew.clone(), 0), Member::new(crew.clone(), 2));
       crew.sleeps_elsewhere(1);
       std::thread::scope(|scope| {
@@ -266,13 +276,13 @@ mod tests {
   #[test]
   fn no_task_no_wake() {
     let (_reactors, interrupts): (Vec<_>, Vec<_>) = (0..3).map(|_| new_reactor().unwrap()).unzip();
-    let crew = Crew::new(interrupts);
+    let crew = Crew::new(interrupts, 0);
     let (busy, last) = (Member::new(crew.clone(), 0), Member::new(crew.clone(), 2));
     crew.sleeps_elsewhere(1);
     std::thread::scope(|scope| {
       scope.spawn(|| {
         last.enter_list();
-        busy.has_task(false);
+        busy.has_task(false, 1);
         last.leave_list(false);
         before_poll(|| false);
         assert_eq!(crew.sleepers(), [1]);
@@ -290,7 +300,7 @@ mod tests {
   #[test]
   fn a_late_word_of_a_task_ends_the_next_sleep() {
     let (mut reactors, interrupts): (Vec<_>, Vec<_>) = (0..2).map(|_| new_reactor().unwrap()).unzip();
-    let (interrupt, crew) = (interrupts[1].clone(), Crew::new(interrupts));
+    let (interrupt, crew) = (interrupts[1].clone(), Crew::new(interrupts, 0));
     let sleeper = Member::new(crew.clone(), 1);
     let reactor = Moves(reactors.pop().unwrap());
     std::thread::scope(|scope| {
@@ -304,9 +314,27 @@ mod tests {
         sleeper.leave_list(false);
       });
       while crew.sleepers().is_empty() { std::thread::yield_now(); }
-      late.has_task(false);
+      late.has_task(false, 1);
     });
     assert!(crew.sleepers().is_empty());
+  }
+
+  /// Up to the limit, a task wakes only its own worker.
+  #[test]
+  fn a_limit_lets_sleepers_sleep() {
+    for limit in [0, 1, 8] {
+      let (_reactors, interrupts): (Vec<_>, Vec<_>) = (0..4).map(|_| new_reactor().unwrap()).unzip();
+      let crew = Crew::new(interrupts, limit);
+      let (busy, sleeper) = (Member::new(crew.clone(), 0), Member::new(crew.clone(), 1));
+      for one in 1..4 { crew.sleeps_elsewhere(one); }
+      for on_own_thread in [true, false] { for n in 1..=limit { busy.has_task(on_own_thread, n); } }
+      assert_eq!(crew.sleepers(), [1, 2, 3]);
+      busy.has_task(true, limit + 1);
+      busy.has_task(false, limit + 1);
+      assert_eq!(crew.sleepers(), [1]);
+      sleeper.has_task(false, 1);
+      assert!(crew.sleepers().is_empty(), "its own task must end its sleep");
+    }
   }
 
   struct Moves(Reactor);

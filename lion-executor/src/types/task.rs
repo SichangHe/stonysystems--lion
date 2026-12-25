@@ -222,8 +222,8 @@ impl TaskRef {
       let ctx = header.ctx.worker(owner_in(word));
       match ctx.queue().wake(self, word, Tracked(seen.tracked_unwrap()), Tracked(unused.tracked_unwrap())) {
         Woken::Already(noted) => return noted,
-        Woken::Joined(joined) => {
-          let Tracked(told) = ctx.tell(joined);
+        Woken::Joined(joined, n_waiting) => {
+          let Tracked(told) = ctx.tell(joined, n_waiting);
           return Tracked(WakeNoted::told(&told, self));
         },
         // It was stolen meanwhile, so it was stolen more often. Again, with its new owner.

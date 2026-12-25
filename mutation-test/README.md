@@ -57,7 +57,7 @@ M84 to M88 and M92 came with the steal. Verus rejects them. M89 and M90 are what
 and returns without the lock (`a_wake_between_the_holds_comes_before_the_poll` under Miri), M90 workers with one and the same interrupt
 (`lion/tests/wakes_end_sleeps.rs`). So does M91, a worker that sleeps without a look at the queues of the others (`steal_tests.rs`). M93 is a fault in
 who wakes a sleeper for the task of a busy worker (`src/crew.rs`), of which nothing is proven (`sleepers_come_for_the_tasks_of_a_busy_worker`).
-M94 to M98 leave out other parts of its rules. Tests in `crew.rs` and `steal_tests.rs` catch them. `lion/tests/idle.rs` tests that workers without tasks sleep.
+M94 to M98 leave out other parts of its rules, and M99 counts wrongly for `wake_limit`. Tests in `crew.rs` and `steal_tests.rs` catch them. `lion/tests/idle.rs` tests that workers without tasks sleep.
 
 M13 is new too. A review found that Verus accepted it; since `OneWake`, Verus rejects it. The test `queue_from_threads` in lion-utility hangs on it.
 

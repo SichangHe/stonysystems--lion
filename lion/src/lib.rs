@@ -2,6 +2,7 @@ pub mod multi;
 
 pub use lion_executor::Runtime;
 pub use lion_executor::RuntimeBuilder;
+pub use lion_executor::DEFAULT_WAKE_LIMIT;
 pub use lion_executor::ExecutorHandle as Handle;
 
 pub use lion_executor::spawn;
@@ -158,6 +159,13 @@ pub mod runtime {
     #[track_caller]
     pub fn steal_limit(&mut self, n: usize) -> &mut Self {
       self.worker = self.worker.clone().steal_limit(n);
+      self
+    }
+
+    /// How many tasks may wait at a busy worker while others sleep, up to 100 ms beside a long poll. 0: none. See `RuntimeBuilder::wake_limit`. Tokio has no
+    /// such method.
+    pub fn wake_limit(&mut self, n: usize) -> &mut Self {
+      self.worker = self.worker.clone().wake_limit(n);
       self
     }
 

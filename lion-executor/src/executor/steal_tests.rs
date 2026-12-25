@@ -142,7 +142,7 @@ mod tests {
   #[test]
   fn a_thief_wakes_one_for_the_rest_that_it_brought() {
     let (reactors, interrupts): (Vec<_>, Vec<_>) = (0..3).map(|_| new_reactor().unwrap()).unzip();
-    let crew = Crew::new(interrupts.clone());
+    let crew = Crew::new(interrupts.clone(), 0);
     let seats = Seat::for_all(interrupts, 0).unwrap();
     for seat in &seats { seat.me().ctx().join_crew(Member::new(crew.clone(), seat.me().worker())); }
     let mut all: Vec<_> = reactors.into_iter().zip(seats).map(|(reactor, seat)| {

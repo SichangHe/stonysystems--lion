@@ -1,0 +1,13 @@
+diff --git a/lion-executor/src/crew.rs b/lion-executor/src/crew.rs
+index c289ddf..d22fc54 100644
+--- a/lion-executor/src/crew.rs
++++ b/lion-executor/src/crew.rs
+@@ -123,7 +123,7 @@ impl Member {
+   /// Rule 1: a task joined the queue of this worker, whose sleep the caller has ended. `n_waiting`: how many wait there now.
+   pub(crate) fn has_task(&self, on_own_thread: bool, n_waiting: usize) {
+     if self.crew.nobody_sleeps() { return; }
+-    let may_wake_any = n_waiting > self.crew.limit;
++    let may_wake_any = n_waiting > self.crew.limit + 1; // M99
+     // It is awake and in no list, so there is nobody to wake.
+     if !may_wake_any && on_own_thread && !LISTED.get() { return; }
+     let one = self.crew.change(|sleepers| match sleepers.iter().position(|&one| one == self.me) {
