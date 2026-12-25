@@ -125,9 +125,14 @@ impl Member {
     Member { crew, me }
   }
 
+  /// Says that this thread is this worker. Not while the thread ends: then false.
+  fn works_here(&self) -> bool {
+    LEAVES.try_with(|leaves| { leaves.get_or_init(|| Leaves(Member { crew: self.crew.clone(), me: self.me })); }).is_ok()
+  }
+
   /// The worker found nothing to do for itself and will sleep, unless it now finds a task at another worker.
   pub(crate) fn enter_list(&self) {
-    let Ok(()) = LEAVES.try_with(|leaves| { leaves.get_or_init(|| Leaves(Member { crew: self.crew.clone(), me: self.me })); }) else { return };
+    if !self.works_here() { return; }
     LISTED.set(true);
     // It will look now.
     MUST_LOOK.set(false);
@@ -155,7 +160,8 @@ impl Member {
     TICKS.set(0);
     // In this order: who still finds it spent has said before that it held one back. SeqCst, as each writes one and reads the other.
     spent.is_spent.store(false, Ordering::SeqCst);
-    if spent.held_back.swap(false, Ordering::SeqCst) { MAY_AGAIN.set(true); }
+    // It may have had work since its start, and never have entered the list.
+    if spent.held_back.swap(false, Ordering::SeqCst) && self.works_here() { MAY_AGAIN.set(true); }
   }
 
   /// Whether more than the limit wait, and the rate allows a wake now. Then it counts as done.
@@ -319,6 +325,8 @@ mod tests {
             last.leave_list(false);
             // It takes one, and the other waits.
             before_poll(|_| true);
+            // Before the thread ends, as that wakes one, too.
+            assert!(crew.sleepers().is_empty(), "{name}: nobody comes for the other task");
           }
         }).join().unwrap();
       });
@@ -381,9 +389,6 @@ mod tests {
         let (_reactors, interrupts): (Vec<_>, Vec<_>) = (0..4).map(|_| new_reactor().unwrap()).unzip();
         let crew = Crew::new(interrupts, 2, 2);
         let busy = Member::new(crew.clone(), 0);
-        // So that it counts as a worker.
-        busy.enter_list();
-        busy.leave_list(false);
         for one in 1..4 { crew.sleeps_elsewhere(one); }
         for on_own_thread in [true, false] { for n in [1, 2] { busy.has_task(on_own_thread, n); } }
         assert_eq!(crew.sleepers(), [1, 2, 3], "not more than the limit");
@@ -403,6 +408,25 @@ mod tests {
         for _ in 0..2 { busy.leave_list(false); }
         before_poll(|_| true);
         assert!(crew.sleepers().is_empty());
+      }).join().unwrap();
+    });
+  }
+
+  /// It has never entered the list, as it had work from its start.
+  #[test]
+  fn a_wake_held_back_before_the_first_sleep_comes_later() {
+    std::thread::scope(|scope| {
+      scope.spawn(|| {
+        let (_reactors, interrupts): (Vec<_>, Vec<_>) = (0..4).map(|_| new_reactor().unwrap()).unzip();
+        let crew = Crew::new(interrupts, 0, 1);
+        let busy = Member::new(crew.clone(), 0);
+        for one in 1..4 { crew.sleeps_elsewhere(one); }
+        busy.has_task(true, 1);
+        busy.has_task(true, 2);
+        assert_eq!(crew.sleepers(), [1, 2]);
+        busy.leave_list(false);
+        before_poll(|_| true);
+        assert_eq!(crew.sleepers(), [1]);
       }).join().unwrap();
     });
   }
