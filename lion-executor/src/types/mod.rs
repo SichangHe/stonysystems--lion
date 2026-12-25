@@ -15,12 +15,13 @@ pub(crate) use duration::Duration;
 pub(crate) use instant::Instant;
 pub(crate) use id_pair::IdPair;
 pub(crate) use ghost_id_allocator::GhostIdAllocator;
-pub(crate) use queues::LocalQueue;
 pub(crate) use task_raw::PanicPayload;
+pub(crate) use task_state::TaskSet;
+pub(crate) use queues::{ExecutorTokens, Joins, QueueSm, Sleep, SleepStage, SleepToken};
 pub(crate) use task::{LiveTasks, NewTask, TaskRef, Turn};
 pub(crate) use lion_executor_spec::types::TaskView;
 pub(crate) use waker::{with_task_context, WakeCtx, WakeQueue};
-pub(crate) use reactor::{Reactor, ReactorGuard};
+pub(crate) use reactor::Reactor;
 pub use join_handle::JoinHandle;
 pub use join_handle::JoinSender;
 

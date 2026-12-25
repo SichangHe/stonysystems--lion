@@ -348,8 +348,8 @@ pub proof fn dreac2_reac_progress()
 
 // ============================================================================
 // Executor log (defer): dexec1 = bexec1 (tick1 polls Pending). dexec2's tick2
-// delivers tid via Drain{Deferred}[tid]@10 (instead of ReactorWake), matching the
-// defer wake path; the ReactorWake drain@13 is empty.
+// delivers tid via Drain{Deferred}[tid]@8 (nobody joins in the park), matching the
+// defer wake path.
 // ============================================================================
 
 pub open spec fn dexec2(tid: TID) -> el::Log {
@@ -359,15 +359,9 @@ pub open spec fn dexec2(tid: TID) -> el::Log {
     ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
       source: ee::DrainSource::Deferred, task_ids: seq![tid],
     }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::TaskWake, task_ids: Seq::<TID>::empty(),
-    }),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
-    ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty(),
-    }),
+    ee::ExecutorEvent::Outbound(ee::OutboundCall::Park { joined: Seq::<TID>::empty() }),
     ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1, joined: Seq::<TID>::empty()
     }),
     ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
   ]
@@ -375,47 +369,45 @@ pub open spec fn dexec2(tid: TID) -> el::Log {
 
 pub proof fn dexec2_idx(tid: TID)
   ensures
-    dexec2(tid).len() == 16,
-    forall |k: int| 0 <= k < 8 ==> dexec2(tid)[k] == bexec1(tid)[k],
-    dexec2(tid)[8] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: None }),
-    dexec2(tid)[10] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
+    dexec2(tid).len() == 12,
+    forall |k: int| 0 <= k < 6 ==> dexec2(tid)[k] == bexec1(tid)[k],
+    dexec2(tid)[6] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: None }),
+    dexec2(tid)[8] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
       source: ee::DrainSource::Deferred, task_ids: seq![tid] }),
-    dexec2(tid)[12] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park),
-    dexec2(tid)[13] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Drain {
-      source: ee::DrainSource::ReactorWake, task_ids: Seq::<TID>::empty() }),
-    dexec2(tid)[14] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
-      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1 }),
-    dexec2(tid)[15] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
+    dexec2(tid)[9] == ee::ExecutorEvent::Outbound(ee::OutboundCall::Park { joined: Seq::<TID>::empty() }),
+    dexec2(tid)[10] == ee::ExecutorEvent::Outbound(ee::OutboundCall::PollTask {
+      task_id: tid, task: None, result: crate::executor::spec::types::PollResult::Ready(()), consumed: 1, joined: Seq::<TID>::empty() }),
+    dexec2(tid)[11] == ee::ExecutorEvent::Inbound(ee::InboundCall::Tick { result: Some(()) }),
 {
   bexec1_idx(tid);
 }
 
 pub proof fn dexec2_flags(tid: TID, k: int)
   ensures
-    (k != 0 && k != 8) ==> !el::is_tick_begin_at(dexec2(tid), k),
-    (k != 7 && k != 15) ==> !el::is_tick_end_at(dexec2(tid), k),
-    (k != 4 && k != 12) ==> !el::is_park_at(dexec2(tid), k),
-    (k != 1 && k != 9) ==> !el::is_pop_injection_at(dexec2(tid), k),
-    (k != 6 && k != 14) ==> !el::is_poll_task_at(dexec2(tid), k),
+    (k != 0 && k != 6) ==> !el::is_tick_begin_at(dexec2(tid), k),
+    (k != 5 && k != 11) ==> !el::is_tick_end_at(dexec2(tid), k),
+    (k != 3 && k != 9) ==> !el::is_park_at(dexec2(tid), k),
+    (k != 1 && k != 7) ==> !el::is_pop_injection_at(dexec2(tid), k),
+    (k != 4 && k != 10) ==> !el::is_poll_task_at(dexec2(tid), k),
 {
   dexec2_idx(tid);
-  if 0 <= k < 8 { bexec1_idx(tid); }
+  if 0 <= k < 6 { bexec1_idx(tid); }
 }
 
-// Queue: Deferred[tid]@10 pushes tid; it stays through 11,12,13; poll@14 removes it.
+// Queue: Deferred[tid]@8 pushes tid; it stays through the park@9; poll@10 removes it.
 pub proof fn dexec2_queue(tid: TID)
   ensures
     crate::executor::invariants::fifo_task_selection::fifo_queue_at(dexec2(tid), 0) =~= Seq::<TID>::empty(),
-    crate::executor::invariants::fifo_task_selection::fifo_queue_at(dexec2(tid), 6) =~= seq![tid],
-    crate::executor::invariants::fifo_task_selection::fifo_queue_at(dexec2(tid), 14) =~= seq![tid],
-    forall |i: int| 2 <= i <= 6 ==>
+    crate::executor::invariants::fifo_task_selection::fifo_queue_at(dexec2(tid), 4) =~= seq![tid],
+    crate::executor::invariants::fifo_task_selection::fifo_queue_at(dexec2(tid), 10) =~= seq![tid],
+    forall |i: int| 2 <= i <= 4 ==>
       #[trigger] crate::executor::invariants::fifo_task_selection::fifo_queue_at(dexec2(tid), i) =~= seq![tid],
-    forall |i: int| 7 <= i <= 10 ==>
+    forall |i: int| 5 <= i <= 8 ==>
       #[trigger] crate::executor::invariants::fifo_task_selection::fifo_queue_at(dexec2(tid), i) =~= Seq::<TID>::empty(),
-    forall |i: int| 11 <= i <= 14 ==>
+    forall |i: int| 9 <= i <= 10 ==>
       #[trigger] crate::executor::invariants::fifo_task_selection::fifo_queue_at(dexec2(tid), i) =~= seq![tid],
-    crate::executor::invariants::fifo_task_selection::fifo_queue_at(dexec2(tid), 15) =~= Seq::<TID>::empty(),
-    crate::executor::invariants::fifo_task_selection::fifo_queue_at(dexec2(tid), 16) =~= Seq::<TID>::empty(),
+    crate::executor::invariants::fifo_task_selection::fifo_queue_at(dexec2(tid), 11) =~= Seq::<TID>::empty(),
+    crate::executor::invariants::fifo_task_selection::fifo_queue_at(dexec2(tid), 12) =~= Seq::<TID>::empty(),
 {
   let l = dexec2(tid);
   dexec2_idx(tid); bexec1_idx(tid);
@@ -425,26 +417,22 @@ pub proof fn dexec2_queue(tid: TID)
   assert(fifo_queue_at(l, 2) =~= seq![tid]);
   assert(fifo_queue_at(l, 3) =~= seq![tid]);
   assert(fifo_queue_at(l, 4) =~= seq![tid]);
-  assert(fifo_queue_at(l, 5) =~= seq![tid]);
-  assert(fifo_queue_at(l, 6) =~= seq![tid]);
+  assert(fifo_queue_at(l, 5) =~= Seq::<TID>::empty());
+  assert(fifo_queue_at(l, 6) =~= Seq::<TID>::empty());
   assert(fifo_queue_at(l, 7) =~= Seq::<TID>::empty());
   assert(fifo_queue_at(l, 8) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 9) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 10) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 11) =~= seq![tid]);
-  assert(fifo_queue_at(l, 12) =~= seq![tid]);
-  assert(fifo_queue_at(l, 13) =~= seq![tid]);
-  assert(fifo_queue_at(l, 14) =~= seq![tid]);
-  assert(fifo_queue_at(l, 15) =~= Seq::<TID>::empty());
-  assert(fifo_queue_at(l, 16) =~= Seq::<TID>::empty());
-  assert forall |i: int| 2 <= i <= 6 implies #[trigger] fifo_queue_at(l, i) =~= seq![tid] by {
-    if i == 2 {} else if i == 3 {} else if i == 4 {} else if i == 5 {} else if i == 6 {}
+  assert(fifo_queue_at(l, 9) =~= seq![tid]);
+  assert(fifo_queue_at(l, 10) =~= seq![tid]);
+  assert(fifo_queue_at(l, 11) =~= Seq::<TID>::empty());
+  assert(fifo_queue_at(l, 12) =~= Seq::<TID>::empty());
+  assert forall |i: int| 2 <= i <= 4 implies #[trigger] fifo_queue_at(l, i) =~= seq![tid] by {
+    if i == 2 {} else if i == 3 {} else if i == 4 {}
   }
-  assert forall |i: int| 7 <= i <= 10 implies #[trigger] fifo_queue_at(l, i) =~= Seq::<TID>::empty() by {
-    if i == 7 {} else if i == 8 {} else if i == 9 {} else if i == 10 {}
+  assert forall |i: int| 5 <= i <= 8 implies #[trigger] fifo_queue_at(l, i) =~= Seq::<TID>::empty() by {
+    if i == 5 {} else if i == 6 {} else if i == 7 {} else if i == 8 {}
   }
-  assert forall |i: int| 11 <= i <= 14 implies #[trigger] fifo_queue_at(l, i) =~= seq![tid] by {
-    if i == 11 {} else if i == 12 {} else if i == 13 {} else if i == 14 {}
+  assert forall |i: int| 9 <= i <= 10 implies #[trigger] fifo_queue_at(l, i) =~= seq![tid] by {
+    if i == 9 {} else if i == 9 {} else if i == 10 {}
   }
 }
 
@@ -461,13 +449,13 @@ pub proof fn dexec2_queue_len(tid: TID)
   dexec2_queue(tid);
   assert forall |i: int| 0 <= i <= l.len() implies #[trigger] fifo_queue_at(l, i).len() <= 1 by {
     dexec2_queue(tid);
-    if 2 <= i <= 6 { } else if 7 <= i <= 10 { } else if 11 <= i <= 14 { }
-    else if i == 15 || i == 16 { assert(fifo_queue_at(l, i) =~= Seq::<TID>::empty()); }
+    if 2 <= i <= 4 { } else if 5 <= i <= 8 { } else if 9 <= i <= 10 { }
+    else if i == 11 || i == 12 { assert(fifo_queue_at(l, i) =~= Seq::<TID>::empty()); }
   }
   assert forall |i: int| 0 <= i <= l.len() implies #[trigger] el::fifo_queue_at_for_persistent(l, i).len() <= 1 by {
     dexec2_queue(tid);
-    if 2 <= i <= 6 { } else if 7 <= i <= 10 { } else if 11 <= i <= 14 { }
-    else if i == 15 || i == 16 { assert(fifo_queue_at(l, i) =~= Seq::<TID>::empty()); }
+    if 2 <= i <= 4 { } else if 5 <= i <= 8 { } else if 9 <= i <= 10 { }
+    else if i == 11 || i == 12 { assert(fifo_queue_at(l, i) =~= Seq::<TID>::empty()); }
   }
 }
 
@@ -479,8 +467,6 @@ proof fn dexec2_tick_structure(tid: TID)
       crate::executor::invariants::tick_has_pop_injection::tick_has_pop_injection(), dexec2(tid)),
     crate::framework::action_safety::action_safety_satisfied(
       crate::executor::invariants::tick_has_drain_deferred::tick_has_drain_deferred(), dexec2(tid)),
-    crate::framework::action_safety::action_safety_satisfied(
-      crate::executor::invariants::tick_has_drain_task_wake::tick_has_drain_task_wake(), dexec2(tid)),
 {
   let l = dexec2(tid);
   dexec2_idx(tid);
@@ -488,29 +474,22 @@ proof fn dexec2_tick_structure(tid: TID)
   assert(crate::framework::action_safety::action_safety_satisfied(pk, l)) by {
     assert forall |i: int| #[trigger] (pk.acceptance)(l, i) implies (pk.validity)(l, i) by {
       dexec2_flags(tid, i);
-      if i == 7 { assert(el::is_park_at(l, 4)); assert forall |k: int| 4 < k < 7 implies !#[trigger] el::is_tick_begin_at(l, k) by { dexec2_flags(tid, k); } }
-      else if i == 15 { assert(el::is_park_at(l, 12)); assert forall |k: int| 12 < k < 15 implies !#[trigger] el::is_tick_begin_at(l, k) by { dexec2_flags(tid, k); } }
+      if i == 5 { assert(el::is_park_at(l, 3)); assert forall |k: int| 3 < k < 5 implies !#[trigger] el::is_tick_begin_at(l, k) by { dexec2_flags(tid, k); } }
+      else if i == 11 { assert(el::is_park_at(l, 9)); assert forall |k: int| 9 < k < 11 implies !#[trigger] el::is_tick_begin_at(l, k) by { dexec2_flags(tid, k); } }
     } }
   let pp = crate::executor::invariants::tick_has_pop_injection::tick_has_pop_injection();
   assert(crate::framework::action_safety::action_safety_satisfied(pp, l)) by {
     assert forall |i: int| #[trigger] (pp.acceptance)(l, i) implies (pp.validity)(l, i) by {
       dexec2_flags(tid, i);
-      if i == 7 { assert(el::is_pop_injection_at(l, 1)); assert forall |k: int| 1 < k < 7 implies !#[trigger] el::is_tick_begin_at(l, k) by { dexec2_flags(tid, k); } }
-      else if i == 15 { assert(el::is_pop_injection_at(l, 9)); assert forall |k: int| 9 < k < 15 implies !#[trigger] el::is_tick_begin_at(l, k) by { dexec2_flags(tid, k); } }
+      if i == 5 { assert(el::is_pop_injection_at(l, 1)); assert forall |k: int| 1 < k < 5 implies !#[trigger] el::is_tick_begin_at(l, k) by { dexec2_flags(tid, k); } }
+      else if i == 11 { assert(el::is_pop_injection_at(l, 7)); assert forall |k: int| 7 < k < 11 implies !#[trigger] el::is_tick_begin_at(l, k) by { dexec2_flags(tid, k); } }
     } }
   let dd = crate::executor::invariants::tick_has_drain_deferred::tick_has_drain_deferred();
   assert(crate::framework::action_safety::action_safety_satisfied(dd, l)) by {
     assert forall |i: int| #[trigger] (dd.acceptance)(l, i) implies (dd.validity)(l, i) by {
       dexec2_flags(tid, i);
-      if i == 7 { assert(el::is_drain_deferred_at(l, 2)); assert forall |k: int| 2 < k < 7 implies !#[trigger] el::is_tick_begin_at(l, k) by { dexec2_flags(tid, k); } }
-      else if i == 15 { assert(el::is_drain_deferred_at(l, 10)); assert forall |k: int| 10 < k < 15 implies !#[trigger] el::is_tick_begin_at(l, k) by { dexec2_flags(tid, k); } }
-    } }
-  let dt = crate::executor::invariants::tick_has_drain_task_wake::tick_has_drain_task_wake();
-  assert(crate::framework::action_safety::action_safety_satisfied(dt, l)) by {
-    assert forall |i: int| #[trigger] (dt.acceptance)(l, i) implies (dt.validity)(l, i) by {
-      dexec2_flags(tid, i);
-      if i == 7 { assert(el::is_drain_task_wake_at(l, 3)); assert forall |k: int| 3 < k < 7 implies !#[trigger] el::is_tick_begin_at(l, k) by { dexec2_flags(tid, k); } }
-      else if i == 15 { assert(el::is_drain_task_wake_at(l, 11)); assert forall |k: int| 11 < k < 15 implies !#[trigger] el::is_tick_begin_at(l, k) by { dexec2_flags(tid, k); } }
+      if i == 5 { assert(el::is_drain_deferred_at(l, 2)); assert forall |k: int| 2 < k < 5 implies !#[trigger] el::is_tick_begin_at(l, k) by { dexec2_flags(tid, k); } }
+      else if i == 11 { assert(el::is_drain_deferred_at(l, 8)); assert forall |k: int| 8 < k < 11 implies !#[trigger] el::is_tick_begin_at(l, k) by { dexec2_flags(tid, k); } }
     } }
 }
 
@@ -525,15 +504,15 @@ pub proof fn dexec2_exec_inv(tid: TID)
   assert(crate::framework::action_safety::action_safety_satisfied(p_fifo, l)) by {
     assert forall |i: int| #[trigger] (p_fifo.acceptance)(l, i) implies (p_fifo.validity)(l, i) by {
       dexec2_flags(tid, i);
-      if i == 6 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 6, tid, 1)); }
-      else if i == 14 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 14, tid, 1)); }
+      if i == 4 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 4, tid, 1)); }
+      else if i == 10 { assert(crate::executor::invariants::fifo_task_selection::poll_ok_at(l, 10, tid, 1)); }
     }
   }
   let p_vtp = crate::executor::invariants::valid_task_polling::valid_task_polling();
   assert(crate::framework::action_safety::action_safety_satisfied(p_vtp, l)) by {
     assert forall |i: int| #[trigger] (p_vtp.acceptance)(l, i) implies (p_vtp.validity)(l, i) by {
       dexec2_flags(tid, i);
-      if i == 6 || i == 14 {
+      if i == 4 || i == 10 {
         assert(el::is_pop_injection_at(l, 1) && ee::get_pop_injection_task(l[1]).unwrap().id == tid);
         assert(crate::executor::invariants::valid_task_polling::tid_was_injected_before(l, i, tid));
         assert(!crate::executor::invariants::valid_task_polling::tid_returned_ready_before(l, i, tid)) by {
@@ -546,23 +525,6 @@ pub proof fn dexec2_exec_inv(tid: TID)
     }
   }
   dexec2_tick_structure(tid);
-  let p_pdrw = crate::executor::invariants::park_drain_reactor_wake::park_drain_reactor_wake();
-  assert(crate::framework::local_liveness::local_liveness_satisfied(p_pdrw, l)) by {
-    assert forall |i: int| #[trigger] (p_pdrw.acceptance)(l, i) implies
-      exists |j: int| #![trigger (p_pdrw.fulfillment)(l, i, j)]
-        j > i && (p_pdrw.fulfillment)(l, i, j) && (p_pdrw.timely)(l, i, j) by {
-      dexec2_flags(tid, i);
-      if i == 4 {
-        assert(el::is_drain_reactor_wake_at(l, 5));
-        assert forall |k: int| 4 < k < 5 implies !#[trigger] el::is_tick_end_at(l, k) by { dexec2_flags(tid, k); }
-        assert(5 > 4 && (p_pdrw.fulfillment)(l, 4, 5) && (p_pdrw.timely)(l, 4, 5));
-      } else if i == 12 {
-        assert(el::is_drain_reactor_wake_at(l, 13));
-        assert forall |k: int| 12 < k < 13 implies !#[trigger] el::is_tick_end_at(l, k) by { dexec2_flags(tid, k); }
-        assert(13 > 12 && (p_pdrw.fulfillment)(l, 12, 13) && (p_pdrw.timely)(l, 12, 13));
-      }
-    }
-  }
   let p_tpr = crate::executor::invariants::tick_polls_if_runnable::tick_polls_if_runnable();
   assert(crate::framework::local_liveness::local_liveness_satisfied(p_tpr, l)) by {
     assert forall |i: int| #[trigger] (p_tpr.acceptance)(l, i) implies
@@ -571,8 +533,8 @@ pub proof fn dexec2_exec_inv(tid: TID)
       dexec2_flags(tid, i);
       if i == 0 {
         assert(crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, 0) =~= Seq::<TID>::empty());
-      } else if i == 8 {
-        assert(crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, 8) =~= Seq::<TID>::empty());
+      } else if i == 6 {
+        assert(crate::executor::invariants::fifo_task_selection::fifo_queue_at(l, 6) =~= Seq::<TID>::empty());
       }
     }
   }
@@ -586,11 +548,11 @@ pub proof fn dexec2_exec_progress(tid: TID)
   let l2 = dexec2(tid);
   dexec2_idx(tid);
   dexec2_exec_inv(tid);
-  assert(l1 =~= l2.subrange(0, 8));
-  assert(crate::executor::is_complete_tick_cycle(l2, 8, 16)) by {
-    assert(el::is_tick_begin_at(l2, 8));
-    assert(el::is_tick_end_at(l2, 15));
-    assert forall |k: int| 8 < k < 15 implies
+  assert(l1 =~= l2.subrange(0, 6));
+  assert(crate::executor::is_complete_tick_cycle(l2, 6, 12)) by {
+    assert(el::is_tick_begin_at(l2, 6));
+    assert(el::is_tick_end_at(l2, 11));
+    assert forall |k: int| 6 < k < 11 implies
       !#[trigger] el::is_tick_begin_at(l2, k) && !el::is_tick_end_at(l2, k) by { dexec2_flags(tid, k); }
   }
 }
@@ -827,7 +789,7 @@ proof fn ds1_obs_consistency(tid: TID)
         s.executor_log.len() as int <= i < s2.executor_log.len() &&
         el::is_poll_pending_for_id_at(s2.executor_log, i, t2) && s2.task_logs.contains_key(t2)
         implies task_log_ends_with_pending(s2.task_logs[t2]) by {
-        assert(t2 == tid && i == 6);
+        assert(t2 == tid && i == 4);
         assert(ue::is_poll_end_pending(dtask_pending()[2]));
       }
     }
@@ -835,7 +797,7 @@ proof fn ds1_obs_consistency(tid: TID)
       assert forall |t2: TaskId, i: int| #![trigger s2.executor_log[i], s2.task_logs[t2]]
         s.executor_log.len() as int <= i < s2.executor_log.len() &&
         el::is_poll_task_for_id_at(s2.executor_log, i, t2)
-        implies s2.task_logs.contains_key(t2) by { assert(i == 6 && t2 == tid); }
+        implies s2.task_logs.contains_key(t2) by { assert(i == 4 && t2 == tid); }
     }
     assert(new_poll_changes_task_log(s, s2)) by {
       assert forall |t2: TaskId, i: int| #![trigger s2.executor_log[i], s2.task_logs[t2]]
@@ -870,8 +832,8 @@ proof fn ds2_obs_consistency(tid: TID)
         implies task_log_ends_with_pending(s2.task_logs[t2]) by {
         assert(t2 == tid);
         crate::composed::proof::end_to_end::last_poll_idx_properties(s2.executor_log, tid);
-        assert(el::is_poll_task_for_id_at(s2.executor_log, 14, tid));
-        assert(!el::is_poll_pending_for_id_at(s2.executor_log, 14, tid));
+        assert(el::is_poll_task_for_id_at(s2.executor_log, 10, tid));
+        assert(!el::is_poll_pending_for_id_at(s2.executor_log, 10, tid));
       }
     }
   }
@@ -882,7 +844,7 @@ proof fn ds2_obs_consistency(tid: TID)
         s.task_logs[t2].len() < s2.task_logs[t2].len()
         implies el::has_poll_task_for_id_after(s2.executor_log, t2, s.executor_log.len() as int) by {
         assert(t2 == tid);
-        assert(el::is_poll_task_for_id_at(s2.executor_log, 14, tid) && 8 <= 14);
+        assert(el::is_poll_task_for_id_at(s2.executor_log, 10, tid) && 6 <= 10);
       }
     }
     assert(pending_poll_alignment(s, s2)) by {
@@ -895,14 +857,14 @@ proof fn ds2_obs_consistency(tid: TID)
       assert forall |t2: TaskId, i: int| #![trigger s2.executor_log[i], s2.task_logs[t2]]
         s.executor_log.len() as int <= i < s2.executor_log.len() &&
         el::is_poll_task_for_id_at(s2.executor_log, i, t2)
-        implies s2.task_logs.contains_key(t2) by { assert(i == 14 && t2 == tid); }
+        implies s2.task_logs.contains_key(t2) by { assert(i == 10 && t2 == tid); }
     }
     assert(new_poll_changes_task_log(s, s2)) by {
       assert forall |t2: TaskId, i: int| #![trigger s2.executor_log[i], s2.task_logs[t2]]
         s.executor_log.len() as int <= i < s2.executor_log.len() &&
         el::is_poll_task_for_id_at(s2.executor_log, i, t2) && s.task_logs.contains_key(t2)
         implies s.task_logs[t2].len() < s2.task_logs[t2].len() by {
-        assert(i == 14 && t2 == tid);
+        assert(i == 10 && t2 == tid);
         assert(s.task_logs[tid] == dtask_pending() && s2.task_logs[tid] == dtask_ready());
       }
     }
@@ -917,15 +879,13 @@ proof fn ds1_park_alignment(tid: TID)
   bexec1_idx(tid); dreac1_idx();
   use crate::composed::spec::alignment::*;
   let e = bexec1(tid);
-  assert(count_park_events_in(e, 8, 8) == 0);
-  assert(count_park_events_in(e, 7, 8) == 0) by { bexec1_flags(tid, 7); }
-  assert(count_park_events_in(e, 6, 8) == 0) by { bexec1_flags(tid, 6); }
-  assert(count_park_events_in(e, 5, 8) == 0) by { bexec1_flags(tid, 5); }
-  assert(count_park_events_in(e, 4, 8) == 1) by { bexec1_flags(tid, 4); }
-  assert(count_park_events_in(e, 3, 8) == 1) by { bexec1_flags(tid, 3); }
-  assert(count_park_events_in(e, 2, 8) == 1) by { bexec1_flags(tid, 2); }
-  assert(count_park_events_in(e, 1, 8) == 1) by { bexec1_flags(tid, 1); }
-  assert(count_park_events_in(e, 0, 8) == 1) by { bexec1_flags(tid, 0); }
+  assert(count_park_events_in(e, 6, 6) == 0);
+  assert(count_park_events_in(e, 5, 6) == 0) by { bexec1_flags(tid, 5); }
+  assert(count_park_events_in(e, 4, 6) == 0) by { bexec1_flags(tid, 4); }
+  assert(count_park_events_in(e, 3, 6) == 1) by { bexec1_flags(tid, 3); }
+  assert(count_park_events_in(e, 2, 6) == 1) by { bexec1_flags(tid, 2); }
+  assert(count_park_events_in(e, 1, 6) == 1) by { bexec1_flags(tid, 1); }
+  assert(count_park_events_in(e, 0, 6) == 1) by { bexec1_flags(tid, 0); }
   let r = dreac1();
   assert(count_park_cycles_in(r, 4, 4) == 0);
   assert(count_park_cycles_in(r, 3, 4) == 1) by { dreac1_flags(3); }
@@ -941,15 +901,13 @@ proof fn ds2_park_alignment(tid: TID)
   dexec2_idx(tid); dreac2_idx();
   use crate::composed::spec::alignment::*;
   let e = dexec2(tid);
-  assert(count_park_events_in(e, 16, 16) == 0);
-  assert(count_park_events_in(e, 15, 16) == 0) by { dexec2_flags(tid, 15); }
-  assert(count_park_events_in(e, 14, 16) == 0) by { dexec2_flags(tid, 14); }
-  assert(count_park_events_in(e, 13, 16) == 0) by { dexec2_flags(tid, 13); }
-  assert(count_park_events_in(e, 12, 16) == 1) by { dexec2_flags(tid, 12); }
-  assert(count_park_events_in(e, 11, 16) == 1) by { dexec2_flags(tid, 11); }
-  assert(count_park_events_in(e, 10, 16) == 1) by { dexec2_flags(tid, 10); }
-  assert(count_park_events_in(e, 9, 16) == 1) by { dexec2_flags(tid, 9); }
-  assert(count_park_events_in(e, 8, 16) == 1) by { dexec2_flags(tid, 8); }
+  assert(count_park_events_in(e, 12, 12) == 0);
+  assert(count_park_events_in(e, 11, 12) == 0) by { dexec2_flags(tid, 11); }
+  assert(count_park_events_in(e, 10, 12) == 0) by { dexec2_flags(tid, 10); }
+  assert(count_park_events_in(e, 9, 12) == 1) by { dexec2_flags(tid, 9); }
+  assert(count_park_events_in(e, 8, 12) == 1) by { dexec2_flags(tid, 8); }
+  assert(count_park_events_in(e, 7, 12) == 1) by { dexec2_flags(tid, 7); }
+  assert(count_park_events_in(e, 6, 12) == 1) by { dexec2_flags(tid, 6); }
   let r = dreac2();
   assert(count_park_cycles_in(r, 8, 8) == 0);
   assert(count_park_cycles_in(r, 7, 8) == 1) by { dreac2_flags(7); }
@@ -1188,7 +1146,7 @@ proof fn d_common_env_facts(s: ComposedState, tid: TID)
   }
 }
 
-// injected_tasks(dexec2) == [tid] (pops: Some(tid)@1, None@9).
+// injected_tasks(dexec2) == [tid] (pops: Some(tid)@1, None@7).
 pub proof fn dexec2_pops(tid: TID)
   ensures
     crate::executor::spec::injection_schedule::pops_deliver_schedule(dexec2(tid), bsched(tid)),
@@ -1196,7 +1154,11 @@ pub proof fn dexec2_pops(tid: TID)
   use crate::executor::spec::injection_schedule::*;
   dexec2_idx(tid); bexec1_idx(tid); bexec_injected(tid);
   let l = dexec2(tid);
-  assert(l.subrange(0, 8) =~= bexec1(tid));
+  assert(l.subrange(0, 6) =~= bexec1(tid));
+  assert(injected_tasks(l.subrange(0, 6)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
+  assert(l.subrange(0,7).subrange(0,6) =~= l.subrange(0,6));
+  assert(injected_tasks(l.subrange(0, 7)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
+  assert(l.subrange(0,8).subrange(0,7) =~= l.subrange(0,7));
   assert(injected_tasks(l.subrange(0, 8)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
   assert(l.subrange(0,9).subrange(0,8) =~= l.subrange(0,8));
   assert(injected_tasks(l.subrange(0, 9)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
@@ -1205,15 +1167,7 @@ pub proof fn dexec2_pops(tid: TID)
   assert(l.subrange(0,11).subrange(0,10) =~= l.subrange(0,10));
   assert(injected_tasks(l.subrange(0, 11)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
   assert(l.subrange(0,12).subrange(0,11) =~= l.subrange(0,11));
-  assert(injected_tasks(l.subrange(0, 12)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
-  assert(l.subrange(0,13).subrange(0,12) =~= l.subrange(0,12));
-  assert(injected_tasks(l.subrange(0, 13)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
-  assert(l.subrange(0,14).subrange(0,13) =~= l.subrange(0,13));
-  assert(injected_tasks(l.subrange(0, 14)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
-  assert(l.subrange(0,15).subrange(0,14) =~= l.subrange(0,14));
-  assert(injected_tasks(l.subrange(0, 15)) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
-  assert(l.subrange(0,16).subrange(0,15) =~= l.subrange(0,15));
-  assert(l.subrange(0,16) =~= l);
+  assert(l.subrange(0,12) =~= l);
   assert(injected_tasks(l) =~= seq![crate::executor::spec::types::TaskView { id: tid }]);
   assert(injected_tasks(l) =~= bsched(tid).subrange(0, 1));
   assert(is_task_prefix(injected_tasks(l), bsched(tid)));
@@ -1236,7 +1190,7 @@ proof fn ds1_env(tid: TID)
     assert(tl == dtask_pending());
     assert forall |j: int| #![trigger tl[j]] 0 <= j < tl.len() implies !ue::is_pass_waker(tl[j]) by {}
   }
-  crate::composed::proof::assumption_satisfiable::taskwake_arrival_within_vacuous(s, tid, 2nat);
+  crate::composed::proof::assumption_satisfiable::task_wake_queued_within_vacuous(s, tid, 3nat);
 }
 
 proof fn ds2_env(tid: TID)
@@ -1248,17 +1202,17 @@ proof fn ds2_env(tid: TID)
   d_reac_env_facts(s, tid);
   d_common_env_facts(s, tid);
   assert(bounded_poll_count_here_with_bound(s, tid, 2nat)) by {
-    assert(el::is_poll_ready_for_id_at(s.executor_log, 14, tid));
+    assert(el::is_poll_ready_for_id_at(s.executor_log, 10, tid));
     assert(crate::composed::spec::assumptions::task_polled_to_ready(s.executor_log, tid));
   }
   assert(env_holds_at_state_core(s, tid));
   assert(end_to_end_env(s, tid));
   assert(!el::last_poll_is_pending(s.executor_log, tid)) by {
     crate::composed::proof::end_to_end::last_poll_idx_properties(s.executor_log, tid);
-    assert(el::is_poll_task_for_id_at(s.executor_log, 14, tid));
-    assert(!el::is_poll_pending_for_id_at(s.executor_log, 14, tid));
+    assert(el::is_poll_task_for_id_at(s.executor_log, 10, tid));
+    assert(!el::is_poll_pending_for_id_at(s.executor_log, 10, tid));
   }
-  crate::composed::proof::assumption_satisfiable::taskwake_arrival_within_vacuous(s, tid, 2nat);
+  crate::composed::proof::assumption_satisfiable::task_wake_queued_within_vacuous(s, tid, 3nat);
 }
 
 pub proof fn ds1_composed_progress(tid: TID)
@@ -1284,12 +1238,8 @@ pub proof fn ds1_composed_progress(tid: TID)
   crate::composed::spec::alignment::monotonic_alignment_holds_no_two_ops(s2);
   ds_am_state(s2, tid);
   crate::composed::proof::inhabitation_goal_wake::bpops_deliver(tid);
-  crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
+  // fired_wake_queued_step vacuous: no WakeTask in the reactor log at s.
+  crate::composed::proof::assumption_satisfiable::no_waketask_no_fired_wake(s, s2);
   reveal(crate::composed::spec::wake_queues::deferred_drain_step);
   assert(crate::composed::spec::wake_queues::deferred_drain_step(s, s2)) by {
     assert forall |t2: TaskId, d: int|
@@ -1311,7 +1261,7 @@ pub proof fn ds2_composed_progress(tid: TID)
   let s = ds1(tid);
   let s2 = ds2(tid);
   dexec2_idx(tid); dreac2_idx(); dtask_idx(); bexec1_idx(tid);
-  assert(el::is_prefix_of(s.executor_log, s2.executor_log)) by { assert(s.executor_log =~= s2.executor_log.subrange(0, 8)); }
+  assert(el::is_prefix_of(s.executor_log, s2.executor_log)) by { assert(s.executor_log =~= s2.executor_log.subrange(0, 6)); }
   assert(rl::is_prefix_of(s.reactor_log, s2.reactor_log)) by { assert(s.reactor_log =~= s2.reactor_log.subrange(0, 4)); }
   assert(is_extension_of(s, s2)) by {
     assert(s.task_logs[tid] == dtask_pending() && s2.task_logs[tid] == dtask_ready());
@@ -1330,20 +1280,15 @@ pub proof fn ds2_composed_progress(tid: TID)
   crate::composed::spec::alignment::monotonic_alignment_holds_no_two_ops(s2);
   ds_am_state(s2, tid);
   dexec2_pops(tid);
-  // reactor_wake vacuous (dreac1 no waketask), taskwake vacuous (dtask_pending no woken).
-  crate::composed::proof::assumption_satisfiable::no_reactor_wake_pending_no_waketask(s);
-  reveal(crate::composed::spec::wake_queues::reactor_wake_drain_step);
-  assert(crate::composed::spec::wake_queues::reactor_wake_drain_step(s, s2));
-  crate::composed::proof::assumption_satisfiable::no_taskwake_pending_no_woken(s);
-  reveal(crate::composed::spec::wake_queues::taskwake_drain_step);
-  assert(crate::composed::spec::wake_queues::taskwake_drain_step(s, s2));
+  // fired_wake_queued_step vacuous: no WakeTask in the reactor log at s.
+  crate::composed::proof::assumption_satisfiable::no_waketask_no_fired_wake(s, s2);
   // deferred_drain_step NON-VACUOUS: tid is in the deferred queue at ds1 (pending +
-  // Defer), and the step's Drain{Deferred}@10 carries [tid].
+  // Defer), and the step's Drain{Deferred}@8 carries [tid].
   assert(crate::composed::spec::wake_queues::in_deferred_queue(s, tid)) by {
     assert(el::last_poll_is_pending(s.executor_log, tid)) by {
       crate::composed::proof::end_to_end::last_poll_idx_properties(s.executor_log, tid);
-      assert(el::is_poll_task_for_id_at(s.executor_log, 6, tid));
-      assert(el::is_poll_pending_for_id_at(s.executor_log, 6, tid));
+      assert(el::is_poll_task_for_id_at(s.executor_log, 4, tid));
+      assert(el::is_poll_pending_for_id_at(s.executor_log, 4, tid));
     }
     assert(crate::utilities::spec::log::has_defer_in_current_poll(
       s.task_logs[tid], (s.task_logs[tid].len() - 1) as int)) by {
@@ -1356,13 +1301,12 @@ pub proof fn ds2_composed_progress(tid: TID)
       assert(crate::utilities::spec::log::in_current_poll_cycle(dtask_pending(), 1, 2));
       assert(ue::is_defer(dtask_pending()[1]));
     }
-    assert(!crate::composed::spec::wake_queues::deferred_drained_after(
-      s.executor_log, tid, el::last_poll_idx_for_id(s.executor_log, tid))) by {
-      crate::composed::proof::end_to_end::last_poll_idx_properties(s.executor_log, tid);
-      assert(el::last_poll_idx_for_id(s.executor_log, tid) == 6);
-      assert forall |d: int| 6 < d < s.executor_log.len() implies
-        !(el::is_drain_deferred_at(s.executor_log, d) && el::task_id_in_drain_at(s.executor_log, d, tid)) by {
-        bexec1_flags(tid, d);
+    crate::composed::proof::end_to_end::last_poll_idx_properties(s.executor_log, tid);
+    assert(el::last_poll_idx_for_id(s.executor_log, tid) == 4);
+    assert(!crate::composed::spec::wake_queues::joined_since(s.executor_log, tid, 4)) by {
+      assert forall |d: int| #![trigger s.executor_log[d]] 4 <= d < s.executor_log.len() implies
+        !el::task_joins_at(s.executor_log, d, tid) by {
+        if d == 4 {} else { assert(d == 5); }
       }
     }
   }
@@ -1374,11 +1318,11 @@ pub proof fn ds2_composed_progress(tid: TID)
       el::is_drain_deferred_at(s2.executor_log, d)
       implies el::task_id_in_drain_at(s2.executor_log, d, t2) by {
       assert(t2 == tid);  // only tid has a task log ⟹ only tid can be in the deferred queue
-      // the only Drain{Deferred} in [8,16) is @10, carrying [tid].
+      // the only Drain{Deferred} in [6,12) is @8, carrying [tid].
       dexec2_flags(tid, d);
-      assert(d == 10);
-      assert(el::task_id_in_drain_at(s2.executor_log, 10, tid)) by {
-        let ids = ee::get_drain_task_ids(s2.executor_log[10]);
+      assert(d == 8);
+      assert(el::task_id_in_drain_at(s2.executor_log, 8, tid)) by {
+        let ids = ee::get_drain_task_ids(s2.executor_log[8]);
         assert(ids =~= seq![tid]);
         assert(ids[0] == tid);
       }
@@ -1426,7 +1370,7 @@ pub proof fn d_domain_inhabited(tid: TaskId)
       crate::framework::module_spec::env_holds_along(progress, trace, env, tid));
   }
   assert(crate::composed::spec::contract::end_to_end_response(s2, tid)) by {
-    assert(el::is_poll_ready_for_id_at(s2.executor_log, 14, tid));
+    assert(el::is_poll_ready_for_id_at(s2.executor_log, 10, tid));
   }
   assert(!crate::composed::spec::contract::end_to_end_trigger(s0, tid)) by {
     assert forall |i: int| #![trigger s0.executor_log[i]] 0 <= i < s0.executor_log.len() implies false by {}

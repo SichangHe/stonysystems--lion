@@ -1,3 +1,7 @@
+use std::any::Any;
+use std::cell::Cell;
+use std::mem::ManuallyDrop;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::task::Waker as StdWaker;
 use vstd::prelude::*;
 use crate::spec::types::WakerView;
@@ -36,6 +40,50 @@ impl Waker {
     ensures result@ == wakes(waker),
   {
     Waker { inner: waker }
+  }
+}
+
+} // end verus!
+
+type Panic = Box<dyn Any + Send>;
+
+thread_local! {
+  /// The first panic of a waker in the running `park`. Without a destructor: else a `park` in the
+  /// destructor of another thread-local could find it gone, and panic.
+  static WAKER_PANIC: Cell<Option<ManuallyDrop<Panic>>> = const { Cell::new(None) };
+}
+
+/// A panic's payload may panic when dropped, so the others are leaked.
+fn keep_first(first: &mut Option<Panic>, next: Option<Panic>) {
+  if first.is_none() {
+    *first = next;
+  } else {
+    std::mem::forget(next);
+  }
+}
+
+/// A panic waits until `resume_waker_panic`, so that `park` handles its other events first: the OS
+/// does not send them again.
+///
+/// The waker may run another `park` on this thread. That one must not find this one's panic, so it is
+/// set aside meanwhile.
+///
+/// Not covered: a `park` also clones a socket's waker, not inside this function. If that is a user's and the
+/// clone panics, the `park` ends at once, and a panic kept before comes out of the next one.
+pub(crate) fn wake_in_park(waker: Waker) {
+  let mut first = WAKER_PANIC.take().map(ManuallyDrop::into_inner);
+  let result = catch_unwind(AssertUnwindSafe(|| waker.inner.wake()));
+  keep_first(&mut first, result.err());
+  WAKER_PANIC.set(first.map(ManuallyDrop::new));
+}
+
+verus! {
+
+/// To be called at the end of a park.
+#[verifier::external_body]
+pub(crate) fn resume_waker_panic() {
+  if let Some(panic) = WAKER_PANIC.take() {
+    resume_unwind(ManuallyDrop::into_inner(panic));
   }
 }
 

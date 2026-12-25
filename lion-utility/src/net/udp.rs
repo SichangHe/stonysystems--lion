@@ -10,7 +10,6 @@
 use crate::net::addr::ToSocketAddrs;
 use crate::net::tcp::kernel::{IoAction, IoKernel};
 use crate::net::tcp::method::IoMethod;
-use lion_executor::create_reactor_waker_for_current;
 use lion_reactor::{Interest, IoResult, ReactorHandle, IoResource, Source, Waker};
 use std::cell::UnsafeCell;
 use std::future::Future;
@@ -81,7 +80,7 @@ struct RecvFrom<'a> {
 impl<'a> Future for RecvFrom<'a> {
   type Output = Result<(usize, SocketAddr)>;
 
-  fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
     let handle = ReactorHandle::new();
     let resource = &this.socket.resource;
@@ -103,7 +102,7 @@ impl<'a> Future for RecvFrom<'a> {
     let kernel = unsafe { &mut *this.socket.kernel.get() };
     match kernel.poll_step(IoMethod::Read, was_ready, would_block) {
       IoAction::Arm => {
-        let waker = Waker::from_std(create_reactor_waker_for_current());
+        let waker = Waker::from_std(cx.waker().clone());
         handle.set_waker(resource, Interest::READABLE, waker);
         Poll::Pending
       }
@@ -121,7 +120,7 @@ struct SendTo<'a> {
 impl<'a> Future for SendTo<'a> {
   type Output = Result<usize>;
 
-  fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
     let this = self.get_mut();
     let handle = ReactorHandle::new();
     let resource = &this.socket.resource;
@@ -143,7 +142,7 @@ impl<'a> Future for SendTo<'a> {
     let kernel = unsafe { &mut *this.socket.kernel.get() };
     match kernel.poll_step(IoMethod::Write, was_ready, would_block) {
       IoAction::Arm => {
-        let waker = Waker::from_std(create_reactor_waker_for_current());
+        let waker = Waker::from_std(cx.waker().clone());
         handle.set_waker(resource, Interest::WRITABLE, waker);
         Poll::Pending
       }
@@ -156,8 +155,7 @@ impl Drop for UdpSocket {
   fn drop(&mut self) {
     let handle = ReactorHandle::new();
     let mut source = Source::new(&mut self.inner);
-    // SAFETY: `inner` was registered with it, and is dropped only once.
-    let _ = unsafe { handle.deregister_io_resource(&self.resource, &mut source) };
+    let _ = handle.deregister_io_resource(&self.resource, &mut source);
     self.kernel.get_mut().drop_step();
   }
 }

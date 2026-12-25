@@ -672,7 +672,8 @@ proof fn non_empty_queue_has_entry_event(l: Log, i: int)
       0 <= j < i &&
       (
         (is_pop_injection_at(l, j) && get_pop_injection_task(l[j]).is_some()) ||
-        (is_drain_at(l, j) && get_drain_task_ids(l[j]).len() > 0)
+        (is_drain_at(l, j) && get_drain_task_ids(l[j]).len() > 0) ||
+        get_joined(l[j]).len() > 0
       ),
   decreases i
 {
@@ -694,8 +695,9 @@ proof fn non_empty_queue_has_entry_event(l: Log, i: int)
       // Event at i-1 adds tasks via drain
       assert(is_drain_at(l, i - 1));
       assert(get_drain_task_ids(l[i - 1]).len() > 0);
+    } else if get_joined(e).len() > 0 {
     } else if is_poll_task(e) {
-      // PollTask only drops entries, so prev_queue was non-empty too.
+      // PollTask without joined tasks only drops entries, so prev_queue was non-empty too.
       // If prev_queue was empty, queue would be empty (contradiction)
       if prev_queue.len() == 0 {
         assert(queue.len() == 0);

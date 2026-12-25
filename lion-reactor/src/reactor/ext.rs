@@ -189,8 +189,7 @@ impl Reactor {
       final(self).free_rids == old(self).free_rids,
       final(self).io_wakers == old(self).io_wakers,
   {
-    // SAFETY: as required.
-    unsafe { self.registrations.driver().deregister(resource, source) }
+    self.registrations.driver().deregister(resource, source)
   }
 
   #[verifier::external_body]
@@ -290,7 +289,7 @@ impl Reactor {
       final(self).registrations == old(self).registrations,
       final(self).io_wakers == old(self).io_wakers,
   {
-    waker.inner.wake();
+    crate::types::waker::wake_in_park(waker);
   }
 }
 

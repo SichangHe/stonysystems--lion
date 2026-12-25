@@ -1,9 +1,16 @@
-//! The queues of one executor. `LocalQueue` is its own, in polling order. A `WokenQueue` is
-//! where wakes leave tasks until the executor looks.
+//! The queues of one executor: its local queue, in polling order, and the one for yields.
+//! Both lie in the `WakeCtx`, so that a wake on the executor's thread queues its task at once.
 //!
-//! Each owns a `TaskSet` and answers for every ticket in it: a `WokenQueue` until the local
-//! queue takes the ticket, the local queue until the task's poll has ended.
+//! Each owns a `TaskSet` and answers for every ticket in it. While a task is polled, its
+//! ticket is in the executor's own set instead.
+//!
+//! The executor may rely on what it saw in the queue, also after other code ran on the
+//! thread:
+//! Anyone on the thread may add a task at the back, and the executor alone takes tasks out: see
+//! `QueueSm`. So what the executor saw in the queue stays there in the same order, also while
+//! it polls a future.
 
+use verus_state_machines_macros::tokenized_state_machine;
 use vstd::cell::pcell::{self, PCell};
 use vstd::cell::CellId;
 use vstd::invariant::InvariantPredicate;
@@ -11,6 +18,7 @@ use vstd::open_local_invariant;
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 use vstd::resource::Loc;
+use vstd::resource::set::GhostSingleton;
 use vstd::thread::{IsThread, ThreadId};
 use vstd::tokens::{ElementToken, InstanceId, UniqueValueToken, ValueToken};
 use super::task::{drop_ref, LiveTasks, RefToken, TaskRef, Turn};
@@ -18,293 +26,297 @@ use super::task::{drop_ref, LiveTasks, RefToken, TaskRef, Turn};
 use super::task_raw::same_address_same_task;
 use super::task_raw::TaskHeader;
 use super::task_state::*;
-use super::waker::WakeQueue;
+use super::waker::{CtxIds, WakeQueue};
 use crate::collections::VecDeque;
 
 verus! {
 
-pub struct LocalQueue {
-  queue: VecDeque<TaskRef>,
-  /// The ticket of each entry, by address.
-  tickets: Tracked<Map<nat, TaskSm::ticket>>,
-  /// The tasks in `queue`, and the one being polled.
-  set: Tracked<TaskSet>,
+/// The tasks that ever joined a queue, by address, oldest first, and how many were taken out.
+pub ghost struct Joins {
+  pub history: Seq<nat>,
+  pub taken: nat,
 }
 
-/// The addresses of the tasks.
-impl View for LocalQueue {
-  type V = Seq<nat>;
-
-  closed spec fn view(&self) -> Seq<nat> {
-    self.queue@
-  }
-}
-
-impl LocalQueue {
-  /// Every entry is the only one for its task, and the task is in `live`.
-  pub closed spec fn wf(self, live: LiveTasks) -> bool {
-    &&& self@.no_duplicates()
-    &&& forall |r: nat| #[trigger] self.tickets@.contains_key(r) <==> self@.contains(r)
-    &&& forall |r: nat| #[trigger] self.tickets@.contains_key(r) ==>
-          live@.contains(r) && self.tickets@[r].instance_id() == live.sm_id(r)
-          && self.tickets@[r].value() == self.holder()
-    &&& forall |r: nat| #[trigger] self@.contains(r) ==> self.set@@.contains(r)
+impl Joins {
+  pub open spec fn empty() -> Joins {
+    Joins { history: Seq::empty(), taken: 0 }
   }
 
-  /// What the tickets of this queue say.
-  pub closed spec fn holder(self) -> Holder {
-    Some(self.set@.id())
+  pub open spec fn queue(self) -> Seq<nat> {
+    self.history.skip(self.taken as int)
   }
 
-  /// Every ticket taken in is still here or used up.
-  pub closed spec fn no_turn(self) -> bool {
-    forall |r: nat| #[trigger] self.set@@.contains(r) ==> self@.contains(r)
+  pub open spec fn push(self, r: nat) -> Joins {
+    Joins { history: self.history.push(r), taken: self.taken }
   }
 
-  /// The same, but for the ticket of `r`, which is out for a poll.
-  pub closed spec fn has_turn(self, r: nat) -> bool {
-    &&& !self@.contains(r) && self.set@@.contains(r)
-    &&& forall |x: nat| #[trigger] self.set@@.contains(x) ==> x == r || self@.contains(x)
+  pub open spec fn pop(self) -> Joins {
+    Joins { history: self.history, taken: self.taken + 1 }
   }
 
-  /// Lends out the set for one step of `r`: the end of its poll, or its arrival.
-  #[inline(always)]
-  pub fn lend_set(&mut self, live: Ghost<LiveTasks>, r: Ghost<nat>) -> (set: Tracked<&mut TaskSet>)
+  /// The tasks that joined after `old`.
+  pub open spec fn since(self, old: Joins) -> Seq<nat> {
+    self.history.skip(old.history.len() as int)
+  }
+
+  /// `old`, and perhaps more tasks at the back.
+  pub open spec fn extends(self, old: Joins) -> bool {
+    &&& self.taken == old.taken <= old.history.len()
+    &&& old.history.is_prefix_of(self.history)
+    &&& self.queue() == old.queue() + self.since(old)
+  }
+
+  proof fn lemma_push(self, r: nat)
     requires
-      old(self).wf(live@),
-      old(self).has_turn(r@) || old(self).no_turn() && !old(self)@.contains(r@),
+      self.taken <= self.history.len(),
     ensures
-      Some(set@.id()) == old(self).holder(),
-      old(self).no_turn() ==> !set@@.contains(r@),
-      final(set@).id() == set@.id() ==> {
-        &&& final(self).holder() == old(self).holder()
-        &&& final(self)@ == old(self)@
-        &&& final(set@)@ == set@@.remove(r@) ==> final(self).wf(live@) && final(self).no_turn()
-        &&& final(set@)@ == set@@.insert(r@) ==> final(self).wf(live@) && final(self).has_turn(r@)
-      },
+      self.push(r).queue() == self.queue().push(r),
   {
-    Tracked(self.set.borrow_mut())
+    assert(self.push(r).queue() =~= self.queue().push(r));
   }
 
-  pub proof fn lemma_live(self, live: LiveTasks)
-    requires self.wf(live),
-    ensures
-      self@.no_duplicates(),
-      forall |k: int| 0 <= k < self@.len() ==> live@.contains(#[trigger] self@[k]),
-  {
-    assert forall |k: int| 0 <= k < self@.len() implies live@.contains(#[trigger] self@[k]) by {
-      assert(self@.contains(self@[k]));
-      assert(self.tickets@.contains_key(self@[k]));
-    }
-  }
-
-  /// The queue stays valid while its own tasks stay in the live set.
-  pub proof fn lemma_live_changed(self, old_live: LiveTasks, live: LiveTasks)
+  proof fn lemma_pop(self)
     requires
-      self.wf(old_live),
-      forall |r: nat| self@.contains(r) && old_live@.contains(r) ==>
-        #[trigger] live@.contains(r) && live.sm_id(r) == old_live.sm_id(r),
+      self.taken < self.history.len(),
     ensures
-      self.wf(live),
+      self.pop().queue() == self.queue().drop_first(),
+      self.queue().len() > 0,
   {
-    assert forall |r: nat| #[trigger] self.tickets@.contains_key(r) implies
-      live@.contains(r) && self.tickets@[r].instance_id() == live.sm_id(r)
-      && self.tickets@[r].value() == self.holder() by {
-      assert(self@.contains(r) && old_live@.contains(r));
-      assert(live@.contains(r));
-    }
-  }
-
-  pub fn new(live: Ghost<LiveTasks>, set: Tracked<TaskSet>) -> (r: Self)
-    requires
-      set@@ == Set::<nat>::empty(),
-    ensures
-      r.wf(live@),
-      r@ == Seq::<nat>::empty(),
-      r.no_turn(),
-      r.holder() == Some(set@.id()),
-  {
-    LocalQueue { queue: VecDeque::new(), tickets: Tracked(Map::tracked_empty()), set }
-  }
-
-  pub fn len(&self) -> (r: usize)
-    ensures r == self@.len(),
-  {
-    self.queue.len()
-  }
-
-  /// Queues a task whose ticket the set lists already.
-  pub fn push_back(&mut self, turn: Turn, live: &LiveTasks)
-    requires
-      live.wf(),
-      old(self).wf(*live),
-      old(self).has_turn(turn@),
-      turn.holder() == old(self).holder(),
-      live@.contains(turn@),
-    ensures
-      final(self).wf(*live),
-      final(self).no_turn(),
-      final(self).holder() == old(self).holder(),
-      final(self)@ == old(self)@.push(turn@),
-  {
-    let ghost r = turn@;
-    let (task, Tracked(token)) = turn.split();
-    proof {
-      live.lemma_same_sm(&task);
-      self.tickets.borrow_mut().tracked_insert(r, token);
-    }
-    self.queue.push_back(task);
-    proof {
-      let (q, q0) = (self@, old(self)@);
-      assert(q == q0.push(r));
-      assert(q[q0.len() as int] == r);
-      assert forall |x: nat| q.contains(x) <==> x == r || q0.contains(x) by {
-        if q0.contains(x) {
-          let k = choose |k: int| 0 <= k < q0.len() && q0[k] == x;
-          assert(q[k] == x);
-        }
-      }
-      assert(!q0.contains(r));
-      assert forall |i: int, j: int| 0 <= i < q.len() && 0 <= j < q.len() && i != j implies q[i] != q[j] by {
-        if i < q0.len() { assert(q0.contains(q0[i])); }
-        if j < q0.len() { assert(q0.contains(q0[j])); }
-      }
-    }
-  }
-
-  pub fn pop_front(&mut self, live: &LiveTasks) -> (r: Option<Turn>)
-    requires
-      live.wf(),
-      old(self).wf(*live),
-      old(self).no_turn(),
-    ensures
-      final(self).wf(*live),
-      final(self).holder() == old(self).holder(),
-      match r {
-        Some(ticket) => old(self)@.len() > 0
-          && ticket@ == old(self)@[0]
-          && final(self)@ == old(self)@.subrange(1, old(self)@.len() as int)
-          && !final(self)@.contains(ticket@)
-          && final(self).has_turn(ticket@)
-          && ticket.holder() == final(self).holder()
-          && live@.contains(ticket@),
-        None => old(self)@.len() == 0 && *final(self) == *old(self),
-      },
-  {
-    if self.queue.len() == 0 {
-      return None;
-    }
-    let ghost r = self@[0];
-    assert(self@.contains(r));
-    assert(self.tickets@.contains_key(r));
-    let task = self.queue.pop_front()?;
-    proof { live.lemma_same_sm(&task); }
-    let tracked token = self.tickets.borrow_mut().tracked_remove(r);
-    proof {
-      let (q, q0) = (self@, old(self)@);
-      assert forall |x: nat| q.contains(x) <==> x != r && q0.contains(x) by {
-        if q.contains(x) {
-          let k = choose |k: int| 0 <= k < q.len() && q[k] == x;
-          assert(q0[k + 1] == x);
-        }
-        if x != r && q0.contains(x) {
-          let k = choose |k: int| 0 <= k < q0.len() && q0[k] == x;
-          assert(q[k - 1] == x);
-        }
-      }
-    }
-    Some(Turn::new(task, Tracked(token)))
-  }
-
-  /// Takes the next task from `from`. Every task there is live: its own invariant says so.
-  pub fn take_woken(&mut self, from: &WokenQueue, live: &LiveTasks) -> (r: Option<Ghost<nat>>)
-    requires
-      live.wf(),
-      old(self).wf(*live),
-      old(self).no_turn(),
-      from.key().thread == live.ids().thread,
-      from.key().live == live.ids().live,
-      old(self).holder() == Some(from.key().local),
-    ensures
-      final(self).wf(*live),
-      final(self).no_turn(),
-      final(self).holder() == old(self).holder(),
-      match r {
-        Some(r) => live@.contains(r@) && final(self)@ == old(self)@.push(r@),
-        None => *final(self) == *old(self),
-      },
-  {
-    proof { use_type_invariant(from); }
-    let tracked here = live.here();
-    let tracked inv = from.inv.borrow().borrow(here);
-    let tracked mut entry = None;
-    let popped;
-    open_local_invariant!(inv => woken => {
-      let ghost old_woken = woken;
-      popped = from.cell.borrow_mut(Tracked(&mut woken.perm)).pop_front();
-      if let Some(TaskPtr { ptr }) = popped {
-        let ghost r = ptr@.addr as nat;
-        assert(old_woken.perm.value()@[0] == ptr);
-        let tracked WokenEntry { task, ticket } = woken.entries.tracked_remove(r);
-        let ghost k = TaskShared::local_key(task.token.element(), task.shared.sm.id());
-        let tracked shared = task.shared.dup();
-        assert(shared.wf(task.token.element()));
-        let tracked task_inv = shared.local.borrow(here);
-        let tracked mut ticket = ticket;
-        let tracked mut moved = None;
-        open_local_invariant!(task_inv => local => {
-          proof {
-            shared.sm.ticket_means_woken(ticket.value(), &local.ghost_state, &ticket, &local.holder);
-            live.lemma_is_live(local.live.tracked_borrow());
-            live.lemma_same_token(&task, ptr);
-            if self.set@@.contains(r) {
-              assert(self@.contains(r));
-              ticket.unique(self.tickets.borrow().tracked_borrow(r));
-            }
-            let tracked t = local.leave(k, &shared.sm, ticket, &mut woken.set);
-            moved = Some(local.enter(k, &shared.sm, t, self.set.borrow_mut()));
-          }
-        });
-        proof {
-          WokenInv::lemma_popped(inv.constant(), old_woken, woken);
-          entry = Some((task, moved.tracked_unwrap()));
-        }
-      }
-    });
-    let TaskPtr { ptr } = popped?;
-    let tracked (task, ticket) = entry.tracked_unwrap();
-    let turn = Turn::new(TaskRef::from_raw(ptr, Tracked(task)), Tracked(ticket));
-    let ghost r = turn@;
-    self.push_back(turn, live);
-    Some(Ghost(r))
+    assert(self.pop().queue() =~= self.queue().drop_first());
   }
 }
 
-pub ghost struct WokenKey {
+/// How far the executor is with a sleep in its park.
+pub ghost enum SleepStage {
+  /// It does not sleep, and it has looked at the queue since its last sleep.
+  Awake,
+  /// It may sleep, or did so and has done nothing about it yet.
+  Asleep,
+  /// It slept, and took the wakes that other threads sent.
+  TookWakes,
+}
+
+pub ghost struct Sleep {
+  pub stage: SleepStage,
+  /// How many sleeps are over: the executor has looked at the queue after each.
+  pub n_over: nat,
+}
+
+tokenized_state_machine! {
+QueueSm {
+  fields {
+    /// The queue's own, in its invariant.
+    #[sharding(variable)] pub now: Joins,
+    /// The queue as the executor last saw it. Only with this token may a task be taken out.
+    #[sharding(variable)] pub seen: Joins,
+    /// Held by the executor. Each `Executor::park_action` goes through `fall_asleep`. The next one,
+    /// and `Executor::inv`, need `take_wakes` and `look_after_sleep` first, in this order.
+    #[sharding(variable)] pub sleep: Sleep,
+  }
+
+  #[invariant]
+  pub fn only_joins_since(&self) -> bool {
+    &&& self.now.taken == self.seen.taken
+    &&& self.seen.taken <= self.seen.history.len()
+    &&& self.seen.history.is_prefix_of(self.now.history)
+  }
+
+  init! {
+    initialize() {
+      init now = Joins::empty();
+      init seen = Joins::empty();
+      init sleep = Sleep { stage: SleepStage::Awake, n_over: 0 };
+    }
+  }
+
+  transition! {
+    join(r: nat) {
+      update now = pre.now.push(r);
+    }
+  }
+
+  transition! {
+    look() {
+      update seen = pre.now;
+    }
+  }
+
+  transition! {
+    fall_asleep() {
+      require(pre.sleep.stage is Awake);
+      update sleep = Sleep { stage: SleepStage::Asleep, ..pre.sleep };
+    }
+  }
+
+  transition! {
+    take_wakes() {
+      require(pre.sleep.stage is Asleep);
+      update sleep = Sleep { stage: SleepStage::TookWakes, ..pre.sleep };
+    }
+  }
+
+  /// The only way to end a sleep. The executor sees all that is in the queue then.
+  transition! {
+    look_after_sleep() {
+      require(pre.sleep.stage is TookWakes);
+      update sleep = Sleep { stage: SleepStage::Awake, n_over: pre.sleep.n_over + 1 };
+      update seen = pre.now;
+    }
+  }
+
+  transition! {
+    take_first() {
+      require(pre.now.taken < pre.now.history.len());
+      update now = pre.now.pop();
+      update seen = pre.now.pop();
+    }
+  }
+
+  property! {
+    extends_seen() {
+      assert(pre.now.taken == pre.seen.taken);
+      assert(pre.seen.taken <= pre.seen.history.len());
+      assert(pre.seen.history.is_prefix_of(pre.now.history));
+    }
+  }
+
+  property! {
+    taken_is_bounded() {
+      assert(pre.now.taken <= pre.now.history.len());
+    }
+  }
+
+  #[inductive(initialize)] fn initialize_inductive(post: Self) { }
+  #[inductive(join)] fn join_inductive(pre: Self, post: Self, r: nat) { }
+  #[inductive(look)] fn look_inductive(pre: Self, post: Self) { }
+  #[inductive(fall_asleep)] fn fall_asleep_inductive(pre: Self, post: Self) { }
+  #[inductive(take_wakes)] fn take_wakes_inductive(pre: Self, post: Self) { }
+  #[inductive(look_after_sleep)] fn look_after_sleep_inductive(pre: Self, post: Self) { }
+  #[inductive(take_first)] fn take_first_inductive(pre: Self, post: Self) { }
+}
+}
+
+/// The executor's `QueueSm::sleep`, with what is needed to use it.
+pub tracked struct SleepToken {
+  tracked sm: QueueSm::Instance,
+  tracked state: QueueSm::sleep,
+}
+
+impl View for SleepToken {
+  type V = Sleep;
+
+  closed spec fn view(&self) -> Sleep {
+    self.state.value()
+  }
+}
+
+impl SleepToken {
+  #[verifier::type_invariant]
+  spec fn wf(self) -> bool {
+    self.state.instance_id() == self.sm.id()
+  }
+
+  pub closed spec fn id(self) -> InstanceId {
+    self.sm.id()
+  }
+
+  pub proof fn fall_asleep(tracked &mut self)
+    requires
+      old(self)@.stage is Awake,
+    ensures
+      final(self).id() == old(self).id(),
+      final(self)@ == (Sleep { stage: SleepStage::Asleep, ..old(self)@ }),
+  {
+    use_type_invariant(&*self);
+    self.sm.fall_asleep(&mut self.state);
+  }
+
+  /// `last` is what came last out of the channel from other threads: nothing.
+  pub proof fn take_wakes(tracked &mut self, last: Option<TaskRef>)
+    requires
+      last is None,
+      old(self)@.stage is Asleep,
+    ensures
+      final(self).id() == old(self).id(),
+      final(self)@ == (Sleep { stage: SleepStage::TookWakes, ..old(self)@ }),
+  {
+    use_type_invariant(&*self);
+    self.sm.take_wakes(&mut self.state);
+  }
+}
+
+pub ghost struct QueueIds {
   pub cell: CellId,
   /// The queue's `TaskSet`.
   pub set: Loc,
-  /// The `TaskSet`s of its executor's live tasks and local queue, and that executor's thread.
+  pub sm: InstanceId,
+}
+
+pub ghost struct WokenKey {
+  pub queue: QueueIds,
+  /// The `TaskSet`s of its executor's live tasks and of the one being polled, and that
+  /// executor's thread.
   pub live: Loc,
-  pub local: Loc,
+  pub members: Loc,
+  pub turn: Loc,
   pub thread: ThreadId,
+}
+
+/// What the executor owns to go with its `WakeCtx`.
+pub tracked struct ExecutorTokens {
+  pub tracked here: IsThread,
+  pub tracked turn: TaskSet,
+  pub tracked live: TaskSet,
+  pub tracked members: TaskSet,
+  /// Without these, nobody takes a task out of a queue.
+  pub tracked local: QueueSm::seen,
+  /// Of the local queue.
+  pub tracked sleep: SleepToken,
+  pub tracked deferred: QueueSm::seen,
+}
+
+impl ExecutorTokens {
+  pub open spec fn wf(self, ids: CtxIds) -> bool {
+    &&& self.here@ == ids.thread
+    &&& self.turn.id() == ids.turn && self.turn@ == Set::<nat>::empty()
+    &&& self.live.id() == ids.live && self.live@ == Set::<nat>::empty()
+    &&& self.members.id() == ids.members && self.members@ == Set::<nat>::empty()
+    &&& self.local.instance_id() == ids.local.sm && self.local.value() == Joins::empty()
+    &&& self.sleep.id() == ids.local.sm && self.sleep@ == (Sleep { stage: SleepStage::Awake, n_over: 0 })
+    &&& self.deferred.instance_id() == ids.deferred.sm && self.deferred.value() == Joins::empty()
+  }
 }
 
 /// A queue entry is a pointer. This is the reference and the ticket it stands for.
 pub tracked struct WokenEntry {
   pub tracked task: RefToken,
   pub tracked ticket: TaskSm::ticket,
+  pub tracked member: GhostSingleton<nat>,
 }
 
 impl WokenEntry {
+  /// Neither queue nor turn lists the ticket yet.
+  pub open spec fn unlisted(self, ptr: *mut TaskHeader) -> bool {
+    &&& self.task.wf(ptr)
+    &&& self.ticket.instance_id() == self.task.token.instance_id()
+    &&& self.ticket.value() is None
+    &&& self.member.id() == self.task.header().ctx.ids().members && self.member@ == ptr@.addr
+  }
+
+  pub open spec fn local_key(self) -> LocalInvKey {
+    TaskShared::local_key(self.task.token.element(), self.task.token.instance_id())
+  }
+
   pub open spec fn wf(self, k: WokenKey, ptr: *mut TaskHeader) -> bool {
     let h = self.task.token.element();
     &&& self.task.wf(ptr)
     &&& self.task.header().ctx.ids().thread == k.thread
     &&& self.task.header().ctx.ids().live == k.live
-    &&& self.task.header().ctx.ids().local == k.local
+    &&& self.task.header().ctx.ids().turn == k.turn
+    &&& self.task.header().ctx.ids().members == k.members
     &&& self.ticket.instance_id() == self.task.token.instance_id()
-    &&& self.ticket.value() == Some(k.set)
+    &&& self.ticket.value() == Some(k.queue.set)
+    &&& self.member.id() == k.members && self.member@ == ptr@.addr
   }
 }
 
@@ -327,6 +339,8 @@ pub tracked struct Woken {
   pub tracked set: TaskSet,
   /// By address.
   pub tracked entries: Map<nat, WokenEntry>,
+  pub tracked sm: QueueSm::Instance,
+  pub tracked now: QueueSm::now,
 }
 
 pub struct WokenInv;
@@ -334,8 +348,11 @@ pub struct WokenInv;
 impl InvariantPredicate<WokenKey, Woken> for WokenInv {
   open spec fn inv(k: WokenKey, v: Woken) -> bool {
     let queue = v.perm.value()@;
-    &&& v.perm.id() == k.cell
-    &&& v.set.id() == k.set
+    &&& v.perm.id() == k.queue.cell
+    &&& v.set.id() == k.queue.set
+    &&& v.sm.id() == k.queue.sm && v.now.instance_id() == k.queue.sm
+    &&& queue.len() == v.now.value().queue().len()
+    &&& forall |i: int| 0 <= i < queue.len() ==> (#[trigger] queue[i])@.addr == v.now.value().queue()[i]
     &&& forall |i: int, j: int| 0 <= i < j < queue.len() ==>
           (#[trigger] queue[i])@.addr != (#[trigger] queue[j])@.addr
     &&& forall |i: int| 0 <= i < queue.len() ==> {
@@ -357,6 +374,9 @@ impl WokenInv {
       new.set.id() == old.set.id(),
       new.set@ == old.set@.remove(old.perm.value()@[0]@.addr as nat),
       new.entries == old.entries.remove(old.perm.value()@[0]@.addr as nat),
+      new.sm == old.sm,
+      new.now.instance_id() == old.now.instance_id(),
+      new.now.value().queue() == old.now.value().queue().drop_first(),
     ensures
       Self::inv(k, new),
   {
@@ -366,6 +386,42 @@ impl WokenInv {
       exists |i: int| 0 <= i < q.len() && (#[trigger] q[i])@.addr == r by {
       let i = choose |i: int| 0 <= i < q0.len() && (#[trigger] q0[i])@.addr == r;
       assert(q[i - 1]@.addr == r);
+    }
+  }
+
+  proof fn look(tracked live: &LiveTasks, k: WokenKey, tracked woken: &Woken, tracked seen: &mut QueueSm::seen)
+    requires
+      Self::inv(k, *woken),
+      live.wf(),
+      k.members == live.ids().members,
+      old(seen).instance_id() == k.queue.sm,
+    ensures
+      final(seen).instance_id() == k.queue.sm,
+      final(seen).value() == woken.now.value(),
+      final(seen).value().extends(old(seen).value()),
+      live.contains_all(final(seen).value().queue()),
+  {
+    woken.sm.extends_seen(&woken.now, seen);
+    woken.sm.look(&woken.now, seen);
+    let (now, before) = (seen.value(), old(seen).value());
+    assert(now.queue() =~= before.queue() + now.since(before));
+    Self::lemma_live(live.members(), k, woken, now.queue().len());
+  }
+
+  /// The first `n` tasks in the queue are live.
+  proof fn lemma_live(tracked members: &TaskSet, k: WokenKey, tracked woken: &Woken, n: nat)
+    requires
+      Self::inv(k, *woken),
+      k.members == members.id(),
+      n <= woken.now.value().queue().len(),
+    ensures
+      forall |i: int| 0 <= i < n ==> members@.contains(#[trigger] woken.now.value().queue()[i]),
+    decreases n,
+  {
+    if n > 0 {
+      Self::lemma_live(members, k, woken, (n - 1) as nat);
+      let ptr = woken.perm.value()@[n - 1];
+      woken.entries.tracked_borrow(ptr@.addr as nat).member.agree(members);
     }
   }
 }
@@ -378,7 +434,7 @@ pub struct WokenQueue {
 impl WokenQueue {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    &&& self.cell.id() == self.key().cell
+    &&& self.cell.id() == self.key().queue.cell
     &&& self.inv@.thread() == self.key().thread
     &&& self.inv@.namespace() == 2
   }
@@ -387,17 +443,22 @@ impl WokenQueue {
     self.inv@.constant()
   }
 
-  pub fn new(thread: Ghost<ThreadId>, live: Ghost<Loc>, local: Ghost<Loc>) -> (r: Self)
+  /// `k` says whose queue it is.
+  pub fn new(k: Ghost<WokenKey>) -> (r: (Self, Tracked<QueueSm::seen>, Tracked<SleepToken>))
     ensures
-      r.key().thread == thread@,
-      r.key().live == live@,
-      r.key().local == local@,
+      r.0.key() == (WokenKey { queue: r.0.key().queue, ..k@ }),
+      r.1@.instance_id() == r.0.key().queue.sm,
+      r.1@.value() == Joins::empty(),
+      r.2@.id() == r.0.key().queue.sm,
+      r.2@@ == (Sleep { stage: SleepStage::Awake, n_over: 0 }),
   {
     let (cell, Tracked(perm)) = PCell::new(VecDeque::new());
     let tracked (set, _) = TaskSet::new(Set::empty());
-    let ghost k = WokenKey { cell: cell.id(), set: set.id(), live: live@, local: local@, thread: thread@ };
-    let tracked woken = Woken { perm, set, entries: Map::tracked_empty() };
-    WokenQueue { cell, inv: Tracked(OwnerThreadOnly::new(thread@, k, woken, 2)) }
+    let tracked (Tracked(sm), Tracked(now), Tracked(seen), Tracked(sleep)) = QueueSm::Instance::initialize();
+    let tracked sleep = SleepToken { sm, state: sleep };
+    let ghost k = WokenKey { queue: QueueIds { cell: cell.id(), set: set.id(), sm: sm.id() }, ..k@ };
+    let tracked woken = Woken { perm, set, entries: Map::tracked_empty(), sm, now };
+    (WokenQueue { cell, inv: Tracked(OwnerThreadOnly::new(k.thread, k, woken, 2)) }, Tracked(seen), Tracked(sleep))
   }
 
   #[inline(always)]
@@ -412,84 +473,316 @@ impl WokenQueue {
     n
   }
 
+  /// Looks at what joined the queue. Costs nothing at run time.
+  #[inline(always)]
+  pub fn look(&self, live: &LiveTasks, Tracked(seen): Tracked<&mut QueueSm::seen>)
+    requires
+      live.wf(),
+      self.key().thread == live.ids().thread,
+      self.key().members == live.ids().members,
+      old(seen).instance_id() == self.key().queue.sm,
+    ensures
+      final(seen).instance_id() == old(seen).instance_id(),
+      final(seen).value().extends(old(seen).value()),
+      live.contains_all(final(seen).value().queue()),
+  {
+    proof { use_type_invariant(self); }
+    let tracked inv = self.inv.borrow().borrow(live.here());
+    open_local_invariant!(inv => woken => {
+      proof { WokenInv::look(live, inv.constant(), &woken, seen); }
+    });
+  }
+
+  /// `look` at the end of a sleep: sees all that joined the queue until now.
+  #[inline(always)]
+  pub fn look_after_sleep(
+    &self,
+    live: &LiveTasks,
+    Tracked(seen): Tracked<&mut QueueSm::seen>,
+    Tracked(sleep): Tracked<&mut SleepToken>,
+  )
+    requires
+      live.wf(),
+      self.key().thread == live.ids().thread,
+      self.key().members == live.ids().members,
+      old(seen).instance_id() == self.key().queue.sm,
+      old(sleep).id() == self.key().queue.sm,
+      old(sleep)@.stage is TookWakes,
+    ensures
+      final(seen).instance_id() == old(seen).instance_id(),
+      final(seen).value().extends(old(seen).value()),
+      live.contains_all(final(seen).value().queue()),
+      final(sleep).id() == old(sleep).id(),
+      final(sleep)@ == (Sleep { stage: SleepStage::Awake, n_over: old(sleep)@.n_over + 1 }),
+  {
+    proof { use_type_invariant(self); }
+    let tracked inv = self.inv.borrow().borrow(live.here());
+    open_local_invariant!(inv => woken => {
+      proof {
+        WokenInv::look(live, inv.constant(), &woken, seen);
+        use_type_invariant(&*sleep);
+        woken.sm.look_after_sleep(&woken.now, seen, &mut sleep.state);
+      }
+    });
+  }
+
+  /// Takes out the first task for a poll. `turn` lists its ticket from now on.
+  pub fn pop_front(
+    &self,
+    live: &LiveTasks,
+    Tracked(seen): Tracked<&mut QueueSm::seen>,
+    Tracked(turn): Tracked<&mut TaskSet>,
+  ) -> (r: Option<Turn>)
+    requires
+      live.wf(),
+      self.key().thread == live.ids().thread,
+      self.key().live == live.ids().live,
+      self.key().members == live.ids().members,
+      old(seen).instance_id() == self.key().queue.sm,
+      old(turn).id() == self.key().turn,
+      old(turn)@ == Set::<nat>::empty(),
+    ensures
+      final(turn).id() == old(turn).id(),
+      final(seen).instance_id() == old(seen).instance_id(),
+      ({
+        // As the executor saw the queue just before.
+        let now = match r {
+          Some(_) => Joins { history: final(seen).value().history, taken: old(seen).value().taken },
+          None => final(seen).value(),
+        };
+        &&& now.extends(old(seen).value())
+        &&& live.contains_all(now.queue())
+        &&& match r {
+          Some(t) => now.queue().len() > 0 && now.queue()[0] == t@
+            && final(seen).value() == now.pop() && final(seen).value().queue() == now.queue().drop_first(),
+          None => now.queue().len() == 0,
+        }
+      }),
+      match r {
+        Some(t) => live@.contains(t@)
+          && t.holder() == Some(final(turn).id())
+          && t.thread() == live.ids().thread
+          && final(turn)@ == old(turn)@.insert(t@),
+        None => *final(turn) == *old(turn),
+      },
+  {
+    proof { use_type_invariant(self); }
+    let tracked here = live.here();
+    let tracked inv = self.inv.borrow().borrow(here);
+    let tracked mut entry = None;
+    let popped;
+    open_local_invariant!(inv => woken => {
+      let ghost old_woken = woken;
+      proof { WokenInv::look(live, inv.constant(), &woken, seen); }
+      popped = self.cell.borrow_mut(Tracked(&mut woken.perm)).pop_front();
+      if let Some(TaskPtr { ptr }) = popped {
+        let ghost r = ptr@.addr as nat;
+        assert(old_woken.perm.value()@[0] == ptr);
+        let tracked WokenEntry { task, ticket, member } = woken.entries.tracked_remove(r);
+        let ghost k = TaskShared::local_key(task.token.element(), task.shared.sm.id());
+        let tracked shared = task.shared.dup();
+        assert(shared.wf(task.token.element()));
+        let tracked task_inv = shared.local.borrow(here);
+        let tracked mut moved = None;
+        open_local_invariant!(task_inv => local => {
+          proof {
+            shared.sm.ticket_means_woken(ticket.value(), &local.ghost_state, &ticket, &local.holder);
+            live.lemma_is_live(local.live.tracked_borrow());
+            live.lemma_same_token(&task, ptr);
+            let tracked t = local.leave(k, &shared.sm, ticket, &mut woken.set);
+            moved = Some(local.enter(k, &shared.sm, t, turn));
+          }
+        });
+        proof {
+          woken.now.value().lemma_pop();
+          woken.sm.take_first(&mut woken.now, seen);
+          WokenInv::lemma_popped(inv.constant(), old_woken, woken);
+          entry = Some((task, moved.tracked_unwrap(), member));
+        }
+      }
+    });
+    let TaskPtr { ptr } = popped?;
+    let tracked (task, ticket, member) = entry.tracked_unwrap();
+    Some(Turn::new(TaskRef::from_raw(ptr, Tracked(task)), Tracked(ticket), Tracked(member)))
+  }
+
   /// Queues a task that was just woken, as part of a step that has the task's own invariant
   /// open: no ticket is ever without a queue.
   #[inline(always)]
   pub(super) fn push(
     ptr: *mut TaskHeader,
-    Tracked(task): Tracked<RefToken>,
-    Tracked(ticket): Tracked<TaskSm::ticket>,
+    Tracked(entry): Tracked<WokenEntry>,
     Tracked(local): Tracked<&mut Local>,
     to: WakeQueue,
     Tracked(here): Tracked<&IsThread>,
   )
     requires
-      task.wf(ptr),
-      here@ == task.header().ctx.thread(),
-      ticket.instance_id() == task.token.instance_id(),
-      ticket.value() is None,
-      old(local).agrees(TaskShared::local_key(task.token.element(), task.token.instance_id())),
+      entry.unlisted(ptr),
+      here@ == entry.task.header().ctx.thread(),
+      old(local).agrees(entry.local_key()),
     ensures
-      final(local).agrees(TaskShared::local_key(task.token.element(), task.token.instance_id())),
+      final(local).agrees(entry.local_key()),
       final(local).state == old(local).state,
       final(local).ghost_state == old(local).ghost_state,
       final(local).live == old(local).live,
-      final(local).holder.value() == Some(Some(task.header().ctx.ids().woken(to).set)),
+      final(local).member == old(local).member,
+      final(local).holder.value() == Some(Some(entry.task.header().ctx.ids().woken(to).queue.set)),
     opens_invariants [2int]
     no_unwind
   {
-    let ghost r = ptr@.addr as nat;
-    let ghost k = TaskShared::local_key(task.token.element(), task.token.instance_id());
     let tracked owner_only;
     {
-      let queue = ptr_ref(ptr, Tracked(task.header_perm())).ctx.queue(to);
+      let queue = ptr_ref(ptr, Tracked(entry.task.header_perm())).ctx.queue(to);
       proof {
         use_type_invariant(queue);
         owner_only = queue.inv.borrow().dup();
       }
     }
     let tracked inv = owner_only.borrow(here);
-    let tracked mut ticket = ticket;
     open_local_invariant!(inv => woken => {
-      let ghost old_queue = woken.perm.value()@;
+      Self::push_open(ptr, Tracked(entry), Tracked(local), to, Tracked(&mut woken), Ghost(inv.constant()));
+    });
+  }
+
+  /// `push` for the executor, which sees that the task comes last.
+  #[inline(always)]
+  pub(super) fn push_seen(
+    ptr: *mut TaskHeader,
+    Tracked(entry): Tracked<WokenEntry>,
+    Tracked(local): Tracked<&mut Local>,
+    Tracked(here): Tracked<&IsThread>,
+    Tracked(seen): Tracked<&mut QueueSm::seen>,
+    Tracked(members): Tracked<&TaskSet>,
+  )
+    requires
+      entry.unlisted(ptr),
+      members.id() == entry.task.header().ctx.ids().members,
+      here@ == entry.task.header().ctx.thread(),
+      old(local).agrees(entry.local_key()),
+      old(seen).instance_id() == entry.task.header().ctx.ids().local.sm,
+    ensures
+      final(local).agrees(entry.local_key()),
+      final(local).state == old(local).state,
+      final(local).ghost_state == old(local).ghost_state,
+      final(local).live == old(local).live,
+      final(local).member == old(local).member,
+      final(local).holder.value() == Some(Some(entry.task.header().ctx.ids().woken(WakeQueue::Local).queue.set)),
+      final(seen).instance_id() == old(seen).instance_id(),
+      final(seen).value().extends(old(seen).value()),
+      final(seen).value().since(old(seen).value()).len() > 0,
+      final(seen).value().history.last() == ptr@.addr,
+      !final(seen).value().queue().drop_last().contains(ptr@.addr as nat),
+      forall |i: int| 0 <= i < final(seen).value().queue().len() ==>
+        members@.contains(#[trigger] final(seen).value().queue()[i]),
+    opens_invariants [2int]
+    no_unwind
+  {
+    let tracked owner_only;
+    {
+      let queue = ptr_ref(ptr, Tracked(entry.task.header_perm())).ctx.queue(WakeQueue::Local);
       proof {
-        if exists |i: int| 0 <= i < old_queue.len() && (#[trigger] old_queue[i])@.addr == ptr@.addr {
-          let tracked other = woken.entries.tracked_borrow(r);
-          same_address_same_task(task.header_perm(), other.task.header_perm());
-          ticket.unique(&other.ticket);
-        }
-        assert(!woken.set@.contains(r));
-        let tracked sm = task.shared.sm.clone();
-        let tracked ticket = local.enter(k, &sm, ticket, &mut woken.set);
-        woken.entries.tracked_insert(r, WokenEntry { task, ticket });
+        use_type_invariant(queue);
+        owner_only = queue.inv.borrow().dup();
       }
-      let header = ptr_ref(ptr, Tracked(woken.entries.tracked_borrow(r).task.header_perm()));
-      let queue = header.ctx.queue(to);
-      proof { use_type_invariant(queue); }
-      queue.cell.borrow_mut(Tracked(&mut woken.perm)).push_back(TaskPtr { ptr });
+    }
+    let tracked inv = owner_only.borrow(here);
+    open_local_invariant!(inv => woken => {
+      proof { woken.sm.extends_seen(&woken.now, seen); }
+      Self::push_open(ptr, Tracked(entry), Tracked(local), WakeQueue::Local, Tracked(&mut woken), Ghost(inv.constant()));
       proof {
-        let new_queue = woken.perm.value()@;
-        assert(new_queue == old_queue.push(ptr));
-        assert(new_queue[old_queue.len() as int] == ptr);
-        assert forall |x: nat| #[trigger] woken.set@.contains(x) implies
-          exists |i: int| 0 <= i < new_queue.len() && (#[trigger] new_queue[i])@.addr == x by {
-          if x != r {
-            let i = choose |i: int| 0 <= i < old_queue.len() && (#[trigger] old_queue[i])@.addr == x;
-            assert(new_queue[i]@.addr == x);
-          }
+        woken.sm.look(&woken.now, seen);
+        assert(seen.value().queue() =~= old(seen).value().queue() + seen.value().since(old(seen).value()));
+        WokenInv::lemma_live(members, inv.constant(), &woken, seen.value().queue().len());
+        let queue = woken.perm.value()@;
+        assert(queue[queue.len() - 1]@.addr == ptr@.addr);
+        assert forall |i: int| 0 <= i < queue.len() - 1 implies seen.value().queue()[i] != ptr@.addr by {
+          assert(queue[i]@.addr != queue[queue.len() - 1]@.addr);
         }
       }
     });
   }
 
+  /// `push`, with the queue's invariant open too.
+  #[inline(always)]
+  fn push_open(
+    ptr: *mut TaskHeader,
+    Tracked(entry): Tracked<WokenEntry>,
+    Tracked(local): Tracked<&mut Local>,
+    to: WakeQueue,
+    Tracked(woken): Tracked<&mut Woken>,
+    Ghost(k): Ghost<WokenKey>,
+  )
+    requires
+      entry.unlisted(ptr),
+      k == entry.task.header().ctx.ids().woken(to),
+      old(local).agrees(entry.local_key()),
+      WokenInv::inv(k, *old(woken)),
+    ensures
+      final(local).agrees(entry.local_key()),
+      final(local).state == old(local).state,
+      final(local).ghost_state == old(local).ghost_state,
+      final(local).live == old(local).live,
+      final(local).member == old(local).member,
+      final(local).holder.value() == Some(Some(k.queue.set)),
+      WokenInv::inv(k, *final(woken)),
+      final(woken).sm == old(woken).sm,
+      final(woken).now.value() == old(woken).now.value().push(ptr@.addr as nat),
+    opens_invariants none
+    no_unwind
+  {
+    let ghost r = ptr@.addr as nat;
+    let ghost old_queue = woken.perm.value()@;
+    proof {
+      let tracked WokenEntry { task, ticket, member } = entry;
+      let tracked mut ticket = ticket;
+      if exists |i: int| 0 <= i < old_queue.len() && (#[trigger] old_queue[i])@.addr == ptr@.addr {
+        let tracked other = woken.entries.tracked_borrow(r);
+        same_address_same_task(task.header_perm(), other.task.header_perm());
+        ticket.unique(&other.ticket);
+      }
+      assert(!woken.set@.contains(r));
+      let tracked sm = task.shared.sm.clone();
+      let tracked ticket = local.enter(entry.local_key(), &sm, ticket, &mut woken.set);
+      woken.entries.tracked_insert(r, WokenEntry { task, ticket, member });
+      woken.sm.taken_is_bounded(&woken.now);
+      woken.now.value().lemma_push(r);
+      woken.sm.join(r, &mut woken.now);
+    }
+    let header = ptr_ref(ptr, Tracked(woken.entries.tracked_borrow(r).task.header_perm()));
+    let queue = header.ctx.queue(to);
+    proof { use_type_invariant(queue); }
+    queue.cell.borrow_mut(Tracked(&mut woken.perm)).push_back(TaskPtr { ptr });
+    proof {
+      let new_queue = woken.perm.value()@;
+      assert(new_queue == old_queue.push(ptr));
+      assert(new_queue[old_queue.len() as int] == ptr);
+      assert forall |x: nat| #[trigger] woken.set@.contains(x) implies
+        exists |i: int| 0 <= i < new_queue.len() && (#[trigger] new_queue[i])@.addr == x by {
+        if x != r {
+          let i = choose |i: int| 0 <= i < old_queue.len() && (#[trigger] old_queue[i])@.addr == x;
+          assert(new_queue[i]@.addr == x);
+        }
+      }
+    }
+  }
+
   /// Empties the queue of an executor that goes away. Its tasks count as finished and leave
   /// `live`. Frees the queue's memory too, which a `PCell` does not.
-  pub fn shut_down(&self, Tracked(here): Tracked<&IsThread>, Tracked(live): Tracked<&mut TaskSet>)
+  pub fn shut_down(
+    &self,
+    Tracked(here): Tracked<&IsThread>,
+    Tracked(seen): Tracked<&mut QueueSm::seen>,
+    Tracked(live): Tracked<&mut TaskSet>,
+    Tracked(members): Tracked<&mut TaskSet>,
+  )
     requires
       here@ == self.key().thread,
+      old(seen).instance_id() == self.key().queue.sm,
       old(live).id() == self.key().live,
+      old(members).id() == self.key().members,
     ensures
       final(live).id() == old(live).id(),
+      final(members).id() == old(members).id(),
   {
     proof { use_type_invariant(self); }
     for _ in 0..self.len(Tracked(here))
@@ -498,6 +791,9 @@ impl WokenQueue {
         here@ == self.key().thread,
         live.id() == self.key().live,
         live.id() == old(live).id(),
+        members.id() == self.key().members,
+        members.id() == old(members).id(),
+        seen.instance_id() == self.key().queue.sm,
     {
       let tracked inv = self.inv.borrow().borrow(here);
       let tracked mut dropped = None;
@@ -508,7 +804,7 @@ impl WokenQueue {
         if let Some(TaskPtr { ptr }) = popped {
           let ghost r = ptr@.addr as nat;
           assert(old_woken.perm.value()@[0] == ptr);
-          let tracked WokenEntry { task, ticket } = woken.entries.tracked_remove(r);
+          let tracked WokenEntry { task, ticket, member } = woken.entries.tracked_remove(r);
           let ghost k = TaskShared::local_key(task.token.element(), task.shared.sm.id());
           let tracked shared = task.shared.dup();
           assert(shared.wf(task.token.element()));
@@ -524,6 +820,11 @@ impl WokenQueue {
             header.state.write(Tracked(&mut local.state), TaskState::Finished);
           });
           proof {
+            members.delete_singleton(member);
+            woken.sm.taken_is_bounded(&woken.now);
+            woken.now.value().lemma_pop();
+            woken.sm.look(&woken.now, seen);
+            woken.sm.take_first(&mut woken.now, seen);
             WokenInv::lemma_popped(inv.constant(), old_woken, woken);
             dropped = Some(task);
           }

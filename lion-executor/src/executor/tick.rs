@@ -11,8 +11,12 @@ use vstd::prelude::*;
 
 verus! {
 
+/// After so many polls the executor looks for wakes from other threads, also if tasks here keep
+/// the local queue full. A look costs a few nanoseconds.
+const POLLS_PER_LOOK: usize = 16;
+
 impl Executor {
-  // TERMINATION (unproven — the only exec loop in the repo exempted from the
+  // TERMINATION (unproven — this loop and `take_cross_thread_wakes` are exempted from the
   // decreases check; disclosed in TCB_and_limitations.md §2): the drain loop
   // below runs until the injection channel is empty. Termination rests on the
   // arrival set at each tick being finite — the same finite-arrival modeling
@@ -26,9 +30,10 @@ impl Executor {
       final(self).log@.len() >= old(self).log@.len() + 1,
       old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
       forall |k: int| old(self).log@.len() as int <= k < final(self).log@.len() as int ==>
-        is_pop_injection(final(self).log@[k]) &&
+        (is_pop_injection(final(self).log@[k]) || is_wakes(final(self).log@[k])) &&
         !is_tick_begin(final(self).log@[k]) && !is_tick_end(final(self).log@[k]) &&
         !is_park(final(self).log@[k]),
+      is_pop_injection(final(self).log@.last()),
       final(self).queue().len() >= old(self).queue().len(),
       final(self).queue().len() == old(self).queue().len() ==>
         forall |k: int| old(self).log@.len() as int <= k < final(self).log@.len() as int &&
@@ -42,18 +47,31 @@ impl Executor {
         entry_len <= self.log@.len(),
         entry_log =~= self.log@.subrange(0, entry_len as int),
         forall |k: int| entry_len as int <= k < self.log@.len() as int ==>
-          is_pop_injection(self.log@[k]) &&
+          (is_pop_injection(self.log@[k]) || is_wakes(self.log@[k])) &&
           !is_tick_begin(self.log@[k]) && !is_tick_end(self.log@[k]) &&
           !is_park(self.log@[k]),
         self.queue().len() >= old(self).queue().len(),
         self.queue().len() == old(self).queue().len() ==>
           forall |k: int| entry_len as int <= k < self.log@.len() as int ==>
-            !get_pop_injection_task(self.log@[k]).is_some(),
+            is_pop_injection(self.log@[k]) ==> !get_pop_injection_task(self.log@[k]).is_some(),
         self.inv(),
       ensures
         self.log@.len() >= entry_len + 1,
+        is_pop_injection(self.log@.last()),
     {
-      if !self.pop_injection_action() {
+      let ghost pre = self.log@;
+      let accepted = self.pop_injection_action();
+      proof {
+        prefix_transitive(entry_log, pre, self.log@);
+        assert forall |k: int| entry_len as int <= k < self.log@.len() as int implies
+          (is_pop_injection(#[trigger] self.log@[k]) || is_wakes(self.log@[k])) &&
+          !is_tick_begin(self.log@[k]) && !is_tick_end(self.log@[k]) && !is_park(self.log@[k]) &&
+          (k < pre.len() ==> self.log@[k] == pre[k]) by {
+          if k < pre.len() { prefix_preserves_at(pre, self.log@, k); }
+          else if k < self.log@.len() - 1 { assert(is_wakes(self.log@[k])); }
+        }
+      }
+      if !accepted {
         break;
       }
     }
@@ -198,6 +216,9 @@ impl Executor {
           assert(poll_ok_at(self.log@, i, get_poll_task_id(self.log@[i]), get_poll_consumed(self.log@[i])));
         }
       }
+      if *count % POLLS_PER_LOOK == 0 {
+        self.take_cross_thread_wakes();
+      }
       match self.next_task() {
         Some((task_id, c)) => {
           let ghost mid = self.log@;
@@ -298,10 +319,14 @@ impl Executor {
 
     self.tick_begin_action();
     proof {
-      inv_after_event(*old(self), *self, self.log@.last(), old(self).queue());
+      inv_after_quiet_event(*old(self), *self, self.log@.last());
     }
 
     let ghost after_tick_begin = self.log@;
+
+    // What ran since the last tick may have woken tasks.
+    self.log_wakes();
+    let ghost deferred_pos = self.log@.len() as int;
 
     self.wake_deferred();
 
@@ -325,8 +350,6 @@ impl Executor {
     self.park();
     let ghost after_park = self.log@;
     let ghost park_pos = after_loop1.len() as int;
-    let ghost drain_reactor_pos = after_loop1.len() as int + 1;
-    let ghost drain_task_pos = after_loop1.len() as int + 2;
     proof {
       prefix_transitive(old_log, after_loop1, after_park);
     }
@@ -340,10 +363,10 @@ impl Executor {
     let ghost tick_end_pos = after_loop2.len() as int;
     proof {
       prefix_transitive(old_log, after_loop2, self.log@);
-      inv_after_event(pre_end, *self, self.log@.last(), pre_end.queue());
+      inv_after_quiet_event(pre_end, *self, self.log@.last());
 
-      let deferred_pos = tick_start + 1;
-      let first_pop_pos = tick_start + 2;
+      let first_pop_pos = after_pop.len() - 1;
+      assert(forall |k: int| tick_start < k < deferred_pos ==> is_wakes(#[trigger] after_deferred[k]));
 
       prefix_preserves_at(after_tick_begin, after_deferred, tick_start);
       prefix_preserves_at(after_deferred, self.log@, tick_start);
@@ -352,8 +375,6 @@ impl Executor {
       prefix_preserves_at(after_deferred, self.log@, deferred_pos);
       prefix_preserves_at(after_pop, self.log@, first_pop_pos);
       prefix_preserves_at(after_park, self.log@, park_pos);
-      prefix_preserves_at(after_park, self.log@, drain_reactor_pos);
-      prefix_preserves_at(after_park, self.log@, drain_task_pos);
 
       assert forall |k: int| tick_start < k < tick_end_pos implies
         !is_tick_begin_at(self.log@, k) && !is_tick_end_at(self.log@, k)
@@ -379,21 +400,11 @@ impl Executor {
           assert(is_tick_begin(self.log@[k]));
         } else if k < after_deferred.len() as int {
           prefix_preserves_at(after_deferred, self.log@, k);
-          assert(is_drain_deferred_at(self.log@, k));
-          drain_not_park(self.log@[k]);
         } else if k < after_pop.len() as int {
           prefix_preserves_at(after_pop, self.log@, k);
         } else if k < after_loop1.len() as int {
           prefix_preserves_at(after_loop1, self.log@, k);
         } else if k == park_pos {
-        } else if k == drain_reactor_pos {
-          prefix_preserves_at(after_park, self.log@, k);
-          assert(is_drain_reactor_wake_at(self.log@, k));
-          drain_not_park(self.log@[k]);
-        } else if k == drain_task_pos {
-          prefix_preserves_at(after_park, self.log@, k);
-          assert(is_drain_task_wake_at(self.log@, k));
-          drain_not_park(self.log@[k]);
         } else if k < after_loop2.len() as int {
           prefix_preserves_at(after_loop2, self.log@, k);
         } else {
@@ -405,7 +416,7 @@ impl Executor {
       assert(old_log_compatible(old_log, self.log@, tick_start));
       assert(well_formed_tick_segment(
         self.log@, tick_start, deferred_pos, first_pop_pos,
-        park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos,
+        park_pos, tick_end_pos,
       ));
 
       // E4: all new PollTask events have valid task polling
@@ -422,12 +433,8 @@ impl Executor {
           assert(is_tick_begin(self.log@[i]));
         } else if i < after_deferred.len() as int {
           prefix_preserves_at(after_deferred, self.log@, i);
-          assert(is_drain_deferred_at(self.log@, i));
-          drain_not_poll_task(self.log@[i]);
         } else if i < after_pop.len() as int {
           prefix_preserves_at(after_pop, self.log@, i);
-          assert(is_pop_injection(after_pop[i]));
-          pop_injection_not_poll_task(after_pop[i]);
         } else if i < after_loop1.len() as int {
           prefix_preserves_at(after_loop1, self.log@, i);
           assert(is_poll_task_at(after_loop1, i));
@@ -439,12 +446,6 @@ impl Executor {
         } else if i == park_pos {
           prefix_preserves_at(after_park, self.log@, i);
           assert(is_park(self.log@[i]));
-        } else if i == drain_reactor_pos {
-          prefix_preserves_at(after_park, self.log@, i);
-          drain_not_poll_task(self.log@[i]);
-        } else if i == drain_task_pos {
-          prefix_preserves_at(after_park, self.log@, i);
-          drain_not_poll_task(self.log@[i]);
         } else if i < after_loop2.len() as int {
           prefix_preserves_at(after_loop2, self.log@, i);
           assert(is_poll_task_at(after_loop2, i));
@@ -470,11 +471,8 @@ impl Executor {
           assert(is_tick_begin(self.log@[i]));
         } else if i < after_deferred.len() as int {
           prefix_preserves_at(after_deferred, self.log@, i);
-          drain_not_poll_task(self.log@[i]);
         } else if i < after_pop.len() as int {
           prefix_preserves_at(after_pop, self.log@, i);
-          assert(is_pop_injection(after_pop[i]));
-          pop_injection_not_poll_task(after_pop[i]);
         } else if i < after_loop1.len() as int {
           prefix_preserves_at(after_loop1, self.log@, i);
           assert(is_poll_task_at(after_loop1, i));
@@ -483,12 +481,6 @@ impl Executor {
         } else if i == park_pos {
           prefix_preserves_at(after_park, self.log@, i);
           assert(is_park(self.log@[i]));
-        } else if i == drain_reactor_pos {
-          prefix_preserves_at(after_park, self.log@, i);
-          drain_not_poll_task(self.log@[i]);
-        } else if i == drain_task_pos {
-          prefix_preserves_at(after_park, self.log@, i);
-          drain_not_poll_task(self.log@[i]);
         } else if i < after_loop2.len() as int {
           prefix_preserves_at(after_loop2, self.log@, i);
           assert(is_poll_task_at(after_loop2, i));
@@ -531,7 +523,7 @@ impl Executor {
 
       executor_inv_preserved(
         old_log, self.log@, tick_start, deferred_pos, first_pop_pos,
-        park_pos, drain_reactor_pos, drain_task_pos, tick_end_pos,
+        park_pos, tick_end_pos,
         new_tick_has_poll,
       );
     }

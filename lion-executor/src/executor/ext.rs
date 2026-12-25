@@ -1,18 +1,16 @@
 use crate::tls;
-use crate::types::{Duration, NewTask, PanicPayload, PollResult, TID, TaskView, WakeQueue};
+use crate::types::{Duration, Joins, NewTask, PanicPayload, PollResult, Reactor, Sleep, SleepStage, SleepToken, TID, TaskView, WakeQueue};
 use crate::spec::log::*;
 use crate::proof::invariants::*;
 use crate::spec::fifo_queue::*;
 use super::Executor;
 use super::inv::*;
 use vstd::prelude::*;
+use vstd::tokens::{UniqueValueToken, ValueToken};
 
-// Ghost-log action macro: the ONE definition of the "ghost-log shape" trusted
-// on the executor side. Every expansion is an external_body method whose whole
-// contract is (a) append exactly the given event to the log and (b) leave every
-// other Executor field (local_queue, and those in same_tasks) unchanged.
-// Auditing the frame clauses of all log actions reduces to auditing
-// this macro body once.
+// Ghost-log action macro: every expansion appends exactly the given event to the
+// log and leaves every other Executor field unchanged. Verified, not trusted: what
+// remains to audit is that each event says what the code around it did.
 //
 // macro_rules! cannot live inside verus! (proc macro), so each expansion emits
 // its own `verus! { impl Executor { .. } }` block; the event is captured as raw
@@ -22,13 +20,14 @@ macro_rules! executor_log_action {
     verus! {
       impl Executor {
         $(#[$attr])*
-        #[verifier::external_body]
         $vis fn $name(&mut self $(, $arg: $ty)*)
           ensures
             final(self).log@ == old(self).log@.push($($event)*),
-            final(self).local_queue == old(self).local_queue,
+            final(self).same_queues(*old(self)),
             final(self).same_tasks(*old(self)),
-        { }
+        {
+          self.log = Ghost(self.log@.push($($event)*));
+        }
       }
     }
   };
@@ -44,20 +43,18 @@ executor_log_action! {
     ExecutorEvent::Inbound(InboundCall::Tick { result: Some(()) })
 }
 
-// Ghost-log shape trust only: appends the PollTask event recording what the
-// verified layer observed; touches nothing else.
 executor_log_action! {
-  pub(super) fn log_poll_task_action(&mut self, id: Ghost<TID>, consumed: Ghost<nat>, result: &PollResult<()>) =>
+  pub(super) fn log_poll_task_action(
+    &mut self, id: Ghost<TID>, consumed: Ghost<nat>, joined: Ghost<Seq<TID>>, result: &PollResult<()>) =>
     ExecutorEvent::Outbound(OutboundCall::PollTask {
       task_id: id@,
       task: Some(TaskView { id: id@ }),
       result: *result,
       consumed: consumed@,
+      joined: joined@,
     })
 }
 
-// Ghost-log shape trust only: appends the PopInjection event recording
-// exactly what the verified layer decided (accepted task or None).
 executor_log_action! {
   fn log_pop_injection_action(&mut self, task: Ghost<Option<TaskView>>) =>
     ExecutorEvent::Outbound(OutboundCall::PopInjection {
@@ -65,22 +62,9 @@ executor_log_action! {
     })
 }
 
-// Ghost-log shape trust only: append one Drain event recording exactly the
-// ids the verified layer kept.
 executor_log_action! {
-  fn log_drain_task_wake_action(&mut self, ids: Ghost<Seq<TID>>) =>
-    ExecutorEvent::Outbound(OutboundCall::Drain {
-      source: DrainSource::TaskWake,
-      task_ids: ids@,
-    })
-}
-
-executor_log_action! {
-  fn log_drain_reactor_wake_action(&mut self, ids: Ghost<Seq<TID>>) =>
-    ExecutorEvent::Outbound(OutboundCall::Drain {
-      source: DrainSource::ReactorWake,
-      task_ids: ids@,
-    })
+  pub(super) fn log_park_action(&mut self, joined: Ghost<Seq<TID>>) =>
+    ExecutorEvent::Outbound(OutboundCall::Park { joined: joined@ })
 }
 
 executor_log_action! {
@@ -97,38 +81,80 @@ impl Executor {
   // Raw channel pop. Takes only the receiver — no executor access, no ghost
   // effects, no semantic claims about what comes out of the mpsc.
   #[verifier::external_body]
-  fn try_recv_raw(rx: &crate::collections::MpscReceiver<NewTask>) -> Option<NewTask>
+  fn try_recv_raw<T>(rx: &crate::collections::MpscReceiver<T>) -> Option<T>
   {
     rx.try_recv()
+  }
+
+  /// Logs the tasks that joined the local queue since the last event, if there are any.
+  pub fn log_wakes(&mut self)
+    requires
+      old(self).inv(),
+    ensures
+      final(self).inv(),
+      final(self).same_tasks(*old(self)),
+      exists |joined: Seq<TID>| {
+        &&& final(self).log@ == with_wakes(old(self).log@, joined)
+        &&& final(self).queue() == old(self).queue() + joined
+      },
+  {
+    self.wake_ctx.queue(WakeQueue::Local).look(&self.task_slab, Tracked(self.local.borrow_mut()));
+    let ghost joined = self.names(self.local@.value().since(old(self).local@.value()));
+    self.log = Ghost(with_wakes(self.log@, joined));
+    proof {
+      assert(joined == old(self).names(self.local@.value().since(old(self).local@.value())));
+      inv_after_wakes(*old(self), *self, self.local@.value());
+    }
   }
 
   /// Pops one task from the injection channel; if accepted, stores it under a
   /// fresh ghost ID and queues it. A task made for another executor is dropped and logged
   /// as an empty pop. That branch is dead today: `spawn` uses this executor's context.
+  /// Before it, `Wakes` may be logged.
   pub fn pop_injection_action(&mut self) -> (accepted: bool)
     requires
       old(self).inv(),
     ensures
       final(self).inv(),
-      !tid_was_injected_before(old(self).log@, old(self).log@.len() as int, old(self).ids@.next()),
-      final(self).log@ == old(self).log@.push(
-        ExecutorEvent::Outbound(OutboundCall::PopInjection {
+      ({
+        let (n, last) = (old(self).log@.len() as int, final(self).log@.len() - 1);
+        &&& n <= last
+        &&& old(self).log@ =~= final(self).log@.subrange(0, n)
+        &&& forall |k: int| n <= k < last ==> is_wakes(#[trigger] final(self).log@[k])
+        &&& final(self).log@[last] == ExecutorEvent::Outbound(OutboundCall::PopInjection {
           task: if accepted { Some(TaskView { id: old(self).ids@.next() }) } else { None }
         })
-      ),
-      final(self).queue() == if accepted { old(self).queue().push(old(self).ids@.next()) } else { old(self).queue() },
+      }),
+      final(self).queue().len() >= old(self).queue().len() + if accepted { 1int } else { 0 },
       accepted ==> has_live_entry(final(self).log@, final(self).log@.len() as int),
   {
     if let Some(new) = Self::try_recv_raw(&self.injection_queue) {
-      if let Some(turn) = self.task_slab.insert(new, &self.wake_ctx, &mut self.local_queue) {
-        let ghost r = turn@;
+      if let Some(r) = self.task_slab.insert(new, &self.wake_ctx, Tracked(self.local.borrow_mut())) {
+        let ghost r = r@;
         let ghost id = self.ids@.next();
+        let ghost before = old(self).local@.value();
+        let ghost after = self.local@.value();
+        // The queue just before the new task joined.
+        let ghost local = Joins { history: after.history.drop_last(), taken: after.taken };
+        let ghost joined = old(self).names(local.since(before));
+        self.log = Ghost(with_wakes(self.log@, joined));
+        let ghost mid = Executor { log: self.log, ..*old(self) };
         self.log_pop_injection_action(Ghost(Some(TaskView { id })));
-        self.local_queue.push_back(turn, &self.task_slab);
         self.live_map = Ghost(self.live_map@.insert(r, id));
         proof {
+          assert(local.push(r).history =~= after.history);
+          assert(local.queue() =~= after.queue().drop_last());
+          assert(local.queue() =~= before.queue() + local.since(before));
+          assert(old(self).task_slab.contains_all(local.queue())) by {
+            assert forall |i: int| 0 <= i < local.queue().len() implies
+              old(self).task_slab@.contains(#[trigger] local.queue()[i]) by {
+              assert(local.queue()[i] == after.queue()[i]);
+              assert(after.queue().drop_last().contains(local.queue()[i]));
+            }
+          }
           self.ids.borrow_mut().take();
-          inv_after_injection(*old(self), *self, r);
+          inv_after_wakes(*old(self), mid, local);
+          inv_after_injection(mid, *self, local, r);
           live_unfinished(*self, self.queue(), r);
           assert(self.queue().last() == id);
         }
@@ -136,7 +162,7 @@ impl Executor {
       }
     }
     self.log_pop_injection_action(Ghost(None));
-    proof { inv_after_event(*old(self), *self, self.log@.last(), old(self).queue()); }
+    proof { inv_after_quiet_event(*old(self), *self, self.log@.last()); }
     false
   }
 
@@ -152,22 +178,33 @@ impl Executor {
     payload.resume()
   }
 
+  /// Raw sleep in the reactor, which wakes tasks meanwhile. Takes only the reactor, no claims.
+  /// Only for `park_action`.
   #[verifier::external_body]
+  fn park_raw(reactor: &mut Reactor, timeout: Option<Duration>, sleep: Tracked<&SleepToken>)
+    requires
+      sleep@@.stage is Asleep,
+  {
+    reactor.flush_pending_deregister();
+    reactor.park(timeout);
+  }
+
+  /// One sleep. The caller must log it, once it has seen who woke up.
   pub fn park_action(&mut self, require_timeout: bool)
+    requires
+      old(self).sleep@@.stage is Awake,
     ensures
-      final(self).log@ == old(self).log@.push(
-        ExecutorEvent::Outbound(OutboundCall::Park)
-      ),
-      final(self).local_queue == old(self).local_queue,
-      final(self).same_tasks(*old(self)),
+      *final(self) == (Executor { sleep: final(self).sleep, reactor: final(self).reactor, ..*old(self) }),
+      final(self).sleep@.id() == old(self).sleep@.id(),
+      final(self).sleep@@ == (Sleep { stage: SleepStage::Asleep, ..old(self).sleep@@ }),
   {
     let timeout = if require_timeout {
       Some(Duration::from_millis(100))
     } else {
       Some(Duration::zero())
     };
-    self.reactor.flush_pending_deregister();
-    self.reactor.park(timeout);
+    proof { self.sleep.borrow_mut().fall_asleep(); }
+    Self::park_raw(&mut self.reactor, timeout, Tracked(self.sleep.borrow()));
   }
 
   #[verifier::external_body]
@@ -176,12 +213,30 @@ impl Executor {
     self.wake_ctx.interrupt.reset()
   }
 
-  /// Turns the wakes that other threads sent into tickets.
-  #[verifier::external_body]
-  pub fn take_cross_thread_wakes(&self)
+  /// Puts the tasks that other threads woke into the local queue.
+  /// TERMINATION is unproven: it relies on finitely many wakes. Threads that send them faster than
+  /// this takes them would keep it here.
+  #[verifier::exec_allows_no_decreases_clause]
+  pub fn take_cross_thread_wakes(&mut self)
+    ensures
+      *final(self) == (Executor { sleep: final(self).sleep, ..*old(self) }),
+      final(self).sleep@.id() == old(self).sleep@.id(),
+      final(self).sleep@@ == (match old(self).sleep@@.stage {
+        SleepStage::Asleep => Sleep { stage: SleepStage::TookWakes, ..old(self).sleep@@ },
+        _ => old(self).sleep@@,
+      }),
   {
-    while let Some(task) = self.cross_thread_wakes.try_recv() {
-      task.wake(WakeQueue::Task);
+    let mut next = Self::try_recv_raw(&self.cross_thread_wakes);
+    while next.is_some()
+      invariant *self == *old(self),
+      ensures next is None,
+    {
+      let Some(task) = next else { break; };
+      task.wake();
+      next = Self::try_recv_raw(&self.cross_thread_wakes);
+    }
+    proof {
+      if self.sleep@@.stage is Asleep { self.sleep.borrow_mut().take_wakes(next); }
     }
   }
 
@@ -191,90 +246,54 @@ impl Executor {
     tls::take_block_on_woken()
   }
 
-  /// Moves the woken tasks into the local queue. Returns the ghost IDs they name now.
-  fn drain(&mut self, queue: WakeQueue) -> (kept: Ghost<Seq<TID>>)
-    requires
-      old(self).inv(),
-    ensures
-      final(self).log == old(self).log,
-      final(self).same_tasks(*old(self)),
-      final(self).inv_with(old(self).queue() + kept@),
-      final(self).local_queue.no_turn(),
-      final(self).local_queue@.len() == old(self).local_queue@.len() + kept@.len(),
-  {
-    let ghost mut kept: Seq<TID> = Seq::empty();
-    proof { assert(old(self).queue() + kept =~= old(self).queue()); }
-    let n = {
-      let tracked here = self.task_slab.here();
-      self.wake_ctx.queue(queue).len(Tracked(here))
-    };
-    for _ in 0..n
-      invariant
-        old(self).inv(),
-        self.log == old(self).log,
-        self.same_tasks(*old(self)),
-        self.inv_with(old(self).queue() + kept),
-        self.local_queue.no_turn(),
-        self.local_queue@.len() == old(self).local_queue@.len() + kept.len(),
-    {
-      let Some(Ghost(r)) = self.local_queue.take_woken(self.wake_ctx.queue(queue), &self.task_slab) else { break; };
-      proof {
-        let id = self.live_map@[r];
-        live_unfinished(*old(self), old(self).queue(), r);
-        let queue = old(self).queue() + kept;
-        kept = kept.push(id);
-        assert(self.queue_ok(queue.push(id)));
-        assert(old(self).queue() + kept == queue.push(id));
-      }
-    }
-    Ghost(kept)
-  }
-
-  pub fn drain_task_ready_into_local(&mut self)
-    requires
-      old(self).inv(),
-    ensures
-      final(self).drained(*old(self), DrainSource::TaskWake),
-  {
-    self.take_cross_thread_wakes();
-    let kept = self.drain(WakeQueue::Task);
-    let ghost pre = *self;
-    self.log_drain_task_wake_action(kept);
-    proof { inv_after_event(pre, *self, self.log@.last(), old(self).queue() + kept@); }
-  }
-
-  pub fn drain_reactor_ready_into_local(&mut self)
-    requires
-      old(self).inv(),
-    ensures
-      final(self).drained(*old(self), DrainSource::ReactorWake),
-  {
-    let kept = self.drain(WakeQueue::Reactor);
-    let ghost pre = *self;
-    self.log_drain_reactor_wake_action(kept);
-    proof { inv_after_event(pre, *self, self.log@.last(), old(self).queue() + kept@); }
-  }
-
+  /// Moves the tasks that yielded into the local queue.
   pub fn drain_deferred_into_local(&mut self)
     requires
       old(self).inv(),
     ensures
       final(self).drained(*old(self), DrainSource::Deferred),
   {
-    let kept = self.drain(WakeQueue::Deferred);
-    let ghost pre = *self;
-    self.log_drain_deferred_action(kept);
-    proof { inv_after_event(pre, *self, self.log@.last(), old(self).queue() + kept@); }
+    let n = {
+      let tracked here = self.task_slab.here();
+      self.wake_ctx.queue(WakeQueue::Deferred).len(Tracked(here))
+    };
+    for _ in 0..n
+      invariant
+        old(self).inv(),
+        self.log == old(self).log,
+        self.same_tasks(*old(self)),
+        self.local == old(self).local,
+        self.sleep == old(self).sleep,
+        self.deferred@.instance_id() == old(self).deferred@.instance_id(),
+        self.turn@.id() == old(self).turn@.id(),
+        self.turn@@ == Set::<nat>::empty(),
+    {
+      let queue = self.wake_ctx.queue(WakeQueue::Deferred);
+      let Some(turn) = queue.pop_front(
+        &self.task_slab, Tracked(self.deferred.borrow_mut()), Tracked(self.turn.borrow_mut())) else { break; };
+      turn.requeue(&self.task_slab, Tracked(self.turn.borrow_mut()));
+      assert(self.turn@@ =~= Set::<nat>::empty());
+    }
+    self.wake_ctx.queue(WakeQueue::Local).look(&self.task_slab, Tracked(self.local.borrow_mut()));
+    let ghost joined = old(self).names(self.local@.value().since(old(self).local@.value()));
+    self.log_drain_deferred_action(Ghost(joined));
+    proof {
+      let pre = Executor { turn: self.turn, ..*old(self) };
+      assert(pre.queue() == old(self).queue());
+      assert(joined =~= pre.names(self.local@.value().since(pre.local@.value())));
+      inv_after_event(pre, *self, self.log@.last(), self.local@.value());
+    }
   }
 
-  /// Before the executor goes away: drops the tasks, and empties the wake queues, which would
+  /// Before the executor goes away: drops the tasks, and empties the queues, which would
   /// otherwise keep them and `wake_ctx` alive. No wake can fill them again.
   pub fn shut_down(&mut self)
     requires
       old(self).inv(),
   {
     // Dropped last: destructors of futures run user code, which may panic.
-    let _tasks = self.task_slab.shut_down(&self.wake_ctx);
+    let _tasks = self.task_slab.shut_down(
+      &self.wake_ctx, Tracked(self.local.borrow_mut()), Tracked(self.deferred.borrow_mut()));
   }
 }
 

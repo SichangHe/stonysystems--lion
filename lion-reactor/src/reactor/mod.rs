@@ -72,10 +72,6 @@ impl Reactor {
   }
 }
 
-pub struct ReactorGuard {
-  pub _private: (),
-}
-
 }
 
 impl Drop for Reactor {

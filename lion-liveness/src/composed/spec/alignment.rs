@@ -572,17 +572,17 @@ pub open spec fn observation_consistency_step(s: ComposedState, s_prime: Compose
 }
 
 // C_state — Wakeup Routing, state form. RETIRED (Phase D): this category carried NO
-// state-form content (was `≡ true`). All wake routing is now DERIVED (timer/io via the
-// reactor-wake queue, deferred via the deferred queue) or bounded-assumed (taskwake via
-// taskwake_arrival_within), so the placeholder conjunct is dropped from
+// state-form content (was `≡ true`). Wake routing is in composed_progress (timer/io via
+// fired_wake_queued_step, deferred via deferred_drain_step) and in env_N (task wakes via
+// task_wake_queued_within), so the placeholder conjunct is dropped from
 // cross_module_alignment and the predicate deleted.
 
 // C_step — Wakeup Routing, step form.
 // Park sync between executor and reactor. The wake-routing "which task a drain
 // delivers" content used to be stated here too (waker_queue_alignment /
 // new_wake_new_drain_alignment / pending_defer_drain_alignment), but delivery
-// is now derived (fire→drain→FIFO→poll, with drain membership modeled by the
-// *_drain_step clauses of composed_progress) — the free-delivery predicate
+// is now modeled by fired_wake_queued_step and
+// deferred_drain_step of composed_progress — the free-delivery predicate
 // this comment once pointed to (wake_routing_consequence_holds) is RETIRED.
 // Those alignment clauses were dead (only the never-called contract_chaining
 // consumed them), so they were removed.

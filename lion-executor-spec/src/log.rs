@@ -38,12 +38,11 @@ pub open spec fn is_drain_deferred_at(l: Log, i: int) -> bool {
   is_drain_at(l, i) && get_drain_source(l[i]) == DrainSource::Deferred
 }
 
-pub open spec fn is_drain_reactor_wake_at(l: Log, i: int) -> bool {
-  is_drain_at(l, i) && get_drain_source(l[i]) == DrainSource::ReactorWake
-}
+// === Joining the queue ===
 
-pub open spec fn is_drain_task_wake_at(l: Log, i: int) -> bool {
-  is_drain_at(l, i) && get_drain_source(l[i]) == DrainSource::TaskWake
+/// The event at i put tid into the queue again: a wake, or a yield that is over.
+pub open spec fn task_joins_at(l: Log, i: int, tid: TID) -> bool {
+  0 <= i < l.len() && (get_joined(l[i]).contains(tid) || is_drain(l[i]) && task_id_in_drain_at(l, i, tid))
 }
 
 // === Tick window helpers ===
@@ -212,7 +211,7 @@ pub open spec fn count_drain_between(l: Log, source: DrainSource, start: int, en
 // complete tick cycle (one Tick::End, the last event — see executor_progress /
 // is_complete_tick_cycle), this counts the number of scheduler ticks elapsed over
 // the range, which is the faithful "how long has the task waited" clock used by the
-// TaskWake bounded-arrival clause (wake-routing Phase C).
+// bounded-arrival clause for wakes.
 pub open spec fn count_tick_ends_between(l: Log, start: int, end: int) -> nat
   decreases (if end > start { end - start } else { 0 }) as nat
 {

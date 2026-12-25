@@ -1,4 +1,5 @@
 use crate::reactor::Reactor;
+use crate::types::waker::resume_waker_panic;
 use crate::types::{Duration, Instant, IoEvent, IoMode, IoResult, ResourceId, Waker};
 use crate::invariants::*;
 use crate::invariants::data_inv::*;
@@ -542,7 +543,11 @@ impl Reactor {
       }
 
       let resource = self.registrations.get(&event.resource);
-      let waker_opt = resource.mark_ready(event.mode, Tracked(self.io_wakers.borrow().tracked_borrow(rid@)));
+      let closed = match event.mode {
+        IoMode::Readable => event.read_closed,
+        IoMode::Writable => event.write_closed,
+      };
+      let waker_opt = resource.mark_ready(event.mode, closed, Tracked(self.io_wakers.borrow().tracked_borrow(rid@)));
       match event.mode {
         IoMode::Readable => {
           match waker_opt {
@@ -1155,6 +1160,7 @@ impl Reactor {
             reactor_inv_split(log_final);
           }
         }
+        resume_waker_panic();
         return result;
       }
     };
@@ -1293,6 +1299,7 @@ impl Reactor {
         reactor_inv_split(log_final);
       }
     }
+    resume_waker_panic();
     result
   }
 }

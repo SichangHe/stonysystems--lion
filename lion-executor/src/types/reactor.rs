@@ -1,4 +1,6 @@
-use lion_reactor::{Reactor as LionReactor, ReactorGuard as LionReactorGuard};
+use std::cell::RefCell;
+use std::rc::Rc;
+use lion_reactor::Reactor as LionReactor;
 use super::{Duration, Instant};
 use vstd::prelude::*;
 
@@ -6,41 +8,35 @@ verus! {
 
 #[verifier::external_body]
 pub struct Reactor {
-  inner: LionReactor,
-}
-
-#[verifier::external_body]
-pub struct ReactorGuard {
-  inner: LionReactorGuard,
+  /// Shared with `current`, through which tasks use it. Nothing borrows it while a task runs.
+  inner: Rc<RefCell<LionReactor>>,
 }
 
 impl Reactor {
   #[verifier::external_body]
   pub fn new(reactor: LionReactor) -> (result: Self)
   {
-  Reactor { inner: reactor }
+  Reactor { inner: Rc::new(RefCell::new(reactor)) }
   }
 }
 
 } // end verus!
 
 impl Reactor {
-  pub(crate) fn enter(&mut self) -> ReactorGuard {
-  ReactorGuard {
-    inner: self.inner.enter(),
-  }
+  pub(crate) fn share(&self) -> Rc<RefCell<LionReactor>> {
+    self.inner.clone()
   }
 
   pub(crate) fn park(&mut self, timeout: Option<Duration>) {
-  self.inner.park(timeout.map(|d| d.into_reactor()));
+  self.inner.borrow_mut().park(timeout.map(|d| d.into_reactor()));
   }
 
   pub(crate) fn next_deadline(&mut self) -> Option<Instant> {
-  self.inner.next_deadline().map(Instant::from)
+  self.inner.borrow_mut().next_deadline().map(Instant::from)
   }
 
   #[inline]
   pub(crate) fn flush_pending_deregister(&mut self) {
-  self.inner.flush_pending_deregister();
+  self.inner.borrow_mut().flush_pending_deregister();
   }
 }
