@@ -1,11 +1,10 @@
 //! What the proofs know about the queue of one executor: its log, which every thread writes, and
 //! what waits in it.
 //!
-//! - `Waking` goes into the log in the atomic step that wins a wake. That needs no lock.
-//! - `Joined` goes there while the thread holds the lock, together with the entry in the queue. So
-//!   the order in the log is the order in the queue.
-//! - A win gives out a token, and joining as a woken task uses one up. So each such `Joined` has
-//!   a `Waking` of its own before it, and the tokens that are out are the tasks on their way.
+//! - Both logged steps happen while the thread holds the lock. `Joined` goes into the log together with the entry in the
+//!   queue. So the order in the log is the order in the queue.
+//! - A task that was woken gets `Waking` just before that. It gives out a token, and joining as a woken task uses one up. So
+//!   each such `Joined` has a `Waking` of its own before it.
 //! - The executor copies what is new into its own log each time it looks, and it looks each time it
 //!   has the lock.
 
@@ -14,25 +13,19 @@ use verus_state_machines_macros::tokenized_state_machine;
 use vstd::invariant::{AtomicInvariant, InvariantPredicate};
 use vstd::prelude::*;
 use vstd::tokens::{InstanceId, KeyValueToken, ValueToken};
-use super::task_state::Shared;
+use super::task_state::{HeaderPerm, Shared};
 use super::TID;
 
 verus! {
 
 /// A task that waits in the queue.
 pub ghost struct Entry {
-  pub addr: nat,
   pub id: TID,
-  /// It is new, and does not become live before it leaves the queue.
+  /// It is there since its spawn.
   pub spawned: bool,
 }
 
 impl Entry {
-  /// It is of another task, by address or, for new tasks, by ID.
-  pub open spec fn differs(self, other: Self) -> bool {
-    self.addr != other.addr && (self.spawned && other.spawned ==> self.id != other.id)
-  }
-
   /// How the logs name it.
   pub open spec fn joined(self) -> Joined {
     Joined { id: self.id, how: if self.spawned { How::Spawned } else { How::Woken } }
@@ -65,11 +58,13 @@ pub open spec fn joined_in(events: Seq<QueueEvent>) -> Seq<Joined>
 pub ghost struct Seen {
   pub log: Seq<QueueEvent>,
   pub queue: Seq<Entry>,
+  /// The task that the executor took out for a poll which it has not ended yet.
+  pub polling: Option<HeaderPerm>,
 }
 
 impl Seen {
   pub open spec fn empty() -> Seen {
-    Seen { log: Seq::empty(), queue: Seq::empty() }
+    Seen { log: Seq::empty(), queue: Seq::empty(), polling: None }
   }
 
   /// What came into the log after `old`.
@@ -85,6 +80,7 @@ impl Seen {
   /// Tasks only joined since `old`, and the log says which.
   pub open spec fn extends(self, old: Seen) -> bool {
     &&& self.log == old.log + self.news(old)
+    &&& self.polling == old.polling
     &&& self.queue == old.queue + self.fresh(old)
     &&& joined_in(self.news(old)) == joined_of(self.fresh(old))
     &&& forall |i: int| 0 <= i < self.news(old).len() ==> !(#[trigger] self.news(old)[i] is FoundEmpty)
@@ -125,6 +121,8 @@ QueueSm {
     #[sharding(variable)] pub queue: Seq<Entry>,
     /// How many of these the executor has seen. Under the lock.
     #[sharding(variable)] pub n_seen: nat,
+    /// `seen.polling`, under the lock.
+    #[sharding(variable)] pub polling: Option<HeaderPerm>,
     /// The executor has this. Only with it may a task be taken out.
     #[sharding(variable)] pub seen: Seen,
     /// The wakes that are won, by their place in the log, while the task has not joined yet.
@@ -147,6 +145,11 @@ QueueSm {
   }
 
   #[invariant]
+  pub fn polling_agrees(&self) -> bool {
+    self.polling == self.seen.polling
+  }
+
+  #[invariant]
   pub fn tokens_are_logged(&self) -> bool {
     &&& forall |i: nat| #[trigger] self.on_the_way.dom().contains(i) ==>
           i < self.log.len() && self.log[i as int] == QueueEvent::Waking(self.on_the_way[i])
@@ -159,6 +162,7 @@ QueueSm {
       init log = Seq::empty();
       init queue = Seq::empty();
       init n_seen = 0;
+      init polling = None;
       init seen = Seen::empty();
       init on_the_way = Map::empty();
       init joined = Map::empty();
@@ -194,7 +198,7 @@ QueueSm {
 
   transition! {
     look() {
-      update seen = Seen { log: pre.log, queue: pre.queue };
+      update seen = Seen { log: pre.log, queue: pre.queue, ..pre.seen };
       update n_seen = pre.queue.len();
     }
   }
@@ -249,17 +253,25 @@ QueueSm {
     look_after_sleep() {
       require(pre.sleep.stage is Asleep);
       update sleep = Sleep { stage: SleepStage::Awake, n_over: pre.sleep.n_over + 1 };
-      update seen = Seen { log: pre.log, queue: pre.queue };
+      update seen = Seen { log: pre.log, queue: pre.queue, ..pre.seen };
       update n_seen = pre.queue.len();
     }
   }
 
   transition! {
-    take_first() {
-      require(pre.n_seen > 0);
+    take_first(h: HeaderPerm) {
+      require(pre.n_seen > 0 && pre.polling is None);
+      update polling = Some(h);
       update queue = pre.queue.drop_first();
-      update seen = Seen { log: pre.seen.log, queue: pre.seen.queue.drop_first() };
+      update seen = Seen { log: pre.seen.log, queue: pre.seen.queue.drop_first(), polling: Some(h) };
       update n_seen = (pre.n_seen - 1) as nat;
+    }
+  }
+
+  transition! {
+    end_poll() {
+      update polling = None;
+      update seen = Seen { polling: None, ..pre.seen };
     }
   }
 
@@ -267,7 +279,7 @@ QueueSm {
   transition! {
     take_all() {
       update queue = Seq::empty();
-      update seen = Seen { log: pre.log, queue: Seq::empty() };
+      update seen = Seen { log: pre.log, queue: Seq::empty(), ..pre.seen };
       update n_seen = 0;
     }
   }
@@ -280,6 +292,12 @@ QueueSm {
   }
 
   property! {
+    polling_is_seen() {
+      assert(pre.polling == pre.seen.polling);
+    }
+  }
+
+  property! {
     count_is_bounded() {
       assert(pre.n_seen <= pre.queue.len());
     }
@@ -287,8 +305,8 @@ QueueSm {
 
   property! {
     now_extends_seen() {
-      assert((Seen { log: pre.log, queue: pre.queue }).extends(pre.seen)) by {
-        let now = Seen { log: pre.log, queue: pre.queue };
+      assert((Seen { log: pre.log, queue: pre.queue, ..pre.seen }).extends(pre.seen)) by {
+        let now = Seen { log: pre.log, queue: pre.queue, ..pre.seen };
         assert(now.log =~= pre.seen.log + now.news(pre.seen));
         assert(now.queue =~= pre.seen.queue + now.fresh(pre.seen));
       };
@@ -313,14 +331,15 @@ QueueSm {
   #[inductive(fall_asleep)] fn fall_asleep_inductive(pre: Self, post: Self, wait: bool) { }
   #[inductive(back_from_reactor)] fn back_from_reactor_inductive(pre: Self, post: Self) { }
   #[inductive(look_after_sleep)] fn look_after_sleep_inductive(pre: Self, post: Self) { Self::all_seen(post); }
-  #[inductive(take_first)] fn take_first_inductive(pre: Self, post: Self) {
+  #[inductive(take_first)] fn take_first_inductive(pre: Self, post: Self, h: HeaderPerm) {
     assert(post.seen.queue =~= post.queue.take(post.n_seen as int));
     assert(post.queue.skip(post.n_seen as int) =~= pre.queue.skip(pre.n_seen as int));
   }
+  #[inductive(end_poll)] fn end_poll_inductive(pre: Self, post: Self) { }
   #[inductive(take_all)] fn take_all_inductive(pre: Self, post: Self) { Self::all_seen(post); }
 
   proof fn all_seen(post: Self)
-    requires post.seen == (Seen { log: post.log, queue: post.queue }),
+    requires post.seen == (Seen { log: post.log, queue: post.queue, ..post.seen }),
     ensures
       post.seen.queue == post.queue.take(post.queue.len() as int),
       joined_in(post.log.skip(post.log.len() as int)) == joined_of(post.queue.skip(post.queue.len() as int)),
@@ -427,7 +446,7 @@ impl SleepToken {
       final(self)@ == (Sleep { stage: SleepStage::Awake, n_over: old(self)@.n_over + 1 }),
       final(n_seen).instance_id() == old(n_seen).instance_id() && final(n_seen).value() == queue.value().len(),
       final(seen).instance_id() == old(seen).instance_id(),
-      final(seen).value() == (Seen { log: log.value(), queue: queue.value() }),
+      final(seen).value() == (Seen { log: log.value(), queue: queue.value(), ..old(seen).value() }),
   {
     use_type_invariant(&*self);
     self.sm.look_after_sleep(log, queue, n_seen, seen, &mut self.state);
@@ -466,14 +485,7 @@ impl QueueLog {
     QueueLog { sm, log: Shared::new(AtomicInvariant::new(id, log, 5)) }
   }
 
-  pub(super) proof fn dup(tracked &self) -> (tracked r: Self)
-    ensures r.id() == self.id(),
-  {
-    use_type_invariant(self);
-    QueueLog { sm: self.sm.clone(), log: self.log.clone() }
-  }
-
-  /// To open in the step that wins a wake.
+  /// To open in the step in which a task joins.
   pub(super) proof fn inv(tracked &self) -> (tracked r: &AtomicInvariant<InstanceId, QueueSm::log, QueueLogInv>)
     ensures r.constant() == self.id() && r.namespace() == 5,
   {
