@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/crew.rs b/lion-executor/src/crew.rs
-index f22f4d5..0494168 100644
+index 8759912..6ddb3de 100644
 --- a/lion-executor/src/crew.rs
 +++ b/lion-executor/src/crew.rs
-@@ -201,7 +201,7 @@ fn look(tasks_wait: impl FnOnce(usize) -> bool) {
+@@ -207,7 +207,7 @@ fn look(tasks_wait: impl FnOnce(usize) -> bool) {
      let Some(Leaves(me)) = leaves.get() else { return };
      let crew = &me.crew;
      // Who enters the list from now on sees all that waits.

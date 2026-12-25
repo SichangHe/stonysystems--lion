@@ -319,6 +319,8 @@ mod tests {
             last.leave_list(false);
             // It takes one, and the other waits.
             before_poll(|_| true);
+            // Before the thread ends, as that wakes one, too.
+            assert!(crew.sleepers().is_empty(), "{name}: nobody comes for the other task");
           }
         }).join().unwrap();
       });

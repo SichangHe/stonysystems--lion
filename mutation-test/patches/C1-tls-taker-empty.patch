@@ -1,11 +1,11 @@
 diff --git a/lion-executor/src/types/task_raw.rs b/lion-executor/src/types/task_raw.rs
-index b2e1b94..8c972af 100644
+index 2b7c7d6..d293b8d 100644
 --- a/lion-executor/src/types/task_raw.rs
 +++ b/lion-executor/src/types/task_raw.rs
-@@ -177,7 +177,7 @@ pub fn poll_future(
- {
-   // Not counted, and never dropped: `owner` keeps the task.
-   let task = ManuallyDrop::new(TaskRef::from_raw(ptr, Tracked::assume_new()));
+@@ -183,7 +183,7 @@ pub fn poll_future(
+   // Not for `block_on`'s future: that is polled after each tick, also if the worker found no task.
+   // This thread holds no lock of a queue here: `next_task` and `put_loot` let go of it before they give the task.
+   before_poll(|limit| task.header().ctx.has_waiting(limit));
 -  let poll = || with_task_context(&task, |cx| unsafe { ((*ptr).vtable.poll)(ptr, cx) });
 +  let poll = || with_task_context(&task, |_| std::task::Poll::<()>::Pending); // C1: the task does not run
    match catch_unwind(AssertUnwindSafe(poll)) {

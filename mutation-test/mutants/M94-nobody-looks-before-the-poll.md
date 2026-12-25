@@ -3,6 +3,6 @@ crate: lion-executor
 
 **Target**: `before_poll` (`src/crew.rs`).
 **Mutation**: never look.
-**Violation**: if it has a task of its own, or brought several, nobody hears of the others. They wait up to 100 ms.
-**Predicted catch**: none: Verus accepts it. `a_task_does_not_wait_for_one_that_has_its_own` in `crew.rs` and `a_thief_wakes_one_for_the_rest_that_it_brought` in `steal_tests.rs` fail.
+**Violation**: if a thief brought several tasks while the last idle worker looked, nobody hears of the others. They wait up to 100 ms.
+**Predicted catch**: none: Verus accepts it. `a_thief_wakes_one_for_the_rest_that_it_brought` in `steal_tests.rs` fails.
 **Validity**: compiles.

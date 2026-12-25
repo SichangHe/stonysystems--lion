@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/crew.rs b/lion-executor/src/crew.rs
-index f22f4d5..42d28f3 100644
+index 8759912..006a186 100644
 --- a/lion-executor/src/crew.rs
 +++ b/lion-executor/src/crew.rs
-@@ -189,7 +189,7 @@ impl Member {
+@@ -195,7 +195,7 @@ impl Member {
  /// look.
  #[inline(always)]
  pub(crate) fn before_poll(tasks_wait: impl FnOnce(usize) -> bool) {
