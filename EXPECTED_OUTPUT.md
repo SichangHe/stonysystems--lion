@@ -55,11 +55,11 @@ can print their own results, including 18 verified for `lion-utility-spec`.
 | lion-executor-spec | 11 |
 | lion-slab | 5 |
 | lion-timer-wheel | 149 |
-| lion-reactor-spec | 63 |
+| lion-reactor-spec | 62 |
 | lion-reactor | 259 |
-| lion-executor | 244 |
+| lion-executor | 196 |
 | lion-utility | 235 |
-| lion-liveness | 140 |
+| lion-liveness | 270 |
 
 and the run ends with:
 

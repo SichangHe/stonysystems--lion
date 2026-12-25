@@ -32,8 +32,7 @@ Both are in `lion-framework-spec`:
 - Proven from these rules (`waiting_task_is_polled`): a task with k others before it in the queue is polled
   within k / `per_tick` + 1 ticks, whatever joins meanwhile.
 - lion-liveness uses all rules but `poll_within_tick`.
-- **The joined theorem over executor, reactor and tasks is not on this branch.** The one before was for
-  an executor with several queues. The branch `plain_task_flags_and_theorem_for_many_workers` has a new one.
+- The end-to-end theorem over executor, reactor and tasks is in lion-liveness: `composed/spec/theorem.rs`. It holds only under assumptions.
 
 Both crates take rules and events from `lion-executor-spec`, so the two sides cannot drift apart.
 
@@ -52,7 +51,7 @@ There is no `assume` and no `admit`. What is trusted is listed one by one in
 | All rules together | `src/proof/invariants.rs` (`executor_inv`) |
 | Rules about single events, and the copy of the queue's log | `src/proof/log_steps.rs` |
 | Rules about ticks | `src/proof/preservation.rs` |
-| Tasks, tickets, bits | `src/types/task.rs`, `src/types/task_state.rs` |
-| The queue and its log | `src/types/queues.rs`, `src/types/queue_state.rs` |
+| One task: its references, its word, its flags | `src/types/task.rs`, `src/types/task_state.rs` |
+| The queue, the live task list and the queue's log | `src/types/queues.rs`, `src/types/queue_state.rs` |
 | The mutex | `src/collections/mutex.rs` |
 | The code that runs | `src/executor/` |

@@ -10,7 +10,7 @@ and the proof that composes them.
 |---|---|---|
 | `lion-executor` | Task scheduling, wakers, the blocking pool — one half of the runtime core, with its executable code mapped onto L2S state and a family of invariants verified over it | the executor half of the runtime-core case study |
 | `lion-reactor` | I/O readiness, timer registration and resource-id allocation — the other half of the core | the reactor half of the same case study |
-| `lion-liveness` | The composing layer: per-module **Async Contracts** and the glue proof that chains them into the top-level theorem, *"once a task is spawned it is driven to completion"*. On this branch only the parts, not the glue proof: see `TCB_and_limitations.md` §2 | the end-to-end liveness theorem |
+| `lion-liveness` | The composing layer: per-module **Async Contracts** and the glue proof that chains them into the top-level theorem, *"once a task is spawned it is driven to completion"*. What it assumes, and what is not proven of the code: see `TCB_and_limitations.md` §2 | the end-to-end liveness theorem |
 | `lion-slab`, `lion-timer-wheel` | The leaf data structures the core builds on, verified independently | the leaf-structure layer of the module stack |
 | `lion-utility` (contains `lion-utility-spec`) | The verified utilities layer above the core (channels, synchronisation) | the utilities layer |
 | `lion-framework-spec`, `lion-executor-spec`, `lion-reactor-spec` | Shared specification crates: the event vocabulary and invariant definitions consumed by *both* the liveness proof and the impl-verified crates, so both sides quantify over the same definitions | the model↔implementation correspondence argument |
