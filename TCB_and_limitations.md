@@ -1,7 +1,6 @@
 # Lion — Trusted Computing Base (TCB) & Known Limitations
 
-**No end-to-end theorem on this branch.** The one of the branch `woken_tasks_straight_into_the_queue` is about an executor with several queues for one worker, so its
-files are removed. The branch `plain_task_flags_and_theorem_for_many_workers` brings one back, for any number of workers. Here lion-liveness proves only parts, see §2.
+**The end-to-end theorem is back.** What section 2 says of it is brought up to date at the end of this branch.
 
 Every verification claim in this repository is machine-checked **modulo** the trusted
 base inventoried here. This file lists, per item, exactly what is trusted and not

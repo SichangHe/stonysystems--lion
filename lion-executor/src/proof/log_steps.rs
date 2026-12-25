@@ -163,6 +163,20 @@ pub proof fn after_news(l: Log, news: Seq<QueueEvent>)
   }
 }
 
+/// A longer log of the worker says as much of the queue's log, or more.
+pub proof fn queue_log_grows(l: Log, l2: Log)
+  requires l.is_prefix_of(l2),
+  ensures queue_log(l).is_prefix_of(queue_log(l2)),
+  decreases l2.len(),
+{
+  if l.len() == l2.len() {
+    assert(l =~= l2);
+  } else {
+    assert(l.is_prefix_of(l2.drop_last()));
+    queue_log_grows(l, l2.drop_last());
+  }
+}
+
 /// What one more event does to all that the proofs compute from the log.
 pub proof fn after_push(l: Log, e: ExecutorEvent)
   ensures

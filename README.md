@@ -195,8 +195,7 @@ The top-level theorem is a *bounded, filtered* liveness statement — "every `n`
 along which the environment assumptions hold at every state ends with the task completed"
 (a □env ⇒ ◇goal form) — with its assumptions' joint satisfiability and the theorem
 domain's non-vacuity machine-checked by concrete witness executions on all four wake
-paths. **On this branch that theorem is not there**: it was removed in `one_queue_per_worker_for_all_threads`, and
-`plain_task_flags_and_theorem_for_many_workers` brings one back. Known modeling limitations are listed in `TCB_and_limitations.md`.
+paths. Known modeling limitations are listed in `TCB_and_limitations.md`.
 
 An async program can hang for reasons on any layer — application logic, violated calling
 conventions, the runtime itself, or OS primitives breaking their implicit contracts. Lion
