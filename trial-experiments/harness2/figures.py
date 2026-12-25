@@ -50,7 +50,7 @@ def by_change(cells, out):
             if not c: continue
             color, marker = look(arm); y = -i - (0.5 if i > 2 else 0)
             ax.plot(c[1:3], [y, y], color=color, lw=3, solid_capstyle="butt"); ax.plot(c[0], y, marker=marker, color=color, ms=11, mec="white", mew=1)
-            ax.text(1.03, y, f"{c[0]:+.0f}%", transform=ax.get_yaxis_transform(), va="center", ha="left", fontsize=17); ends += [abs(c[1]), abs(c[2])]
+            ax.text(1.03, y, (f"{c[0]:+.0f}%" if abs(c[0]) >= 0.5 else "0%"), transform=ax.get_yaxis_transform(), va="center", ha="left", fontsize=17); ends += [abs(c[1]), abs(c[2])]
         ax.set_title(title, fontsize=19); half = max(max(ends) * 1.08, 4); ax.set_xlim(-half, half); ax.spines["left"].set_visible(False); ax.tick_params(axis="y", length=0)
         ax.xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(3, symmetric=True)); ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:+.0f}%" if v else "0"))
         ax.set_xlabel("more is better →" if metric == "per_s" else "← less is better", fontsize=17)
