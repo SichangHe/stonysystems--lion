@@ -177,7 +177,7 @@ without the Verus driver; it does not affect verification or the runtime crates.
 Every claim above is machine-checked *modulo* an explicitly trusted base, inventoried
 per-item in [`TCB_and_limitations.md`](TCB_and_limitations.md):
 
-- **`external_body` boundary functions** (119 across the six verified crates — OS/syscall
+- **`external_body` boundary functions** (133 across the six verified crates — OS/syscall
   wrappers, waker vtables, low-level slot operations) whose postconditions are trusted,
   not verified — plus one fully-unchecked `#[verifier::external]` item;
 - **the Verus toolchain and its SMT solver** (Verus pinned by `setup.sh`, bundling Z3 4.16.0; see `verus.config`);

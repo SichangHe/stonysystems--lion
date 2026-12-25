@@ -31,7 +31,8 @@ read the tail of the output, not just the exit code.
 
 ## `./ci.sh` — verifying the proofs
 
-Verbose by design: ~30,000 lines, the great majority of them Verus `note:` lines
+It needs `python3`: first, `tools/check_source.py` looks for what Verus cannot notice, and prints only if it finds a fault.
+Then it is verbose by design: ~30,000 lines, the great majority of them Verus `note:` lines
 about automatically chosen quantifier triggers (~4,100 of them). They appear on a
 fully passing run. Each crate's block ends in `PASSED`:
 
@@ -53,11 +54,11 @@ can print their own results, including 18 verified for `lion-utility-spec`.
 | lion-framework-spec | 8 |
 | lion-executor-spec | 11 |
 | lion-slab | 5 |
-| lion-timer-wheel | 145 |
+| lion-timer-wheel | 149 |
 | lion-reactor-spec | 63 |
-| lion-reactor | 231 |
-| lion-executor | 243 |
-| lion-utility | 94 |
+| lion-reactor | 259 |
+| lion-executor | 244 |
+| lion-utility | 232 |
 | lion-liveness | 140 |
 
 and the run ends with:

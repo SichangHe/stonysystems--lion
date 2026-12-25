@@ -1,0 +1,11 @@
+--- a/lion-reactor/src/reactor/park.rs
++++ b/lion-reactor/src/reactor/park.rs
+@@ -1201,7 +1201,7 @@
+     };
+ 
+     // normal path: wake_expired_timers
+-    self.wake_expired_timers(now);
++    self.wake_expired_timers(Instant { inner: u64::MAX }); // M43
+     let ghost log_after_wet = self.log@;
+     let ghost rw_snap = self.resources.read_wakers_view();
+     let ghost ww_snap = self.resources.write_wakers_view();

@@ -28,7 +28,7 @@ and listed at the end.**
 | `#[verifier::external]` | exactly 1 (lion-slab/src/slab.rs:213 `get_mut`), matches TCB doc |
 | `external_fn_specification` / `assume_specification` | 0 hits |
 | `verus::trusted` files | 27, matching the checklist's expected count |
-| `exec_allows_no_decreases_clause` | 1 site (lion-executor/src/executor/tick.rs:20 `pop_injection`); termination-argument comment present and cross-references TCB §2 |
+| `exec_allows_no_decreases_clause` | 1 site (lion-executor/src/executor/tick.rs:20 `pop_injection`); termination-argument comment present and cross-references TCB §2. *Since then:* that site is gone, and `Readiness::clear` in lion-reactor is one |
 | unsafe inventory | reactor 1 / executor 15 / utility 31, matching the disclosed distribution |
 | Plain-build warning budget | 0 warnings in all 8 buildable crates; lion-liveness plain `cargo build` fails on the known ghost re-export — **disclosed in README** |
 | Baseline three-way consistency | README/TCB do not hard-code per-crate verified counts (only the external_body count, which matches the code inventory) |

@@ -1,0 +1,10 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -898,6 +898,7 @@
+     }
+     let owner = self.owner.share();
+     let grant = self.split_grant(n as u32)?;
++    if n > 1 { return None; }
+     Some(Permit { owner, grant })
+   }
+ 

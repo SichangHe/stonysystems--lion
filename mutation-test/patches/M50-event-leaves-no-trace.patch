@@ -1,0 +1,19 @@
+--- a/lion-reactor/src/readiness.rs
++++ b/lion-reactor/src/readiness.rs
+@@ -85,14 +85,8 @@
+       set@.of() == self.word_id(),
+       set@.bits() == bits,
+   {
+-    let Tracked(counted) = self.count();
+-    proof { use_type_invariant(self); }
+-    let tracked set;
+-    open_atomic_invariant!(self.held.borrow() => held => {
+-      self.bits.fetch_or(Tracked(&mut held.0), bits);
+-      proof { set = held.1.set_of_event(bits, counted); }
+-    });
+-    Tracked(set)
++    // M50
++    Tracked(BitsSet { of: self.word_id(), bits })
+   }
+ 
+   /// After 2^27 events it begins again, and leaves the bits as they are.

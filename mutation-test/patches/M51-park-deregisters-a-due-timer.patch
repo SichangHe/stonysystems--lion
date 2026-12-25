@@ -1,0 +1,222 @@
+--- a/lion-reactor/src/proof/liveness_preservation.rs
++++ b/lion-reactor/src/proof/liveness_preservation.rs
+@@ -108,8 +108,7 @@
+     forall |k: int| #![auto] l0.len() as int <= k < l_final.len() && k != gct_pos ==>
+       !is_get_current_time_at(l_final, k),
+     forall |k: int| #![auto] l0.len() as int <= k < l_final.len() ==>
+-      !is_succ_register_timer_at(l_final, k) &&
+-      !is_deregister_timer_at(l_final, k),
++      !is_succ_register_timer_at(l_final, k),
+     active_timers_in_heap(by_rid, l_final),
+     timer_heap_entries_valid(timers, l_final),
+     timer_impl_inv(timers, by_rid, next_rid),
+@@ -506,7 +505,6 @@
+       !is_get_current_time_at(l_final, k),
+     forall |k: int| #![auto] l0.len() as int <= k < l_final.len() ==>
+       !is_succ_register_timer_at(l_final, k) &&
+-      !is_deregister_timer_at(l_final, k) &&
+       !io_api_registered_at(l_final, k) &&
+       !io_api_deregistered_at(l_final, k) &&
+       !is_succ_set_waker_at(l_final, k) &&
+@@ -920,7 +918,6 @@
+       !is_get_current_time_at(l_final, k),
+     forall |k: int| #![auto] l0.len() as int <= k < l_final.len() ==>
+       !is_succ_register_timer_at(l_final, k) &&
+-      !is_deregister_timer_at(l_final, k) &&
+       !io_api_registered_at(l_final, k) &&
+       !io_api_deregistered_at(l_final, k) &&
+       !is_succ_set_waker_at(l_final, k),
+--- a/lion-reactor/src/proof/park_safety.rs
++++ b/lion-reactor/src/proof/park_safety.rs
+@@ -587,7 +587,6 @@
+     is_park_begin_at(l, k) || is_get_current_time_at(l, k) || is_poll_events_at(l, k) || is_park_end_at(l, k),
+   ensures
+     !is_succ_register_timer_at(l, k),
+-    !is_deregister_timer_at(l, k),
+     !io_api_registered_at(l, k),
+     !io_api_deregistered_at(l, k),
+     !is_succ_set_waker_at(l, k),
+@@ -600,14 +599,12 @@
+     k < l2.len(),
+     l1[k] == l2[k],
+     !is_succ_register_timer_at(l1, k),
+-    !is_deregister_timer_at(l1, k),
+     !io_api_registered_at(l1, k),
+     !io_api_deregistered_at(l1, k),
+     !is_succ_set_waker_at(l1, k),
+     !is_io_event_ready_at(l1, k),
+   ensures
+     !is_succ_register_timer_at(l2, k),
+-    !is_deregister_timer_at(l2, k),
+     !io_api_registered_at(l2, k),
+     !io_api_deregistered_at(l2, k),
+     !is_succ_set_waker_at(l2, k),
+@@ -633,7 +630,6 @@
+     is_poll_events_at(log3, base + 2),
+     forall |k: int| #![auto] log3.len() as int <= k < log_wet.len() ==>
+       !is_succ_register_timer_at(log_wet, k) &&
+-      !is_deregister_timer_at(log_wet, k) &&
+       !io_api_registered_at(log_wet, k) &&
+       !io_api_deregistered_at(log_wet, k) &&
+       !is_succ_set_waker_at(log_wet, k) &&
+@@ -642,7 +638,6 @@
+   ensures
+     forall |k: int| #![auto] base <= k < log_final.len() ==>
+       !is_succ_register_timer_at(log_final, k) &&
+-      !is_deregister_timer_at(log_final, k) &&
+       !io_api_registered_at(log_final, k) &&
+       !io_api_deregistered_at(log_final, k) &&
+       !is_succ_set_waker_at(log_final, k) &&
+@@ -650,7 +645,6 @@
+ {
+   assert forall |k: int| #![auto] base <= k < log_final.len() implies
+     !is_succ_register_timer_at(log_final, k) &&
+-    !is_deregister_timer_at(log_final, k) &&
+     !io_api_registered_at(log_final, k) &&
+     !io_api_deregistered_at(log_final, k) &&
+     !is_succ_set_waker_at(log_final, k) &&
+@@ -684,7 +678,6 @@
+     is_park_begin_at(l, k) || is_get_current_time_at(l, k) || is_poll_events_at(l, k) || is_park_end_at(l, k),
+   ensures
+     !is_succ_register_timer_at(l, k),
+-    !is_deregister_timer_at(l, k),
+     !io_api_registered_at(l, k),
+     !io_api_deregistered_at(l, k),
+     !is_succ_set_waker_at(l, k),
+@@ -696,13 +689,11 @@
+     k < l2.len(),
+     l1[k] == l2[k],
+     !is_succ_register_timer_at(l1, k),
+-    !is_deregister_timer_at(l1, k),
+     !io_api_registered_at(l1, k),
+     !io_api_deregistered_at(l1, k),
+     !is_succ_set_waker_at(l1, k),
+   ensures
+     !is_succ_register_timer_at(l2, k),
+-    !is_deregister_timer_at(l2, k),
+     !io_api_registered_at(l2, k),
+     !io_api_deregistered_at(l2, k),
+     !is_succ_set_waker_at(l2, k),
+@@ -730,7 +721,6 @@
+     is_poll_events_at(log3, base + 2),
+     forall |k: int| #![auto] log3.len() as int <= k < log_wet.len() ==>
+       !is_succ_register_timer_at(log_wet, k) &&
+-      !is_deregister_timer_at(log_wet, k) &&
+       !io_api_registered_at(log_wet, k) &&
+       !io_api_deregistered_at(log_wet, k) &&
+       !is_succ_set_waker_at(log_wet, k),
+@@ -744,14 +734,12 @@
+   ensures
+     forall |k: int| #![auto] base <= k < log_final.len() ==>
+       !is_succ_register_timer_at(log_final, k) &&
+-      !is_deregister_timer_at(log_final, k) &&
+       !io_api_registered_at(log_final, k) &&
+       !io_api_deregistered_at(log_final, k) &&
+       !is_succ_set_waker_at(log_final, k),
+ {
+   assert forall |k: int| #![auto] base <= k < log_final.len() implies
+     !is_succ_register_timer_at(log_final, k) &&
+-    !is_deregister_timer_at(log_final, k) &&
+     !io_api_registered_at(log_final, k) &&
+     !io_api_deregistered_at(log_final, k) &&
+     !is_succ_set_waker_at(log_final, k)
+--- a/lion-reactor/src/reactor/park.rs
++++ b/lion-reactor/src/reactor/park.rs
+@@ -21,6 +21,10 @@
+ 
+ verus! {
+ 
++/// Stands for an `Entry` that also has its ID outside of ghost code.
++#[verifier::external_body]
++fn id_of(id: Ghost<u64>) -> (r: ResourceId) ensures r.0 == id@, { ResourceId(0) }
++
+ impl Reactor {
+   fn try_pop_expired_timer(&mut self, now: Instant)
+     -> (result: Option<(Entry, Ghost<int>, Ghost<InstantView>)>)
+@@ -159,7 +163,6 @@
+       forall |k: int| #![auto] old(self).log@.len() as int <= k < final(self).log@.len() ==>
+         !is_succ_register_timer_at(final(self).log@, k) &&
+         !io_api_registered_at(final(self).log@, k) &&
+-        !is_deregister_timer_at(final(self).log@, k) &&
+         !io_api_deregistered_at(final(self).log@, k) &&
+         !is_succ_set_waker_at(final(self).log@, k) &&
+         !is_io_event_ready_at(final(self).log@, k) &&
+@@ -218,7 +221,6 @@
+         forall |k: int| #![auto] old_log.len() as int <= k < self.log@.len() ==>
+           !is_succ_register_timer_at(self.log@, k) &&
+           !io_api_registered_at(self.log@, k) &&
+-          !is_deregister_timer_at(self.log@, k) &&
+           !io_api_deregistered_at(self.log@, k) &&
+           !is_succ_set_waker_at(self.log@, k) &&
+           !is_io_event_ready_at(self.log@, k) &&
+@@ -259,8 +261,7 @@
+           }
+ 
+           let id = popped.id;
+-          let waker = Waker::from_std(popped.waker);
+-          self.wake_task_action(waker, rid);
++          self.deregister_timer_begin_action(id_of(id), Ghost(true));
+           let ghost log_wake = self.log@;
+ 
+           proof {
+@@ -268,25 +269,41 @@
+             self.resources.timer_map_key_is_timer(rid@);
+           }
+           self.resources.v_remove_timer_slot(id);
+-          // [RID-REUSE DISABLED — restore when generational ids are added]
+-          // self.free_rids.push(rid.0);
+ 
+           proof {
+             let e = log_wake[pre_log.len() as int];
+             assert(log_wake == pre_log.push(e));
+-
+-            timer_wake_remove_step(
+-              pre_log, e,
+-              pre_ts, pre_tm, pre_tw,
+-              old_rw, old_ww,
+-              old_next_rid,
+-              rid@,
+-            );
++            let entry = pre_tm[rid@];
++            let new_ts = self.resources.timer_set_view();
++            let new_tm = self.resources.timer_map_view();
++            assert(new_ts == pre_ts.remove(entry));
++            assert(new_tm == pre_tm.remove(rid@));
++            assert(self.resources.timer_wakers_view() == pre_tw.remove(rid@));
++            reactor_safety_inv_preserved_by_non_wake_non_register(pre_log, e);
++            reactor_ext_inv_preserved_by_non_trigger(pre_log, e);
++            alloc_inv_preserved_by_non_registration(pre_log, e, old_next_rid);
++            assert forall |d: InstantView, r: ResourceIdView, i: int| #![auto]
++              new_ts.contains((d, r, i)) implies pre_ts.contains((d, r, i)) && r != rid@ by {
++              assert(pre_ts.contains((d, r, i)));
++              assert(pre_tm.contains_key(r) && pre_tm[r] == (d, r, i));
++            }
++            assert forall |d: InstantView, r: ResourceIdView, i: int| #![auto]
++              pre_ts.contains((d, r, i)) && r != rid@ implies new_ts.contains((d, r, i)) by {
++              assert(pre_tm.contains_key(r) && pre_tm[r] == (d, r, i));
++            }
++            data_inv_preserved_by_deregister_timer(pre_ts, new_ts, pre_tm, pre_tw, old_rw, old_ww, pre_log, e, rid@);
++            assert forall |r2: nat| new_tm.contains_key(r2)
++              implies new_ts.contains(new_tm[r2]) && new_tm[r2].1 == r2 && 1 <= r2 && r2 < self.next_resource_id as nat by {
++              assert(pre_tm.contains_key(r2) && pre_ts.contains(pre_tm[r2]) && pre_tm[r2].1 == r2);
++            }
++            assert forall |d: InstantView, r: ResourceIdView, i: int|
++              new_ts.contains((d, r, i)) implies new_tm.contains_key(r) && new_tm[r] == (d, r, i) by {
++              assert(pre_tm.contains_key(r) && pre_tm[r] == (d, r, i));
++            }
+ 
+             assert forall |k: int| #![auto] old_log.len() as int <= k < log_wake.len() implies
+               !is_succ_register_timer_at(log_wake, k) &&
+               !io_api_registered_at(log_wake, k) &&
+-              !is_deregister_timer_at(log_wake, k) &&
+               !io_api_deregistered_at(log_wake, k) &&
+               !is_succ_set_waker_at(log_wake, k) &&
+               !is_io_event_ready_at(log_wake, k) &&
+@@ -299,7 +316,6 @@
+                 assert(log_wake[k] == pre_log[k]);
+                 assert(!is_succ_register_timer_at(pre_log, k));
+                 assert(!io_api_registered_at(pre_log, k));
+-                assert(!is_deregister_timer_at(pre_log, k));
+                 assert(!io_api_deregistered_at(pre_log, k));
+                 assert(!is_succ_set_waker_at(pre_log, k));
+                 assert(!is_io_event_ready_at(pre_log, k));

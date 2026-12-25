@@ -25,7 +25,7 @@ mutant), then human-reviewed and locked before execution.
    under mutants/. During execution only anchor-text drift may be fixed;
    mutants must not be replaced.
 2. **Catch criterion**: run `./verify.sh` for the mutated crate; any error /
-   nonzero exit = CAUGHT. Record the FIRST failing invariant/contract (a
+   nonzero exit = CAUGHT. (Later addition: or `tools/check_source.py` refuses it.) Record the FIRST failing invariant/contract (a
    column of the traceability matrix).
 3. **Validity (both required)**: each mutant must (a) pass plain
    `cargo build` (otherwise it exercises the type system, not the verifier);
@@ -52,6 +52,31 @@ the proof, pass.
 M13 is new too. A review found that Verus accepted it; since `OneWake`, Verus rejects it. The test `queue_from_threads` in lion-utility hangs on it.
 
 M14 came with the flag that says that the worker sleeps. Verus rejects it.
+
+M15 to M18 came with the proof of what a `park` must have done. Verus accepted all four before, and rejects them now.
+A review then found M19 and M20, which that proof still accepted. Verus rejects them since `park` promises more.
+M21 came with the second place for a waker, for sockets that wait on another thread. Verus rejects it.
+A second review found M22 and M23. Verus rejects them since the bits are in a module of their own (`readiness.rs`).
+
+M24 and M25 are in the semaphore. Verus accepted both before, and rejects them since the semaphore says who leaves its line, and
+returns a receipt for the wakers that it called. A review found M26, which a first version of that receipt would have accepted.
+
+M27 is in the semaphore too. Verus accepted it before, and rejects it since each step says what it does to the stock of permits.
+M28 came with the proof that everyone in line is served some day (`sync/served.rs`). Verus rejects it.
+A review of that proof found M29 and M30. Verus rejects them since `Acquire::step` and `Permit::give_back` promise more.
+A second review found M31 to M36: permits that get lost after the lock was left. Verus rejects them since each function on the way to the caller says what the lock saw.
+A third found M37 to M42, where such a contract was missing or too weak.
+An attack on the proofs found M70 to M73, which Verus accepted: which ID the queue gives, where it starts, when a poll may say that there are no more, and when
+permits may not be added. M74 and M75 bring M70 back by another way. Verus rejects them since the queue says which ID is next, and since these errors say why.
+(M58 to M69 are not used.)
+
+An attack on the reactor's proof found M43 and M44. Verus rejects them since `park` and `set_waker` promise more.
+M47 is of the same attack. Verus rejects it since `readiness/word.rs` says in which steps the word may change.
+A review found M48 to M51, which it still accepted. Verus rejects M48 to M50 since only `Word` makes the proof that an event was counted and its bits set, and
+M51 since `park` says that it deregisters nothing. Its second round found M57: `Word::set_of_event` now uses the proof up.
+An attack on all of Lion found M53 to M56. Verus rejects M53 and M54 since the reactor's functions say what they log, and M55 and M56 since five trusted functions
+of the timer wheel and the slab require more. They need no `assert(false)`: it only shows that Verus believed anything there.
+Verus accepts M45, M46 and M52, and always will: `tools/check_source.py`, which `ci.sh` and `run.sh` run first, rejects them.
 
 **When**: what Verus says of each mutant was checked again on the code of this branch. The runs under stress were made when each
 mutant was fitted, on earlier states of the code, and not repeated.

@@ -1,0 +1,11 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -746,7 +746,7 @@
+   pub(crate) fn new(owner: S, n: u32) -> (r: Self)
+     ensures r.is_new(owner, n),
+   {
+-    Acquire { owner: Some(owner), n, waits: None }
++    Acquire { owner: Some(owner), n: 1, waits: None }
+   }
+ 
+   /// Must not be done. `None` as `Step::UsedUp`.

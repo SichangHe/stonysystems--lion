@@ -1,7 +1,8 @@
 #!/bin/bash
 # mutation-test driver: for each spec in mutants/*.md apply its patch from
 # patches/, plain-build (validity), run verify.sh (verdict), record, revert.
-# Verdict: CAUGHT iff verify reports a nonzero error count or a compile error.
+# Verdict: CAUGHT iff verify reports a nonzero error count or a compile error, SURVIVED iff it
+# reports results without errors, NOT RUN if it reports neither.
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$DIR")"
@@ -15,9 +16,16 @@ for spec in "$DIR"/mutants/*.md; do
   patch="$DIR/patches/$m.patch"
   if [ ! -f "$patch" ]; then echo "| $m | - | - | NO PATCH |" >> "$RES"; continue; fi
   crate=$(head -1 "$spec" | sed 's/.*crate: *//')
-  git -C "$ROOT" checkout -- lion-timer-wheel/src lion-executor/src lion-reactor/src
+  git -C "$ROOT" checkout -- lion-timer-wheel/src lion-executor/src lion-reactor/src lion-utility/src
   if ! git -C "$ROOT" apply "$patch"; then
     echo "| $m | - | - | PATCH APPLY FAILED |" >> "$RES"; echo "$m: APPLY FAILED"; continue
+  fi
+  if ! check=$("$ROOT/tools/check_source.py"); then
+    git -C "$ROOT" checkout -- lion-timer-wheel/src lion-executor/src lion-reactor/src lion-utility/src
+    first=$(echo "$check" | grep -m1 "^FLAG" | grep -oE "[a-z_/-]+\.rs:[0-9]+")
+    echo "| $m | - | CAUGHT | check_source.py: $first |" >> "$RES"
+    echo "$m: source check=CAUGHT first=$first"
+    continue
   fi
   build=OK
   (cd "$ROOT/$crate" && cargo build --release >/dev/null 2>&1) || build=FAIL
@@ -27,10 +35,12 @@ for spec in "$DIR"/mutants/*.md; do
     verdict=CAUGHT
     first=$(grep -A3 -E "^error(\[|:)" "$log" | grep -oE "src/[a-z_/]+\.rs:[0-9]+" | head -1)
     [ -z "$first" ] && first="(see $m-verify.log)"
-  else
+  elif grep -qE "verification results:: .* 0 errors" "$log"; then
     verdict=SURVIVED; first="-"
+  else
+    verdict="NOT RUN"; first="(see $m-verify.log)"
   fi
-  git -C "$ROOT" checkout -- lion-timer-wheel/src lion-executor/src lion-reactor/src
+  git -C "$ROOT" checkout -- lion-timer-wheel/src lion-executor/src lion-reactor/src lion-utility/src
   echo "| $m | $build | $verdict | $first |" >> "$RES"
   echo "$m: build=$build verify=$verdict first=$first"
 done

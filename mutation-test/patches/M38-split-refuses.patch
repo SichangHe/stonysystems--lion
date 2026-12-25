@@ -1,0 +1,11 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -910,7 +910,7 @@
+       r matches Some(part) ==> part.n() == n && final(self).n() == old(self).n() - n,
+       r is None ==> n > old(self).n() && final(self).n() == old(self).n(),
+   {
+-    if n > u32::MAX as usize {
++    if n > 1 {
+       return None;
+     }
+     let owner = self.owner.share();

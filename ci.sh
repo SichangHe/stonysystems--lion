@@ -11,6 +11,12 @@ echo "=========================================="
 echo "lion CI: verify + build"
 echo "=========================================="
 
+# First, as it takes a second: what Verus cannot notice in the source.
+if ! source_check="$(./tools/check_source.py)"; then
+  echo "$source_check"
+  exit 1
+fi
+
 run_verify() {
   local name="$1"
   echo ""

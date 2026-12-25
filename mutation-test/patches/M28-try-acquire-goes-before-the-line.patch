@@ -1,0 +1,15 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -201,10 +201,8 @@
+     if self.is_closed {
+       return Err(TryAcquireError::Closed);
+     }
+-    if n == 0 || self.queue.is_empty() {
+-      if let Some(grant) = self.permits.take(n) {
+-        return Ok(grant);
+-      }
++    if let Some(grant) = self.permits.take(n) {
++      return Ok(grant);
+     }
+     Err(TryAcquireError::NoPermits)
+   }

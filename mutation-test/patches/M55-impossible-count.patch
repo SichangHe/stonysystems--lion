@@ -1,0 +1,14 @@
+--- a/lion-timer-wheel/src/wheel.rs
++++ b/lion-timer-wheel/src/wheel.rs
+@@ -4217,7 +4217,11 @@
+       self.has_room(level as int, rid);
+     }
+     self.places.set(&entry.timer, pos);
++    // M55
++    self.level_counts.set(level, u64::MAX);
+     self.slot_push(level, slot, entry);
++    proof { assert(false); }
++    let _dropped = self.slot_drain(level, slot);
+     proof {
+       self.positions@ = self.positions@.insert(rid, pos);
+       self.pushed(*old(self), entry, pos);

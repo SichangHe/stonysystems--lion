@@ -1,0 +1,36 @@
+--- a/lion-reactor/src/reactor/timer.rs
++++ b/lion-reactor/src/reactor/timer.rs
+@@ -311,6 +311,33 @@
+         &&& e.deadline == deadline.inner && e.timer.id() == timer.id() && e.waker == waker.inner
+       },
+   {
++    let ghost l0 = self.log@;
++    let ghost before = *self;
++    self.registrations.free_released();
++    assert(self.io_wakers_held()) by {
++      assert forall |id: nat| #[trigger] self.registrations.resources().contains_key(id) implies
++        before.registrations.resources().contains_key(id)
++          && before.registrations.resources()[id] == self.registrations.resources()[id]
++      by { assert(self.registrations.resources().dom().contains(id)); };
++    };
++    let _stolen = self.poll_events_action(Some(crate::types::Duration::from_millis(0)));
++    proof {
++      let l1 = self.log@;
++      let e = l1[l0.len() as int];
++      assert(l1 == l0.push(e));
++      data_inv_preserved_by_harmless_event(
++        self.resources.timer_set_view(), self.resources.timer_map_view(), self.resources.timer_wakers_view(),
++        self.resources.read_wakers_view(), self.resources.write_wakers_view(), l0, e);
++      reactor_inv_preserved_by_non_trigger(l0, e);
++      reactor_safety_inv_preserved_by_non_wake_non_register(l0, e);
++      reactor_ext_inv_preserved_by_non_trigger(l0, e);
++      alloc_inv_preserved_by_non_registration(l0, e, self.next_resource_id as nat);
++      free_rids_wf_preserved_by_append(self.free_rids@, l0, e, self.resources@, self.next_resource_id as nat);
++      max_timestamp_up_to_push(l0, e, l0.len() as int);
++      assert(max_timestamp_up_to(l1, l1.len() as int) == max_timestamp_up_to(l1, l0.len() as int)) by {
++        reveal_with_fuel(max_timestamp_up_to, 2);
++      };
++    }
+     let id = match self.note_register_timer(deadline, &waker) {
+       IoResult::Ok(id) => id,
+       IoResult::Err(e) => return (IoResult::Err(e), Some(waker)),

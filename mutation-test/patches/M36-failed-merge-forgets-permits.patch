@@ -1,0 +1,12 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -866,8 +866,7 @@
+     match self.join(grant) {
+       Ok(()) => Ok(()),
+       Err(grant) => {
+-        self.owner.semaphore().give_back(grant);
+-        assert(exists |semaphore: Semaphore| semaphore.id() == self.owner.permits_id() && #[trigger] semaphore.has_got_back(n as int));
++        self.owner.semaphore().forget(grant);
+         Err("too many permits")
+       }
+     }
