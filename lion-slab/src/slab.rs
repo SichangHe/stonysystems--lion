@@ -11,10 +11,10 @@ pub struct Slab<V: View> {
 }
 
 impl<V: View> View for Slab<V> {
-  type V = Map<nat, V::V>;
+  type V = IMap<nat, V::V>;
 
-  open spec fn view(&self) -> Map<nat, V::V> {
-    Map::new(
+  open spec fn view(&self) -> IMap<nat, V::V> {
+    IMap::new(
       |k: nat| self.spec_contains(k),
       |k: nat| self.inner@[k - self.offset as nat]->Some_0@,
     )
@@ -34,7 +34,7 @@ impl<V: View> Slab<V> {
 
   pub fn new() -> (result: Self)
     ensures
-      result@ == Map::<nat, V::V>::empty(),
+      result@ == IMap::<nat, V::V>::empty(),
       result.wf(),
   {
     let result = Slab {
@@ -44,7 +44,7 @@ impl<V: View> Slab<V> {
     proof {
       assert(result.inner@.len() == 0);
       assert(forall |k: nat| !result.spec_contains(k));
-      assert(result@ =~= Map::<nat, V::V>::empty());
+      assert(result@ =~= IMap::<nat, V::V>::empty());
     }
     result
   }
@@ -57,11 +57,11 @@ impl<V: View> Slab<V> {
   fn grow_front(&mut self, key: u64)
     requires key < old(self).offset,
     ensures
-      self.offset == key,
-      self.inner@.len() == old(self).inner@.len() + (old(self).offset - key),
-      forall |j: int| 0 <= j < (old(self).offset - key) ==> self.inner@[j] is None,
+      final(self).offset == key,
+      final(self).inner@.len() == old(self).inner@.len() + (old(self).offset - key),
+      forall |j: int| 0 <= j < (old(self).offset - key) ==> final(self).inner@[j] is None,
       forall |j: int| 0 <= j < old(self).inner@.len() ==>
-        self.inner@[j + (old(self).offset - key)] == old(self).inner@[j],
+        final(self).inner@[j + (old(self).offset - key)] == old(self).inner@[j],
   {
     let extra = (self.offset - key) as usize;
     let old_len = self.inner.len();
@@ -76,13 +76,13 @@ impl<V: View> Slab<V> {
   #[verifier::external_body]
   fn ensure_slot(&mut self, rel: u64)
     ensures
-      self.offset == old(self).offset,
-      (rel as int) < self.inner@.len(),
-      self.inner@.len() >= old(self).inner@.len(),
+      final(self).offset == old(self).offset,
+      (rel as int) < final(self).inner@.len(),
+      final(self).inner@.len() >= old(self).inner@.len(),
       forall |j: int| 0 <= j < old(self).inner@.len() ==>
-        self.inner@[j] == old(self).inner@[j],
-      forall |j: int| old(self).inner@.len() <= j < self.inner@.len() ==>
-        self.inner@[j] is None,
+        final(self).inner@[j] == old(self).inner@[j],
+      forall |j: int| old(self).inner@.len() <= j < final(self).inner@.len() ==>
+        final(self).inner@[j] is None,
   {
     let idx = rel as usize;
     if idx >= self.inner.len() {
@@ -96,8 +96,8 @@ impl<V: View> Slab<V> {
   fn set_slot(&mut self, rel: u64, value: V)
     requires (rel as int) < old(self).inner@.len(),
     ensures
-      self.offset == old(self).offset,
-      self.inner@ == old(self).inner@.update(rel as int, Some(value)),
+      final(self).offset == old(self).offset,
+      final(self).inner@ == old(self).inner@.update(rel as int, Some(value)),
   {
     let idx = rel as usize;
     self.inner.set(idx, Some(value));
@@ -108,8 +108,8 @@ impl<V: View> Slab<V> {
     requires
       old(self).wf(),
     ensures
-      self@ == old(self)@.insert(key as nat, value@),
-      self.wf(),
+      final(self)@ == old(self)@.insert(key as nat, value@),
+      final(self).wf(),
   {
     let ghost old_view = old(self)@;
 
@@ -230,11 +230,11 @@ impl<V: View> Slab<V> {
   fn take_at(&mut self, idx: usize) -> (result: Option<V>)
     requires idx < old(self).inner@.len(),
     ensures
-      self.offset == old(self).offset,
-      self.inner@.len() == old(self).inner@.len(),
-      self.inner@[idx as int] is None,
-      forall |j: int| 0 <= j < self.inner@.len() && j != idx as int ==>
-        self.inner@[j] == old(self).inner@[j],
+      final(self).offset == old(self).offset,
+      final(self).inner@.len() == old(self).inner@.len(),
+      final(self).inner@[idx as int] is None,
+      forall |j: int| 0 <= j < final(self).inner@.len() && j != idx as int ==>
+        final(self).inner@[j] == old(self).inner@[j],
       result == old(self).inner@[idx as int],
   {
     std::mem::take(&mut self.inner[idx])
@@ -244,10 +244,10 @@ impl<V: View> Slab<V> {
   pub fn remove(&mut self, key: u64) -> (result: Option<V>)
     requires old(self).wf(),
     ensures
-      self@ == old(self)@.remove(key as nat),
+      final(self)@ == old(self)@.remove(key as nat),
       result.is_some() <==> old(self)@.contains_key(key as nat),
       result.is_some() ==> result.unwrap()@ == old(self)@[key as nat],
-      self.wf(),
+      final(self).wf(),
   {
     if key < self.offset {
       assert(!old(self).spec_contains(key as nat));

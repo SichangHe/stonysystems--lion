@@ -54,7 +54,7 @@ impl IoKernel {
   pub fn poll_step(&mut self, m: IoMethod, was_ready: bool, would_block: bool) -> (a: IoAction)
     requires well_formed(*old(self)), old(self).rid is Some,
     ensures
-      well_formed(*self),
+      well_formed(*final(self)),
       (a is Arm) <==> (!was_ready || would_block),
   {
     let arm = !was_ready || would_block;
@@ -73,7 +73,7 @@ impl IoKernel {
   // Record dropping the resource (deregister), preserving the invariant.
   pub fn drop_step(&mut self)
     requires well_formed(*old(self)),
-    ensures well_formed(*self),
+    ensures well_formed(*final(self)),
   {
     if let Some(r) = self.rid {
       let ghost old_log = self.log@;

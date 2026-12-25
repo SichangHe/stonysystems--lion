@@ -31,7 +31,7 @@ impl<T: View> VecDeque<T> {
 
   #[verifier::external_body]
   pub exec fn push_back(&mut self, value: T)
-    ensures self@ =~= old(self)@.push(value@),
+    ensures final(self)@ =~= old(self)@.push(value@),
   {
   self.inner.push_back(value)
   }
@@ -48,11 +48,11 @@ impl<T: View> VecDeque<T> {
       old(self)@.len() > 0 ==> (
         result.is_some() &&
         result.unwrap()@ == old(self)@[0] &&
-        self@ =~= old(self)@.subrange(1, old(self)@.len() as int)
+        final(self)@ =~= old(self)@.subrange(1, old(self)@.len() as int)
       ),
       old(self)@.len() == 0 ==> (
         result.is_none() &&
-        self@ =~= old(self)@
+        final(self)@ =~= old(self)@
       ),
   {
   self.inner.pop_front()
@@ -80,7 +80,7 @@ impl<T: View> VecDeque<T> {
 
   #[verifier::external_body]
   pub exec fn clear(&mut self)
-    ensures self@ =~= Seq::<T::V>::empty(),
+    ensures final(self)@ =~= Seq::<T::V>::empty(),
   {
   self.inner.clear()
   }

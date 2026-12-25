@@ -230,7 +230,7 @@ pub proof fn reactor_safety_inv_preserved_by_non_wake(l: Log, e: ReactorEvent)
 
 #[verifier::rlimit(20)]
 pub proof fn timer_heap_entries_valid_preserved_by_non_timer_event(
-  timers_view: Set<(InstantView, ResourceIdView, int)>,
+  timers_view: ISet<(InstantView, ResourceIdView, int)>,
   l: Log,
   e: ReactorEvent,
 )
@@ -280,8 +280,8 @@ pub proof fn timer_heap_entries_valid_preserved_by_non_timer_event(
 }
 
 pub proof fn timer_wakers_match_preserved_by_append(
-  timer_wakers_view: Map<ResourceIdView, WakerView>,
-  by_rid_view: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  timer_wakers_view: IMap<ResourceIdView, WakerView>,
+  by_rid_view: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   l: Log,
   e: ReactorEvent,
 )
@@ -312,7 +312,7 @@ pub proof fn timer_wakers_match_preserved_by_append(
 
 #[verifier::rlimit(30)]
 pub proof fn active_timers_in_heap_preserved_by_non_timer_event(
-  by_rid_view: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  by_rid_view: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   l: Log,
   e: ReactorEvent,
 )
@@ -385,11 +385,11 @@ pub proof fn timer_awaiting_wake_shrink_past_non_matching_wake(
 }
 
 pub proof fn park_pre_wake_preserved(
-  timers_view: Set<(InstantView, ResourceIdView, int)>,
-  by_rid_view: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
-  timer_wakers_view: Map<ResourceIdView, WakerView>,
-  read_wakers_view: Map<ResourceIdView, WakerView>,
-  write_wakers_view: Map<ResourceIdView, WakerView>,
+  timers_view: ISet<(InstantView, ResourceIdView, int)>,
+  by_rid_view: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  timer_wakers_view: IMap<ResourceIdView, WakerView>,
+  read_wakers_view: IMap<ResourceIdView, WakerView>,
+  write_wakers_view: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
   next_rid: nat,
@@ -746,7 +746,7 @@ pub proof fn reactor_safety_inv_preserved_by_wake(l: Log, e: ReactorEvent)
 
 #[verifier::rlimit(50)]
 pub proof fn read_wakers_valid_preserved_by_non_set_waker(
-  read_wakers_view: Map<ResourceIdView, WakerView>,
+  read_wakers_view: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
 )
@@ -847,7 +847,7 @@ pub proof fn read_wakers_valid_preserved_by_non_set_waker(
 
 #[verifier::rlimit(50)]
 pub proof fn write_wakers_valid_preserved_by_non_set_waker(
-  write_wakers_view: Map<ResourceIdView, WakerView>,
+  write_wakers_view: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
 )
@@ -950,7 +950,7 @@ pub proof fn write_wakers_valid_preserved_by_non_set_waker(
 pub proof fn reactor_safety_inv_preserved_by_io_read_wake(
   l: Log,
   e: ReactorEvent,
-  read_wakers_view: Map<ResourceIdView, WakerView>,
+  read_wakers_view: IMap<ResourceIdView, WakerView>,
   rid: ResourceIdView,
 )
   requires
@@ -1025,7 +1025,7 @@ pub proof fn reactor_safety_inv_preserved_by_io_read_wake(
 pub proof fn reactor_safety_inv_preserved_by_io_write_wake(
   l: Log,
   e: ReactorEvent,
-  write_wakers_view: Map<ResourceIdView, WakerView>,
+  write_wakers_view: IMap<ResourceIdView, WakerView>,
   rid: ResourceIdView,
 )
   requires
@@ -1157,7 +1157,7 @@ pub proof fn reactor_safety_inv_preserved_by_timer_wake(
 
 #[verifier::rlimit(30)]
 pub proof fn timer_heap_no_duplicate_rid(
-  timers_view: Set<(InstantView, ResourceIdView, int)>,
+  timers_view: ISet<(InstantView, ResourceIdView, int)>,
   log: Log,
   d: InstantView,
   rid: ResourceIdView,
@@ -1204,7 +1204,7 @@ pub proof fn timer_heap_no_duplicate_rid(
 
 #[verifier::rlimit(50)]
 pub proof fn timer_heap_entries_valid_preserved_by_wake_of_nonmember_rid(
-  timers_view: Set<(InstantView, ResourceIdView, int)>,
+  timers_view: ISet<(InstantView, ResourceIdView, int)>,
   l: Log,
   e: ReactorEvent,
   waked_rid: ResourceIdView,
@@ -1261,7 +1261,7 @@ pub proof fn timer_heap_entries_valid_preserved_by_wake_of_nonmember_rid(
 
 #[verifier::rlimit(30)]
 pub proof fn read_wakers_complete_preserved_by_non_trigger(
-  read_wakers_view: Map<ResourceIdView, WakerView>,
+  read_wakers_view: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
 )
@@ -1313,7 +1313,7 @@ pub proof fn read_wakers_complete_preserved_by_non_trigger(
 
 #[verifier::rlimit(30)]
 pub proof fn write_wakers_complete_preserved_by_non_trigger(
-  write_wakers_view: Map<ResourceIdView, WakerView>,
+  write_wakers_view: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
 )
@@ -1365,7 +1365,7 @@ pub proof fn write_wakers_complete_preserved_by_non_trigger(
 
 #[verifier::rlimit(30)]
 pub proof fn timer_heap_no_io_rid(
-  timers_view: Set<(InstantView, ResourceIdView, int)>,
+  timers_view: ISet<(InstantView, ResourceIdView, int)>,
   l: Log,
   io_rid: ResourceIdView,
 )
@@ -1406,9 +1406,9 @@ pub proof fn timer_heap_no_io_rid(
 }
 
 pub proof fn timer_data_inv_preserved_by_io_wake(
-  timers_view: Set<(InstantView, ResourceIdView, int)>,
-  by_rid_view: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
-  timer_wakers_view: Map<ResourceIdView, WakerView>,
+  timers_view: ISet<(InstantView, ResourceIdView, int)>,
+  by_rid_view: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  timer_wakers_view: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
   io_rid: ResourceIdView,
@@ -1454,11 +1454,11 @@ pub proof fn timer_data_inv_preserved_by_io_wake(
 }
 
 pub proof fn data_inv_preserved_by_harmless_event(
-  timers_view: Set<(InstantView, ResourceIdView, int)>,
-  by_rid_view: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
-  timer_wakers_view: Map<ResourceIdView, WakerView>,
-  read_wakers_view: Map<ResourceIdView, WakerView>,
-  write_wakers_view: Map<ResourceIdView, WakerView>,
+  timers_view: ISet<(InstantView, ResourceIdView, int)>,
+  by_rid_view: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  timer_wakers_view: IMap<ResourceIdView, WakerView>,
+  read_wakers_view: IMap<ResourceIdView, WakerView>,
+  write_wakers_view: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
 )
@@ -1484,7 +1484,7 @@ pub proof fn data_inv_preserved_by_harmless_event(
 
 #[verifier::rlimit(30)]
 pub proof fn read_wakers_complete_preserved_by_fresh_register_io(
-  read_wakers_view: Map<ResourceIdView, WakerView>,
+  read_wakers_view: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
   new_rid: ResourceIdView,
@@ -1559,7 +1559,7 @@ pub proof fn read_wakers_complete_preserved_by_fresh_register_io(
 
 #[verifier::rlimit(30)]
 pub proof fn write_wakers_complete_preserved_by_fresh_register_io(
-  write_wakers_view: Map<ResourceIdView, WakerView>,
+  write_wakers_view: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
   new_rid: ResourceIdView,
@@ -1633,11 +1633,11 @@ pub proof fn write_wakers_complete_preserved_by_fresh_register_io(
 }
 
 pub proof fn data_inv_preserved_by_fresh_register_io(
-  timers_view: Set<(InstantView, ResourceIdView, int)>,
-  by_rid_view: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
-  timer_wakers_view: Map<ResourceIdView, WakerView>,
-  read_wakers_view: Map<ResourceIdView, WakerView>,
-  write_wakers_view: Map<ResourceIdView, WakerView>,
+  timers_view: ISet<(InstantView, ResourceIdView, int)>,
+  by_rid_view: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  timer_wakers_view: IMap<ResourceIdView, WakerView>,
+  read_wakers_view: IMap<ResourceIdView, WakerView>,
+  write_wakers_view: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
   new_rid: ResourceIdView,
@@ -1665,7 +1665,7 @@ pub proof fn data_inv_preserved_by_fresh_register_io(
 }
 
 pub proof fn read_wakers_valid_remove_key(
-  read_wakers_view: Map<ResourceIdView, WakerView>,
+  read_wakers_view: IMap<ResourceIdView, WakerView>,
   log: Log,
   rid: ResourceIdView,
 )
@@ -1696,7 +1696,7 @@ pub proof fn read_wakers_valid_remove_key(
 }
 
 pub proof fn write_wakers_valid_remove_key(
-  write_wakers_view: Map<ResourceIdView, WakerView>,
+  write_wakers_view: IMap<ResourceIdView, WakerView>,
   log: Log,
   rid: ResourceIdView,
 )
@@ -1728,7 +1728,7 @@ pub proof fn write_wakers_valid_remove_key(
 
 #[verifier::rlimit(30)]
 pub proof fn read_wakers_complete_remove_deregistered(
-  read_wakers_view: Map<ResourceIdView, WakerView>,
+  read_wakers_view: IMap<ResourceIdView, WakerView>,
   log: Log,
   deregistered_rid: ResourceIdView,
 )
@@ -1754,7 +1754,7 @@ pub proof fn read_wakers_complete_remove_deregistered(
 
 #[verifier::rlimit(30)]
 pub proof fn write_wakers_complete_remove_deregistered(
-  write_wakers_view: Map<ResourceIdView, WakerView>,
+  write_wakers_view: IMap<ResourceIdView, WakerView>,
   log: Log,
   deregistered_rid: ResourceIdView,
 )
@@ -1820,7 +1820,7 @@ pub proof fn io_currently_active_preserved_by_deregister_other(
 
 #[verifier::rlimit(200)]
 pub proof fn read_wakers_valid_after_deregister_io_and_remove(
-  read_wakers_view: Map<ResourceIdView, WakerView>,
+  read_wakers_view: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
   deregistered_rid: ResourceIdView,
@@ -1907,7 +1907,7 @@ pub proof fn read_wakers_valid_after_deregister_io_and_remove(
 
 #[verifier::rlimit(200)]
 pub proof fn write_wakers_valid_after_deregister_io_and_remove(
-  write_wakers_view: Map<ResourceIdView, WakerView>,
+  write_wakers_view: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
   deregistered_rid: ResourceIdView,
@@ -2026,7 +2026,7 @@ pub proof fn io_not_active_after_deregister(
 
 #[verifier::rlimit(80)]
 pub proof fn read_wakers_valid_after_set_waker_event(
-  old_read_wakers: Map<ResourceIdView, WakerView>,
+  old_read_wakers: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
   rid: ResourceIdView,
@@ -2156,7 +2156,7 @@ pub proof fn read_wakers_valid_after_set_waker_event(
 
 #[verifier::rlimit(80)]
 pub proof fn write_wakers_valid_after_set_waker_event(
-  old_write_wakers: Map<ResourceIdView, WakerView>,
+  old_write_wakers: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
   rid: ResourceIdView,
@@ -2286,7 +2286,7 @@ pub proof fn write_wakers_valid_after_set_waker_event(
 
 #[verifier::rlimit(30)]
 pub proof fn read_wakers_complete_after_set_waker_event(
-  old_read_wakers: Map<ResourceIdView, WakerView>,
+  old_read_wakers: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
   rid: ResourceIdView,
@@ -2355,7 +2355,7 @@ pub proof fn read_wakers_complete_after_set_waker_event(
 
 #[verifier::rlimit(30)]
 pub proof fn write_wakers_complete_after_set_waker_event(
-  old_write_wakers: Map<ResourceIdView, WakerView>,
+  old_write_wakers: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
   rid: ResourceIdView,
@@ -2424,7 +2424,7 @@ pub proof fn write_wakers_complete_after_set_waker_event(
 
 #[verifier::rlimit(50)]
 pub proof fn timer_heap_entries_valid_after_fresh_register_timer(
-  old_timers: Set<(InstantView, ResourceIdView, int)>,
+  old_timers: ISet<(InstantView, ResourceIdView, int)>,
   l: Log,
   e: ReactorEvent,
   new_rid: ResourceIdView,
@@ -2471,7 +2471,7 @@ pub proof fn timer_heap_entries_valid_after_fresh_register_timer(
 
 #[verifier::rlimit(50)]
 pub proof fn active_timers_in_heap_after_fresh_register_timer(
-  old_by_rid: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  old_by_rid: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   l: Log,
   e: ReactorEvent,
   new_rid: ResourceIdView,
@@ -2546,8 +2546,8 @@ pub proof fn active_timers_in_heap_after_fresh_register_timer(
 
 #[verifier::rlimit(30)]
 pub proof fn timer_wakers_match_after_fresh_register_timer(
-  old_timer_wakers: Map<ResourceIdView, WakerView>,
-  old_by_rid: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  old_timer_wakers: IMap<ResourceIdView, WakerView>,
+  old_by_rid: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   l: Log,
   e: ReactorEvent,
   new_rid: ResourceIdView,
@@ -2605,8 +2605,8 @@ pub proof fn timer_wakers_match_after_fresh_register_timer(
 }
 
 pub proof fn timer_heap_has_wakers_after_insert(
-  old_timer_wakers: Map<ResourceIdView, WakerView>,
-  old_by_rid: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  old_timer_wakers: IMap<ResourceIdView, WakerView>,
+  old_by_rid: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   new_rid: ResourceIdView,
   waker_val: WakerView,
   entry: (InstantView, ResourceIdView, int),
@@ -2635,7 +2635,7 @@ pub proof fn timer_heap_has_wakers_after_insert(
 
 #[verifier::rlimit(30)]
 pub proof fn read_wakers_complete_preserved_by_fresh_register_timer(
-  read_wakers_view: Map<ResourceIdView, WakerView>,
+  read_wakers_view: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
   new_rid: ResourceIdView,
@@ -2653,7 +2653,7 @@ pub proof fn read_wakers_complete_preserved_by_fresh_register_timer(
 
 #[verifier::rlimit(30)]
 pub proof fn write_wakers_complete_preserved_by_fresh_register_timer(
-  write_wakers_view: Map<ResourceIdView, WakerView>,
+  write_wakers_view: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
   new_rid: ResourceIdView,
@@ -2671,11 +2671,11 @@ pub proof fn write_wakers_complete_preserved_by_fresh_register_timer(
 
 #[verifier::rlimit(30)]
 pub proof fn data_inv_preserved_by_fresh_register_timer(
-  old_timers: Set<(InstantView, ResourceIdView, int)>,
-  old_by_rid: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
-  old_timer_wakers: Map<ResourceIdView, WakerView>,
-  read_wakers: Map<ResourceIdView, WakerView>,
-  write_wakers: Map<ResourceIdView, WakerView>,
+  old_timers: ISet<(InstantView, ResourceIdView, int)>,
+  old_by_rid: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  old_timer_wakers: IMap<ResourceIdView, WakerView>,
+  read_wakers: IMap<ResourceIdView, WakerView>,
+  write_wakers: IMap<ResourceIdView, WakerView>,
   l: Log,
   e: ReactorEvent,
   new_rid: ResourceIdView,
@@ -2719,8 +2719,8 @@ pub proof fn data_inv_preserved_by_fresh_register_timer(
 }
 
 pub proof fn timer_heap_entries_valid_after_deregister(
-  old_timers: Set<(InstantView, ResourceIdView, int)>,
-  new_timers: Set<(InstantView, ResourceIdView, int)>,
+  old_timers: ISet<(InstantView, ResourceIdView, int)>,
+  new_timers: ISet<(InstantView, ResourceIdView, int)>,
   removed_rid: ResourceIdView,
   l: Log,
   begin_event: ReactorEvent,
@@ -2777,8 +2777,8 @@ pub proof fn timer_heap_entries_valid_after_deregister(
 }
 
 pub proof fn timer_heap_has_wakers_after_remove(
-  old_timer_wakers: Map<ResourceIdView, WakerView>,
-  old_by_rid: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  old_timer_wakers: IMap<ResourceIdView, WakerView>,
+  old_by_rid: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   removed_rid: ResourceIdView,
 )
   requires
@@ -2801,8 +2801,8 @@ pub proof fn timer_heap_has_wakers_after_remove(
 }
 
 pub proof fn timer_wakers_match_after_remove(
-  old_timer_wakers: Map<ResourceIdView, WakerView>,
-  old_by_rid: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  old_timer_wakers: IMap<ResourceIdView, WakerView>,
+  old_by_rid: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   removed_rid: ResourceIdView,
   l: Log,
 )
@@ -2837,7 +2837,7 @@ pub proof fn timer_wakers_match_after_remove(
 
 #[verifier::rlimit(50)]
 pub proof fn active_timers_in_heap_after_remove(
-  old_by_rid: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  old_by_rid: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   removed_rid: ResourceIdView,
   l: Log,
   begin_event: ReactorEvent,
@@ -2887,12 +2887,12 @@ pub proof fn active_timers_in_heap_after_remove(
 }
 
 pub proof fn data_inv_preserved_by_deregister_timer(
-  old_timers: Set<(InstantView, ResourceIdView, int)>,
-  new_timers: Set<(InstantView, ResourceIdView, int)>,
-  old_by_rid: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
-  old_timer_wakers: Map<ResourceIdView, WakerView>,
-  read_wakers: Map<ResourceIdView, WakerView>,
-  write_wakers: Map<ResourceIdView, WakerView>,
+  old_timers: ISet<(InstantView, ResourceIdView, int)>,
+  new_timers: ISet<(InstantView, ResourceIdView, int)>,
+  old_by_rid: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  old_timer_wakers: IMap<ResourceIdView, WakerView>,
+  read_wakers: IMap<ResourceIdView, WakerView>,
+  write_wakers: IMap<ResourceIdView, WakerView>,
   l: Log,
   begin_event: ReactorEvent,
   removed_rid: ResourceIdView,

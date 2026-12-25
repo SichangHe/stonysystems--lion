@@ -374,7 +374,7 @@ pub open spec fn all_queue_tids_injected(l: Log, queue: Seq<TID>) -> bool {
 
 // Data invariant: slab contents match log state
 // A task is in the slab iff it was injected and hasn't returned Ready yet
-pub open spec fn slab_matches_log(slab: Map<TID, TaskView>, l: Log) -> bool {
+pub open spec fn slab_matches_log(slab: IMap<TID, TaskView>, l: Log) -> bool {
   forall |tid: TID|
     slab.contains_key(tid) <==>
       (tid_was_injected_before(l, l.len() as int, tid) &&

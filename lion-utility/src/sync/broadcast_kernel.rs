@@ -45,10 +45,10 @@ impl BroadcastKernel {
       b_wf(*old(self)),
       old(self).next_seq < u64::MAX,
     ensures
-      b_wf(*self),
+      b_wf(*final(self)),
       seq == old(self).next_seq,
-      self.next_seq == old(self).next_seq + 1,
-      self.next_seq > old(self).next_seq,
+      final(self).next_seq == old(self).next_seq + 1,
+      final(self).next_seq > old(self).next_seq,
   {
     let seq = self.next_seq;
     self.next_seq = self.next_seq + 1;

@@ -19,28 +19,28 @@ impl Executor {
       ledger_matches_log(old(self).ledger, old(self).log@),
       inv_valid_task_polling(old(self).log@),
     ensures
-      ledger_matches_log(self.ledger, self.log@),
-      inv_valid_task_polling(self.log@),
-      old(self).log@.len() <= self.log@.len(),
-      old(self).log@ =~= self.log@.subrange(0, old(self).log@.len() as int),
-      forall |k: int| old(self).log@.len() as int <= k < self.log@.len() as int ==>
-        !is_tick_begin(self.log@[k]) && !is_tick_end(self.log@[k]) &&
-        !is_park(self.log@[k]) && !is_poll_task(self.log@[k]),
-      all_queue_tids_injected(self.log@, self.local_queue@),
-      slab_matches_log(self.task_slab@, self.log@),
-      self.task_slab.wf(),
+      ledger_matches_log(final(self).ledger, final(self).log@),
+      inv_valid_task_polling(final(self).log@),
+      old(self).log@.len() <= final(self).log@.len(),
+      old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
+      forall |k: int| old(self).log@.len() as int <= k < final(self).log@.len() as int ==>
+        !is_tick_begin(final(self).log@[k]) && !is_tick_end(final(self).log@[k]) &&
+        !is_park(final(self).log@[k]) && !is_poll_task(final(self).log@[k]),
+      all_queue_tids_injected(final(self).log@, final(self).local_queue@),
+      slab_matches_log(final(self).task_slab@, final(self).log@),
+      final(self).task_slab.wf(),
       result.is_some() ==>
-        tid_was_injected_before(self.log@, self.log@.len() as int, result.unwrap()@),
+        tid_was_injected_before(final(self).log@, final(self).log@.len() as int, result.unwrap()@),
       old(self).local_queue@.len() > 0 ==> result.is_some(),
       result.is_none() ==>
-        forall |k: int| old(self).log@.len() as int <= k < self.log@.len() as int &&
-          is_pop_injection_at(self.log@, k) ==>
-          !get_pop_injection_task(self.log@[k]).is_some(),
-      result.is_some() ==> is_fifo_head_at(self.log@, self.log@.len() as int, result.unwrap()@),
+        forall |k: int| old(self).log@.len() as int <= k < final(self).log@.len() as int &&
+          is_pop_injection_at(final(self).log@, k) ==>
+          !get_pop_injection_task(final(self).log@[k]).is_some(),
+      result.is_some() ==> is_fifo_head_at(final(self).log@, final(self).log@.len() as int, result.unwrap()@),
       result.is_some() ==>
-        fifo_queue_at(self.log@, self.log@.len() as int) ==
-          Seq::empty().push(result.unwrap()@) + self.local_queue@,
-      result.is_none() ==> fifo_queue_matches(self.log@, self.local_queue@),
+        fifo_queue_at(final(self).log@, final(self).log@.len() as int) ==
+          Seq::empty().push(result.unwrap()@) + final(self).local_queue@,
+      result.is_none() ==> fifo_queue_matches(final(self).log@, final(self).local_queue@),
   {
     // Path 1: Pop directly from local queue
     if let Some(task_id) = self.local_queue.pop_front() {

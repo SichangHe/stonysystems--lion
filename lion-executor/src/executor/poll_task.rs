@@ -19,22 +19,22 @@ impl Executor {
       slab_matches_log(old(self).task_slab@, old(self).log@),
       old(self).task_slab.wf(),
     ensures
-      self.log@.len() == old(self).log@.len() + 1,
-      old(self).log@ =~= self.log@.subrange(0, old(self).log@.len() as int),
-      is_poll_task_at(self.log@, old(self).log@.len() as int),
-      get_poll_task_id(self.log@[old(self).log@.len() as int]) == task_id@,
-      !is_tick_begin(self.log@[old(self).log@.len() as int]),
-      !is_tick_end(self.log@[old(self).log@.len() as int]),
-      !is_park(self.log@[old(self).log@.len() as int]),
-      self.local_queue@ =~= old(self).local_queue@,
-      slab_matches_log(self.task_slab@, self.log@),
-      self.task_slab.wf(),
-      self.ledger == old(self).ledger,
+      final(self).log@.len() == old(self).log@.len() + 1,
+      old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
+      is_poll_task_at(final(self).log@, old(self).log@.len() as int),
+      get_poll_task_id(final(self).log@[old(self).log@.len() as int]) == task_id@,
+      !is_tick_begin(final(self).log@[old(self).log@.len() as int]),
+      !is_tick_end(final(self).log@[old(self).log@.len() as int]),
+      !is_park(final(self).log@[old(self).log@.len() as int]),
+      final(self).local_queue@ =~= old(self).local_queue@,
+      slab_matches_log(final(self).task_slab@, final(self).log@),
+      final(self).task_slab.wf(),
+      final(self).ledger == old(self).ledger,
       ({
         let pos = old(self).log@.len() as int;
-        let result = get_poll_result(self.log@[pos]);
+        let result = get_poll_result(final(self).log@[pos]);
         result == PollResult::<()>::Invalid <==>
-          tid_is_invalid(self.log@, pos, task_id@)
+          tid_is_invalid(final(self).log@, pos, task_id@)
       }),
   {
     clear_task_notified(task_id);

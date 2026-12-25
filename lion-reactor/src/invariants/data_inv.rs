@@ -11,7 +11,7 @@ verus! {
 pub use lion_reactor_spec::invariants::wake_on_expired::timer_awaiting_wake;
 
 pub open spec fn timer_heap_entries_valid(
-  timers_view: Set<(InstantView, ResourceIdView, int)>,
+  timers_view: ISet<(InstantView, ResourceIdView, int)>,
   log: Log,
 ) -> bool {
   forall |d: InstantView, rid: ResourceIdView, log_idx: int|
@@ -23,7 +23,7 @@ pub open spec fn timer_heap_entries_valid(
 }
 
 pub open spec fn active_timers_in_heap(
-  by_rid_view: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  by_rid_view: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   log: Log,
 ) -> bool {
   forall |log_idx: int| #![auto] timer_awaiting_wake(log, log_idx) ==> {
@@ -34,8 +34,8 @@ pub open spec fn active_timers_in_heap(
 }
 
 pub open spec fn timer_wakers_match(
-  timer_wakers_view: Map<ResourceIdView, WakerView>,
-  by_rid_view: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  timer_wakers_view: IMap<ResourceIdView, WakerView>,
+  by_rid_view: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   log: Log,
 ) -> bool {
   forall |rid: ResourceIdView| #![auto]
@@ -51,15 +51,15 @@ pub open spec fn timer_wakers_match(
 }
 
 pub open spec fn timer_heap_has_wakers(
-  timer_wakers_view: Map<ResourceIdView, WakerView>,
-  by_rid_view: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  timer_wakers_view: IMap<ResourceIdView, WakerView>,
+  by_rid_view: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
 ) -> bool {
   forall |rid: ResourceIdView| #![auto]
     by_rid_view.contains_key(rid) ==> timer_wakers_view.contains_key(rid)
 }
 
 pub open spec fn read_wakers_valid(
-  read_wakers_view: Map<ResourceIdView, WakerView>,
+  read_wakers_view: IMap<ResourceIdView, WakerView>,
   log: Log,
 ) -> bool {
   forall |rid: ResourceIdView| #![auto]
@@ -79,7 +79,7 @@ pub open spec fn read_wakers_valid(
 }
 
 pub open spec fn write_wakers_valid(
-  write_wakers_view: Map<ResourceIdView, WakerView>,
+  write_wakers_view: IMap<ResourceIdView, WakerView>,
   log: Log,
 ) -> bool {
   forall |rid: ResourceIdView| #![auto]
@@ -128,7 +128,7 @@ pub open spec fn has_active_writable_set_waker(log: Log, rid: ResourceIdView) ->
 }
 
 pub open spec fn read_wakers_complete(
-  read_wakers_view: Map<ResourceIdView, WakerView>,
+  read_wakers_view: IMap<ResourceIdView, WakerView>,
   log: Log,
 ) -> bool {
   forall |rid: ResourceIdView| #![auto]
@@ -137,7 +137,7 @@ pub open spec fn read_wakers_complete(
 }
 
 pub open spec fn write_wakers_complete(
-  write_wakers_view: Map<ResourceIdView, WakerView>,
+  write_wakers_view: IMap<ResourceIdView, WakerView>,
   log: Log,
 ) -> bool {
   forall |rid: ResourceIdView| #![auto]
@@ -146,11 +146,11 @@ pub open spec fn write_wakers_complete(
 }
 
 pub open spec fn data_inv(
-  timers_view: Set<(InstantView, ResourceIdView, int)>,
-  by_rid_view: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
-  timer_wakers_view: Map<ResourceIdView, WakerView>,
-  read_wakers_view: Map<ResourceIdView, WakerView>,
-  write_wakers_view: Map<ResourceIdView, WakerView>,
+  timers_view: ISet<(InstantView, ResourceIdView, int)>,
+  by_rid_view: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  timer_wakers_view: IMap<ResourceIdView, WakerView>,
+  read_wakers_view: IMap<ResourceIdView, WakerView>,
+  write_wakers_view: IMap<ResourceIdView, WakerView>,
   log: Log,
 ) -> bool {
   timer_heap_entries_valid(timers_view, log) &&

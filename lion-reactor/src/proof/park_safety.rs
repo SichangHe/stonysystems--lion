@@ -791,7 +791,7 @@ pub proof fn park_io_event_pairing_read(
   log_pre_end: Log,
   log_final: Log,
   base: int,
-  rw: Map<ResourceIdView, WakerView>,
+  rw: IMap<ResourceIdView, WakerView>,
 )
   requires
     log3.len() == base + 3,
@@ -865,7 +865,7 @@ pub proof fn park_io_event_pairing_write(
   log_pre_end: Log,
   log_final: Log,
   base: int,
-  ww: Map<ResourceIdView, WakerView>,
+  ww: IMap<ResourceIdView, WakerView>,
 )
   requires
     log3.len() == base + 3,
@@ -934,11 +934,11 @@ pub proof fn park_io_event_pairing_write(
 
 pub proof fn io_event_ready_step_inv(
   l: Log, e: ReactorEvent,
-  ts: Set<(InstantView, ResourceIdView, int)>,
-  tm: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
-  tw: Map<ResourceIdView, WakerView>,
-  rw: Map<ResourceIdView, WakerView>,
-  ww: Map<ResourceIdView, WakerView>,
+  ts: ISet<(InstantView, ResourceIdView, int)>,
+  tm: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  tw: IMap<ResourceIdView, WakerView>,
+  rw: IMap<ResourceIdView, WakerView>,
+  ww: IMap<ResourceIdView, WakerView>,
   next_rid: nat,
 )
   requires
@@ -967,11 +967,11 @@ pub proof fn io_event_ready_step_inv(
 #[verifier::rlimit(200)]
 pub proof fn io_wake_step_inv(
   l: Log, e: ReactorEvent,
-  ts: Set<(InstantView, ResourceIdView, int)>,
-  tm: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
-  tw: Map<ResourceIdView, WakerView>,
-  rw: Map<ResourceIdView, WakerView>,
-  ww: Map<ResourceIdView, WakerView>,
+  ts: ISet<(InstantView, ResourceIdView, int)>,
+  tm: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  tw: IMap<ResourceIdView, WakerView>,
+  rw: IMap<ResourceIdView, WakerView>,
+  ww: IMap<ResourceIdView, WakerView>,
   next_rid: nat,
   io_rid: ResourceIdView,
   is_read_wake: bool,
@@ -1107,7 +1107,7 @@ pub proof fn io_wake_step_inv(
 
 #[verifier::rlimit(50)]
 proof fn timer_heap_entries_valid_after_wake_and_remove(
-  old_ts: Set<(InstantView, ResourceIdView, int)>,
+  old_ts: ISet<(InstantView, ResourceIdView, int)>,
   l: Log,
   e: ReactorEvent,
   timer_rid: ResourceIdView,
@@ -1173,7 +1173,7 @@ proof fn timer_heap_entries_valid_after_wake_and_remove(
 
 #[verifier::rlimit(50)]
 proof fn active_timers_in_heap_after_wake_and_remove(
-  old_tm: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  old_tm: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
   l: Log,
   e: ReactorEvent,
   timer_rid: ResourceIdView,
@@ -1213,11 +1213,11 @@ proof fn active_timers_in_heap_after_wake_and_remove(
 pub proof fn timer_wake_remove_step(
   l: Log,
   e: ReactorEvent,
-  old_ts: Set<(InstantView, ResourceIdView, int)>,
-  old_tm: Map<ResourceIdView, (InstantView, ResourceIdView, int)>,
-  old_tw: Map<ResourceIdView, WakerView>,
-  rw: Map<ResourceIdView, WakerView>,
-  ww: Map<ResourceIdView, WakerView>,
+  old_ts: ISet<(InstantView, ResourceIdView, int)>,
+  old_tm: IMap<ResourceIdView, (InstantView, ResourceIdView, int)>,
+  old_tw: IMap<ResourceIdView, WakerView>,
+  rw: IMap<ResourceIdView, WakerView>,
+  ww: IMap<ResourceIdView, WakerView>,
   next_rid: nat,
   timer_rid: ResourceIdView,
 )

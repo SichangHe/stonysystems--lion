@@ -4,9 +4,9 @@ set -e
 cd "$(dirname "$0")"
 PROJECT_ROOT="$(pwd)"
 
-VERUS_VERSION="${VERUS_VERSION:-0.2025.11.15.db81a74}"
-RUST_TOOLCHAIN="${RUST_TOOLCHAIN:-1.91.0}"
-INSTALL_DIR="verus-toolchain"
+VERUS_VERSION="${VERUS_VERSION:-0.2026.12.20.7c69201}"
+RUST_TOOLCHAIN="${RUST_TOOLCHAIN:-1.100.1}"
+INSTALL_DIR="verus-toolchain/$VERUS_VERSION"
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"

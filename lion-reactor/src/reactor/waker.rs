@@ -91,17 +91,17 @@ impl Reactor {
       old(self).resources@[resource_id@].is_io(),
       wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
     ensures
-      self.resources.slab_wf(),
-      reactor_wf(self.log@, self.next_resource_id as nat),
-      timer_impl_inv(self.resources.timer_set_view(), self.resources.timer_map_view(), self.next_resource_id as nat),
-      slab_alloc_inv(self.resources@, self.next_resource_id as nat),
-      free_rids_wf(self.free_rids@, self.log@, self.resources@, self.next_resource_id as nat),
+      final(self).resources.slab_wf(),
+      reactor_wf(final(self).log@, final(self).next_resource_id as nat),
+      timer_impl_inv(final(self).resources.timer_set_view(), final(self).resources.timer_map_view(), final(self).next_resource_id as nat),
+      slab_alloc_inv(final(self).resources@, final(self).next_resource_id as nat),
+      free_rids_wf(final(self).free_rids@, final(self).log@, final(self).resources@, final(self).next_resource_id as nat),
       data_inv(
-        self.resources.timer_set_view(), self.resources.timer_map_view(),
-        self.resources.timer_wakers_view(), self.resources.read_wakers_view(), self.resources.write_wakers_view(),
-        self.log@,
+        final(self).resources.timer_set_view(), final(self).resources.timer_map_view(),
+        final(self).resources.timer_wakers_view(), final(self).resources.read_wakers_view(), final(self).resources.write_wakers_view(),
+        final(self).log@,
       ),
-      wheel_slab_consistent(self.wheel@, self.resources.timer_map_view()),
+      wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
   {
     let ghost old_log = self.log@;
     let ghost old_rw = self.resources.read_wakers_view();

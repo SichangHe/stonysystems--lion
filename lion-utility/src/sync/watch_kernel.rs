@@ -34,11 +34,11 @@ impl WatchKernel {
       w_wf(*old(self)),
       old(self).version < u64::MAX,
     ensures
-      w_wf(*self),
-      self.version == old(self).version + 1,
-      self.version > old(self).version,
-      self.vsent@ == old(self).vsent@ + 1,
-      v == self.version,
+      w_wf(*final(self)),
+      final(self).version == old(self).version + 1,
+      final(self).version > old(self).version,
+      final(self).vsent@ == old(self).vsent@ + 1,
+      v == final(self).version,
   {
     self.version = self.version + 1;
     self.vsent = Ghost(self.vsent@ + 1);

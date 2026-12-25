@@ -7,7 +7,7 @@ description = "Shared executor event-log vocabulary for Lion crates (events, log
 license = "MIT"
 
 [dependencies]
-vstd = { git = "https://github.com/verus-lang/verus", rev = "db81a74" }
+vstd = "=0.0.0-2026-12-20-0236"
 lion-framework-spec = { path = "../lion-framework-spec", package = "lion-framework-spec" }
 
 [lints.rust]

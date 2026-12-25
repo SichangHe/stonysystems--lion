@@ -71,7 +71,7 @@ build artifacts and experiment output.
 ### Reproducing the paper's results, start to finish
 
 1. **Install the proof toolchain** — `./setup.sh` in the repository root (Rust
-   1.91.0 + Verus into `verus-toolchain/`).
+   1.100.1 + Verus into `verus-toolchain/`).
 2. **Check the proofs** — `./ci.sh`. This is the claim in the paper's
    verification sections; it ends in `All checks passed`. How long it takes is
    set by how much still has to be compiled and verified: seconds on a tree that
@@ -180,7 +180,7 @@ per-item in [`TCB_and_limitations.md`](TCB_and_limitations.md):
 - **`external_body` boundary functions** (126 across the six verified crates — OS/syscall
   wrappers, waker vtables, low-level slot operations) whose postconditions are trusted,
   not verified — plus one fully-unchecked `#[verifier::external]` item;
-- **the Verus toolchain and its SMT solver** (Verus pinned by `setup.sh`, bundling Z3 4.12.5; see `verus.config`);
+- **the Verus toolchain and its SMT solver** (Verus pinned by `setup.sh`, bundling Z3 4.16.0; see `verus.config`);
 - **model↔implementation correspondence**: the event vocabulary and invariant definitions
   are shared crates (`lion-framework-spec`, `lion-executor-spec`, `lion-reactor-spec`,
   `lion-utility-spec`) consumed by both the liveness proof and the impl-verified crates,

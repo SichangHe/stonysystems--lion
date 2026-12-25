@@ -39,31 +39,31 @@ impl Reactor {
       timer_impl_inv(old(self).resources.timer_set_view(), old(self).resources.timer_map_view(), old(self).next_resource_id as nat),
       now.inner >= old(self).wheel.elapsed,
     ensures
-      self.wheel.full_wf(),
-      self.resources.slab_wf(),
-      self.resources@ == old(self).resources@,
-      self.resources.timer_set_view() == old(self).resources.timer_set_view(),
-      self.resources.timer_map_view() == old(self).resources.timer_map_view(),
-      self.resources.timer_wakers_view() == old(self).resources.timer_wakers_view(),
-      self.resources.read_wakers_view() == old(self).resources.read_wakers_view(),
-      self.resources.write_wakers_view() == old(self).resources.write_wakers_view(),
-      self.next_resource_id == old(self).next_resource_id,
-      self.log@ == old(self).log@,
-      self.free_rids == old(self).free_rids,
-      self.wheel.elapsed <= now.inner,
-      result.is_none() ==> self.wheel.pending@.len() == 0,
+      final(self).wheel.full_wf(),
+      final(self).resources.slab_wf(),
+      final(self).resources@ == old(self).resources@,
+      final(self).resources.timer_set_view() == old(self).resources.timer_set_view(),
+      final(self).resources.timer_map_view() == old(self).resources.timer_map_view(),
+      final(self).resources.timer_wakers_view() == old(self).resources.timer_wakers_view(),
+      final(self).resources.read_wakers_view() == old(self).resources.read_wakers_view(),
+      final(self).resources.write_wakers_view() == old(self).resources.write_wakers_view(),
+      final(self).next_resource_id == old(self).next_resource_id,
+      final(self).log@ == old(self).log@,
+      final(self).free_rids == old(self).free_rids,
+      final(self).wheel.elapsed <= now.inner,
+      result.is_none() ==> final(self).wheel.pending@.len() == 0,
       result.is_some() ==> {
         let (rid, log_idx, deadline) = result.unwrap();
         old(self).resources.timer_map_view().contains_key(rid@) &&
         old(self).resources.timer_map_view()[rid@] == (deadline@, rid@, log_idx@) &&
         deadline@ <= now@ &&
-        self.wheel@ == old(self).wheel@.remove(rid@)
+        final(self).wheel@ == old(self).wheel@.remove(rid@)
       },
       result.is_none() ==> (
         forall |d: InstantView, r: ResourceIdView, log_idx: int|
           #![auto] old(self).resources.timer_set_view().contains((d, r, log_idx)) ==> d > now@
       ),
-      result.is_none() ==> self.wheel@ == old(self).wheel@,
+      result.is_none() ==> final(self).wheel@ == old(self).wheel@,
   {
     let ghost old_ts = self.resources.timer_set_view();
     let ghost old_tm = self.resources.timer_map_view();
@@ -132,40 +132,40 @@ impl Reactor {
       wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
       now.inner >= old(self).wheel.elapsed,
     ensures
-      self.resources.slab_wf(),
-      reactor_safety_inv(self.log@),
-      reactor_ext_inv(self.log@),
-      alloc_inv(self.log@, self.next_resource_id as nat),
-      timer_impl_inv(self.resources.timer_set_view(), self.resources.timer_map_view(), self.next_resource_id as nat),
-      slab_alloc_inv(self.resources@, self.next_resource_id as nat),
-      free_rids_wf(self.free_rids@, self.log@, self.resources@, self.next_resource_id as nat),
+      final(self).resources.slab_wf(),
+      reactor_safety_inv(final(self).log@),
+      reactor_ext_inv(final(self).log@),
+      alloc_inv(final(self).log@, final(self).next_resource_id as nat),
+      timer_impl_inv(final(self).resources.timer_set_view(), final(self).resources.timer_map_view(), final(self).next_resource_id as nat),
+      slab_alloc_inv(final(self).resources@, final(self).next_resource_id as nat),
+      free_rids_wf(final(self).free_rids@, final(self).log@, final(self).resources@, final(self).next_resource_id as nat),
       data_inv(
-        self.resources.timer_set_view(), self.resources.timer_map_view(),
-        self.resources.timer_wakers_view(), self.resources.read_wakers_view(), self.resources.write_wakers_view(),
-        self.log@,
+        final(self).resources.timer_set_view(), final(self).resources.timer_map_view(),
+        final(self).resources.timer_wakers_view(), final(self).resources.read_wakers_view(), final(self).resources.write_wakers_view(),
+        final(self).log@,
       ),
-      self.wheel.full_wf(),
-      self.wheel.pending@.len() == 0,
-      self.wheel.elapsed <= now.inner,
-      wheel_slab_consistent(self.wheel@, self.resources.timer_map_view()),
-      self.next_resource_id == old(self).next_resource_id,
-      self.log@.len() >= old(self).log@.len(),
-      forall |k: int| #![auto] 0 <= k < old(self).log@.len() ==> self.log@[k] == old(self).log@[k],
-      forall |k: int| #![auto] old(self).log@.len() as int <= k < self.log@.len() ==>
-        !is_succ_register_timer_at(self.log@, k) &&
-        !io_api_registered_at(self.log@, k) &&
-        !is_deregister_timer_at(self.log@, k) &&
-        !io_api_deregistered_at(self.log@, k) &&
-        !is_succ_set_waker_at(self.log@, k) &&
-        !is_io_event_ready_at(self.log@, k) &&
-        !is_park_begin_at(self.log@, k) &&
-        !is_park_end_at(self.log@, k) &&
-        !is_get_current_time_at(self.log@, k) &&
-        !is_poll_events_at(self.log@, k),
+      final(self).wheel.full_wf(),
+      final(self).wheel.pending@.len() == 0,
+      final(self).wheel.elapsed <= now.inner,
+      wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
+      final(self).next_resource_id == old(self).next_resource_id,
+      final(self).log@.len() >= old(self).log@.len(),
+      forall |k: int| #![auto] 0 <= k < old(self).log@.len() ==> final(self).log@[k] == old(self).log@[k],
+      forall |k: int| #![auto] old(self).log@.len() as int <= k < final(self).log@.len() ==>
+        !is_succ_register_timer_at(final(self).log@, k) &&
+        !io_api_registered_at(final(self).log@, k) &&
+        !is_deregister_timer_at(final(self).log@, k) &&
+        !io_api_deregistered_at(final(self).log@, k) &&
+        !is_succ_set_waker_at(final(self).log@, k) &&
+        !is_io_event_ready_at(final(self).log@, k) &&
+        !is_park_begin_at(final(self).log@, k) &&
+        !is_park_end_at(final(self).log@, k) &&
+        !is_get_current_time_at(final(self).log@, k) &&
+        !is_poll_events_at(final(self).log@, k),
       forall |d: InstantView, r: ResourceIdView, log_idx: int|
-        #![auto] self.resources.timer_set_view().contains((d, r, log_idx)) ==> d > now@,
-      self.resources.read_wakers_view() == old(self).resources.read_wakers_view(),
-      self.resources.write_wakers_view() == old(self).resources.write_wakers_view(),
+        #![auto] final(self).resources.timer_set_view().contains((d, r, log_idx)) ==> d > now@,
+      final(self).resources.read_wakers_view() == old(self).resources.read_wakers_view(),
+      final(self).resources.write_wakers_view() == old(self).resources.write_wakers_view(),
   {
     let ghost old_log = self.log@;
     let ghost old_rw = self.resources.read_wakers_view();
@@ -393,59 +393,59 @@ impl Reactor {
       current_park_start(old(self).log@, old(self).log@.len() as int) >= 0,
       wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
     ensures
-      self.wheel.full_wf(),
-      self.wheel.elapsed == old(self).wheel.elapsed,
-      self.wheel.pending@ == old(self).wheel.pending@,
-      self.resources.slab_wf(),
-      reactor_safety_inv(self.log@),
-      reactor_ext_inv(self.log@),
-      alloc_inv(self.log@, self.next_resource_id as nat),
-      timer_impl_inv(self.resources.timer_set_view(), self.resources.timer_map_view(), self.next_resource_id as nat),
-      slab_alloc_inv(self.resources@, self.next_resource_id as nat),
-      free_rids_wf(self.free_rids@, self.log@, self.resources@, self.next_resource_id as nat),
+      final(self).wheel.full_wf(),
+      final(self).wheel.elapsed == old(self).wheel.elapsed,
+      final(self).wheel.pending@ == old(self).wheel.pending@,
+      final(self).resources.slab_wf(),
+      reactor_safety_inv(final(self).log@),
+      reactor_ext_inv(final(self).log@),
+      alloc_inv(final(self).log@, final(self).next_resource_id as nat),
+      timer_impl_inv(final(self).resources.timer_set_view(), final(self).resources.timer_map_view(), final(self).next_resource_id as nat),
+      slab_alloc_inv(final(self).resources@, final(self).next_resource_id as nat),
+      free_rids_wf(final(self).free_rids@, final(self).log@, final(self).resources@, final(self).next_resource_id as nat),
       data_inv(
-        self.resources.timer_set_view(), self.resources.timer_map_view(),
-        self.resources.timer_wakers_view(), self.resources.read_wakers_view(), self.resources.write_wakers_view(),
-        self.log@,
+        final(self).resources.timer_set_view(), final(self).resources.timer_map_view(),
+        final(self).resources.timer_wakers_view(), final(self).resources.read_wakers_view(), final(self).resources.write_wakers_view(),
+        final(self).log@,
       ),
-      wheel_slab_consistent(self.wheel@, self.resources.timer_map_view()),
-      self.next_resource_id == old(self).next_resource_id,
-      self.resources.timer_set_view() == old(self).resources.timer_set_view(),
-      self.resources.timer_map_view() == old(self).resources.timer_map_view(),
-      self.resources.timer_wakers_view() == old(self).resources.timer_wakers_view(),
-      self.resources.read_wakers_view() == old(self).resources.read_wakers_view(),
-      self.resources.write_wakers_view() == old(self).resources.write_wakers_view(),
-      self.log@.len() >= old(self).log@.len(),
-      forall |k: int| #![auto] 0 <= k < old(self).log@.len() ==> self.log@[k] == old(self).log@[k],
-      forall |k: int| #![auto] old(self).log@.len() as int <= k < self.log@.len() ==>
-        !is_succ_register_timer_at(self.log@, k) &&
-        !io_api_registered_at(self.log@, k) &&
-        !is_deregister_timer_at(self.log@, k) &&
-        !io_api_deregistered_at(self.log@, k) &&
-        !is_succ_set_waker_at(self.log@, k) &&
-        !is_park_begin_at(self.log@, k) &&
-        !is_park_end_at(self.log@, k) &&
-        !is_get_current_time_at(self.log@, k) &&
-        !is_poll_events_at(self.log@, k),
-      forall |p: int| #![auto] old(self).log@.len() as int <= p < self.log@.len() &&
-        is_io_event_ready_at(self.log@, p) &&
-        get_io_event(self.log@[p]).readable &&
-        old(self).resources.read_wakers_view().contains_key(get_io_event(self.log@[p]).resource_id) ==> {
-          let rid = get_io_event(self.log@[p]).resource_id;
-          p + 1 < self.log@.len() as int &&
-          is_wake_task_at(self.log@, p + 1) &&
-          get_wake_task_source_rid(self.log@[p + 1]) == rid &&
-          get_wake_task_waker(self.log@[p + 1]) == old(self).resources.read_wakers_view()[rid]
+      wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
+      final(self).next_resource_id == old(self).next_resource_id,
+      final(self).resources.timer_set_view() == old(self).resources.timer_set_view(),
+      final(self).resources.timer_map_view() == old(self).resources.timer_map_view(),
+      final(self).resources.timer_wakers_view() == old(self).resources.timer_wakers_view(),
+      final(self).resources.read_wakers_view() == old(self).resources.read_wakers_view(),
+      final(self).resources.write_wakers_view() == old(self).resources.write_wakers_view(),
+      final(self).log@.len() >= old(self).log@.len(),
+      forall |k: int| #![auto] 0 <= k < old(self).log@.len() ==> final(self).log@[k] == old(self).log@[k],
+      forall |k: int| #![auto] old(self).log@.len() as int <= k < final(self).log@.len() ==>
+        !is_succ_register_timer_at(final(self).log@, k) &&
+        !io_api_registered_at(final(self).log@, k) &&
+        !is_deregister_timer_at(final(self).log@, k) &&
+        !io_api_deregistered_at(final(self).log@, k) &&
+        !is_succ_set_waker_at(final(self).log@, k) &&
+        !is_park_begin_at(final(self).log@, k) &&
+        !is_park_end_at(final(self).log@, k) &&
+        !is_get_current_time_at(final(self).log@, k) &&
+        !is_poll_events_at(final(self).log@, k),
+      forall |p: int| #![auto] old(self).log@.len() as int <= p < final(self).log@.len() &&
+        is_io_event_ready_at(final(self).log@, p) &&
+        get_io_event(final(self).log@[p]).readable &&
+        old(self).resources.read_wakers_view().contains_key(get_io_event(final(self).log@[p]).resource_id) ==> {
+          let rid = get_io_event(final(self).log@[p]).resource_id;
+          p + 1 < final(self).log@.len() as int &&
+          is_wake_task_at(final(self).log@, p + 1) &&
+          get_wake_task_source_rid(final(self).log@[p + 1]) == rid &&
+          get_wake_task_waker(final(self).log@[p + 1]) == old(self).resources.read_wakers_view()[rid]
         },
-      forall |p: int| #![auto] old(self).log@.len() as int <= p < self.log@.len() &&
-        is_io_event_ready_at(self.log@, p) &&
-        get_io_event(self.log@[p]).writable &&
-        old(self).resources.write_wakers_view().contains_key(get_io_event(self.log@[p]).resource_id) ==> {
-          let rid = get_io_event(self.log@[p]).resource_id;
-          p + 1 < self.log@.len() as int &&
-          is_wake_task_at(self.log@, p + 1) &&
-          get_wake_task_source_rid(self.log@[p + 1]) == rid &&
-          get_wake_task_waker(self.log@[p + 1]) == old(self).resources.write_wakers_view()[rid]
+      forall |p: int| #![auto] old(self).log@.len() as int <= p < final(self).log@.len() &&
+        is_io_event_ready_at(final(self).log@, p) &&
+        get_io_event(final(self).log@[p]).writable &&
+        old(self).resources.write_wakers_view().contains_key(get_io_event(final(self).log@[p]).resource_id) ==> {
+          let rid = get_io_event(final(self).log@[p]).resource_id;
+          p + 1 < final(self).log@.len() as int &&
+          is_wake_task_at(final(self).log@, p + 1) &&
+          get_wake_task_source_rid(final(self).log@[p + 1]) == rid &&
+          get_wake_task_waker(final(self).log@[p + 1]) == old(self).resources.write_wakers_view()[rid]
         },
   {
     let ghost old_log = self.log@;
@@ -952,18 +952,18 @@ impl Reactor {
       ),
       wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
     ensures
-      self.wheel.full_wf(),
-      self.resources.slab_wf(),
-      reactor_wf(self.log@, self.next_resource_id as nat),
-      timer_impl_inv(self.resources.timer_set_view(), self.resources.timer_map_view(), self.next_resource_id as nat),
-      slab_alloc_inv(self.resources@, self.next_resource_id as nat),
-      free_rids_wf(self.free_rids@, self.log@, self.resources@, self.next_resource_id as nat),
+      final(self).wheel.full_wf(),
+      final(self).resources.slab_wf(),
+      reactor_wf(final(self).log@, final(self).next_resource_id as nat),
+      timer_impl_inv(final(self).resources.timer_set_view(), final(self).resources.timer_map_view(), final(self).next_resource_id as nat),
+      slab_alloc_inv(final(self).resources@, final(self).next_resource_id as nat),
+      free_rids_wf(final(self).free_rids@, final(self).log@, final(self).resources@, final(self).next_resource_id as nat),
       data_inv(
-        self.resources.timer_set_view(), self.resources.timer_map_view(),
-        self.resources.timer_wakers_view(), self.resources.read_wakers_view(), self.resources.write_wakers_view(),
-        self.log@,
+        final(self).resources.timer_set_view(), final(self).resources.timer_map_view(),
+        final(self).resources.timer_wakers_view(), final(self).resources.read_wakers_view(), final(self).resources.write_wakers_view(),
+        final(self).log@,
       ),
-      wheel_slab_consistent(self.wheel@, self.resources.timer_map_view()),
+      wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
   {
     let ghost l0 = self.log@;
     let ghost old_ts = self.resources.timer_set_view();
