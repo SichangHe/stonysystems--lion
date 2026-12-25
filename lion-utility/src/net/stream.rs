@@ -127,7 +127,7 @@ macro_rules! stream_methods {
         self.io.poll(cx, POLLER, IoMethod::Read, |mut socket, seen| {
           let len = buf.remaining();
           let n = read_into(buf, |buf| socket.read(buf))?;
-          if crate::net::stream::is_short(n, len) && !seen.may_stop_early() {
+          if let Some(seen) = seen.filter(|seen| crate::net::stream::is_short(n, len) && !seen.may_stop_early()) {
             // There is no more, so the next read need not find that out.
             crate::net::io::clear(IoMethod::Read, seen);
           }
@@ -139,11 +139,11 @@ macro_rules! stream_methods {
         &self,
         cx: &mut Context<'_>,
         len: usize,
-        write: impl FnOnce(&$System) -> Result<usize>,
+        mut write: impl FnMut(&$System) -> Result<usize>,
       ) -> Poll<Result<usize>> {
         self.io.poll(cx, POLLER, IoMethod::Write, |socket, seen| {
           let n = write(socket)?;
-          if crate::net::stream::is_short(n, len) {
+          if let Some(seen) = seen.filter(|_| crate::net::stream::is_short(n, len)) {
             crate::net::io::clear(IoMethod::Write, seen);
           }
           Ok(n)

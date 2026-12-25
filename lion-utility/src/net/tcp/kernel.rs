@@ -5,8 +5,8 @@ use crate::net::tcp::proof::*;
 
 verus! {
 
-// The verified io kernel. `rid` is the reactor io-resource token (registered at
-// construction, cleared on drop); `log` is the ghost logical event log. The glue
+// The verified io kernel. `rid` is the reactor io-resource token (set when the
+// socket is registered, cleared on drop); `log` is the ghost logical event log. The glue
 // performs the real reactor effects (register/set_waker/deregister) and the real
 // socket syscalls; the kernel records them and maintains the universal invariant.
 pub struct IoKernel {
@@ -39,15 +39,31 @@ pub open spec fn logs_poll(before: IoLog, after: IoLog, rid: ResourceIdView, m: 
 }
 
 impl IoKernel {
-  // Construct from a freshly-registered reactor token.
-  pub fn new(reg_rid: u64) -> (s: IoKernel)
+  // No reactor knows the socket yet, so no poll may suspend.
+  pub fn new() -> (s: IoKernel)
     ensures
       well_formed(s),
-      s.rid == Some(reg_rid) && s.log@ == new_segment(reg_rid as nat),
+      s.rid is None && s.log@ == IoLog::empty() && never_deregistered(s.log@),
   {
-    let s = IoKernel { rid: Some(reg_rid), log: Ghost(new_segment(reg_rid as nat)) };
-    proof { lemma_io_new_preserves(reg_rid as nat); }
+    let s = IoKernel { rid: None, log: Ghost(IoLog::empty()) };
+    proof { lemma_io_empty(); }
     s
+  }
+
+  // Record that a reactor registered the socket, under this token. Only once.
+  pub fn register_step(&mut self, reg_rid: u64)
+    requires well_formed(*old(self)), old(self).rid is None, never_deregistered(old(self).log@),
+    ensures
+      well_formed(*final(self)),
+      final(self).rid == Some(reg_rid),
+      final(self).log@ == old(self).log@ + register_segment(reg_rid as nat),
+  {
+    let ghost old_log = self.log@;
+    self.rid = Some(reg_rid);
+    proof {
+      lemma_io_register_preserves(old_log, reg_rid as nat);
+      self.log@ = old_log + register_segment(reg_rid as nat);
+    }
   }
 
   // Decide and record one io poll cycle from the raw observations the glue made:
@@ -59,22 +75,25 @@ impl IoKernel {
   // is still an internal ghost; its identity with the real cx.waker() remains a
   // trusted glue detail.)
   pub fn poll_step(&mut self, m: IoMethod, was_ready: bool, would_block: bool) -> (a: IoAction)
-    requires well_formed(*old(self)), old(self).rid is Some,
+    requires
+      well_formed(*old(self)),
+      old(self).rid is Some || (was_ready && !would_block),
     ensures
       well_formed(*final(self)),
       (a is Arm) <==> (!was_ready || would_block),
       final(self).rid == old(self).rid,
+      never_deregistered(old(self).log@) ==> never_deregistered(final(self).log@),
       logs_poll(old(self).log@, final(self).log@, old(self).rid.unwrap() as nat, m,
         if a is Arm { IoOutcome::WouldBlock } else { IoOutcome::Ready }),
   {
     let arm = !was_ready || would_block;
     let ghost w: WakerView = arbitrary();
     let ghost old_log = self.log@;
-    let r = self.rid.unwrap();
-    let ghost rid_v = r as nat;
+    let ghost rid_v = self.rid.unwrap() as nat;
     let ghost out = if arm { IoOutcome::WouldBlock } else { IoOutcome::Ready };
     proof {
-      lemma_io_poll_preserves(old_log, rid_v, w, m, out);
+      lemma_io_poll_preserves(old_log, rid_v, opt_rid_view(self.rid), w, m, out);
+      if never_deregistered(old_log) { lemma_poll_deregisters_nothing(old_log, rid_v, w, m, out); }
       self.log@ = old_log + io_step_segment(rid_v, w, m, out);
     }
     if arm { IoAction::Arm } else { IoAction::Complete }
