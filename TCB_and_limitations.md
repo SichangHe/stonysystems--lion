@@ -1,5 +1,8 @@
 # Lion — Trusted Computing Base (TCB) & Known Limitations
 
+**No end-to-end theorem on this branch.** The one of the branch `woken_tasks_straight_into_the_queue` is about an executor with several queues for one worker, so its
+files are removed. The branch `plain_task_flags_and_theorem_for_many_workers` brings one back, for any number of workers. Here lion-liveness proves only parts, see §2.
+
 **Not safe to use in a program.** Safe code can cause memory errors here. No proof covers this code. The branches named below repair them.
 - Two threads can share a mutex guard though its data may not be shared between threads: a data race. Repaired in `repairs_and_tests_not_for_review`.
 - Two threads that give closures to the blocking pool at once: a data race on its counter. Repaired there too.
