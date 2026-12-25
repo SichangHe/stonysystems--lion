@@ -5,6 +5,7 @@
 - Two threads that give closures to the blocking pool at once: a data race on its counter. Repaired there too.
 - Two threads that use one listener or UDP socket, or the two halves of one stream, at once: a data race, or two exclusive references to one value. Repaired there too.
 - A `lock()` that had to wait, gave its guard and is polled again gives a second guard to the same data. So data can be read after it was freed. Plain `.await` never does this. Repaired there too.
+- *Shown* (Miri, Stacked Borrows; Tree Borrows accepts it): the two halves of one stream on one thread. If a waker that is not Lion's own uses one half when it is cloned or dropped during a poll of the other, there are two exclusive references to the stream. Repaired in `repairs_and_tests_not_for_review`.
 - A program that uses `lion-reactor` or `lion-timer-wheel` directly can give a timer to the wheel of another thread: a data race. Programs that use only `lion` cannot. Repaired in `repairs_and_tests_not_for_review`.
 
 Every verification claim in this repository is machine-checked **modulo** the trusted
