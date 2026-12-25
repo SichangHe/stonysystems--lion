@@ -44,8 +44,7 @@ fi
 # mqtt-benchmark prints a human banner + progress AND csv rows to stdout; the data
 # rows start with "rumqttd," (system field). Keep only those, run index prepended.
 # Columns: system,runtime,workload,pub_mps,sub_mps,p50_ms,p95_ms,p99_ms,p999_ms,max_ms
-pkill -x rumqttd 2>/dev/null || true
-sleep 1
+require_port_free "$PORT" 1884 9042 8083 3030   # all in rumqttd.toml
 echo "system,runtime,workload,pub_mps,sub_mps,p50_ms,p95_ms,p99_ms,p999_ms,max_ms,run" > "$RAW"
 echo "== run (server=$SERVER_HOST client=$CLIENT_HOST ${DURATION}s x ${RUNS}) =="
 # Interleaved A-B protocol (run outer, runtime inner): machine-state drift

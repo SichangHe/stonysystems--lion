@@ -42,8 +42,7 @@ if [ ! -d "$ROOT/small" ]; then
   for i in $(seq 1 100); do dd if=/dev/urandom of="$ROOT/large/f${i}.bin" bs=1024 count=64 2>/dev/null; done
 fi
 
-pkill -x axum-fileserver 2>/dev/null || true
-sleep 1
+require_port_free "$PORT"
 
 WORKLOADS="${WORKLOADS:-small large mixed}"
 # Stage the wrk scripts on the client once. The remote wrk must be handed a path

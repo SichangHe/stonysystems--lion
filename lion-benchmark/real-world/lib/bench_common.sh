@@ -180,6 +180,20 @@ server_stop() {
     SERVER_PID=""
   fi
 }
+# An interrupted or failed run must not leave its server behind.
+trap server_stop EXIT
+
+# require_port_free <port...> — stop if something already listens there: it would
+# be measured instead of our server. It may not be ours, so never kill it.
+require_port_free() {
+  local port
+  for port in "$@"; do
+    if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+      echo "FATAL: port $port is already in use; stop that process or choose another port" >&2
+      exit 1
+    fi
+  done
+}
 
 # summarize_raw <raw.csv> <rps_field_index> <app>
 # Per (runtime,workload) group: THE project-wide statistic — trim-2 (drop the

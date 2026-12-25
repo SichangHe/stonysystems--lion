@@ -167,13 +167,31 @@ rm -rf certs
 SVC="certs/MyRSL.IronRSLCounter.service.txt"
 
 echo "== start 3 servers (RUNTIME=$RUNTIME lion=$LION, CONFIG=$CONFIG) =="
-pkill -x dotnet 2>/dev/null || true; sleep 1
+# Stop only the replicas started here. Anything else on their ports may not be
+# ours, so refuse to start rather than kill it.
+SRV_PIDS=(); CPU_SAMPLER=""
+stop_servers() {
+  local pid
+  kill ${CPU_SAMPLER:+"$CPU_SAMPLER"} ${SRV_PIDS[@]+"${SRV_PIDS[@]}"} 2>/dev/null || true
+  for pid in ${SRV_PIDS[@]+"${SRV_PIDS[@]}"}; do
+    for _ in 1 2 3 4 5; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    kill -9 "$pid" 2>/dev/null || true
+  done
+  SRV_PIDS=(); CPU_SAMPLER=""
+}
+trap stop_servers EXIT
+for port in "${PORTS[@]}"; do
+  if (exec 3<>"/dev/tcp/$SERVER_HOST/$port") 2>/dev/null; then
+    echo "FATAL: port $port is already in use; stop that process first" >&2; exit 1
+  fi
+done
 for i in 1 2 3; do
   priv="certs/MyRSL.IronRSLCounter.server$i.private.txt"
   pin=""; [ "$CONFIG" = 1core ] && pin="taskset -c $((i-1))"
   # shellcheck disable=SC2086
   $pin "$DOTNET" bin/IronRSLCounterServer.dll "$SVC" "$priv" safeguard=false lion="$LION" \
     > "/tmp/rsl_server$i.log" 2>&1 &
+  SRV_PIDS+=("$!")
 done
 
 echo -n "   waiting for [[READY]] "
@@ -190,7 +208,6 @@ echo
 if [ "$READY_FAIL" = 1 ]; then
   echo "FATAL: replica(s) never printed [[READY]] — aborting instead of running the client"
   echo "       (see /tmp/rsl_server*.log; a dead lion arm must fail the stage, not exit 0)"
-  pkill -x dotnet 2>/dev/null || true
   exit 1
 fi
 
@@ -203,15 +220,14 @@ for i in 1 2 3; do
 done > "$ARM_LOG"
 if [ "$RUNTIME" = lion ] && grep -q "no-lion-marker" "$ARM_LOG"; then
   echo "FATAL: RUNTIME=lion but a ready replica lacks the Lion marker — mislabeled arm"
-  pkill -x dotnet 2>/dev/null || true
   exit 1
 fi
 
 # Sample the servers' CPU during the run (best-effort leader-CPU proxy).
-SRV_PIDS=$(pgrep -f IronRSLCounterServer.dll | tr '\n' ',' | sed 's/,$//')
+SRV_PID_LIST=$(IFS=,; echo "${SRV_PIDS[*]}")
 CPU_LOG="/tmp/rsl_cpu.log"; : > "$CPU_LOG"
 ( for _ in $(seq 1 "$DURATION"); do
-    ps -o %cpu= -p "$SRV_PIDS" 2>/dev/null | paste -sd' ' >> "$CPU_LOG"; sleep 1
+    ps -o %cpu= -p "$SRV_PID_LIST" 2>/dev/null | paste -sd' ' >> "$CPU_LOG"; sleep 1
   done ) &
 CPU_SAMPLER=$!
 
@@ -234,8 +250,7 @@ else
     > "$RAW" 2>&1 || CLIENT_RC=$?
 fi
 
-kill "$CPU_SAMPLER" 2>/dev/null || true
-pkill -x dotnet 2>/dev/null || true
+stop_servers
 # Keep the per-run raw CPU samples next to the reqlog (project rule: per-run
 # raw data is archived; summaries are recomputed from it afterwards).
 cp "$CPU_LOG" "$RESULTS_DIR/${RUNTIME}_${CONFIG}${REP_SUFFIX}.cpulog" 2>/dev/null || true
