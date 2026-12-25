@@ -16,10 +16,10 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
-**Count**: 126 trusted `external_body` items — lion-reactor 57, lion-executor 54,
+**Count**: 125 trusted `external_body` items — lion-reactor 57, lion-executor 53,
 lion-timer-wheel 11, lion-slab 4, lion-utility 0. By trust kind: 30 `semantic`,
-26 `ghost-log`, 45 `raw`, 25 `view` (definitions in §3). The ghost-log families
-are macro-generated, so a raw grep undercounts (109 attribute lines for 126
+25 `ghost-log`, 45 `raw`, 25 `view` (definitions in §3). The ghost-log families
+are macro-generated, so a raw grep undercounts (108 attribute lines for 125
 items); the §3 tables plus the two macro-invocation lists are the authoritative
 inventory. Beyond these: one `#[verifier::external]` item (`lion-slab
 Slab::get_mut` — safe bounds-checked code, external only because Verus cannot
@@ -65,7 +65,7 @@ theorems:
    drain path consumes, and that cloned wakers view-match (`waker-vtable` items).
 4. **TLS wake plumbing raw takers** — `take_{task,reactor,deferred}_*_from_tls` /
    `try_recv_raw` hand over a plain Vec/Option with NO claims; fabricated TIDs are
-   filtered by the verified ledger layer, lost wakes remain covered by the
+   filtered by a verified live-task check, lost wakes remain covered by the
    model-side arrival assumptions (`taskwake_arrival_within`, injection schedule).
 5. **Trusted data-structure models** — vstd-style ensures on `VecDeque`
    (FIFO-as-sequence semantics that the local-queue liveness derivation rides on),
@@ -78,7 +78,7 @@ theorems:
 
 - **Ids are monotone counters** (internal data management): resource ids and task ids are allocated by
   ever-increasing counters and never reused — the id-indexed structures
-  (ResourceSlab, task_slab, TID ledger) therefore grow with the total ids ever
+  (ResourceSlab, task_slab) therefore grow with the total ids ever
   allocated. The no-reuse liveness theorem is faithful to exactly this
   implementation. Planned: generational ids `(index, gen)` to support id reuse
   and reclamation. In lion-reactor the disabled reuse branches (`free_rids.push`/
@@ -211,8 +211,8 @@ file:line is the `reactor_log_action!` / `executor_log_action!` invocation site 
 the single external_body attribute lives in the macro body (reactor ext.rs:91,
 executor ext.rs:32), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
-of this, `grep -rn "verifier::external_body"` is auxiliary only (109 attribute
-lines stand for the 126 items); the AUTHORITATIVE inventory is these tables plus
+of this, `grep -rn "verifier::external_body"` is auxiliary only (108 attribute
+lines stand for the 125 items); the AUTHORITATIVE inventory is these tables plus
 the two macro-invocation lists. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -229,7 +229,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 126 items = 30 semantic + 26 ghost-log + 45 raw + 25 view.
+Tally: 125 items = 30 semantic + 25 ghost-log + 45 raw + 25 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -299,7 +299,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/poll.rs:5 | `struct Poll` | view | opaque wrapper of `mio::Poll` |
 | src/types/poll.rs:13 | `Poll::view` | view | uninterpreted spec view (`int`) |
 
-### lion-executor (54 items)
+### lion-executor (53 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
@@ -336,26 +336,25 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/duration.rs:45 | `Duration::into_reactor` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:53 | `From<ReactorDuration>` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:61 | `From<Duration> for ReactorDuration` | raw | no ensures (opaque effect) |
-| src/executor/ext.rs:46 | `Executor::tick_begin_action` | ghost-log | ghost log gains `Tick{result:None}`; local_queue/task_slab/ledger unchanged (macro-generated) |
-| src/executor/ext.rs:51 | `Executor::tick_end_action` | ghost-log | ghost log gains `Tick{result:Some(())}`; local_queue/task_slab/ledger unchanged (macro-generated) |
-| src/executor/ext.rs:58 | `Executor::log_poll_task_action` | ghost-log | ghost log gains `PollTask{task_id, task@, result}`; local_queue/task_slab/ledger unchanged (macro-generated) |
-| src/executor/ext.rs:69 | `Executor::log_pop_injection_action` | ghost-log | ghost log gains `PopInjection{task@}` recording exactly what the verified layer decided; state unchanged (macro-generated) |
-| src/executor/ext.rs:78 | `Executor::log_drain_task_wake_action` | ghost-log | ghost log gains one `Drain{TaskWake, ids@}` recording exactly the ids the verified layer kept; state unchanged (macro-generated) |
-| src/executor/ext.rs:86 | `Executor::log_drain_reactor_wake_action` | ghost-log | ghost log gains one `Drain{ReactorWake, ids@}`; state unchanged (macro-generated) |
-| src/executor/ext.rs:94 | `Executor::log_drain_deferred_action` | ghost-log | ghost log gains one `Drain{Deferred, ids@}`; state unchanged (macro-generated) |
-| src/executor/ext.rs:110 | `Executor::poll_future_raw` | raw | shape-only ensures (Some task ⇒ task handed back and result Ready/Pending; None ⇒ Pending) — free function with NO executor access runs the user future; residual trust: user wake/spawn effects route through TLS. The old `poll_task_action` contract is reassembled in verified code |
-| src/executor/ext.rs:158 | `Executor::poll_task_invalid_action` | ghost-log | ghost log gains `PollTask{result: Invalid}`; state unchanged |
-| src/executor/ext.rs:176 | `Executor::try_recv_raw` | raw | no ensures — plain mpsc `try_recv`, no executor access, no claims about what comes out; TID freshness is enforced by a verified ledger check in `pop_injection_action` |
-| src/executor/ext.rs:245 | `Executor::park_action` | ghost-log | log gains `Park`; local_queue/task_slab/ledger unchanged (real effect: reactor flush + park) |
-| src/executor/ext.rs:265 | `Executor::reset_and_drain_cross_thread_action` | raw | no ensures (opaque effect) — resets interrupt, drains cross-thread queue into TLS |
-| src/executor/ext.rs:272 | `Executor::has_deferred_action` | raw | no ensures (opaque effect) — TLS queue probe |
-| src/executor/ext.rs:278 | `Executor::has_reactor_ready_action` | raw | no ensures (opaque effect) — TLS queue probe |
-| src/executor/ext.rs:284 | `Executor::has_task_ready_action` | raw | no ensures (opaque effect) — TLS queue probe |
-| src/executor/ext.rs:290 | `Executor::take_block_on_yielded_action` | raw | no ensures (opaque effect) — takes TLS yield flag |
-| src/executor/ext.rs:300 | `Executor::take_task_ready_from_tls` | raw | no ensures — hands over the TLS task-wake ids as a plain Vec, no claims; fabricated TIDs are filtered by the verified ledger layer (`filter_and_enqueue`), which PROVES the old drain ensures |
-| src/executor/ext.rs:307 | `Executor::take_reactor_ready_from_tls` | raw | no ensures — TLS reactor-wake ids as a plain Vec, no claims (verified filter downstream) |
-| src/executor/ext.rs:313 | `Executor::take_deferred_from_tls` | raw | no ensures — TLS deferred ids as a plain Vec, no claims (verified filter downstream) |
-| src/executor/poll_task.rs:11 | `clear_task_notified` | raw | no ensures (opaque effect) — clears TLS notified flag |
+| src/executor/ext.rs:46 | `Executor::tick_begin_action` | ghost-log | ghost log gains `Tick{result:None}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
+| src/executor/ext.rs:51 | `Executor::tick_end_action` | ghost-log | ghost log gains `Tick{result:Some(())}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
+| src/executor/ext.rs:58 | `Executor::log_poll_task_action` | ghost-log | ghost log gains `PollTask{task_id, task@, result}`; local_queue and live tasks (`same_tasks`) unchanged (macro-generated) |
+| src/executor/ext.rs:70 | `Executor::log_pop_injection_action` | ghost-log | ghost log gains `PopInjection{task@}` recording exactly what the verified layer decided; state unchanged (macro-generated) |
+| src/executor/ext.rs:79 | `Executor::log_drain_task_wake_action` | ghost-log | ghost log gains one `Drain{TaskWake, ids@}` recording exactly the ids the verified layer kept; state unchanged (macro-generated) |
+| src/executor/ext.rs:87 | `Executor::log_drain_reactor_wake_action` | ghost-log | ghost log gains one `Drain{ReactorWake, ids@}`; state unchanged (macro-generated) |
+| src/executor/ext.rs:95 | `Executor::log_drain_deferred_action` | ghost-log | ghost log gains one `Drain{Deferred, ids@}`; state unchanged (macro-generated) |
+| src/executor/ext.rs:111 | `Executor::poll_future_raw` | raw | shape-only ensures (Some task ⇒ task handed back and result Ready/Pending; None ⇒ Pending) — free function with NO executor access runs the user future; residual trust: user wake/spawn effects route through TLS. The old `poll_task_action` contract is reassembled in verified code |
+| src/executor/ext.rs:160 | `Executor::try_recv_raw` | raw | no ensures — plain mpsc `try_recv`, no executor access, no claims about what comes out; `pop_injection_action` logs each accepted task under a fresh ghost ID |
+| src/executor/ext.rs:206 | `Executor::park_action` | ghost-log | log gains `Park`; local_queue and live tasks (`same_tasks`) unchanged (real effect: reactor flush + park) |
+| src/executor/ext.rs:224 | `Executor::reset_and_drain_cross_thread_action` | raw | no ensures (opaque effect) — resets interrupt, drains cross-thread queue into TLS |
+| src/executor/ext.rs:231 | `Executor::has_deferred_action` | raw | no ensures (opaque effect) — TLS queue probe |
+| src/executor/ext.rs:237 | `Executor::has_reactor_ready_action` | raw | no ensures (opaque effect) — TLS queue probe |
+| src/executor/ext.rs:243 | `Executor::has_task_ready_action` | raw | no ensures (opaque effect) — TLS queue probe |
+| src/executor/ext.rs:249 | `Executor::take_block_on_yielded_action` | raw | no ensures (opaque effect) — takes TLS yield flag |
+| src/executor/ext.rs:259 | `Executor::take_task_ready_from_tls` | raw | no ensures — hands over the TLS task-wake ids as a plain Vec, no claims; fabricated TIDs are filtered by a verified live-task check (`filter_and_enqueue`), which PROVES the old drain ensures |
+| src/executor/ext.rs:266 | `Executor::take_reactor_ready_from_tls` | raw | no ensures — TLS reactor-wake ids as a plain Vec, no claims (verified filter downstream) |
+| src/executor/ext.rs:272 | `Executor::take_deferred_from_tls` | raw | no ensures — TLS deferred ids as a plain Vec, no claims (verified filter downstream) |
+| src/executor/poll_task.rs:16 | `clear_task_notified` | raw | no ensures (opaque effect) — clears TLS notified flag; must run for every entry leaving the queues, polled or skipped, else a reused exec ID loses wakes |
 | src/executor/enter.rs:8 | `Executor::enter` | raw | no ensures (opaque effect) — installs reactor TLS context |
 
 ### lion-timer-wheel (11 items)
@@ -409,13 +408,13 @@ trusted), `std::task::Waker` cloning/waking, plus the macro-generated ghost-log
 action family (each trusted to append exactly one history event and touch
 nothing else). `Reactor::new` is verified: only the mio handles are opaque.
 
-**lion-executor (54).** Scheduling plumbing: claim-free raw takers for the TLS
+**lion-executor (53).** Scheduling plumbing: claim-free raw takers for the TLS
 wake queues and the mpsc injection channel (`try_recv_raw`,
 `take_*_from_tls`), the single point where arbitrary user code runs
 (`poll_future_raw`, a free function with no executor access), the
 macro-generated log-action family, and a semantic `VecDeque` FIFO model the
 local-queue liveness derivation rides on. TID freshness and drain
-append/injected facts are verified in the wrapping layer (ledger + filters),
+append/injected facts are verified in the wrapping layer (ghost IDs + filters),
 not trusted.
 
 **lion-timer-wheel (11).** A trusted framing layer over `Vec` slot mutations —

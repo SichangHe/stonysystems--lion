@@ -35,14 +35,14 @@ Aggregated in `proof/invariants.rs`, in two groups (`executor_inv = structural_i
 | No. | Property | Type | Meaning (informal) |
 |---|---|---|---|
 | E1 | park_drain_reactor_wake | **liveness** | After a park, the reactor-wake queue must be drained within the same tick |
-| E2 | tick_polls_if_runnable | **liveness** | If the queue is non-empty at the start of a tick ⟹ a task must be polled within the same tick (if there is work, do it) |
+| E2 | tick_polls_if_runnable | **liveness** | If the queue holds an entry of an unfinished task at the start of a tick ⟹ a task must be polled within the same tick (if there is work, do it) |
 | E3 | poll_within_tick | safety | Before every PollTask there is a tick_begin within the same tick (poll only within a tick) |
 | E4 | valid_task_polling | safety | Only poll tasks that were actually injected; `result==Invalid ⟺ the task is already Ready / was never injected` |
 | E5 | tick_has_park | safety | Within every tick there is exactly one park |
 | E6 | tick_has_pop_injection | safety | Within every tick there is a pop from the injection queue |
 | E7 | tick_has_drain_deferred | safety | Within every tick the deferred queue is drained |
 | E8 | tick_has_drain_task_wake | safety | Within every tick the task-wake queue is drained |
-| E9 | fifo_task_selection | safety | Each PollTask takes the FIFO head of the queue (fair, no cutting in line) |
+| E9 | fifo_task_selection | safety | Each PollTask uses up >= 1 entries from the front of the queue: all but the last belong to finished tasks (skipped); the last is the polled task's own entry or a finished task's (run through a stale entry after exec ID reuse). Every poll moves each waiting entry forward |
 
 > The paper does not distinguish safety/liveness, and **collectively calls these 9 properties local liveness properties**.
 
@@ -85,7 +85,7 @@ what the executor proves" must hold. The per-property review concludes:
 
 | Verdict | Property |
 |---|---|
-| Fully consistent | park_drain_reactor_wake, tick_polls_if_runnable, fifo_task_selection (`fifo_queue_at` / `remove_first_occurrence` / `is_fifo_head_at` are verbatim identical across the two crates) |
+| Fully consistent | park_drain_reactor_wake, tick_polls_if_runnable, fifo_task_selection (`fifo_queue_at` / `poll_ok_at` / `has_live_entry`, shared from lion-executor-spec) |
 | Equivalent (identical under the premise) | tick_has_park / pop_injection / drain_deferred / drain_task_wake |
 | Consistent (only a representation residual) | valid_task_polling |
 

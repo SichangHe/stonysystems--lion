@@ -62,7 +62,7 @@
       warnings is the #1 source of the "sloppy mistakes" impression.
 - [ ] Baseline numbers agree three ways: verify output vs TCB_and_limitations.md vs
       README. Mismatched numbers mean someone changed something without updating the docs.
-- [ ] **Mutation regression**: `cd mutation-test && ./run.sh` — expected: M01–M10 all
+- [ ] **Mutation regression**: `cd mutation-test && ./run.sh` — expected: M01–M09 all
       CAUGHT, C1/C3 SURVIVED, C2 CAUGHT (see the baseline in
       mutation-test/results/matrix.md). Any deviation = some refactor weakened an
       invariant or moved a trust boundary; investigate immediately.

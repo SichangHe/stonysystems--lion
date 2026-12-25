@@ -41,6 +41,11 @@ mutant), then human-reviewed and locked before execution.
 5. **One mutant at a time**: apply → build → verify → record → revert
    (git checkout). No stacking.
 
+**After the run**: the code has changed since, and only the patches follow it. M05–M09
+were fitted to it; Verus still catches them. M10 is deleted: the ledger it broke is gone.
+results/ and RESULTS.md show the original run. M09 is milder now: it takes the second task and
+puts the head last, which only breaks the order.
+
 ## Expected output
 
 Traceability matrix:

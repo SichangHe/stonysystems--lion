@@ -14,9 +14,9 @@ These tie the ghost `log@` to the concrete executor state (`local_queue@`, `task
 
 | Invariant | Definition | Meaning |
 |---|---|---|
-| `fifo_queue_matches(l, queue)` | `src/spec/fifo_queue.rs` | the ghost FIFO derived from `l` equals the exec `local_queue` |
+| `queue_ok(queue)` | `src/executor/inv.rs` | exec IDs in `local_queue` match the FIFO of ghost IDs derived from `l`, up to entries of finished tasks |
 | `all_queue_tids_injected(l, queue)` | `src/proof/invariants.rs` | every tid in the local queue was popped from injection |
-| `slab_matches_log(slab, l)` | `src/proof/invariants.rs` | the exec `task_slab` matches what the log records |
+| `slab_matches_log(slab, l)` | `src/proof/invariants.rs` | the live tasks (`live_tasks`: `task_slab` under ghost IDs) match what the log records |
 | `task_slab.wf()` | (slab type) | the slab is internally well-formed |
 
 **Every exec sub-function carries these in its `requires`/`ensures`**: `park`, `poll_task`,
@@ -24,7 +24,9 @@ These tie the ghost `log@` to the concrete executor state (`local_queue@`, `task
 (`src/executor/{park,poll_task,next_task,wake_deferred,tick}.rs`). They are threaded step by
 step so the concrete state and the ghost log never drift apart.
 
-**This is why `park`'s signature shows `fifo_queue_matches` / `slab_matches_log` / `task_slab.wf()`
+They are bundled in `Executor::inv` (`src/executor/inv.rs`).
+
+**This is why `park`'s signature shows `inv`
 but NOT `executor_inv` / `fifo_task_selection`** — those are the *other* kind, below.
 
 ### (2) `executor_inv` — log-only invariants (the `fifo_task_selection` family)
