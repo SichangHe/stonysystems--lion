@@ -236,7 +236,7 @@ pub proof fn timer_heap_entries_valid_preserved_by_non_timer_event(
 )
   requires
     timer_heap_entries_valid(timers_view, l),
-    !is_deregister_timer_at(l.push(e), l.len() as int),
+    !is_succ_deregister_timer_at(l.push(e), l.len() as int),
     !is_wake_task_at(l.push(e), l.len() as int),
   ensures
     timer_heap_entries_valid(timers_view, l.push(e)),
@@ -264,7 +264,7 @@ pub proof fn timer_heap_entries_valid_preserved_by_non_timer_event(
       } else {
         assert(k == n);
         assert(l2[k] == e);
-        assert(!is_deregister_timer_at(l2, n));
+        assert(!is_succ_deregister_timer_at(l2, n));
         assert(!is_wake_task_at(l2, n));
         not_timer_retired(l2, the_rid, k);
       }
@@ -319,7 +319,7 @@ pub proof fn active_timers_in_heap_preserved_by_non_timer_event(
   requires
     active_timers_in_heap(by_rid_view, l),
     !is_succ_register_timer_at(l.push(e), l.len() as int),
-    !is_deregister_timer_at(l.push(e), l.len() as int),
+    !is_succ_deregister_timer_at(l.push(e), l.len() as int),
     !is_wake_task_at(l.push(e), l.len() as int),
   ensures
     active_timers_in_heap(by_rid_view, l.push(e)),
@@ -1465,7 +1465,7 @@ pub proof fn data_inv_preserved_by_harmless_event(
   requires
     data_inv(timers_view, by_rid_view, timer_wakers_view, read_wakers_view, write_wakers_view, l),
     !is_succ_register_timer_at(l.push(e), l.len() as int),
-    !is_deregister_timer_at(l.push(e), l.len() as int),
+    !is_succ_deregister_timer_at(l.push(e), l.len() as int),
     !is_wake_task_at(l.push(e), l.len() as int),
     !is_succ_set_waker_at(l.push(e), l.len() as int),
     !io_api_registered_at(l.push(e), l.len() as int),

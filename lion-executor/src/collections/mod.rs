@@ -1,5 +1,5 @@
 mod vec_deque;
-mod mpsc_queue;
+mod mutex;
 
 pub use vec_deque::VecDeque;
-pub use mpsc_queue::{mpsc_queue, MpscSender, MpscReceiver};
+pub use mutex::{Held, Mutex};

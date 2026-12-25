@@ -73,10 +73,7 @@ impl Duration {
 impl Instant {
   #[verifier::external_body]
   pub fn now() -> Self {
-    use std::sync::OnceLock;
-    static START: OnceLock<std::time::Instant> = OnceLock::new();
-    let start = *START.get_or_init(std::time::Instant::now);
-    Instant { inner: start.elapsed().as_millis() as u64 }
+    Instant { inner: start().elapsed().as_millis() as u64 }
   }
 
   #[verifier::external_body]
@@ -104,6 +101,21 @@ impl std::ops::Sub<Duration> for Instant {
   }
 }
 
+}
+
+/// Where `Instant` counts from.
+fn start() -> std::time::Instant {
+  static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+  *START.get_or_init(std::time::Instant::now)
+}
+
+impl Instant {
+  /// The first tick that is not before `t`: once `now()` gives it, `t` has passed.
+  pub fn not_before(t: std::time::Instant) -> Self {
+    let since_start = t.saturating_duration_since(start());
+    let ms = u64::from(since_start.subsec_nanos().div_ceil(1_000_000));
+    Instant { inner: since_start.as_secs().saturating_mul(1000).saturating_add(ms) }
+  }
 }
 
 impl From<std::time::Duration> for Duration {

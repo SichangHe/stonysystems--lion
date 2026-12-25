@@ -31,6 +31,7 @@ impl Reactor {
       timer_impl_inv(old(self).resources.timer_set_view(), old(self).resources.timer_map_view(), old(self).next_resource_id as nat),
       now.inner >= old(self).wheel.elapsed,
     ensures
+      final(self).pending_deregister == old(self).pending_deregister,
       final(self).wheel.full_wf(),
       final(self).resources.slab_wf(),
       final(self).resources@ == old(self).resources@,
@@ -939,7 +940,9 @@ impl Reactor {
   #[verifier::rlimit(80)]
   pub fn park(&mut self, timeout: Option<Duration>) -> (result: IoResult<()>)
     requires
+      old(self).pending_deregister is None,
       old(self).wheel.full_wf(),
+      old(self).wheel.pending@.len() == 0,
       old(self).resources.slab_wf(),
       reactor_wf(old(self).log@, old(self).next_resource_id as nat),
       timer_impl_inv(old(self).resources.timer_set_view(), old(self).resources.timer_map_view(), old(self).next_resource_id as nat),
@@ -950,10 +953,12 @@ impl Reactor {
         old(self).resources.timer_wakers_view(), old(self).resources.read_wakers_view(), old(self).resources.write_wakers_view(),
         old(self).log@,
       ),
-      wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
-      old(self).wakers_held(),
+      old(self).timers_held(),
+      old(self).io_wakers_held(),
     ensures
+      final(self).pending_deregister is None,
       final(self).wheel.full_wf(),
+      final(self).wheel.pending@.len() == 0,
       final(self).resources.slab_wf(),
       reactor_wf(final(self).log@, final(self).next_resource_id as nat),
       timer_impl_inv(final(self).resources.timer_set_view(), final(self).resources.timer_map_view(), final(self).next_resource_id as nat),
@@ -964,8 +969,8 @@ impl Reactor {
         final(self).resources.timer_wakers_view(), final(self).resources.read_wakers_view(), final(self).resources.write_wakers_view(),
         final(self).log@,
       ),
-      wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
-      final(self).wakers_held(),
+      final(self).timers_held(),
+      final(self).io_wakers_held(),
   {
     let ghost l0 = self.log@;
     let ghost old_ts = self.resources.timer_set_view();

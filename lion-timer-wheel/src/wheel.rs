@@ -33,6 +33,10 @@ pub const NOWHERE: WheelPos = WheelPos { level: 5, slot: 0, idx: 0 };
 pub struct ExWaker(Waker);
 
 /// What the wheel holds for a timer.
+// TODO: slow: each move and each end of a timer writes its new place into the timer, which has an
+// allocation of its own. With many timers that is probably a cache miss each time, and why tasks
+// that sleep once take more CPU than with one dense array of places; not measured. Better: keep the
+// places of all timers together again, without a table that never shrinks.
 pub struct Entry {
   pub deadline: u64,
   pub timer: Arc<Timer>,
@@ -727,16 +731,38 @@ impl TimerWheel {
     reveal(TimerWheel::timers_wf);
   }
 
+  pub proof fn pair(&self, timer: &Timer, rid: u64)
+    requires
+      self.full_wf(),
+      self.is_pair(*timer, rid),
+    ensures
+      self.entries@.contains_key(rid) == self.places.holds(timer.id()),
+      forall |e: Entry| #[trigger] self.is_entry(e) && e.timer.id() == timer.id() ==> e.id@ == rid,
+  {
+    reveal(TimerWheel::timers_wf);
+    if self.entries@.contains_key(rid) { self.placed(rid); }
+    assert forall |e: Entry| #[trigger] self.is_entry(e) && e.timer.id() == timer.id() implies e.id@ == rid by {
+      self.placed(e.id@);
+    };
+  }
+
   // ---- public methods ----
 
-  pub exec fn new() -> (result: Self)
+  /// `None` if there are no numbers for wheels left.
+  pub exec fn new() -> (result: Option<Self>)
     ensures
-      result@ == IMap::<nat, int>::empty(),
-      result.wf(),
-      result.full_wf(),
-      result.pending@.len() == 0,
-      result.elapsed == 0,
+      result matches Some(wheel) ==> {
+        &&& wheel@ == IMap::<nat, int>::empty()
+        &&& wheel.wf()
+        &&& wheel.full_wf()
+        &&& wheel.pending@.len() == 0
+        &&& wheel.elapsed == 0
+      },
   {
+    let places = match TimerPlaces::new() {
+      Some(places) => places,
+      None => return None,
+    };
     let mut levels: Vec<Vec<Vec<Entry>>> = Vec::with_capacity(NUM_LEVELS);
     let mut li: usize = 0;
     while li < NUM_LEVELS
@@ -771,7 +797,7 @@ impl TimerWheel {
     level_counts.push(0);
     level_counts.push(0);
     let result = TimerWheel {
-      places: TimerPlaces::new(),
+      places,
       levels,
       elapsed: 0,
       pending: Vec::new(),
@@ -803,7 +829,7 @@ impl TimerWheel {
       assert(result.pending@.len() == 0);
       reveal(TimerWheel::timers_wf);
     }
-    result
+    Some(result)
   }
 
   pub fn new_timer(&mut self) -> (r: Arc<Timer>)
@@ -1893,6 +1919,8 @@ impl TimerWheel {
   // minimum guarantee rests on the verified cached_min_valid invariant (cached_min,
   // when Some, is the minimum) for the fast path, and scan_wheel_min for the
   // fallback.
+  // TODO: slow: nothing sets cached_min from None, so each sleep of the executor scans the
+  // wheel. Better: keep the result of the scan in cached_min.
   pub exec fn next_deadline(&self) -> (result: Option<u64>)
     requires self.full_wf(),
     ensures

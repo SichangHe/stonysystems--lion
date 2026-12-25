@@ -1,50 +1,69 @@
-use crate::types::{IdPair, PollResult, TID, TaskView, WakeQueue};
+use crate::types::{IdPair, PollResult, TID};
+#[cfg(verus_keep_ghost)]
+use crate::types::queue_state::spawned_in;
 use crate::spec::log::*;
 use crate::spec::fifo_queue::*;
-use crate::proof::invariants::*;
-use crate::proof::helpers::*;
+use crate::proof::log_steps::*;
 use super::Executor;
 use super::inv::*;
 use vstd::prelude::*;
-use vstd::tokens::{UniqueValueToken, ValueToken};
+use vstd::tokens::ValueToken;
 
 verus! {
 
 impl Executor {
-  pub fn poll_task(&mut self, pair: IdPair, consumed: Ghost<nat>)
+  /// Polls a task that uses up the first entry of the queue.
+  pub fn poll_task(&mut self, pair: IdPair)
     requires
-      old(self).inv_with(drop_n(old(self).queue(), consumed@)),
+      old(self).inv_with(drop_n(old(self).queue(), 1)),
       old(self).is_live(pair),
+      poll_ok_at(old(self).log@, old(self).log@.len() as int, pair.ghost_id@, 1),
     ensures
-      final(self).log@.len() == old(self).log@.len() + 1,
-      old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
-      is_poll_task_at(final(self).log@, old(self).log@.len() as int),
-      get_poll_task_id(final(self).log@[old(self).log@.len() as int]) == pair.ghost_id@,
-      get_poll_consumed(final(self).log@[old(self).log@.len() as int]) == consumed@,
-      !is_tick_begin(final(self).log@[old(self).log@.len() as int]),
-      !is_tick_end(final(self).log@[old(self).log@.len() as int]),
-      !is_park(final(self).log@[old(self).log@.len() as int]),
       final(self).inv(),
-      final(self).ids == old(self).ids,
-      ({
-        let pos = old(self).log@.len() as int;
-        let result = get_poll_result(final(self).log@[pos]);
-        result == PollResult::<()>::Invalid <==>
-          tid_is_invalid(final(self).log@, pos, pair.ghost_id@)
-      }),
+      final(self).event_interval == old(self).event_interval,
+      final(self).log@ == old(self).log@.push(final(self).log@.last()),
+      is_poll_task(final(self).log@.last()),
   {
     let IdPair { exec_id: ticket, ghost_id } = pair;
     let ghost r = ticket@;
-    let (result, panic) = self.task_slab.poll(ticket, Tracked(self.turn.borrow_mut()));
-    self.wake_ctx.queue(WakeQueue::Local).look(&self.task_slab, Tracked(self.local.borrow_mut()));
-    let ghost joined = old(self).names(self.local@.value().since(old(self).local@.value()));
-    self.log_poll_task_action(ghost_id, consumed, Ghost(joined), &result);
-    if let PollResult::Ready(()) = result {
-      self.live_map = Ghost(self.live_map@.remove(r));
-    }
+    let (result, panic) = self.task_slab.poll(
+      &self.wake_ctx, ticket, Tracked(self.turn.borrow_mut()), Tracked(self.seen.borrow_mut()));
+    self.log_poll_task_action(ghost_id, Ghost(1), &result);
     proof {
+      let e = self.log@.last();
+      let (pre, id) = (*old(self), ghost_id@);
+      let q = pre.seen@.value().queue;
+      let (slab0, slab) = (pre.task_slab, self.task_slab);
       assert(self.turn@@ =~= Set::<nat>::empty());
-      inv_after_poll(*old(self), *self, pair, self.log@.last(), drop_n(old(self).queue(), consumed@));
+      assert(slab0@.contains(r) && slab0.id(r) == id);
+      assert(pre.live(id));
+      slab0.lemma_ids();
+      assert forall |i: int| 0 <= i < q.len() implies slab.names_one(#[trigger] q[i]) by {
+        assert(slab0.names_one(q[i]));
+        assert(q[i].addr != r);
+        if q[i].spawned && slab.has_id(q[i].id) {
+          let a = choose |a: nat| #[trigger] slab@.contains(a) && slab.id(a) == q[i].id;
+          assert(slab0@.contains(a) && slab0.id(a) == q[i].id);
+        }
+      }
+      assert(!spawned_in(q, id)) by {
+        if spawned_in(q, id) {
+          let i = choose |i: int| 0 <= i < q.len() && (#[trigger] q[i]).spawned && q[i].id == id;
+          assert(slab0.names_one(q[i]));
+        }
+      }
+      assert forall |x: TID| #[trigger] self.live(x) <==> pre.live(x) && !finishes(e, x) by {
+        if slab.has_id(x) {
+          let a = choose |a: nat| #[trigger] slab@.contains(a) && slab.id(a) == x;
+          assert(slab0@.contains(a) && slab0.id(a) == x);
+        }
+        if slab0.has_id(x) && !finishes(e, x) {
+          let a = choose |a: nat| #[trigger] slab0@.contains(a) && slab0.id(a) == x;
+          assert(slab@.contains(a) && slab.id(a) == x);
+        }
+      }
+      after_push(pre.log@, e);
+      steps_ok_after_push(pre.log@, e);
     }
     if let Some(payload) = panic {
       self.continue_panic(payload);

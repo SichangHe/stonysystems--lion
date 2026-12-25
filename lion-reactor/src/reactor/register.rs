@@ -35,8 +35,8 @@ impl Reactor {
         old(self).resources.timer_wakers_view(), old(self).resources.read_wakers_view(), old(self).resources.write_wakers_view(),
         old(self).log@,
       ),
-      wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
-      old(self).wakers_held(),
+      old(self).timers_held(),
+      old(self).io_wakers_held(),
     ensures
       final(self).resources.slab_wf(),
       reactor_wf(final(self).log@, final(self).next_resource_id as nat),
@@ -48,8 +48,8 @@ impl Reactor {
         final(self).resources.timer_wakers_view(), final(self).resources.read_wakers_view(), final(self).resources.write_wakers_view(),
         final(self).log@,
       ),
-      wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
-      final(self).wakers_held(),
+      final(self).timers_held(),
+      final(self).io_wakers_held(),
       result matches IoResult::Ok(r) ==> {
         &&& final(self).is_registered(*r)
         &&& final(self).registrations.sources()[r@] == old(source)@
@@ -236,8 +236,8 @@ impl Reactor {
       old(self).resources@[resource@].is_io(),
       old(self).is_registered(**resource),
       old(self).registrations.sources()[resource@] == old(source)@,
-      wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
-      old(self).wakers_held(),
+      old(self).timers_held(),
+      old(self).io_wakers_held(),
     ensures
       final(self).resources.slab_wf(),
       reactor_wf(final(self).log@, final(self).next_resource_id as nat),
@@ -249,8 +249,8 @@ impl Reactor {
         final(self).resources.timer_wakers_view(), final(self).resources.read_wakers_view(), final(self).resources.write_wakers_view(),
         final(self).log@,
       ),
-      wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
-      final(self).wakers_held(),
+      final(self).timers_held(),
+      final(self).io_wakers_held(),
   {
     let ghost old_log = self.log@;
     let ghost old_ts = self.resources.timer_set_view();

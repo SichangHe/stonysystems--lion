@@ -6,7 +6,6 @@
 pub mod tick_polls_if_runnable;
 pub mod poll_within_tick;
 pub mod tick_has_park;
-pub mod tick_has_pop_injection;
-pub mod tick_has_drain_deferred;
+pub mod tick_has_all_turns;
 pub mod fifo_task_selection;
 pub mod valid_task_polling;

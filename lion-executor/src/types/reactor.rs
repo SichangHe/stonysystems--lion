@@ -35,8 +35,13 @@ impl Reactor {
   self.inner.borrow_mut().next_deadline().map(Instant::from)
   }
 
+  /// The last reference to a waker is dropped when nothing borrows the reactor: that can run any
+  /// code, which may drop another timer.
   #[inline]
   pub(crate) fn flush_pending_deregister(&mut self) {
-  self.inner.borrow_mut().flush_pending_deregister();
+  loop {
+    let old = self.inner.borrow_mut().flush_pending_deregister();
+    if old.is_none() { return; }
+  }
   }
 }
