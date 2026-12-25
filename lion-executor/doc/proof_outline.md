@@ -66,7 +66,7 @@ Aggregated in `proof/invariants.rs`, in two groups (`executor_inv = structural_i
 - **`vec_deque`** (`collections/vec_deque.rs`): an `external_body` thin wrapper, but carrying faithful `Seq`
   contracts (push_back→`@.push`, pop_front→`@[0]`, len, is_empty).
 - **Opaque views**: `Instant` / `Duration` / `BoxedFuture` etc. with `view=unimplemented!()`.
-- 54 occurrences of `external_body` in total, 0 `assume`, 0 `admit`.
+- What is trusted is listed in `TCB_and_limitations.md`. There is no `assume` and no `admit`.
 
 ## Consistency with what lion-liveness consumes (key point)
 

@@ -14,9 +14,9 @@ These tie the ghost `log@` to the concrete executor state (`local_queue@`, `task
 
 | Invariant | Definition | Meaning |
 |---|---|---|
-| `fifo_queue_matches(l, queue)` | `src/spec/fifo_queue.rs:46` | the ghost FIFO derived from `l` equals the exec `local_queue` |
-| `all_queue_tids_injected(l, queue)` | `src/proof/invariants.rs:442` | every tid in the local queue was popped from injection |
-| `slab_matches_log(slab, l)` | `src/proof/invariants.rs:449` | the exec `task_slab` matches what the log records |
+| `fifo_queue_matches(l, queue)` | `src/spec/fifo_queue.rs` | the ghost FIFO derived from `l` equals the exec `local_queue` |
+| `all_queue_tids_injected(l, queue)` | `src/proof/invariants.rs` | every tid in the local queue was popped from injection |
+| `slab_matches_log(slab, l)` | `src/proof/invariants.rs` | the exec `task_slab` matches what the log records |
 | `task_slab.wf()` | (slab type) | the slab is internally well-formed |
 
 **Every exec sub-function carries these in its `requires`/`ensures`**: `park`, `poll_task`,
@@ -32,12 +32,12 @@ but NOT `executor_inv` / `fifo_task_selection`** — those are the *other* kind,
 Pure properties of `l` alone (no reference to `local_queue`/`task_slab`). Defined together in
 `src/proof/invariants.rs`, each in **two forms plus a bridge**:
 
-- `inv_X(l)` — the direct predicate (e.g. `inv_fifo_task_selection`, `:82`);
+- `inv_X(l)` — the direct predicate (e.g. `inv_fifo_task_selection`);
 - `X()` — the framework struct (`fifo_task_selection() -> ActionSafety<Log>` `:99`;
   or `tick_polls_if_runnable() -> LocalLiveness<Log>` `:168`);
 - `eq_X` — proves `action_safety_satisfied(X(), l) <==> inv_X(l)` (e.g. `eq_fifo_task_selection`).
 
-Aggregated (`src/proof/invariants.rs:195`): `executor_inv(l) = structural_inv(l) && semantic_inv(l)`, **9 conjuncts**:
+Aggregated (`src/proof/invariants.rs`): `executor_inv(l) = structural_inv(l) && semantic_inv(l)`, **9 conjuncts**:
 
 - `structural_inv` (5): `park_drain_reactor_wake` (local-liveness), `tick_has_park`,
   `tick_has_pop_injection`, `tick_has_drain_deferred`, `tick_has_drain_task_wake` (action-safety);
@@ -49,18 +49,18 @@ Aggregated (`src/proof/invariants.rs:195`): `executor_inv(l) = structural_inv(l)
 `executor_inv` is **not** carried by the sub-functions. It is established one level up:
 
 1. **Per-conjunct preservation lemmas** (`src/proof/preservation.rs`): one proof fn per conjunct —
-   `fifo_task_selection_preserved` (`:344`), `tick_has_park_preserved` (`:49`),
-   `poll_within_tick_preserved` (`:230`), `valid_task_polling_preserved` (`:267`),
-   `tick_polls_if_runnable_preserved` (`:299`), `park_drain_reactor_wake_preserved` (`:193`),
+   `fifo_task_selection_preserved`, `tick_has_park_preserved`,
+   `poll_within_tick_preserved`, `valid_task_polling_preserved`,
+   `tick_polls_if_runnable_preserved`, `park_drain_reactor_wake_preserved`,
    and the three `tick_has_drain_*`/`pop_injection` ones. Each proves its conjunct holds on
    `new_log` given `executor_inv(old_log)` + the **structural facts** a well-formed tick segment
    provides.
 
-2. **Aggregators** (`preservation.rs`): `structural_inv_preserved` (`:374`),
-   `semantic_inv_preserved` (`:408`), and `executor_inv_preserved` (`:454`) —
+2. **Aggregators** (`preservation.rs`): `structural_inv_preserved`,
+   `semantic_inv_preserved`, and `executor_inv_preserved` —
    `executor_inv(old_log) ==> executor_inv(new_log)` for a well-formed tick segment.
 
-3. **`tick()`** (`src/executor/tick.rs:418`):
+3. **`tick()`** (`src/executor/tick.rs`):
    ```
    requires executor_inv(old(self).log@) && <coupling invariants>
    ensures  executor_inv(self.log@)      && <coupling invariants>

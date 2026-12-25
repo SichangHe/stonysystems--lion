@@ -1,5 +1,13 @@
 # Lion — Trusted Computing Base (TCB) & Known Limitations
 
+**Not safe to use in a program.** Safe code can cause memory errors here. No proof covers this code. The branches named below repair them.
+- Two threads can share a mutex guard though its data may not be shared between threads: a data race. Repaired in `repairs_and_tests_not_for_review`.
+- Two threads that give closures to the blocking pool at once: a data race on its counter. Repaired there too.
+- Two threads that use one listener or UDP socket, or the two halves of one stream, at once: a data race, or two exclusive references to one value. Repaired there too.
+- A `lock()` that had to wait, gave its guard and is polled again gives a second guard to the same data. So data can be read after it was freed. Plain `.await` never does this. Repaired there too.
+- *Only reasoned*: a `Runtime` can be moved to another thread, but the pointer to its reactor stays on the thread that made it. So two threads can reach one reactor: a data race. From `tasks_in_arc_instead_of_slab` on, a `Runtime` cannot be moved.
+- The pointer to a thread's current reactor can outlive the reactor: a use after free. Repaired in `woken_tasks_straight_into_the_queue`.
+
 Every verification claim in this repository is machine-checked **modulo** the trusted
 base inventoried here. This file lists, per item, exactly what is trusted and not
 verified. Regenerate the raw list with:
@@ -137,6 +145,34 @@ theorems:
   injection queue being finite at each tick (the same finite-arrival modeling
   the injection schedule makes explicit); a hostile unbounded producer could
   starve the tick. This is the only such exemption in the repository.
+- **Known faults of this code**, outside of what the proofs cover. The list is not complete. "Shown": a run or test showed it.
+  "Only reasoned": found by reading. Memory errors are at the top of this file.
+  - *Shown*: a wake of `block_on`'s own future can be followed by a sleep of up to 100 ms, though its result is ready.
+    Repaired in `tasks_in_arc_instead_of_slab`.
+  - *Shown*: a `JoinHandle` never finishes if its task panicked or its runtime was dropped
+    first. Nothing ever produces `JoinError`. Repaired in `repairs_and_tests_not_for_review`.
+  - *Shown*: `JoinHandle::abort` does nothing: the task goes on. Repaired there too.
+  - *Only reasoned*: `yield_now` ignores the waker that it is given and defers the whole task. So inside a combinator that polls only
+    the parts whose own waker was called, such as `FuturesUnordered`, it may never go on. Repaired there too.
+  - *Shown*: with two runtimes on one thread, the one created last stays the current reactor. A
+    task spawned on the first can hang in a sleep; and when the second is dropped, a sleep on
+    the first panics. Repaired in `woken_tasks_straight_into_the_queue`.
+  - *Shown* (Miri): the pointer to the current reactor breaks Rust's aliasing rules also in ordinary use of a socket or timer. No wrong
+    result of this was seen. Repaired in `woken_tasks_straight_into_the_queue`.
+  - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
+    than its reactor's can miss an event between the failed read and `set_waker`, and then
+    sleeps forever. Repaired in `repairs_and_tests_not_for_review`.
+  - *Shown* (with the reactor's calls, not with a `TcpStream`): if data and the end of the stream
+    come in one event, the short read clears the readiness, and the next read waits forever.
+    Repaired in `woken_tasks_straight_into_the_queue`.
+  - *Shown*: a sleep can end up to 1 ms early, because the clock is rounded down to 1 ms. One of
+    more than about 584 million years ends at once, because the milliseconds overflow. Both are repaired in
+    `one_queue_per_worker_for_all_threads`, but the second one for programs that use `lion-reactor` alone in `repairs_and_tests_not_for_review`.
+  - *Only reasoned*: a socket holds one waker per direction, so of two tasks in `recv_from` or
+    `accept` on one socket, the first is never woken. Repaired in `repairs_and_tests_not_for_review`.
+  - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
+    the next deadline. `park` also looks for due timers with the time from before its poll, so a
+    timer that became due during the poll needs one more `park`. This series repairs neither.
 - **SMT resource-limit (`rlimit`) debt**: the project policy is
   `#[verifier::rlimit(N)]` with N ≤ 50 for new proofs. A legacy corpus of ~68
   items exceeds 50, concentrated where quantifier density is inherent:
@@ -233,7 +269,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/reactor/ext.rs:225 | `Reactor::deregister_io_source_action` | ghost-log | log gains matching `Outbound::DeregisterIoResource{result}`; source/fields unchanged (real effect: mio `registry.deregister`) |
 | src/reactor/ext.rs:248 | `Reactor::poll_events_action` | ghost-log | log gains `Outbound::PollEvents` whose logged count equals the returned event vec length; fields unchanged (real effect: mio poll — tokens returned faithfully and readable/writable flags matching real readiness are the residual trust) |
 | src/reactor/ext.rs:279 | `Reactor::io_event_ready_action` | ghost-log | ghost log gains `IoEventReady{event@}`; exec fields unchanged |
-| src/reactor/ext.rs:319 | `Reactor::wake_task_action` | ghost-log | log gains `WakeTask{waker@, source_rid@}`; fields unchanged (real effect: `wake_by_ref`) |
+| src/reactor/ext.rs:330 | `Reactor::wake_task_action` | ghost-log | log gains `WakeTask{waker@, source_rid@}`; fields unchanged (real effect: `wake_by_ref`) |
 | src/types/waker.rs:7 | `struct Waker` | view | opaque wrapper of `std::task::Waker` |
 | src/types/waker.rs:15 | `Waker::view` | view | uninterpreted spec view onto `WakerView` |
 | src/types/waker.rs:22 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
@@ -327,11 +363,11 @@ registrations, so it is physically unreachable; noted here for completeness.
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
 | src/wheel.rs:22 | `WheelPos::view` | view | view is the identity (`*self`) |
-| src/wheel.rs:1473 | `TimerWheel::get_deadline` | raw | no ensures (opaque effect) — map lookup |
-| src/wheel.rs:2984 | `TimerWheel::slot_push` | semantic | exactly slot `[level][slot]` gains `rid` at the end; all other slots/fields unchanged; structural_wf preserved; `level_counts[level]` exactly +1, other levels unchanged |
-| src/wheel.rs:3014 | `TimerWheel::slot_swap_remove` | semantic | returns element at `idx`; slot shrinks by 1 with swap-remove semantics; all other state unchanged; `level_counts[level]` exactly −1 |
-| src/wheel.rs:3058 | `TimerWheel::slot_pop` | semantic | slot loses exactly its last element (`drop_last`); all other state unchanged; `level_counts[level]` exactly −1 |
-| src/wheel.rs:3087 | `TimerWheel::slot_drain` | semantic | returns exactly the old slot contents; slot becomes empty; all other state unchanged; `level_counts[level]` exactly −len |
+| src/wheel.rs:1511 | `TimerWheel::get_deadline` | raw | no ensures (opaque effect) — map lookup |
+| src/wheel.rs:3035 | `TimerWheel::slot_push` | semantic | exactly slot `[level][slot]` gains `rid` at the end; all other slots/fields unchanged; structural_wf preserved; `level_counts[level]` exactly +1, other levels unchanged |
+| src/wheel.rs:3065 | `TimerWheel::slot_swap_remove` | semantic | returns element at `idx`; slot shrinks by 1 with swap-remove semantics; all other state unchanged; `level_counts[level]` exactly −1 |
+| src/wheel.rs:3109 | `TimerWheel::slot_pop` | semantic | slot loses exactly its last element (`drop_last`); all other state unchanged; `level_counts[level]` exactly −1 |
+| src/wheel.rs:3138 | `TimerWheel::slot_drain` | semantic | returns exactly the old slot contents; slot becomes empty; all other state unchanged; `level_counts[level]` exactly −len |
 | src/helpers.rs:5 | `wrapping_sub_u64` | semantic | if `a >= b` then result equals `a - b` (wrapping case unconstrained) |
 | src/vec_map.rs:166 | `VecMap::grow_front` | semantic | offset becomes `key`; None slots prepended; existing slots shifted intact; `count` unchanged |
 | src/vec_map.rs:188 | `VecMap::ensure_slot` | semantic | index `rel` in bounds; existing slots preserved; new slots None; `count` unchanged |
@@ -366,7 +402,7 @@ dedicated "lion-utility (glue layer)" section under §4 below.
 
 ## 4. Per-crate trust summaries
 
-**lion-reactor (56).** The OS boundary itself: mio epoll registration/polling
+**lion-reactor (57).** The OS boundary itself: mio epoll registration/polling
 and handle creation (`mio_setup`), the raw clock read (`Instant::now` — the
 monotonicity the timer proofs use is established by a verified clamp, not
 trusted), `std::task::Waker` cloning/waking, plus the macro-generated ghost-log
