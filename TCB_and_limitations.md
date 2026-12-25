@@ -189,11 +189,20 @@ theorems:
   not hear of it, and its wakers live until that reactor polls again. One that is polled there stores its
   waker in a place of its own, without a log entry (see "What is proven about a `park`").
   A sleep that is polled in another runtime moves there; the old timer stays in the
-  first until its time. A sleep that is reset or dropped in its own runtime is deregistered in the
+  first until its time. **If another thread of the same runtime polls or drops it, a worker or one in `block_on`, the old timer goes back to its reactor**, by a
+  locked list beside it (`IoDriver::give_back`, plain Rust). That deregisters it before its next sleep: after up to 100 ms if its
+  worker sleeps, and later if that is in a long poll or in `block_in_place`. So the log has this later than the task dropped the sleep, or with `result: false` if it had fired. No proof covers that the timer in the list is the
+  reactor's own: `ReactorId::has_made` compares the numbers of their wheels. `lion/tests/timers.rs` tests it.
+  Each park takes one more lock for this list, also if it is empty. On an earlier form of this change, no slowdown showed in servers (0.99 to 1.06 of the
+  throughput before, with 1 and 4 workers) or in timers (0.98 to 1.00 of the time before). The case closest to this lock, a server with one connection, says
+  little, as it varied by up to 40% from run to run. What it costs that a timer goes back was not measured. **Known limit**: a timer that
+  is dropped outside of the runtime, as in `spawn_blocking`, or in another one, still stays until its time, with its waker. One that a thread in
+  `block_on` made, and that is dropped elsewhere, stays until its time has come and that thread is in `block_on` again, or until the thread ends.
+  A sleep that is reset or dropped in its own runtime is deregistered in the
   log at that point, with `result: true`, or `false` if its timer had fired. In the wheel it may
   stay until just before the next `park` (`pending_deregister`), and the proofs allow for that. The
   log has no deregistration if the sleep is dropped in another runtime or outside of all, or by a
-  waker while `park` calls it. Also not covered: `reactor/enter.rs`, which holds the current reactor.
+  waker while `park` calls it, unless the timer goes back as above. Also not covered: `reactor/enter.rs`, which holds the current reactor.
   If the OS refuses to forget a socket, its memory is freed all the same at the next `park`, once nobody uses it. Events that
   still come for it are ignored, as the number that comes with an event (`IoResource::key`) is never used twice (plain Rust;
   `io_resource.rs` tests both).
@@ -278,7 +287,8 @@ theorems:
 - **Code that runs while the reactor is borrowed**: `park` wakes tasks, and frees released
   sockets with their wakers. The current reactor is a counted `RefCell`, so
   a waker that is not Lion's own cannot get a second `&mut Reactor` there. If it registers a
-  timer or socket, it panics. If it waits for a socket, it goes into the socket's list. A timer that it drops stays until its time, and
+  timer or socket, it panics. If it waits for a socket, it goes into the socket's list. A timer that it drops stays until its time, but on a
+  worker of a runtime of several threads only until the next park; and
   of a socket that it drops, the reactor's proofs do not hear.
 - **The blocking pool** (`lion-executor/src/blocking.rs`, plain Rust): nothing of it is proven. On Linux, it
   measures how long some closures wait and compute, and how much CPU time the whole process gets, which tells
@@ -410,7 +420,8 @@ theorems:
     top of this file). They have a place of their own, so they never replace the waker that the log shows, and the tasks
     whose waker it shows stay covered.
   - A sleep that is dropped outside of all runtimes, or by a waker inside a park, has no event for the drop. The theorem says
-    nothing about the task whose log has that drop. The timer stays until its time.
+    nothing about the task whose log has that drop. The timer stays until its time, unless it goes back to its reactor (§2). Then the event
+    comes later, before that reactor's next park. No assumption asks for it earlier, as a task only waits for timers of its last poll.
 - **The top theorem (before) is a bounded, filtered (□env ⇒ ◇goal) statement** (theorem statement scope): it quantifies
   over runs that maintain the environment assumptions at every state, and does not
   itself assert such runs exist from every qualifying state. Non-vacuity is
@@ -576,13 +587,13 @@ We looked for this only where a number grows by one, and in these two crates. *N
 | src/reactor/ext.rs:233 | `Reactor::io_event_ready_action` | ghost-log | requires an event of the last poll, a `Marked`: its readiness bits were set, and a `Called` for the waker found elsewhere, if any. Ghost log gains `IoEventReady{event@}`; exec fields unchanged |
 | src/reactor/ext.rs:257 | `Reactor::publish_cached_now` | raw | no ensures — writes the park-cycle clock observation into the trusted handle layer's thread-local cache (`handle.rs CACHED_NOW`), entirely outside verified state; a stale value can only delay a completion decision |
 | src/reactor/ext.rs:294 | `Reactor::wake_task_action` | ghost-log | log gains `WakeTask{waker@, source_rid@}`; fields unchanged (real effect: `wake`) |
-| src/io_driver.rs:25 | `struct IoDriver` | view | opaque: the mio registry, the resources by their number, and the list of released ones |
-| src/io_driver.rs:32 | `struct IoResourcePtr` | view | opaque: a counted reference to the `IoResource` that an event is for |
-| src/io_driver.rs:41 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), `polled` (the events of the last poll) and `has_freed` are uninterpreted, so only the leaves here say anything of them. |
-| src/io_driver.rs:68 | `Registrations::get` | semantic | the resource of an event. The event holds a reference to it, so it cannot be freed meanwhile |
-| src/io_driver.rs:79 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it. Also gives `has_freed`, which the next poll requires |
-| src/io_driver.rs:91 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
-| src/io_driver.rs:105 | `Registrations::driver` | raw | no ensures |
+| src/io_driver.rs:26 | `struct IoDriver` | view | opaque: the mio registry, the resources by their number, the list of released ones, and that of timers that other threads gave back |
+| src/io_driver.rs:33 | `struct IoResourcePtr` | view | opaque: a counted reference to the `IoResource` that an event is for |
+| src/io_driver.rs:42 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), `polled` (the events of the last poll) and `has_freed` are uninterpreted, so only the leaves here say anything of them. |
+| src/io_driver.rs:69 | `Registrations::get` | semantic | the resource of an event. The event holds a reference to it, so it cannot be freed meanwhile |
+| src/io_driver.rs:80 | `Registrations::free_released` | semantic | `resources` keeps its entries or loses some, and nothing is said of which. The list is also filled by sockets dropped on other threads, which cannot reach the reactor's proofs, so the proofs cannot know what is on it. The claim is as weak as it can be: afterwards no resource can be read unless a later poll reports it. Also gives `has_freed`, which the next poll requires |
+| src/io_driver.rs:92 | `Registrations::new` | semantic | nothing is registered. Creates the OS handles (mio Poll / Events / Waker); all other empty-state invariants are PROVEN in verified `Reactor::new` |
+| src/io_driver.rs:106 | `Registrations::driver` | raw | no ensures |
 | src/lock.rs:19 | `struct Lock` | view | `std::sync::Mutex` with an invariant. vstd has no mutex; its `RwLock` spins and never drops what is in it, which would leak wakers. A `PCell` does not do: a socket may be used or dropped on another thread |
 | src/lock.rs:23 | `struct Locked` | view | opaque guard |
 | src/lock.rs:27 | `struct Taken` | view | opaque guard, while the contents are out |
@@ -620,7 +631,7 @@ invariants, which every function of `Reactor` keeps:
 | call | requirement | why it holds |
 |---|---|---|
 | `register_timer` → `register_timer` | the deadline is after `wheel.elapsed` | `register_timer` raises an earlier deadline to 1 ms after `wheel.elapsed` |
-| `deregister_timer` → `deregister_timer` | this reactor registered the timer under this ID (`is_pair`) | `owns` was just checked; `register_timer` gave the `Sleep` both together |
+| `deregister_timer` → `deregister_timer` | this reactor registered the timer under this ID (`is_pair`) | `owns` was just checked; `register_timer` gave the `Sleep` both together. Also lion-executor's `flush_pending_deregister`, for the timers of `take_timers`: there `has_made` was checked before `give_back` |
 | lion-executor's `park_raw` → `park` | no timer waits in `pending_deregister` | `flush_dropped_timers` ran before, until none was left; between the two, `Executor::park` runs no code of the user |
 | `set_waker` → `set_waker` | this reactor registered the resource and has not deregistered it (`is_registered`) | the resource's driver was just compared with the reactor's, and `seen` borrows from the socket, whose `deregister` needs it whole. Whoever uses lion-reactor alone can break it with a clone of the `Arc<IoResource>`: that waiter then waits forever. For all in the socket's list, `set_waker_elsewhere` is called instead, which requires nothing |
 | `deregister_io_resource` → `deregister_io_resource` | `is_registered`, and with this source | the resource's driver was just compared with the reactor's, and the source's number with that of the registration; once: `Registration` cannot be copied, and `deregister` uses it up |
@@ -684,7 +695,7 @@ invariants, which every function of `Reactor` keeps:
 | src/types/waker.rs:148 | `WakeCtx::awake` | raw | no ensures: lowers the flag of the interrupt. Requires that the worker will not wait before it raises the flag again |
 | src/types/waker.rs:160 | `WakeCtx::tell` | semantic | ends the sleep of the worker, unless this is its thread. Takes the proof that a task joined, and hands out one (`Told`) that the worker was told of it |
 | src/executor/ext.rs:55 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
-| src/executor/ext.rs:67 | `Executor::flush_dropped_timers` | raw | ensures only that nothing but the reactor changes — takes the last dropped timer out of the wheel and drops its waker, which may run any code |
+| src/executor/ext.rs:67 | `Executor::flush_dropped_timers` | raw | ensures only that nothing but the reactor changes — takes the timers that other threads gave back, with a log entry for each, and the last dropped one, which is in the log already, out of the wheel, and drops their wakers, which may run any code. No proof covers that those given back are of this reactor (§2) |
 | src/executor/ext.rs:78 | `Executor::park_raw` | semantic | the reactor's park, once: up to 100 ms if `wait`, else not at all. Requires the stage for that, and ensures that it needs a new look to wait again. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the queue. Verified code logs the park |
 
 There is no axiom.
@@ -721,11 +732,11 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
-| src/timer.rs:114 | `numbers_static` | semantic | a reference to the static counter that gives each wheel its number; its ghost constant is `numbers()`. Only because a spec cannot name a static. What the counter guarantees is proven with vstd's atomics |
+| src/timer.rs:119 | `numbers_static` | semantic | a reference to the static counter that gives each wheel its number; its ghost constant is `numbers()`. Only because a spec cannot name a static. What the counter guarantees is proven with vstd's atomics |
 | src/wheel.rs:31 | `struct ExWaker` | view | tells Verus that `std::task::Waker` exists; opaque |
-| src/wheel.rs:3668 | `TimerWheel::slot_push` | semantic | requires `level_counts_wf()` and a count below `u64::MAX`; exactly slot `[level][slot]` gains the entry at the end; all other slots/fields unchanged; structural_wf preserved; `level_counts[level]` exactly +1, other levels unchanged |
-| src/wheel.rs:3702 | `TimerWheel::slot_swap_remove` | semantic | requires `level_counts_wf()`; returns element at `idx`; slot shrinks by 1 with swap-remove semantics; all other state unchanged; `level_counts[level]` exactly −1 |
-| src/wheel.rs:3749 | `TimerWheel::slot_drain` | semantic | requires `level_counts_wf()`; returns exactly the old slot contents; slot becomes empty; all other state unchanged; `level_counts[level]` exactly −len |
+| src/wheel.rs:3673 | `TimerWheel::slot_push` | semantic | requires `level_counts_wf()` and a count below `u64::MAX`; exactly slot `[level][slot]` gains the entry at the end; all other slots/fields unchanged; structural_wf preserved; `level_counts[level]` exactly +1, other levels unchanged |
+| src/wheel.rs:3707 | `TimerWheel::slot_swap_remove` | semantic | requires `level_counts_wf()`; returns element at `idx`; slot shrinks by 1 with swap-remove semantics; all other state unchanged; `level_counts[level]` exactly −1 |
+| src/wheel.rs:3754 | `TimerWheel::slot_drain` | semantic | requires `level_counts_wf()`; returns exactly the old slot contents; slot becomes empty; all other state unchanged; `level_counts[level]` exactly −len |
 | src/helpers.rs:5 | `wrapping_sub_u64` | semantic | if `a >= b` then result equals `a - b` (wrapping case unconstrained) |
 
 Everything about a timer's place, deadline and waker is verified (`timers_wf`): each entry has
