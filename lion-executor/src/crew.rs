@@ -85,7 +85,11 @@ impl Crew {
   /// Whoever is taken out will look into all queues.
   fn wake_any(&self) {
     if self.nobody_sleeps() { return; }
-    if let Some(one) = self.change(|sleepers| sleepers.pop()) { self.interrupts[one as usize].wake(); }
+    if let Some(one) = self.change(|sleepers| sleepers.pop()) {
+      #[cfg(feature = "steal-stats")]
+      crate::steal_stats::woke_a_sleeper();
+      self.interrupts[one as usize].wake();
+    }
   }
 }
 
@@ -124,6 +128,8 @@ impl Member {
     let Some(one) = one else { return };
     // Its reactor has called the waker, so it is awake, and has left the list by this.
     if on_own_thread && one == self.me { return LISTED.set(false); }
+    #[cfg(feature = "steal-stats")]
+    if one != self.me { crate::steal_stats::woke_a_sleeper(); }
     self.crew.interrupts[one as usize].wake();
   }
 }

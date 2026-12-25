@@ -18,6 +18,8 @@ use super::task::{drop_owner, drop_ref, LiveTask, OwnerToken, RefToken, TaskRef}
 use super::queues::WokenQueue;
 use super::task_state::{Flags, HeaderPerm, TaskShared, TaskSm};
 use crate::crew::before_poll;
+#[cfg(feature = "steal-stats")]
+use super::task_state::owner_in;
 use super::waker::with_task_context;
 use super::table::Table;
 use super::{PollResult, TID};
@@ -97,8 +99,14 @@ pub fn allocate<F: Future<Output = ()> + Send + 'static>(
     r.2@.pollable(),
 {
   let vtable = &TaskCell::<F>::VTABLE;
+  #[cfg(feature = "steal-stats")]
+  let born = owner_in(word.load(Tracked::assume_new()));
+  #[cfg(feature = "steal-stats")]
+  crate::steal_stats::spawned(crate::current::with_current(|entry| entry.is_some_and(|e| e.is_worker())));
   let cell = Box::new(TaskCell {
     header: TaskHeader { n_refs, vtable, ctx, word, flags, live_idx, ticket_issuer, id },
+    #[cfg(feature = "steal-stats")]
+    born,
     future: UnsafeCell::new(Some(future)),
   });
   (Box::into_raw(cell).cast(), Tracked::assume_new(), Tracked::assume_new())
@@ -182,7 +190,16 @@ pub fn poll_future(
   let task = ManuallyDrop::new(TaskRef::from_raw(ptr, Tracked::assume_new()));
   // Not for `block_on`'s future: that is polled after each tick, also if the worker found no task.
   // This thread holds no lock of a queue here: `next_task` and `put_loot` let go of it before they give the task.
-  before_poll(|| task.header().ctx.has_waiting());
+  before_poll(|| {
+    #[cfg(feature = "steal-stats")]
+    let start = std::time::Instant::now();
+    let r = task.header().ctx.has_waiting();
+    #[cfg(feature = "steal-stats")]
+    crate::steal_stats::looked_before_poll(start);
+    r
+  });
+  #[cfg(feature = "steal-stats")]
+  crate::steal_stats::polled(owner_in(task.header().word.load(Tracked::assume_new())), unsafe { (*ptr.cast::<TaskCell<()>>()).born });
   let poll = || with_task_context(&task, |cx| unsafe { ((*ptr).vtable.poll)(ptr, cx) });
   match catch_unwind(AssertUnwindSafe(poll)) {
     Ok(result) => (result.into(), None, Tracked::assume_new()),
@@ -299,6 +316,9 @@ impl TaskRef {
 #[repr(C)]
 struct TaskCell<F> {
   header: TaskHeader,
+  /// The worker whose queue the task joined first.
+  #[cfg(feature = "steal-stats")]
+  born: u16,
   /// `None` once finished.
   future: UnsafeCell<Option<F>>,
 }
