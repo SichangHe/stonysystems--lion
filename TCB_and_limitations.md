@@ -21,9 +21,11 @@ lion-timer-wheel 11, lion-slab 4, lion-utility 0. By trust kind: 42 `semantic`,
 are macro-generated, so a raw grep undercounts (118 attribute lines for 135
 items); the §3 tables plus the two macro-invocation lists are the authoritative
 inventory. Beyond these: one axiom and the plain-Rust glue of
-the task allocation (listed under lion-executor in §3), one `#[verifier::external]` item (`lion-slab
+the task allocation (listed under lion-executor in §3), the `#[verifier::external]` item (`lion-slab
 Slab::get_mut` — safe bounds-checked code, external only because Verus cannot
-express `&mut` returns), and the pinned Verus toolchain (`setup.sh`,
+express `&mut` returns),
+one short function of safe Rust that Verus skips (`PanicPayload::resume` in `lion-executor/src/types/task_raw.rs`, which goes on
+with a panic), and the pinned Verus toolchain (`setup.sh`,
 `verus.config`) with its Z3 solver.
 
 **Model↔implementation correspondence.** Event vocabulary and invariant
