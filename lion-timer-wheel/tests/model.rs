@@ -28,7 +28,7 @@ fn check(wheel: &TimerWheel, timer: &Arc<Timer>, deadline: u64, token: &Arc<Toke
 
 fn run(seed: u64, steps: usize) {
   let mut state = seed;
-  let mut wheel = TimerWheel::new();
+  let mut wheel = TimerWheel::new().unwrap();
   let mut now = 0;
   let mut live: BTreeMap<usize, (u64, Arc<Timer>, Arc<Token>)> = BTreeMap::new();
   for step in 0..steps {
@@ -88,7 +88,7 @@ fn agrees_with_a_map() {
 
 #[test]
 fn many_timers_in_one_slot() {
-  let mut wheel = TimerWheel::new();
+  let mut wheel = TimerWheel::new().unwrap();
   let mut timers: Vec<_> = (0..if cfg!(miri) { 200 } else { 5000 }).map(|_| wheel.new_timer()).collect();
   for timer in &timers {
     wheel.insert(timer.clone(), Ghost::assume_new(), 100, Waker::noop().clone());
@@ -108,7 +108,7 @@ fn many_timers_in_one_slot() {
 
 #[test]
 fn a_wheel_knows_its_timers() {
-  let mut wheels: Vec<_> = (0..5).map(|_| TimerWheel::new()).collect();
+  let mut wheels: Vec<_> = (0..5).map(|_| TimerWheel::new().unwrap()).collect();
   let timers: Vec<_> = wheels.iter_mut().map(|w| w.new_timer()).collect();
   for (i, wheel) in wheels.iter().enumerate() {
     for (j, timer) in timers.iter().enumerate() {

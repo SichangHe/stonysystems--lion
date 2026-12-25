@@ -10,9 +10,8 @@
 // concurrently in this process.
 
 use lion_executor::{spawn, Runtime};
-use lion_reactor::Duration;
 use lion_utility::net::{TcpListener, TcpStream, UdpSocket};
-use lion_utility::time::sleep;
+use lion_utility::time::{sleep, Duration};
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -79,6 +78,7 @@ async fn run_batch(batch: u64, echo_addr: std::net::SocketAddr) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no UDP")]
 fn id_churn_keeps_memory_bounded() {
   let warmup_batches: u64 = std::env::var("LION_BOUNDED_WARMUP")
     .ok().and_then(|v| v.parse().ok()).unwrap_or(20);

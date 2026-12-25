@@ -235,11 +235,13 @@ fn a_sleep_ends_in_the_runtime_that_polls_it() {
 
 /// As above, with the first socket of each runtime.
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no UDP")]
 fn a_socket_dropped_in_another_runtime_silences_no_other() {
   a_foreign_socket_leaves_the_own_one_alone(false);
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no UDP")]
 fn a_socket_polled_in_another_runtime_silences_no_other() {
   a_foreign_socket_leaves_the_own_one_alone(true);
 }
@@ -267,6 +269,7 @@ fn a_foreign_socket_leaves_the_own_one_alone(polls: bool) {
 
 /// Only its own runtime sees the event, as in Tokio. The waker is the one set last, in the other runtime.
 #[test]
+#[cfg_attr(miri, ignore = "Miri has no UDP")]
 fn a_socket_polled_in_another_runtime_is_woken_when_its_own_runs() {
   run(|| {
     let (first, second) = (Runtime::new().unwrap(), Runtime::new().unwrap());
@@ -281,4 +284,25 @@ fn a_socket_polled_in_another_runtime_is_woken_when_its_own_runs() {
     assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
     assert_eq!(first.block_on(receive).unwrap().0, 1);
   });
+}
+
+/// A spawn that is refused, as its runtime is being dropped, drops the future when nothing is borrowed.
+#[test]
+fn a_refused_future_may_build_a_runtime_when_dropped() {
+  struct Builds;
+  impl Drop for Builds {
+    fn drop(&mut self) { drop(Runtime::new().unwrap()); }
+  }
+  struct Spawns;
+  impl Drop for Spawns {
+    fn drop(&mut self) {
+      let builds = Builds;
+      drop(spawn(async move { let _builds = builds; }));
+    }
+  }
+  let rt = Runtime::new().unwrap();
+  let spawns = Spawns;
+  drop(rt.handle().spawn(async move { let _spawns = spawns; std::future::pending::<()>().await }));
+  rt.block_on(async { yield_now().await; yield_now().await });
+  drop(rt);
 }

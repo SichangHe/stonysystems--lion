@@ -1,15 +1,15 @@
 //! Timers and sockets that outlive the place where they were made.
 
 use lion_executor::Runtime;
-use lion_reactor::{Duration, Instant};
 use lion_utility::net::UdpSocket;
-use lion_utility::time::{sleep, Sleep};
+use lion_utility::task::yield_now;
+use lion_utility::time::{sleep, Duration, Instant, Sleep};
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
-const LONG: Duration = Duration { inner: 100_000 };
+const LONG: Duration = Duration::from_secs(100);
 
 struct Token;
 
@@ -59,7 +59,7 @@ fn a_sleep_moves_to_another_runtime() {
   let second = Runtime::new().unwrap();
   let mut sleep = started(&first, &token);
   second.block_on(async {
-    sleep.reset(Instant::now() + Duration::from_millis(2));
+    Pin::new(&mut sleep).reset(Instant::now() + Duration::from_millis(2));
     (&mut sleep).await;
   });
   drop((first, second, sleep));
@@ -86,10 +86,10 @@ fn a_finished_sleep_can_be_used_again() {
     for _ in 0..5 {
       (&mut sleep).await;
       let deadline = Instant::now() + Duration::from_millis(3);
-      sleep.reset(deadline);
+      Pin::new(&mut sleep).reset(deadline);
       (&mut sleep).await;
       assert!(Instant::now() >= deadline);
-      sleep.reset(Instant::now() + Duration::from_millis(1));
+      Pin::new(&mut sleep).reset(Instant::now() + Duration::from_millis(1));
     }
   });
 }
@@ -148,4 +148,27 @@ fn a_waker_in_a_dropped_runtime_may_own_a_sleep() {
   drop(runtime);
   assert_only_owner(&token);
   drop(outer);
+}
+
+/// The last sleep that was dropped leaves the reactor just before the next `park`.
+#[test]
+fn a_waker_that_goes_before_a_park_may_own_a_sleep() {
+  struct Owns { _sleep: Sleep, _token: Arc<Token> }
+  impl Wake for Owns {
+    fn wake(self: Arc<Self>) {}
+  }
+  let (inner, outer) = (Arc::new(Token), Arc::new(Token));
+  let runtime = Runtime::new().unwrap();
+  let owns = Arc::new(Owns { _sleep: started(&runtime, &inner), _token: outer.clone() });
+  let mut sleep = sleep(LONG);
+  let start = Instant::now();
+  runtime.block_on(async {
+    let waker = Waker::from(owns);
+    assert!(Pin::new(&mut sleep).poll(&mut Context::from_waker(&waker)).is_pending());
+    drop(waker);
+    drop(sleep);
+    while Arc::strong_count(&outer) > 1 && start.elapsed() < LONG / 10 { yield_now().await; }
+  });
+  assert_only_owner(&outer);
+  assert_only_owner(&inner);
 }
