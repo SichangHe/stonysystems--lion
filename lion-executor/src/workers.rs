@@ -3,7 +3,7 @@
 use crate::current::with_current;
 use crate::handle::InnerHandle;
 use crate::types::JoinHandle;
-use lion_reactor::ReactorId;
+use lion_reactor::{ReactorId, ResourceId, Timer};
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -100,6 +100,16 @@ impl Home {
   /// See `Workers::pick`.
   pub fn pick(&self) -> Option<&Worker> {
     self.0.pick()
+  }
+}
+
+/// For what `ReactorHandle::deregister_timer` gave back: if a worker of the current runtime has the timer, that one takes it out
+/// before its next sleep. Else it stays until its time.
+#[cold]
+pub fn give_back_timer(id: ResourceId, timer: Arc<Timer>) {
+  let Some(Home(workers)) = Home::here() else { return };
+  if let Some(worker) = workers.all().iter().find(|worker| worker.reactor.has_made(&timer)) {
+    worker.reactor.give_back(id, timer);
   }
 }
 

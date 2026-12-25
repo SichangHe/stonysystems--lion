@@ -11,9 +11,10 @@ use crate::io_resource::IoResource;
 use crate::spec::types::SourceView;
 use crate::types::{
   Duration, Interest, InterruptHandle, InterruptHandleInner, IoError, IoEvent, IoMode, IoResult,
-  Source,
+  ResourceId, Source,
 };
 use generational_slab::GenerationalSlab;
+use lion_timer_wheel::Timer;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use mio::unix::SourceFd;
@@ -21,7 +22,7 @@ use vstd::prelude::*;
 
 verus! {
 
-/// What a socket needs of its reactor, also on another thread or after the reactor is gone.
+/// What a socket or timer needs of its reactor, also on another thread or after the reactor is gone.
 #[verifier::external_body]
 pub struct IoDriver {
   registry: mio::Registry,
@@ -152,6 +153,7 @@ impl Registrations {
     let released = std::mem::take(&mut registered.released);
     // Not `take`: an empty slab would give the same numbers again, and a late `release` would then take out another resource.
     let abandoned = registered.resources.drain();
+    registered.timers = Vec::new();
     drop(registered);
     drop(released);
     abandoned.iter().for_each(|resource| resource.abandon());
@@ -217,6 +219,8 @@ struct Registered {
   resources: GenerationalSlab<Arc<IoResource>>,
   /// Deregistered, but the events of the last poll may still name them.
   released: Vec<Arc<IoResource>>,
+  /// Of this reactor, but dropped where it was not at hand. It has not deregistered them yet.
+  timers: Vec<(ResourceId, Arc<Timer>)>,
   /// Nothing will poll again.
   closed: bool,
 }
@@ -271,6 +275,18 @@ impl IoDriver {
     if !registered.closed {
       registered.released.extend(registration);
     }
+  }
+
+  /// `timer` must be of this reactor, and dropped by who waited for it.
+  pub(crate) fn give_back(&self, id: ResourceId, timer: Arc<Timer>) {
+    let mut registered = lock(&self.registered);
+    if !registered.closed {
+      registered.timers.push((id, timer));
+    }
+  }
+
+  pub(crate) fn take_timers(&self) -> Vec<(ResourceId, Arc<Timer>)> {
+    std::mem::take(&mut lock(&self.registered).timers)
   }
 }
 

@@ -40,6 +40,11 @@ impl Timer {
   pub closed spec fn id(&self) -> TimerId {
     (self.wheel, self.place.id())
   }
+
+  /// `TimerWheel::number` of the wheel that made it.
+  pub fn wheel(&self) -> u64 {
+    self.wheel
+  }
 }
 
 /// Shows which wheel has a number. A wheel is named by the `Loc` of its `TimerPlaces::made`.
@@ -218,6 +223,10 @@ impl TimerPlaces {
       }
     }
     None
+  }
+
+  pub(crate) fn number(&self) -> u64 {
+    self.number
   }
 
   pub(crate) fn new_timer(&mut self) -> (r: Arc<Timer>)
