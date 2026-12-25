@@ -3,7 +3,7 @@
 use lion::runtime::MultiRuntime;
 use lion::RuntimeBuilder;
 use std::future::{poll_fn, Future};
-use std::sync::{mpsc, Arc, Barrier, Mutex};
+use std::sync::{mpsc, Arc, Barrier, Mutex, OnceLock};
 use std::task::{Poll, Waker};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
@@ -87,15 +87,15 @@ impl Gate {
   }
 }
 
-fn check(times: &[Duration]) {
-  check_most(times, 0);
+fn is_late(time: &Duration) -> bool {
+  *time >= Duration::from_millis(60)
 }
 
-fn check_most(times: &[Duration], may_be_late: usize) {
-  let worst = times.iter().max().unwrap();
-  let n_late = times.iter().filter(|time| **time >= Duration::from_millis(60)).count();
+fn check(times: &[Duration]) {
+  let worst = times.iter().max();
+  let n_late = times.iter().filter(|time| is_late(time)).count();
   println!("{n_late} of {} rounds late, worst: {worst:?}", times.len());
-  if !cfg!(miri) { assert!(n_late <= may_be_late, "{n_late} late, worst: {worst:?}"); }
+  if !cfg!(miri) { assert_eq!(n_late, 0, "worst: {worst:?}"); }
 }
 
 /// Two tasks of one worker are woken while all sleep. The worker takes one, and another worker must come for the second.
@@ -186,46 +186,73 @@ fn at_one_worker(runtime: &MultiRuntime, n: usize, run: impl Fn(usize) + Clone +
 
 /// With limit 1: a task wakes one that waits at its own worker, and nobody is told. Then another task joins, in one of these ways. As the first poll goes on
 /// until both run, two workers must come.
+///
+/// One case may be late: a worker that happens to be awake steals the first task just before the second comes. Then only one waits, as the limit allows, and
+/// nobody is woken. This came in 6 of about 17,800 rounds with a wake from outside. A trace of one more showed why: that worker had been woken before the round
+/// and got no CPU for 3.5 ms. It stole the first task 0.8 us before the second came, and began to poll it 0.1 us after.
+///
+/// So a late round is allowed only if the first task began at most `AWAKE` after the second came. A thief has a task in its hands for about 0.6 us before the poll.
+/// A worker that is woken only for the second task needs 3 to 5 us for the system call alone. One way to fail by chance is left: the system takes the CPU
+/// from the thief just between the theft and the poll.
 #[test]
 fn an_own_wake_that_tells_nobody_is_made_up_for() {
+  const AWAKE: Duration = Duration::from_micros(3);
   let runtime = MultiRuntime::with_workers(3, RuntimeBuilder::new().wake_limit(1)).unwrap();
   for way in ["wake, spawn", "spawn, wake", "wake, wake", "wake, then a wake from outside"] {
-    let times: Vec<_> = (0..if cfg!(miri) { 1 } else { 30 }).map(|_| {
+    let mut n_allowed = 0;
+    let times: Vec<_> = (0..if cfg!(miri) { 1 } else { 30 }).filter_map(|_| {
+      // When the second task comes, and when the first of the two begins.
+      let (second, begun) = (Arc::new(OnceLock::new()), Arc::new(OnceLock::new()));
+      let now = |at: &OnceLock<Instant>| { at.get_or_init(Instant::now); };
       // This thread, too.
       let all = Arc::new(Barrier::new(4));
       let (tx, rx) = mpsc::channel();
       let ours = Arc::new(Mutex::new(Vec::<Arc<Gate>>::new()));
-      let (a, o) = (all.clone(), ours.clone());
+      let (a, o, s, b) = (all.clone(), ours.clone(), second.clone(), begun.clone());
       let (gates, end) = at_one_worker(&runtime, 3, move |number| {
         if number == 0 {
-          let spawn = || { let all = a.clone(); drop(lion::spawn(async move { all.wait(); })) };
+          let spawn = || {
+            let (all, begun) = (a.clone(), b.clone());
+            drop(lion::spawn(async move { now(&begun); all.wait(); }))
+          };
           let gates = o.lock().unwrap().clone();
           match way {
-            "wake, spawn" => { gates[1].open(); spawn(); },
-            "spawn, wake" => { spawn(); gates[1].open(); },
-            "wake, wake" => { gates[1].open(); gates[2].open(); },
+            "wake, spawn" => { gates[1].open(); now(&s); spawn(); },
+            "spawn, wake" => { spawn(); now(&s); gates[1].open(); },
+            "wake, wake" => { gates[1].open(); now(&s); gates[2].open(); },
             _ => { gates[1].open(); tx.send(()).unwrap(); },
           }
         }
         // The third gate opens only at the end, if this way does not need it.
-        if number < 2 || matches!(way, "wake, wake" | "wake, then a wake from outside") { a.wait(); }
+        if number < 2 || matches!(way, "wake, wake" | "wake, then a wake from outside") {
+          if number > 0 { now(&b); }
+          a.wait();
+        }
       });
       *ours.lock().unwrap() = gates.clone();
       let start = Instant::now();
       gates[0].open();
       if way.ends_with("outside") {
         rx.recv().unwrap();
+        now(&second);
         gates[2].open();
       }
       all.wait();
       let time = start.elapsed();
       end();
-      time
+      let was_awake = *begun.get().unwrap() <= *second.get().unwrap() + AWAKE;
+      if is_late(&time) {
+        let at = |at: &OnceLock<Instant>| *at.get().unwrap() - start;
+        println!("{way}: {time:?}, the second came at {:?}, the first began at {:?}, allowed: {was_awake}", at(&second), at(&begun));
+        if was_awake {
+          n_allowed += 1;
+          return None;
+        }
+      }
+      Some(time)
     }).collect();
-    print!("{way}: ");
-    // With the right code, 0 of 9,000 rounds were late. One is allowed for a case found by reading, not seen: a worker that is awake takes the first task
-    // just before the second comes. Then only one waits, as this limit allows.
-    check_most(&times, if way.ends_with("outside") { 1 } else { 0 });
+    print!("{way}: {n_allowed} late, but one was awake; ");
+    check(&times);
   }
 }
 
