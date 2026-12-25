@@ -240,6 +240,39 @@ fn a_panicking_destructor_does_not_keep_other_futures_alive() {
   assert_eq!(count.load(Ordering::SeqCst), 2);
 }
 
+/// The only waker goes during the poll. The worker's own reference keeps the task until the poll is over. Run this under
+/// Miri, which sees a use of freed memory.
+#[test]
+fn a_poll_outlives_the_last_waker() {
+  let runtime = Runtime::new().unwrap();
+  let is_done = Arc::new(AtomicUsize::new(0));
+  let is_done2 = is_done.clone();
+  runtime.block_on(async move {
+    let mut n_polls = 0;
+    let mut kept = None;
+    let mut data = Box::new(0);
+    // Without its handle, nothing else has a waker.
+    drop(spawn(poll_fn(move |cx| {
+      n_polls += 1;
+      // One that this poll cloned, and one from the last poll.
+      drop(cx.waker().clone());
+      drop(kept.take());
+      *data += n_polls;
+      if n_polls == 3 {
+        is_done2.store(*data, Ordering::SeqCst);
+        return Poll::Ready(());
+      }
+      kept = Some(cx.waker().clone());
+      cx.waker().wake_by_ref();
+      Poll::Pending
+    })));
+    while is_done.load(Ordering::SeqCst) == 0 {
+      yield_now().await;
+    }
+    assert_eq!(is_done.load(Ordering::SeqCst), 6);
+  });
+}
+
 /// Two runtimes are on one thread; neither may poll the other's tasks.
 #[test]
 fn runtimes_on_one_thread_do_not_poll_each_others_tasks() {
