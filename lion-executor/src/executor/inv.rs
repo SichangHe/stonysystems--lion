@@ -18,13 +18,16 @@ impl Executor {
     self.ids@.live().contains(id)
   }
 
-  /// The executor took this unfinished task out of the queue for a poll.
-  pub open spec fn polls(self, turn: Turn) -> bool {
-    &&& turn.wf() && turn.pollable()
+  /// The executor took this unfinished task out of the queue for a poll that it has not ended yet.
+  pub open spec fn is_open(self, turn: Turn) -> bool {
+    &&& turn.wf()
     &&& self.seen@.value().polling == Some(turn.header())
     &&& self.live(turn.id())
     &&& forall |i: int| 0 <= i < self.seen@.value().queue.len() ==>
           (#[trigger] self.seen@.value().queue[i]).id != turn.id()
+    // Its poll uses up the first entry of the queue.
+    &&& self.inv_with(drop_n(self.queue(), 1))
+    &&& poll_ok_at(self.log@, self.log@.len() as int, turn.id(), 1)
   }
 
   /// The queue of IDs that the log implies.

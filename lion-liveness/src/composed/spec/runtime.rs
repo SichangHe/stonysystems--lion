@@ -21,8 +21,7 @@ pub type Wid = int;
 
 pub ghost struct WorkerLogs {
   /// The log of the worker's queue. Any thread writes `Joined` there, under the lock of the queue, when it puts a task into it. A
-  /// wake and the joining of the queue are one step, as a task's flags lie under the same lock. PLANNED: the code still has atomic
-  /// flags and writes one more event before, at the wake. The theorem does not look at that one.
+  /// wake and the joining of the queue are one step, as a task's flags lie under the same lock.
   pub queue: Seq<QueueEvent>,
   /// The worker's own log. It has the worker's steps, and a copy of the queue's log as far as the worker has seen it.
   pub worker: ExecutorLog,

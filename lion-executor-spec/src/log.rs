@@ -35,21 +35,6 @@ pub open spec fn task_joins_at(l: Log, i: int, tid: TID) -> bool {
   0 <= i < l.len() && joins(l[i], tid)
 }
 
-pub open spec fn is_waking_at(l: Log, i: int, tid: TID) -> bool {
-  0 <= i < l.len() && l[i] == ExecutorEvent::Queue(QueueEvent::Waking(tid))
-}
-
-/// tid is on its way into the queue: a thread won its wake and has not put it there yet.
-pub open spec fn on_its_way(l: Log, tid: TID) -> bool {
-  exists |w: int| #[trigger] is_waking_at(l, w, tid) && !joins_after(l, w, tid)
-}
-
-/// tid joins, as woken, after event w.
-pub open spec fn joins_after(l: Log, w: int, tid: TID) -> bool {
-  exists |j: int| w < j < l.len()
-    && #[trigger] l[j] == ExecutorEvent::Queue(QueueEvent::Joined(Joined { id: tid, how: How::Woken }))
-}
-
 // === Tick window helpers ===
 
 pub open spec fn no_tick_begin_between(l: Log, start: int, end: int) -> bool {

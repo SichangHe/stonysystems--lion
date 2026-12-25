@@ -1,7 +1,6 @@
 mod new;
 mod tick;
 mod next_task;
-mod poll_task;
 mod park;
 mod ext;
 mod inv;

@@ -41,15 +41,9 @@ pub enum OutboundCall {
 }
 
 /// What happens to the worker's queue, besides that the worker takes the first task for a poll.
-/// Any thread does the first two, in this order. The worker sees them when it next locks the
-/// queue, and its log names them from then on.
+/// Any thread lets tasks join. The worker sees that when it next locks the queue, and its log names it from then on.
 pub enum QueueEvent {
-  /// A thread won the wake of this task: it was idle, and nobody else will put it into the queue.
-  /// This comes in the same step as the win. The task joins in a later one, and the system may
-  /// hold the thread up in between. If a wake or a yield came during a poll, the worker wins it
-  /// in the step that ends the poll.
-  Waking(TID),
-  /// A task got its place at the back.
+  /// A task got its place at the back. One that was woken was idle until this step, or its poll ended in it.
   Joined(Joined),
   /// The worker looked, and nothing was there.
   FoundEmpty,

@@ -530,40 +530,87 @@ impl Turn {
     self.token@.future.pollable()
   }
 
-  pub open(super) spec fn finished(self) -> bool {
-    self.token@.future.finished()
-  }
-
   /// The receipt is for this very poll.
   pub open spec fn has_receipt(self, polled: Polled) -> bool {
     polled.ticket_issuer() == self.header().value().ticket_issuer@ && polled.turn() == self.turn()
   }
 
-  /// Drops the future of a task that finished, and gives the reference back. If the destructor panicked, the caller must
-  /// continue the panic. It is code of the user, so the caller must not have the lock.
-  pub fn retire(self) -> Option<PanicPayload>
+  /// This very poll was the last.
+  pub open spec fn has_finished(self, finished: Option<Finished>) -> bool {
+    finished matches Some(f) && f.ticket_issuer() == self.header().value().ticket_issuer@ && f.turn() == self.turn()
+  }
+
+  /// Gives the reference of a finished task back, which may free the task. The caller must not have the lock.
+  pub fn retire(self)
     requires self.wf(),
   {
     let Turn { ptr, token, accepted: _ } = self;
-    drop_owner(ptr, token)
+    retire(ptr, token)
   }
 
-  /// Polls the task, without the lock. If the future panicked, the caller must continue the panic, but first end the
-  /// poll.
-  pub fn poll(&mut self) -> (r: (PollResult<()>, Option<PanicPayload>, Tracked<Polled>))
+  /// Polls the task, and drops its future if it finished. Both run code of the user, so the caller must not have the
+  /// lock.
+  pub fn poll(self) -> (r: Ended)
     requires
-      old(self).wf() && old(self).pollable(),
+      self.wf() && self.pollable(),
     ensures
-      final(self).wf(),
-      final(self).header() == old(self).header() && final(self).turn() == old(self).turn(),
-      r.0 == PollResult::<()>::Ready(()) && final(self).finished()
-        || r.0 == PollResult::<()>::Pending && final(self).pollable(),
-      final(self).has_receipt(r.2@),
+      r.wf(),
+      r.turn.header() == self.header(),
   {
-    let ptr = self.ptr;
-    let tracked OwnerToken { shared, owner, future, turn } = self.token.borrow_mut();
-    poll_future(
-      ptr, Tracked(&*shared), Tracked(&*owner), Tracked(self.accepted.borrow()), Tracked(future), Tracked(&*turn))
+    let Turn { ptr, token: Tracked(token), accepted: Tracked(accepted) } = self;
+    let tracked OwnerToken { shared, owner, mut future, turn } = token;
+    let (result, panic, polled) = poll_future(
+      ptr, Tracked(&shared), Tracked(&owner), Tracked(&accepted), Tracked(&mut future), Tracked(&turn));
+    let mut panic = panic;
+    let tracked mut finished = None;
+    if let PollResult::Ready(()) = result {
+      proof { finished = Some(Finished::new(&future, &turn)); }
+      let drop_panic = drop_future(ptr, Tracked(shared.sm.owner_guards_header(owner.value(), &owner)), Tracked(&mut future));
+      panic = PanicPayload::first(panic, drop_panic);
+    }
+    let turn = Turn { ptr, token: Tracked(OwnerToken { shared, owner, future, turn }), accepted: Tracked(accepted) };
+    Ended { turn, result, panic, polled, finished: Tracked(finished) }
+  }
+}
+
+/// Shows that a task's future finished in the task's turn number `turn()`. The future may be dropped since.
+pub tracked struct Finished {
+  ghost ticket_issuer: InstanceId,
+  ghost turn: nat,
+}
+
+impl Finished {
+  pub closed spec fn ticket_issuer(self) -> InstanceId {
+    self.ticket_issuer
+  }
+
+  pub closed spec fn turn(self) -> nat {
+    self.turn
+  }
+
+  proof fn new(tracked future: &FuturePerm, tracked turn: &TaskSm::turn) -> (tracked r: Self)
+    requires future.finished(),
+    ensures r.ticket_issuer() == turn.instance_id() && r.turn() == turn.value(),
+  {
+    Finished { ticket_issuer: turn.instance_id(), turn: turn.value() }
+  }
+}
+
+/// A turn whose poll is over, but which the queue still counts as running: see `Locked::end_poll`.
+pub struct Ended {
+  pub turn: Turn,
+  pub result: PollResult<()>,
+  /// From the poll or from the future's destructor. Whoever ends the poll must continue it afterwards.
+  pub panic: Option<PanicPayload>,
+  pub polled: Tracked<Polled>,
+  pub finished: Tracked<Option<Finished>>,
+}
+
+impl Ended {
+  pub open spec fn wf(self) -> bool {
+    &&& self.turn.wf() && self.turn.has_receipt(self.polled@)
+    &&& self.result == PollResult::<()>::Ready(()) && self.turn.has_finished(self.finished@)
+      || self.result == PollResult::<()>::Pending && self.turn.pollable()
   }
 }
 
