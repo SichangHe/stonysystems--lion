@@ -1,0 +1,254 @@
+//! One timer: a single reference-counted allocation, held by whoever waits for it and, while
+//! it is in the wheel, by the wheel's entry for it.
+//!
+//! It knows where that entry is. Only the wheel that made the timer can use this, through the
+//! permission that it keeps in `TimerPlaces`.
+
+use crate::wheel::{WheelPos, NOWHERE};
+use std::sync::Arc;
+use vstd::atomic_ghost::AtomicU64;
+use vstd::atomic_with_ghost;
+use vstd::cell::pcell::{PCell, PointsTo};
+use vstd::cell::CellId;
+use vstd::prelude::*;
+use vstd::resource::map::{GhostMapAuth, GhostPersistentPointsTo};
+use vstd::resource::Loc;
+
+verus! {
+
+pub struct Timer {
+  /// The number of its wheel.
+  wheel: u64,
+  /// `NOWHERE` if the wheel has no entry for the timer.
+  place: PCell<WheelPos>,
+  /// Which wheel has that number, and that it made this timer.
+  made_by: Tracked<(WheelNumber, GhostPersistentPointsTo<CellId, ()>)>,
+}
+
+impl Timer {
+  #[verifier::type_invariant]
+  spec fn wf(self) -> bool {
+    &&& self.made_by@.0.is(self.wheel)
+    &&& self.made_by@.1.id() == self.made_by@.0.wheel()
+    &&& self.made_by@.1.key() == self.place.id()
+  }
+
+  /// Tells timers apart, also after they are freed.
+  pub closed spec fn id(&self) -> CellId {
+    self.place.id()
+  }
+}
+
+/// Shows which wheel has a number. A wheel is named by the `Loc` of its `TimerPlaces::made`.
+pub tracked struct WheelNumber {
+  tracked entry: GhostPersistentPointsTo<u64, Loc>,
+}
+
+impl WheelNumber {
+  #[verifier::type_invariant]
+  spec fn wf(self) -> bool {
+    self.entry.id() == numbers()
+  }
+
+  spec fn is(self, number: u64) -> bool {
+    self.entry.key() == number
+  }
+
+  spec fn wheel(self) -> Loc {
+    self.entry.value()
+  }
+
+  proof fn duplicate(tracked &self) -> (tracked r: Self)
+    ensures r.entry@ == self.entry@,
+  {
+    use_type_invariant(self);
+    WheelNumber { entry: self.entry.duplicate() }
+  }
+
+  proof fn agree(tracked &self, tracked other: &Self, number: u64)
+    requires
+      self.is(number),
+      other.is(number),
+    ensures
+      self.wheel() == other.wheel(),
+  {
+    use_type_invariant(self);
+    use_type_invariant(other);
+    let tracked mut mine = self.entry.duplicate();
+    mine.intersection_agrees(&other.entry);
+  }
+}
+
+struct Numbers;
+
+impl vstd::atomic_ghost::AtomicInvariantPredicate<Loc, u64, GhostMapAuth<u64, Loc>> for Numbers {
+  closed spec fn atomic_inv(k: Loc, next: u64, taken: GhostMapAuth<u64, Loc>) -> bool {
+    taken.id() == k && forall |n: u64| #[trigger] taken@.contains_key(n) ==> n < next
+  }
+}
+
+/// The next number for a wheel.
+exec static NUMBERS: AtomicU64<Loc, GhostMapAuth<u64, Loc>, Numbers>
+  ensures NUMBERS.well_formed(),
+{
+  let tracked (taken, _) = GhostMapAuth::new(Map::empty());
+  AtomicU64::new(Ghost(taken.id()), 0, Tracked(taken))
+}
+
+/// `NUMBERS.constant()`: a spec cannot read a static.
+uninterp spec fn numbers() -> Loc;
+
+#[verifier::external_body]
+#[inline(always)]
+fn numbers_static() -> (r: &'static AtomicU64<Loc, GhostMapAuth<u64, Loc>, Numbers>)
+  ensures
+    r.well_formed(),
+    r.constant() == numbers(),
+{
+  &NUMBERS
+}
+
+/// Where the entries of all timers of one wheel are.
+pub struct TimerPlaces {
+  number: u64,
+  is_number: Tracked<WheelNumber>,
+  made: Tracked<GhostMapAuth<CellId, ()>>,
+  places: Tracked<Map<CellId, PointsTo<WheelPos>>>,
+}
+
+/// By `Timer::id`, for every timer that this wheel ever made.
+impl View for TimerPlaces {
+  type V = Map<CellId, WheelPos>;
+
+  closed spec fn view(&self) -> Map<CellId, WheelPos> {
+    self.places@.map_values(|p: PointsTo<WheelPos>| *p.value())
+  }
+}
+
+impl TimerPlaces {
+  /// The wheel has an entry for this timer.
+  pub open spec fn holds(&self, timer: CellId) -> bool {
+    self@.contains_key(timer) && self@[timer] != NOWHERE
+  }
+
+  pub closed spec fn wf(self) -> bool {
+    &&& self.is_number@.is(self.number)
+    &&& self.is_number@.wheel() == self.made@.id()
+    &&& self.made@@.dom() == self.places@.dom()
+    &&& forall |c: CellId| #[trigger] self.places@.contains_key(c) ==> self.places@[c].id() == c
+  }
+
+  /// Never returns if there are no numbers left.
+  #[verifier::exec_allows_no_decreases_clause]
+  pub(crate) fn new() -> (r: Self)
+    ensures
+      r.wf(),
+      r@ == Map::<CellId, WheelPos>::empty(),
+  {
+    let tracked (made, _) = GhostMapAuth::new(Map::empty());
+    let next = numbers_static();
+    loop
+      invariant
+        made@ == Map::<CellId, ()>::empty(),
+        next.well_formed(),
+        next.constant() == numbers(),
+    {
+      let number = next.load();
+      if number < u64::MAX {
+        let tracked mut is_number = None;
+        let result = atomic_with_ghost!(
+          next => compare_exchange_weak(number, number + 1);
+          returning result;
+          ghost taken => {
+            if result is Ok {
+              is_number = Some(WheelNumber { entry: taken.insert(number, made.id()).persist() });
+            }
+          }
+        );
+        if result.is_ok() {
+          let r = TimerPlaces {
+            number,
+            is_number: Tracked(is_number.tracked_unwrap()),
+            made: Tracked(made),
+            places: Tracked(Map::tracked_empty()),
+          };
+          assert(r@ =~= Map::<CellId, WheelPos>::empty());
+          return r;
+        }
+      }
+    }
+  }
+
+  pub(crate) fn new_timer(&mut self) -> (r: Arc<Timer>)
+    requires old(self).wf(),
+    ensures
+      final(self).wf(),
+      !old(self)@.contains_key(r.id()),
+      final(self)@ == old(self)@.insert(r.id(), NOWHERE),
+  {
+    let (place, Tracked(mut perm)) = PCell::new(NOWHERE);
+    let ghost id = place.id();
+    proof {
+      if self.places@.contains_key(id) {
+        perm.is_exclusive(self.places.borrow().tracked_borrow(id));
+      }
+      assert(!self.made@@.contains_key(id)) by {
+        assert(self.made@@.dom().contains(id) == self.places@.dom().contains(id));
+      }
+    }
+    let tracked made = self.made.borrow_mut().insert(id, ()).persist();
+    proof {
+      self.places.borrow_mut().tracked_insert(id, perm);
+      assert(self.made@@.dom() =~= self.places@.dom());
+      assert(self@ =~= old(self)@.insert(id, NOWHERE));
+    }
+    let tracked made_by = (self.is_number.borrow().duplicate(), made);
+    Arc::new(Timer { wheel: self.number, place, made_by: Tracked(made_by) })
+  }
+
+  #[inline(always)]
+  pub(crate) fn owns(&self, timer: &Timer) -> (r: bool)
+    requires self.wf(),
+    ensures r ==> self@.contains_key(timer.id()),
+  {
+    proof {
+      use_type_invariant(timer);
+      if timer.wheel == self.number {
+        self.is_number.borrow().agree(&timer.made_by.borrow().0, self.number);
+        timer.made_by.borrow().1.agree(self.made.borrow());
+        assert(self.made@@.dom().contains(timer.id()));
+      }
+    }
+    timer.wheel == self.number
+  }
+
+  #[inline(always)]
+  pub(crate) fn get(&self, timer: &Timer) -> (r: WheelPos)
+    requires
+      self.wf(),
+      self@.contains_key(timer.id()),
+    ensures r == self@[timer.id()],
+  {
+    timer.place.read(Tracked(self.places.borrow().tracked_borrow(timer.id())))
+  }
+
+  #[inline(always)]
+  pub(crate) fn set(&mut self, timer: &Timer, place: WheelPos)
+    requires
+      old(self).wf(),
+      old(self)@.contains_key(timer.id()),
+    ensures
+      final(self).wf(),
+      final(self)@ == old(self)@.insert(timer.id(), place),
+  {
+    let tracked mut perm = self.places.borrow_mut().tracked_remove(timer.id());
+    timer.place.write(Tracked(&mut perm), place);
+    proof {
+      self.places.borrow_mut().tracked_insert(timer.id(), perm);
+      assert(self.places@.dom() =~= old(self).places@.dom());
+      assert(self@ =~= old(self)@.insert(timer.id(), place));
+    }
+  }
+}
+
+}

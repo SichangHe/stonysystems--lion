@@ -11,7 +11,6 @@ vstd = "=0.0.0-2026-12-20-0236"
 lion-framework-spec = { path = "../lion-framework-spec", package = "lion-framework-spec" }
 lion-reactor-spec = { path = "../lion-reactor-spec", package = "lion-reactor-spec" }
 lion-utility-spec = { path = "../lion-utility/lion-utility-spec", package = "lion-utility-spec" }
-lion-slab = { path = "../lion-slab", package = "lion-slab" }
 lion-timer-wheel = { path = "../lion-timer-wheel", package = "lion-timer-wheel" }
 mio = { version = "1.0", features = ["os-poll", "net"] }
 

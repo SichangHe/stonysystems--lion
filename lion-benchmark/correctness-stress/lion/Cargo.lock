@@ -245,7 +245,6 @@ version = "0.1.0"
 dependencies = [
  "lion-framework-spec",
  "lion-reactor-spec",
- "lion-slab",
  "lion-timer-wheel",
  "lion-utility-spec",
  "mio",
@@ -258,13 +257,6 @@ version = "0.1.0"
 dependencies = [
  "lion-framework-spec",
  "lion-utility-spec",
- "vstd",
-]
-
-[[package]]
-name = "lion-slab"
-version = "0.1.0"
-dependencies = [
  "vstd",
 ]
 

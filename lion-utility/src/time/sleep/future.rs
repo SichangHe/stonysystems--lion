@@ -9,16 +9,19 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use lion_reactor::{Duration, Instant, ReactorHandle, ResourceId, Waker, IoResult};
+use lion_reactor::{Duration, Instant, ReactorHandle, ResourceId, Timer, Waker, IoResult};
+use std::sync::Arc;
 use crate::time::sleep::kernel::{SleepKernel, SleepAction};
 
 pub struct Sleep {
   kernel: SleepKernel,
+  /// The timer registered last, with its id.
+  timer: Option<(ResourceId, Arc<Timer>)>,
 }
 
 impl Sleep {
   pub fn new(deadline: Instant) -> Self {
-    Sleep { kernel: SleepKernel::new(deadline.inner) }
+    Sleep { kernel: SleepKernel::new(deadline.inner), timer: None }
   }
 
   pub fn until(deadline: Instant) -> Self {
@@ -33,10 +36,15 @@ impl Sleep {
     Instant { inner: self.kernel.deadline }
   }
 
-  pub fn reset(&mut self, deadline: Instant) {
-    if let Some(rid) = self.kernel.rid {
-      ReactorHandle::new().deregister_timer(ResourceId(rid));
+  #[inline]
+  fn release_timer(&mut self) {
+    if let Some((rid, timer)) = self.timer.take() {
+      ReactorHandle::new().deregister_timer(rid, timer);
     }
+  }
+
+  pub fn reset(&mut self, deadline: Instant) {
+    self.release_timer();
     self.kernel.reset_step(deadline.inner);
   }
 }
@@ -76,9 +84,7 @@ impl Future for Sleep {
       None
     } else {
       let handle = ReactorHandle::new();
-      if let Some(rid) = this.kernel.rid {
-        handle.deregister_timer(ResourceId(rid));
-      }
+      this.release_timer();
       // NOTE: logically this should be `create_reactor_waker_for_current()`, so that
       // a timer expiry reaches the executor through the ReactorWake queue like every
       // other reactor-owned wakeup — that is what `net::tcp` and `net::udp` do when
@@ -91,7 +97,10 @@ impl Future for Sleep {
       let waker = Waker::from_std(cx.waker().clone());
       let deadline = Instant { inner: this.kernel.deadline };
       match handle.register_timer(deadline, waker) {
-        IoResult::Ok(rid) => Some(rid.0),
+        IoResult::Ok((rid, timer)) => {
+          this.timer = Some((rid, timer));
+          Some(rid.0)
+        }
         IoResult::Err(_) => None,
       }
     };
@@ -110,9 +119,7 @@ impl Future for Sleep {
 
 impl Drop for Sleep {
   fn drop(&mut self) {
-    if let Some(rid) = self.kernel.rid {
-      ReactorHandle::new().deregister_timer(ResourceId(rid));
-    }
+    self.release_timer();
     self.kernel.drop_step();
   }
 }

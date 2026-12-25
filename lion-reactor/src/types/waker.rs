@@ -4,17 +4,18 @@ use crate::spec::types::WakerView;
 
 verus! {
 
-#[verifier::external_body]
 pub struct Waker {
-  pub(crate) inner: StdWaker,
+  pub inner: StdWaker,
 }
+
+/// Whom a waker wakes.
+pub uninterp spec fn wakes(waker: StdWaker) -> WakerView;
 
 impl View for Waker {
   type V = WakerView;
 
-  #[verifier::external_body]
-  spec fn view(&self) -> WakerView {
-    unimplemented!()
+  open spec fn view(&self) -> WakerView {
+    wakes(self.inner)
   }
 }
 
@@ -30,10 +31,12 @@ impl Clone for Waker {
   }
 }
 
-} // end verus!
-
 impl Waker {
-  pub fn from_std(waker: StdWaker) -> Self {
+  pub fn from_std(waker: StdWaker) -> (result: Self)
+    ensures result@ == wakes(waker),
+  {
     Waker { inner: waker }
   }
 }
+
+} // end verus!
