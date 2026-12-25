@@ -155,6 +155,11 @@ theorems:
     after a look that saw a task (`Executor::may_steal`), is so by reading. Miri tests a copy of these steps (`crew.rs`, 32 seeds), and finds each of
     them turned round. `lion/tests/wakes_end_sleeps.rs` tests the real ones, and `steal_tests.rs` that nobody overlooks what a thief brought.
     With one worker or `never_steal` there is no crew.
+  - **A worker whose `block_on` future is woken again before each sleep never steals**, as it never looks at the others. The workers of `MultiRuntime` wait there
+    only for the end of the runtime, and `MultiRuntime::block_on` runs on a thread that is no worker. So this concerns only who calls `RuntimeBuilder::start_worker`
+    in `lion-executor`. Its own tasks and `block_on` run as always, and other workers may steal from it.
+  - **Known cost:** a worker that has polled its last task goes through `Executor::park` before it steals, without waiting there. That is one
+    system call and a few locks more for each theft, together about 0.4 to 1.1 us.
   - **`poll_future` first looks into the queues, if `crew.rs` asks for it** (`Table::has_waiting`): only their lengths, one lock after the other. It promises
     nothing of this, and no proof uses it. No lock is held then, and no code of the user runs in the look: by reading.
   - A panic while a thread holds the lock of a queue would leave it locked for ever, and whoever wants it then waits. Nothing in a hold is known to panic.
