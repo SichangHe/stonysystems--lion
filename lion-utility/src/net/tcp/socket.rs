@@ -5,18 +5,63 @@
 // `verus::trusted`.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
+use crate::net::options::packet_options;
 use crate::net::tcp::listener::TcpListener;
-use crate::net::tcp::stream::{Connect, TcpStream};
+use crate::net::tcp::stream::TcpStream;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::io::Result;
 use std::net::SocketAddr;
-use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, RawFd};
+use std::time::Duration;
+use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, RawFd};
 
+#[derive(Debug)]
 pub struct TcpSocket {
   inner: Socket,
 }
 
+packet_options!(TcpSocket);
+
+macro_rules! options {
+  ($($get:ident = $system_get:ident -> $Got:ty, $set:ident = $system_set:ident($Set:ty);)*) => {
+    impl TcpSocket {$(
+      pub fn $get(&self) -> Result<$Got> {
+        self.inner.$system_get()?.try_into().map_err(std::io::Error::other)
+      }
+
+      pub fn $set(&self, value: $Set) -> Result<()> {
+        self.inner.$system_set(value.try_into().map_err(std::io::Error::other)?)
+      }
+    )*}
+  };
+}
+
+options! {
+  keepalive = keepalive -> bool, set_keepalive = set_keepalive(bool);
+  reuseaddr = reuse_address -> bool, set_reuseaddr = set_reuse_address(bool);
+  reuseport = reuse_port -> bool, set_reuseport = set_reuse_port(bool);
+  nodelay = nodelay -> bool, set_nodelay = set_nodelay(bool);
+  send_buffer_size = send_buffer_size -> u32, set_send_buffer_size = set_send_buffer_size(u32);
+  recv_buffer_size = recv_buffer_size -> u32, set_recv_buffer_size = set_recv_buffer_size(u32);
+}
+
 impl TcpSocket {
+  pub fn linger(&self) -> Result<Option<Duration>> {
+    self.inner.linger()
+  }
+
+  pub fn set_linger(&self, linger: Option<Duration>) -> Result<()> {
+    self.inner.set_linger(linger)
+  }
+
+  /// Dropping the stream then resets the connection, and what was not sent is lost.
+  pub fn set_zero_linger(&self) -> Result<()> {
+    self.set_linger(Some(Duration::ZERO))
+  }
+
+  pub fn take_error(&self) -> Result<Option<std::io::Error>> {
+    self.inner.take_error()
+  }
+
   pub fn new_v4() -> Result<TcpSocket> {
     let inner = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     inner.set_nonblocking(true)?;
@@ -27,19 +72,6 @@ impl TcpSocket {
     let inner = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
     inner.set_nonblocking(true)?;
     Ok(TcpSocket { inner })
-  }
-
-  pub fn set_reuseaddr(&self, reuseaddr: bool) -> Result<()> {
-    self.inner.set_reuse_address(reuseaddr)
-  }
-
-  #[cfg(not(target_os = "illumos"))]
-  pub fn set_reuseport(&self, reuseport: bool) -> Result<()> {
-    self.inner.set_reuse_port(reuseport)
-  }
-
-  pub fn set_nodelay(&self, nodelay: bool) -> Result<()> {
-    self.inner.set_nodelay(nodelay)
   }
 
   pub fn bind(&self, addr: SocketAddr) -> Result<()> {
@@ -70,13 +102,11 @@ impl TcpSocket {
     }
     let std_stream: std::net::TcpStream = self.inner.into();
     let mio_stream = mio::net::TcpStream::from_std(std_stream);
-    Connect::from_mio(mio_stream)?.await
+    TcpStream::connected(mio_stream).await
   }
 
   pub fn from_std_stream(stream: std::net::TcpStream) -> TcpSocket {
-    let raw_fd = stream.into_raw_fd();
-    let socket = unsafe { Socket::from_raw_fd(raw_fd) };
-    TcpSocket { inner: socket }
+    TcpSocket { inner: stream.into() }
   }
 }
 
@@ -88,6 +118,6 @@ impl AsRawFd for TcpSocket {
 
 impl AsFd for TcpSocket {
   fn as_fd(&self) -> BorrowedFd<'_> {
-    unsafe { BorrowedFd::borrow_raw(self.inner.as_raw_fd()) }
+    self.inner.as_fd()
   }
 }

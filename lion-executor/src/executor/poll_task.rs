@@ -26,40 +26,40 @@ impl Executor {
   {
     let IdPair { exec_id: ticket, ghost_id } = pair;
     let ghost r = ticket@;
-    let (result, panic) = self.task_slab.poll(
+    let (result, panic) = self.live_tasks.poll(
       &self.wake_ctx, ticket, Tracked(self.turn.borrow_mut()), Tracked(self.seen.borrow_mut()));
     self.log_poll_task_action(ghost_id, Ghost(1), &result);
     proof {
       let e = self.log@.last();
       let (pre, id) = (*old(self), ghost_id@);
       let q = pre.seen@.value().queue;
-      let (slab0, slab) = (pre.task_slab, self.task_slab);
+      let (live0, live) = (pre.live_tasks, self.live_tasks);
       assert(self.turn@@ =~= Set::<nat>::empty());
-      assert(slab0@.contains(r) && slab0.id(r) == id);
+      assert(live0@.contains(r) && live0.id(r) == id);
       assert(pre.live(id));
-      slab0.lemma_ids();
-      assert forall |i: int| 0 <= i < q.len() implies slab.names_one(#[trigger] q[i]) by {
-        assert(slab0.names_one(q[i]));
+      live0.lemma_ids();
+      assert forall |i: int| 0 <= i < q.len() implies live.names_one(#[trigger] q[i]) by {
+        assert(live0.names_one(q[i]));
         assert(q[i].addr != r);
-        if q[i].spawned && slab.has_id(q[i].id) {
-          let a = choose |a: nat| #[trigger] slab@.contains(a) && slab.id(a) == q[i].id;
-          assert(slab0@.contains(a) && slab0.id(a) == q[i].id);
+        if q[i].spawned && live.has_id(q[i].id) {
+          let a = choose |a: nat| #[trigger] live@.contains(a) && live.id(a) == q[i].id;
+          assert(live0@.contains(a) && live0.id(a) == q[i].id);
         }
       }
       assert(!spawned_in(q, id)) by {
         if spawned_in(q, id) {
           let i = choose |i: int| 0 <= i < q.len() && (#[trigger] q[i]).spawned && q[i].id == id;
-          assert(slab0.names_one(q[i]));
+          assert(live0.names_one(q[i]));
         }
       }
       assert forall |x: TID| #[trigger] self.live(x) <==> pre.live(x) && !finishes(e, x) by {
-        if slab.has_id(x) {
-          let a = choose |a: nat| #[trigger] slab@.contains(a) && slab.id(a) == x;
-          assert(slab0@.contains(a) && slab0.id(a) == x);
+        if live.has_id(x) {
+          let a = choose |a: nat| #[trigger] live@.contains(a) && live.id(a) == x;
+          assert(live0@.contains(a) && live0.id(a) == x);
         }
-        if slab0.has_id(x) && !finishes(e, x) {
-          let a = choose |a: nat| #[trigger] slab0@.contains(a) && slab0.id(a) == x;
-          assert(slab@.contains(a) && slab.id(a) == x);
+        if live0.has_id(x) && !finishes(e, x) {
+          let a = choose |a: nat| #[trigger] live0@.contains(a) && live0.id(a) == x;
+          assert(live@.contains(a) && live.id(a) == x);
         }
       }
       after_push(pre.log@, e);

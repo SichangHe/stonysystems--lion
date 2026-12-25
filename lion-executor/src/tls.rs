@@ -1,10 +1,7 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use std::cell::Cell;
-use std::mem::ManuallyDrop;
 use std::thread::ThreadId;
-use crate::types::TaskRef;
-use vstd::prelude::Tracked;
 
 thread_local! {
   pub(crate) static CURRENT_TASK: Cell<*const ()> = const { Cell::new(std::ptr::null()) };
@@ -18,10 +15,17 @@ pub(crate) fn with_current_task<R>(f: impl FnOnce(*const ()) -> R) -> Option<R> 
   (!data.is_null()).then(|| f(data))
 }
 
-/// The current task yields: it goes to the back of the queue after its poll.
-pub fn defer_current() {
-  with_current_task(|data| ManuallyDrop::new(unsafe { TaskRef::from_waker_data(data) }).wake_by_ref(Tracked::assume_new()))
-    .expect("defer_current called outside of task context");
+/// Whether this is the own waker of the task being polled, and not one that a combinator or the user made. Its
+/// clone, wake and destructor run no code of the user, and do not panic.
+pub fn is_own_waker(waker: &std::task::Waker) -> bool {
+  with_current_task(|data| data == waker.data()).unwrap_or(false)
+}
+
+/// Whether this thread may block: no runtime polls anything here. Also true in destructors that run as a `Runtime`
+/// is dropped or as `block_on` returns, and in a foreign waker inside a park. Whoever waits there for a task of this
+/// thread waits for ever.
+pub fn may_block() -> bool {
+  CURRENT_TASK.get().is_null()
 }
 
 pub(crate) fn thread_id() -> ThreadId {

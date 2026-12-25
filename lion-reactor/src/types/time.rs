@@ -46,7 +46,9 @@ impl DeepView for Instant {
 }
 
 impl Duration {
-  pub fn from_millis(millis: u64) -> Self {
+  pub fn from_millis(millis: u64) -> (r: Self)
+    ensures r.inner == millis,
+  {
     Duration { inner: millis }
   }
 
@@ -60,13 +62,15 @@ impl Duration {
     }
   }
 
-  pub fn as_millis(&self) -> u64 {
+  pub fn as_millis(&self) -> (r: u64)
+    ensures r == self.inner,
+  {
     self.inner
   }
 
   #[verifier::external_body]
   pub fn from_std(std_duration: std::time::Duration) -> Self {
-    Duration { inner: std_duration.as_millis() as u64 }
+    Duration { inner: whole_millis(std_duration) }
   }
 }
 
@@ -103,6 +107,11 @@ impl std::ops::Sub<Duration> for Instant {
 
 }
 
+/// The largest `u64` for a duration that has more: that is longer than the clock runs.
+fn whole_millis(d: std::time::Duration) -> u64 {
+  u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
 /// Where `Instant` counts from.
 fn start() -> std::time::Instant {
   static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -120,7 +129,7 @@ impl Instant {
 
 impl From<std::time::Duration> for Duration {
   fn from(d: std::time::Duration) -> Self {
-    Duration { inner: d.as_millis() as u64 }
+    Duration { inner: whole_millis(d) }
   }
 }
 
@@ -134,7 +143,7 @@ impl std::ops::Add<std::time::Duration> for Instant {
   type Output = Instant;
 
   fn add(self, duration: std::time::Duration) -> Instant {
-    Instant { inner: self.inner.saturating_add(duration.as_millis() as u64) }
+    Instant { inner: self.inner.saturating_add(whole_millis(duration)) }
   }
 }
 
@@ -142,12 +151,39 @@ impl std::ops::Sub<std::time::Duration> for Instant {
   type Output = Instant;
 
   fn sub(self, duration: std::time::Duration) -> Instant {
-    Instant { inner: self.inner.saturating_sub(duration.as_millis() as u64) }
+    Instant { inner: self.inner.saturating_sub(whole_millis(duration)) }
   }
 }
 
 impl std::ops::AddAssign<std::time::Duration> for Instant {
   fn add_assign(&mut self, duration: std::time::Duration) {
-    self.inner = self.inner.saturating_add(duration.as_millis() as u64);
+    self.inner = self.inner.saturating_add(whole_millis(duration));
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{Duration, Instant};
+
+  /// 2^64 ms and a bit more must not become that bit.
+  #[test]
+  fn a_duration_beyond_the_largest_does_not_wrap_round() {
+    let largest = std::time::Duration::from_millis(u64::MAX);
+    let ms = std::time::Duration::from_millis(1);
+    let start = Instant { inner: 7 };
+    for (d, millis) in [
+      (5 * ms, 5),
+      (largest - ms, u64::MAX - 1),
+      (largest, u64::MAX),
+      (largest + ms, u64::MAX),
+      (largest + 6 * ms, u64::MAX),
+      (std::time::Duration::MAX, u64::MAX),
+    ] {
+      assert_eq!([Duration::from_std(d).inner, Duration::from(d).inner], [millis; 2], "{d:?}");
+      let mut later = start;
+      later += d;
+      assert_eq!([(start + d).inner, later.inner], [millis.saturating_add(7); 2], "{d:?}");
+      assert_eq!((start - d).inner, 7u64.saturating_sub(millis), "{d:?}");
+    }
   }
 }

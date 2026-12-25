@@ -1,197 +1,307 @@
-// Trusted glue: watch (single value + version; receivers wake on change). The
-// wake protocol is the verified WaiterKernel (receiver parks → PassWaker; a send
-// drains the queue waking every parked receiver → one WakeWaker each, the
-// notify_waiters shape). value/version + drop flag are data-glue. verus::trusted
-// under Verus, plain Rust under cargo.
+//! A channel that keeps only the last value. The verified `WatchKernel` counts the versions.
+//!
+//! TODO: slow: with 1 receiver, a message costs 146 ns instead of 112 on the branch `one_queue_per_worker_for_all_threads`, which had one lock for all. This
+//! one takes four locks to send and six to wait, wake up and read. To try: keep the version and the number of senders in
+//! atomic numbers too, so that `look` needs no lock and `borrow` only that of the value.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use crate::sync::waiter::kernel::{SignalAction, WaitAction, WaiterKernel};
+use crate::sync::notify::Notify;
 use crate::sync::watch_kernel::WatchKernel;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 
-struct WatchInner<T> {
-  rx_kernel: WaiterKernel,
-  value: T,
-  wkern: WatchKernel,
-  waiters: Vec<(u64, Waker)>,
-  tx_dropped: bool,
-  next_id: u64,
+pub mod error {
+  #[derive(Clone, Debug)]
+  pub struct RecvError(pub(super) ());
+
+  impl std::fmt::Display for RecvError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+      write!(f, "channel closed")
+    }
+  }
+
+  impl std::error::Error for RecvError {}
+
+  #[derive(Clone, Copy, PartialEq, Eq)]
+  pub struct SendError<T>(pub T);
+
+  impl<T> std::fmt::Debug for SendError<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+      f.debug_struct("SendError").finish_non_exhaustive()
+    }
+  }
+
+  impl<T> std::fmt::Display for SendError<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+      write!(f, "channel closed")
+    }
+  }
+
+  impl<T> std::error::Error for SendError<T> {}
+}
+
+pub use error::{RecvError, SendError};
+
+struct State {
+  kernel: WatchKernel,
+  n_senders: usize,
+  n_receivers: usize,
+}
+
+struct Channel<T> {
+  /// Locked before `state` if both are.
+  value: RwLock<T>,
+  state: Mutex<State>,
+  /// Of a new value, or that the last sender has gone.
+  changed: Notify,
+  /// That the last receiver has gone.
+  receivers_gone: Notify,
+}
+
+impl<T> Channel<T> {
+  fn state(&self) -> MutexGuard<'_, State> {
+    self.state.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+
+  fn read(&self) -> RwLockReadGuard<'_, T> {
+    self.value.read().unwrap_or_else(PoisonError::into_inner)
+  }
+
+  fn receiver(self: &Arc<Self>, version: u64) -> Receiver<T> {
+    self.state().n_receivers += 1;
+    Receiver { channel: self.clone(), version }
+  }
+
+  /// `None` if nothing changed. Marks the value as seen.
+  fn look(&self, version: &mut u64) -> Option<Result<(), RecvError>> {
+    let state = self.state();
+    if state.kernel.changed_step(*version) {
+      *version = state.kernel.current();
+      return Some(Ok(()));
+    }
+    (state.n_senders == 0).then_some(Err(RecvError(())))
+  }
 }
 
 pub struct Sender<T> {
-  inner: Arc<Mutex<WatchInner<T>>>,
+  channel: Arc<Channel<T>>,
 }
 
 pub struct Receiver<T> {
-  inner: Arc<Mutex<WatchInner<T>>>,
-  seen_version: u64,
+  channel: Arc<Channel<T>>,
+  /// The last one seen.
+  version: u64,
 }
-
-#[derive(Debug)]
-pub struct RecvError;
-
-impl std::fmt::Display for RecvError {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    write!(f, "channel closed")
-  }
-}
-
-impl std::error::Error for RecvError {}
 
 pub fn channel<T>(init: T) -> (Sender<T>, Receiver<T>) {
-  let inner = Arc::new(Mutex::new(WatchInner {
-    rx_kernel: WaiterKernel::new(),
-    value: init,
-    wkern: WatchKernel::new(),
-    waiters: Vec::new(),
-    tx_dropped: false,
-    next_id: 0,
-  }));
-  (Sender { inner: inner.clone() }, Receiver { inner, seen_version: 1 })
+  let sender = Sender::new(init);
+  let receiver = sender.subscribe();
+  (sender, receiver)
 }
 
-// Drain every parked receiver (drives rx_kernel, one WakeWaker per waiter).
-fn wake_all<T>(g: &mut WatchInner<T>) -> Vec<Waker> {
-  let mut out: Vec<Waker> = Vec::new();
-  while g.rx_kernel.queue.len() > 0 {
-    match g.rx_kernel.signal_step(0) {
-      SignalAction::Woke(id) => {
-        if let Some(pos) = g.waiters.iter().position(|(wid, _)| *wid == id) {
-          out.push(g.waiters.remove(pos).1);
-        }
-      }
-      SignalAction::Stored => break,
-    }
+/// The value cannot change while this lives, so keep it only shortly.
+#[derive(Debug)]
+pub struct Ref<'a, T> {
+  value: RwLockReadGuard<'a, T>,
+  has_changed: bool,
+}
+
+impl<T> Ref<'_, T> {
+  /// Whether the receiver had not seen it before.
+  pub fn has_changed(&self) -> bool {
+    self.has_changed
   }
-  out
+}
+
+impl<T> std::ops::Deref for Ref<'_, T> {
+  type Target = T;
+
+  fn deref(&self) -> &T {
+    &self.value
+  }
 }
 
 impl<T> Sender<T> {
-  pub fn send(&self, value: T) -> Result<(), T> {
-    let mut g = self.inner.lock().unwrap();
-    g.value = value;
-    // send_step carries no decision: it returns the new version, which the
-    // kernel also retains in g.wkern.version (the value receivers compare).
-    g.wkern.send_step();
-    let wakers = wake_all(&mut g);
-    drop(g);
-    for w in wakers {
-      w.wake();
+  pub fn new(init: T) -> Self {
+    let state = State { kernel: WatchKernel::new(), n_senders: 1, n_receivers: 0 };
+    let (changed, receivers_gone) = (Notify::new(), Notify::new());
+    let channel = Channel { value: RwLock::new(init), state: Mutex::new(state), changed, receivers_gone };
+    Sender { channel: Arc::new(channel) }
+  }
+
+  /// Gives the value back if there is no receiver.
+  pub fn send(&self, value: T) -> Result<(), SendError<T>> {
+    // Before the value is locked: without receivers, this must also work while somebody holds a `Ref`.
+    if self.receiver_count() == 0 {
+      return Err(SendError(value));
     }
+    self.send_replace(value);
     Ok(())
   }
 
-  pub fn send_replace(&self, value: T) -> T {
-    let mut g = self.inner.lock().unwrap();
-    let old = std::mem::replace(&mut g.value, value);
-    // send_step carries no decision (returns the new version, kept in
-    // g.wkern.version).
-    g.wkern.send_step();
-    let wakers = wake_all(&mut g);
-    drop(g);
-    for w in wakers {
-      w.wake();
+  /// Gives the old value.
+  pub fn send_replace(&self, mut value: T) -> T {
+    self.send_modify(|old| std::mem::swap(old, &mut value));
+    value
+  }
+
+  pub fn send_modify(&self, modify: impl FnOnce(&mut T)) {
+    self.send_if_modified(|value| {
+      modify(value);
+      true
+    });
+  }
+
+  /// Receivers hear of it only if `modify` says so.
+  pub fn send_if_modified(&self, modify: impl FnOnce(&mut T) -> bool) -> bool {
+    let mut value = self.channel.value.write().unwrap_or_else(PoisonError::into_inner);
+    let is_modified = modify(&mut value);
+    if is_modified {
+      self.channel.state().kernel.send_step();
     }
-    old
-  }
-
-  pub fn send_modify<F: FnOnce(&mut T)>(&self, f: F) {
-    let mut g = self.inner.lock().unwrap();
-    f(&mut g.value);
-    // send_step carries no decision (returns the new version, kept in
-    // g.wkern.version).
-    g.wkern.send_step();
-    let wakers = wake_all(&mut g);
-    drop(g);
-    for w in wakers {
-      w.wake();
+    drop(value);
+    if is_modified {
+      self.channel.changed.notify_waiters();
     }
+    is_modified
   }
 
-  pub fn borrow(&self) -> WatchRef<'_, T> {
-    WatchRef { guard: self.inner.lock().unwrap() }
+  pub fn borrow(&self) -> Ref<'_, T> {
+    Ref { value: self.channel.read(), has_changed: false }
   }
 
+  /// The current value counts as seen.
   pub fn subscribe(&self) -> Receiver<T> {
-    let g = self.inner.lock().unwrap();
-    let version = g.wkern.version;
-    drop(g);
-    Receiver { inner: self.inner.clone(), seen_version: version }
+    let version = self.channel.state().kernel.current();
+    self.channel.receiver(version)
+  }
+
+  pub fn is_closed(&self) -> bool {
+    self.receiver_count() == 0
+  }
+
+  /// Until there is no receiver.
+  pub async fn closed(&self) {
+    self.channel.receivers_gone.wait_until(|| self.is_closed().then_some(())).await
+  }
+
+  pub fn receiver_count(&self) -> usize {
+    self.channel.state().n_receivers
+  }
+
+  pub fn sender_count(&self) -> usize {
+    self.channel.state().n_senders
+  }
+
+  pub fn same_channel(&self, other: &Self) -> bool {
+    Arc::ptr_eq(&self.channel, &other.channel)
+  }
+}
+
+impl<T: Default> Default for Sender<T> {
+  fn default() -> Self {
+    Self::new(T::default())
+  }
+}
+
+impl<T> Clone for Sender<T> {
+  fn clone(&self) -> Self {
+    self.channel.state().n_senders += 1;
+    Sender { channel: self.channel.clone() }
   }
 }
 
 impl<T> Drop for Sender<T> {
   fn drop(&mut self) {
-    let mut g = self.inner.lock().unwrap();
-    g.tx_dropped = true;
-    let wakers = wake_all(&mut g);
-    drop(g);
-    for w in wakers {
-      w.wake();
+    let mut state = self.channel.state();
+    state.n_senders -= 1;
+    let is_last = state.n_senders == 0;
+    drop(state);
+    if is_last {
+      self.channel.changed.notify_waiters();
     }
-  }
-}
-
-pub struct WatchRef<'a, T> {
-  guard: std::sync::MutexGuard<'a, WatchInner<T>>,
-}
-
-impl<'a, T> std::ops::Deref for WatchRef<'a, T> {
-  type Target = T;
-  fn deref(&self) -> &T {
-    &self.guard.value
   }
 }
 
 impl<T> Receiver<T> {
-  pub fn changed(&mut self) -> Changed<'_, T> {
-    Changed { rx: self, id: 0, parked: false }
+  /// Until a value comes that was not seen. Cancel safe.
+  pub async fn changed(&mut self) -> Result<(), RecvError> {
+    let Receiver { channel, version } = self;
+    channel.changed.wait_until(|| channel.look(version)).await
   }
 
-  pub fn borrow(&self) -> WatchRef<'_, T> {
-    WatchRef { guard: self.inner.lock().unwrap() }
+  pub fn borrow(&self) -> Ref<'_, T> {
+    let value = self.channel.read();
+    let has_changed = self.channel.state().kernel.changed_step(self.version);
+    Ref { value, has_changed }
   }
 
-  pub fn borrow_and_update(&mut self) -> WatchRef<'_, T> {
-    let guard = self.inner.lock().unwrap();
-    self.seen_version = guard.wkern.version;
-    WatchRef { guard }
+  pub fn borrow_and_update(&mut self) -> Ref<'_, T> {
+    let Receiver { channel, version } = self;
+    let value = channel.read();
+    let has_changed = matches!(channel.look(version), Some(Ok(())));
+    Ref { value, has_changed }
   }
 
+  /// Fails if there is no sender.
   pub fn has_changed(&self) -> Result<bool, RecvError> {
-    let g = self.inner.lock().unwrap();
-    if g.tx_dropped && g.wkern.version == self.seen_version {
-      return Err(RecvError);
+    let state = self.channel.state();
+    if state.n_senders == 0 {
+      return Err(RecvError(()));
     }
-    Ok(g.wkern.version != self.seen_version)
+    Ok(state.kernel.changed_step(self.version))
   }
 
-  pub async fn wait_for(
-    &mut self,
-    mut f: impl FnMut(&T) -> bool,
-  ) -> Result<WatchRef<'_, T>, RecvError> {
-    // Wait until the predicate holds (no borrow escapes this loop).
+  /// Until `is_wanted` accepts the current value.
+  pub async fn wait_for(&mut self, mut is_wanted: impl FnMut(&T) -> bool) -> Result<Ref<'_, T>, RecvError> {
+    let Receiver { channel, version } = self;
+    let mut result = Ok(());
     loop {
-      let matched = {
-        let g = self.inner.lock().unwrap();
-        let m = f(&g.value);
-        if !m && g.tx_dropped {
-          return Err(RecvError);
+      // In a block of its own, as the guard must not live while this waits.
+      {
+        let value = channel.read();
+        let has_changed = matches!(channel.look(version), Some(Ok(())));
+        if (result.is_ok() || has_changed) && is_wanted(&value) {
+          return Ok(Ref { value, has_changed });
         }
-        m
-      };
-      if matched {
-        break;
       }
-      self.changed().await?;
+      result?;
+      result = channel.changed.wait_until(|| channel.look(version)).await;
     }
-    // Predicate held; hand back a ref (acquired after the loop, so no borrow clash).
-    let g = self.inner.lock().unwrap();
-    self.seen_version = g.wkern.version;
-    Ok(WatchRef { guard: g })
+  }
+
+  pub fn mark_changed(&mut self) {
+    self.version = self.version.wrapping_sub(1);
+  }
+
+  pub fn mark_unchanged(&mut self) {
+    self.version = self.channel.state().kernel.current();
+  }
+
+  /// Whether there is no sender.
+  pub fn is_closed(&self) -> bool {
+    self.channel.state().n_senders == 0
+  }
+
+  pub fn same_channel(&self, other: &Self) -> bool {
+    Arc::ptr_eq(&self.channel, &other.channel)
+  }
+}
+
+impl<T> Clone for Receiver<T> {
+  fn clone(&self) -> Self {
+    self.channel.receiver(self.version)
+  }
+}
+
+impl<T> Drop for Receiver<T> {
+  fn drop(&mut self) {
+    let mut state = self.channel.state();
+    state.n_receivers -= 1;
+    let is_last = state.n_receivers == 0;
+    drop(state);
+    if is_last {
+      self.channel.receivers_gone.notify_waiters();
+    }
   }
 }
 
@@ -204,77 +314,5 @@ impl<T> std::fmt::Debug for Sender<T> {
 impl<T> std::fmt::Debug for Receiver<T> {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("watch::Receiver").finish_non_exhaustive()
-  }
-}
-
-impl<T> Clone for Receiver<T> {
-  fn clone(&self) -> Self {
-    Receiver { inner: self.inner.clone(), seen_version: self.seen_version }
-  }
-}
-
-pub struct Changed<'a, T> {
-  rx: &'a mut Receiver<T>,
-  id: u64,
-  parked: bool,
-}
-
-impl<'a, T> Future for Changed<'a, T> {
-  type Output = Result<(), RecvError>;
-
-  fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    let this = self.get_mut();
-    let mut g = this.rx.inner.lock().unwrap();
-    loop {
-      if g.wkern.version != this.rx.seen_version {
-        this.rx.seen_version = g.wkern.version;
-        return Poll::Ready(Ok(()));
-      }
-      if g.tx_dropped {
-        return Poll::Ready(Err(RecvError));
-      }
-      if this.parked {
-        let id = this.id;
-        if let Some(pos) = g.waiters.iter().position(|(wid, _)| *wid == id) {
-          g.waiters[pos].1 = cx.waker().clone();
-        }
-        return Poll::Pending;
-      }
-      let id = g.next_id;
-      g.next_id += 1;
-      match g.rx_kernel.wait_step(id) {
-        WaitAction::Ready => {
-          // Kernel consumed a stored wake hint instead of enqueuing us
-          // (unreachable under wake_all's drain-only signaling, handled
-          // mechanically): NOT parked — re-check the version immediately.
-          continue;
-        }
-        WaitAction::Park(_) => {
-          this.id = id;
-          g.waiters.push((id, cx.waker().clone()));
-          this.parked = true;
-          return Poll::Pending;
-        }
-      }
-    }
-  }
-}
-
-impl<'a, T> Drop for Changed<'a, T> {
-  fn drop(&mut self) {
-    if !self.parked {
-      return;
-    }
-    // Withdraw the parked receiver. No forwarding needed: every wake here is a
-    // broadcast (send / sender-drop drives wake_all, draining the whole queue
-    // under the same lock that bumps the version), so a woken-but-never-polled
-    // Changed was already fully deregistered and the change stays observable
-    // via the persistent version counter.
-    let mut g = self.rx.inner.lock().unwrap();
-    if g.rx_kernel.remove_step(self.id) {
-      if let Some(pos) = g.waiters.iter().position(|(wid, _)| *wid == self.id) {
-        g.waiters.remove(pos);
-      }
-    }
   }
 }

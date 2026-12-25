@@ -57,8 +57,8 @@ impl RefToken {
 }
 
 impl RefToken {
-  pub open spec fn bits_key(self) -> BitsKey {
-    TaskShared::bits_key(self.token.element(), self.token.instance_id())
+  pub open spec fn flags_key(self) -> FlagsKey {
+    TaskShared::flags_key(self.token.element(), self.token.instance_id())
   }
 
   proof fn dup_accepted(tracked &self) -> (tracked r: Option<TaskSm::accepted>)
@@ -96,7 +96,7 @@ impl TaskRef {
     self.ptr
   }
 
-  pub closed spec fn sm_id(self) -> InstanceId {
+  pub closed spec fn ticket_issuer(self) -> InstanceId {
     self.token@.token.instance_id()
   }
 
@@ -121,7 +121,7 @@ impl TaskRef {
     self.spec_header().vtable
   }
 
-  /// It is no longer new. Wakers point only to such tasks.
+  /// It is no longer new. Wakers wake only such tasks: see `abort` in `join_handle.rs`.
   pub closed spec fn accepted(self) -> bool {
     self.token@.accepted is Some
   }
@@ -129,7 +129,7 @@ impl TaskRef {
   pub(super) proof fn lemma_token(tracked &self)
     ensures
       self.ref_token().wf(self.ptr()) && self@ == self.ptr()@.addr,
-      self.sm_id() == self.ref_token().token.instance_id(),
+      self.ticket_issuer() == self.ref_token().token.instance_id(),
       self.id() == self.ref_token().header().id@,
       self.ctx_ids() == self.ref_token().header().ctx.ids(),
       self.accepted() == self.ref_token().accepted is Some,
@@ -146,7 +146,7 @@ impl TaskRef {
       r@ == ptr@.addr,
       r.ref_token() == token@,
       r.accepted() == token@.accepted is Some,
-      r.sm_id() == token@.token.instance_id(),
+      r.ticket_issuer() == token@.token.instance_id(),
   {
     TaskRef { ptr, token }
   }
@@ -175,7 +175,7 @@ impl TaskRef {
       self.accepted(),
     ensures
       if r.0 {
-        r.1@ matches Ok(noted) && noted.sm_id() == self.sm_id()
+        r.1@ matches Ok(noted) && noted.ticket_issuer() == self.ticket_issuer()
       } else {
         r.1@ is Err
       },
@@ -186,10 +186,10 @@ impl TaskRef {
     let tracked shared = &token.shared;
     let tracked mut r = None;
     let v;
-    open_atomic_invariant!(shared.bits.borrow() => bits => {
-      v = header.bits.load(Tracked(&bits.perm));
+    open_atomic_invariant!(shared.flags.borrow() => flags => {
+      v = header.flags.load(Tracked(&flags.perm));
       proof {
-        r = Some(if v != 0 && v != RUNNING && v & BLOCK_ON == 0 { Ok(bits.noted(token.bits_key(), one)) } else { Err(one) });
+        r = Some(if v != 0 && v != RUNNING && v & BLOCK_ON == 0 { Ok(flags.noted(token.flags_key(), one)) } else { Err(one) });
       }
     });
     (v != 0 && v != RUNNING && v & BLOCK_ON == 0, Tracked(r.tracked_unwrap()))
@@ -197,7 +197,7 @@ impl TaskRef {
 
   /// Sets `QUEUED`. If the task was idle, the wake is won, and this thread must put the task into the
   /// queue. What this thread wrote before is visible to the task's next poll, also if another
-  /// thread won: this changes the bits in any case, and the worker swaps them just before the poll.
+  /// thread won: this changes the flags in any case, and the worker swaps them just before the poll.
   #[inline(always)]
   fn set_queued(&self, Tracked(one): Tracked<OneWake>) -> (r: (bool, Tracked<Result<Won, WakeNoted>>))
     requires
@@ -206,7 +206,7 @@ impl TaskRef {
       if r.0 {
         r.1@ matches Ok(won) && won.of(*self)
       } else {
-        r.1@ matches Err(noted) && noted.sm_id() == self.sm_id()
+        r.1@ matches Err(noted) && noted.ticket_issuer() == self.ticket_issuer()
       },
   {
     proof { use_type_invariant(self); }
@@ -217,16 +217,16 @@ impl TaskRef {
     let Tracked(log) = header.ctx.queue().log();
     let v;
     // One step wins the wake and logs that the task is on its way.
-    open_atomic_invariant!(shared.bits.borrow() => bits => {
+    open_atomic_invariant!(shared.flags.borrow() => flags => {
       open_atomic_invariant!(log.inv() => events => {
-        let ghost before = bits;
-        v = header.bits.fetch_or(Tracked(&mut bits.perm), QUEUED);
+        let ghost before = flags;
+        v = header.flags.fetch_or(Tracked(&mut flags.perm), QUEUED);
         proof {
-          let k = token.bits_key();
-          match bits.wake(k, &shared.sm, token.accepted.tracked_borrow(), before, one) {
+          let k = token.flags_key();
+          match flags.wake(k, &shared.sm, token.accepted.tracked_borrow(), before, one) {
             Ok((ticket, member)) => {
               let tracked slot = log.wake(k.id, &mut events);
-              r = Some(Ok(Won { ticket: bits.send(k, &shared.sm, ticket, &slot), member, slot }));
+              r = Some(Ok(Won { ticket: flags.send(k, &shared.sm, ticket, &slot), member, slot }));
             },
             Err(noted) => { r = Some(Err(noted)); },
           }
@@ -245,7 +245,7 @@ impl TaskRef {
   // memory that this reference alone keeps, as unlocking may still touch it.
   pub fn wake(self, one: Tracked<OneWake>) -> (r: Tracked<WakeNoted>)
     requires self.accepted(),
-    ensures r@.sm_id() == self.sm_id(),
+    ensures r@.ticket_issuer() == self.ticket_issuer(),
   {
     self.wake_by_ref(one)
   }
@@ -254,7 +254,7 @@ impl TaskRef {
   /// it goes to the back of the queue afterwards.
   pub fn wake_by_ref(&self, Tracked(one): Tracked<OneWake>) -> (r: Tracked<WakeNoted>)
     requires self.accepted(),
-    ensures r@.sm_id() == self.sm_id(),
+    ensures r@.ticket_issuer() == self.ticket_issuer(),
   {
     let ctx = &self.header().ctx;
     let (is_here, Tracked(here)) = ctx.is_here();
@@ -297,7 +297,7 @@ pub tracked struct Won {
 impl Won {
   pub open spec fn of(self, task: TaskRef) -> bool {
     let k = task.ctx_ids();
-    &&& self.ticket.instance_id() == task.sm_id() && self.ticket.value() == Some(Place::Sent)
+    &&& self.ticket.instance_id() == task.ticket_issuer() && self.ticket.value() == Some(Place::Sent)
     &&& self.member.id() == k.members && self.member@ == task@
     &&& self.slot.instance_id() == k.queue.sm && self.slot.value() == task.id()
   }
@@ -307,7 +307,7 @@ impl Clone for TaskRef {
   fn clone(&self) -> (r: Self)
     ensures
       r@ == self@,
-      r.sm_id() == self.sm_id(),
+      r.ticket_issuer() == self.ticket_issuer(),
       r.id() == self.id() && r.ctx_ids() == self.ctx_ids(),
       r.ref_token().header() == self.ref_token().header(),
       r.accepted() == self.accepted(),
@@ -378,7 +378,7 @@ impl View for Turn {
 impl Turn {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    &&& self.token@.instance_id() == self.task.sm_id()
+    &&& self.token@.instance_id() == self.task.ticket_issuer()
     &&& self.member@@ == self.task@ && self.member@.id() == self.task.spec_header().ctx.ids().members
     &&& self.task.accepted()
   }
@@ -402,7 +402,7 @@ impl Turn {
 
   pub(super) fn new(task: TaskRef, token: Tracked<TaskSm::ticket>, member: Tracked<GhostSingleton<nat>>) -> (r: Self)
     requires
-      token@.instance_id() == task.sm_id(),
+      token@.instance_id() == task.ticket_issuer(),
       member@@ == task@ && member@.id() == task.ref_token().header().ctx.ids().members,
       task.accepted(),
     ensures
@@ -416,7 +416,7 @@ impl Turn {
   }
 }
 
-/// The live set's reference: counted like any other, and the only one that reaches the future.
+/// The live task list's reference: counted like any other, and the only one that reaches the future.
 pub tracked struct OwnerToken {
   pub tracked shared: TaskShared,
   pub tracked owner: TaskSm::owner,
@@ -429,7 +429,7 @@ impl OwnerToken {
     self.owner.value().0.value()
   }
 
-  pub open spec fn sm_id(self) -> InstanceId {
+  pub open spec fn ticket_issuer(self) -> InstanceId {
     self.owner.instance_id()
   }
 
@@ -450,7 +450,7 @@ impl OwnerToken {
   }
 }
 
-/// Gives the live set's reference back, dropping the future at once even if other references
+/// Gives the live task list's reference back, dropping the future at once even if other references
 /// remain: a future that stores its own waker would otherwise keep itself alive.
 /// If the future's destructor panicked, the caller must continue the panic.
 pub(super) fn drop_owner(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToken>) -> Option<PanicPayload>
@@ -465,7 +465,7 @@ pub(super) fn drop_owner(ptr: *mut TaskHeader, Tracked(token): Tracked<OwnerToke
   panic
 }
 
-/// A task on its way into a live set.
+/// A task on its way into a live task list.
 pub struct LiveTask {
   pub(super) ptr: *mut TaskHeader,
   pub(super) token: Tracked<OwnerToken>,
@@ -491,8 +491,8 @@ impl LiveTask {
     LiveTask { ptr, token }
   }
 
-  pub closed spec fn sm_id(self) -> InstanceId {
-    self.token@.sm_id()
+  pub closed spec fn ticket_issuer(self) -> InstanceId {
+    self.token@.ticket_issuer()
   }
 
   pub closed spec fn spec_header(self) -> TaskHeader {
@@ -536,8 +536,8 @@ impl NewParts {
 
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    &&& self.live@ == self.task@ && self.live.sm_id() == self.task.sm_id()
-    &&& self.newcomer@.instance_id() == self.task.sm_id()
+    &&& self.live@ == self.task@ && self.live.ticket_issuer() == self.task.ticket_issuer()
+    &&& self.newcomer@.instance_id() == self.task.ticket_issuer()
     &&& self.waiting@.element() == self.id() && self.waiting@.instance_id() == self.ctx_ids().tasks
   }
 
@@ -552,7 +552,7 @@ impl NewParts {
     requires
       task.wf(ptr),
       owner.wf(ptr) && owner.future.pollable(),
-      owner.sm_id() == task.token.instance_id(),
+      owner.ticket_issuer() == task.token.instance_id(),
       newcomer@.instance_id() == task.token.instance_id(),
       waiting@.element() == task.header().id@ && waiting@.instance_id() == task.header().ctx.ids().tasks,
     ensures
@@ -576,8 +576,8 @@ impl NewTask {
 
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    &&& self.live@ == self.task@ && self.live.sm_id() == self.task.sm_id()
-    &&& self.newcomer@.instance_id() == self.task.sm_id()
+    &&& self.live@ == self.task@ && self.live.ticket_issuer() == self.task.ticket_issuer()
+    &&& self.newcomer@.instance_id() == self.task.ticket_issuer()
     &&& self.fresh@.element() == self.id() && self.fresh@.instance_id() == self.ctx_ids().tasks
   }
 
@@ -591,7 +591,7 @@ impl NewTask {
         &&& task.wf(ptr) && task.accepted is None
         &&& task.header().ctx.ids() == self.ctx_ids()
         &&& owner.wf(ptr) && owner.future.pollable()
-        &&& owner.sm_id() == task.token.instance_id()
+        &&& owner.ticket_issuer() == task.token.instance_id()
         &&& owner.header().ctx == task.header().ctx && owner.header().id == task.header().id
         &&& newcomer.instance_id() == task.token.instance_id()
         &&& fresh.instance_id() == self.ctx_ids().tasks && fresh.element() == task.header().id@
@@ -617,17 +617,17 @@ impl NewTask {
     let tracked (Tracked(sm), Tracked(mut n_refs), _, _, Tracked(live_idx), Tracked(state), _, Tracked(newcomer), _, Tracked(holder), Tracked(turn)) =
       TaskSm::Instance::initialize(None, None);
     let (c_n_refs, Tracked(n_refs_perm)) = PAtomicUsize::new(2);
-    let (c_bits, Tracked(bits_perm)) = PAtomicU8::new(NEW);
+    let (c_flags, Tracked(flags_perm)) = PAtomicU8::new(NEW);
     let (c_live_idx, Tracked(live_idx_perm)) = PCell::new(0usize);
     let (ptr, Tracked(header), Tracked(future)) =
-      allocate(future, ctx, c_n_refs, c_bits, c_live_idx, Ghost(sm.id()), id);
+      allocate(future, ctx, c_n_refs, c_flags, c_live_idx, Ghost(sm.id()), id);
     let ghost h = header;
     let tracked (Tracked(r), Tracked(owner)) = sm.allocate(h, &mut n_refs, header, &live_idx);
     let tracked shared = TaskShared::new(
       h,
       sm,
       Count { perm: n_refs_perm, n_refs },
-      Bits { perm: bits_perm, state, holder, listed: None, live: None, member: None },
+      Flags { perm: flags_perm, state, holder, listed: None, live: None, member: None },
       LiveIdx { cell: live_idx_perm, idx: live_idx },
     );
     let tracked shared2 = shared.dup();
@@ -641,6 +641,10 @@ impl NewTask {
 }
 
 impl NewTask {
+  pub fn task(&self) -> &TaskRef {
+    &self.task
+  }
+
   /// Turns the task into a stand-in for `block_on`'s future: it can be woken and can yield,
   /// but never polled or queued.
   pub fn into_block_on(self) -> (r: TaskRef)
@@ -653,12 +657,12 @@ impl NewTask {
     let tracked mut accepted = None;
     {
       let header = ptr_ref(ptr, Tracked(token.header_perm()));
-      open_atomic_invariant!(shared.bits.borrow() => bits => {
-        header.bits.store(Tracked(&mut bits.perm), BLOCK_ON);
+      open_atomic_invariant!(shared.flags.borrow() => flags => {
+        header.flags.store(Tracked(&mut flags.perm), BLOCK_ON);
         proof {
-          shared.sm.newcomer_is_new(&bits.state, &newcomer);
-          shared.sm.no_holder_without_ticket(&bits.state, &bits.holder);
-          accepted = Some(shared.sm.turn_away(TaskState::BlockOn, &mut bits.state, newcomer));
+          shared.sm.newcomer_is_new(&flags.state, &newcomer);
+          shared.sm.no_holder_without_ticket(&flags.state, &flags.holder);
+          accepted = Some(shared.sm.turn_away(TaskState::BlockOn, &mut flags.state, newcomer));
         }
       });
     }
@@ -749,7 +753,7 @@ impl LiveTasks {
   /// The tasks that are in both are the same.
   pub open spec fn keeps(self, old: Self) -> bool {
     forall |r: nat| self@.contains(r) && old@.contains(r) ==>
-      #[trigger] self.id(r) == old.id(r) && self.sm_id(r) == old.sm_id(r)
+      #[trigger] self.id(r) == old.id(r) && self.ticket_issuer(r) == old.ticket_issuer(r)
   }
 
   spec fn id_at(self, i: int) -> TID {
@@ -789,8 +793,8 @@ impl LiveTasks {
   }
 
   /// Which allocation the address `r` stands for.
-  pub closed spec fn sm_id(self, r: nat) -> InstanceId {
-    self.owners@[self.index(r)].sm_id()
+  pub closed spec fn ticket_issuer(self, r: nat) -> InstanceId {
+    self.owners@[self.index(r)].ticket_issuer()
   }
 
   spec fn owner_ok(self, i: int) -> bool {
@@ -901,7 +905,7 @@ impl LiveTasks {
       token.wf(ptr),
       ptr@.addr == self.tasks@[i]@.addr,
     ensures
-      token.token.instance_id() == self.owners@[i].sm_id(),
+      token.token.instance_id() == self.owners@[i].ticket_issuer(),
       token.token.element() == self.owners@[i].owner.value().0,
       ptr == self.tasks@[i],
   {
@@ -917,7 +921,7 @@ impl LiveTasks {
       token.wf(ptr),
       self@.contains(ptr@.addr as nat),
     ensures
-      token.token.instance_id() == self.sm_id(ptr@.addr as nat),
+      token.token.instance_id() == self.ticket_issuer(ptr@.addr as nat),
       token.header().id@ == self.id(ptr@.addr as nat),
       token.header().ctx.ids() == self.ids(),
   {
@@ -926,12 +930,12 @@ impl LiveTasks {
     assert(self.owner_ok(self.index(ptr@.addr as nat)));
   }
 
-  pub(super) proof fn lemma_same_sm(tracked &self, tracked task: &TaskRef)
+  pub(super) proof fn lemma_same_ticket_issuer(tracked &self, tracked task: &TaskRef)
     requires
       self.wf(),
       self@.contains(task@),
     ensures
-      task.sm_id() == self.sm_id(task@),
+      task.ticket_issuer() == self.ticket_issuer(task@),
       task.id() == self.id(task@),
   {
     use_type_invariant(task);
@@ -1013,7 +1017,7 @@ impl LiveTasks {
       assert(0 <= self.index(addr) < self.tasks@.len() && self.tasks@[self.index(addr)]@.addr == addr);
       assert(self.index(addr) == idx);
       assert forall |r: nat| old(self)@.contains(r) implies
-        #[trigger] self.id(r) == old(self).id(r) && self.sm_id(r) == old(self).sm_id(r) by {
+        #[trigger] self.id(r) == old(self).id(r) && self.ticket_issuer(r) == old(self).ticket_issuer(r) by {
         let i = old(self).lemma_index_of(r);
         old(self).lemma_index_of(r);
         self.lemma_contains_index(i);
@@ -1051,7 +1055,7 @@ impl LiveTasks {
       old(self).here@@ == old(self).ids().thread,
       !old(self).set@@.contains(task@),
       task.spec_header().ctx.ids() == old(self).ids(),
-      newcomer.instance_id() == task.sm_id(),
+      newcomer.instance_id() == task.ticket_issuer(),
       !old(turn)@.contains(task@),
       old(turn).id() == old(self).ids().turn,
     ensures
@@ -1075,20 +1079,20 @@ impl LiveTasks {
     {
       let tracked shared = token.shared.dup();
       assert(shared.wf(token.token.element()));
-      let ghost k = token.bits_key();
+      let ghost k = token.flags_key();
       let tracked mut accepted = None;
       {
         let header = ptr_ref(ptr, Tracked(token.header_perm()));
-        open_atomic_invariant!(shared.bits.borrow() => bits => {
-          header.bits.store(Tracked(&mut bits.perm), QUEUED);
+        open_atomic_invariant!(shared.flags.borrow() => flags => {
+          header.flags.store(Tracked(&mut flags.perm), QUEUED);
           proof {
-            shared.sm.newcomer_is_new(&bits.state, &newcomer);
-            shared.sm.no_holder_without_ticket(&bits.state, &bits.holder);
+            shared.sm.newcomer_is_new(&flags.state, &newcomer);
+            shared.sm.no_holder_without_ticket(&flags.state, &flags.holder);
             let tracked (Tracked(ticket), Tracked(a)) =
-              shared.sm.accept(&mut bits.state, newcomer, &mut bits.holder);
+              shared.sm.accept(&mut flags.state, newcomer, &mut flags.holder);
             accepted = Some(a);
-            bits.live = Some(self.set.borrow_mut().insert(addr));
-            listed = Some(bits.enter(k, &shared.sm, ticket, turn));
+            flags.live = Some(self.set.borrow_mut().insert(addr));
+            listed = Some(flags.enter(k, &shared.sm, ticket, turn));
           }
         });
       }
@@ -1109,7 +1113,7 @@ impl LiveTasks {
     ensures
       r@.wf(ptr),
       r@.header() == token.header(),
-      r@.sm_id() == token.sm_id(),
+      r@.ticket_issuer() == token.ticket_issuer(),
       r@.owner.value().1 == idx,
       r@.future == token.future,
       r@.turn == token.turn,
@@ -1188,14 +1192,14 @@ impl LiveTasks {
   {
     let header = ptr_ref(ptr, Tracked(token.header_perm()));
     let tracked shared = &token.shared;
-    open_atomic_invariant!(shared.bits.borrow() => bits => {
-      let r = header.bits.compare_exchange(Tracked(&mut bits.perm), 0, DONE);
+    open_atomic_invariant!(shared.flags.borrow() => flags => {
+      let r = header.flags.compare_exchange(Tracked(&mut flags.perm), 0, DONE);
       proof {
         if r is Ok {
-          shared.sm.no_holder_without_ticket(&bits.state, &bits.holder);
-          shared.sm.cancel(&mut bits.state);
-          set.delete_singleton(bits.live.tracked_take());
-          members.delete_singleton(bits.member.tracked_take());
+          shared.sm.no_holder_without_ticket(&flags.state, &flags.holder);
+          shared.sm.cancel(&mut flags.state);
+          set.delete_singleton(flags.live.tracked_take());
+          members.delete_singleton(flags.member.tracked_take());
         }
       }
     });
@@ -1238,12 +1242,12 @@ impl LiveTasks {
 
     let header = ticket.task.header();
     let tracked shared = &ticket.task.token.borrow().shared;
-    open_atomic_invariant!(shared.bits.borrow() => bits => {
+    open_atomic_invariant!(shared.flags.borrow() => flags => {
       // A swap, not a store: the poll must see what those wrote before who woke the task.
-      let _ = header.bits.swap(Tracked(&mut bits.perm), RUNNING);
+      let _ = header.flags.swap(Tracked(&mut flags.perm), RUNNING);
       proof {
-        shared.sm.ticket_means_woken(ticket.holder(), &bits.state, ticket.token.borrow(), &bits.holder);
-        shared.sm.start_poll(&mut bits.state, &mut owner.turn);
+        shared.sm.ticket_means_woken(ticket.holder(), &flags.state, ticket.token.borrow(), &flags.holder);
+        shared.sm.start_poll(&mut flags.state, &mut owner.turn);
       }
     });
 
@@ -1276,7 +1280,7 @@ impl LiveTasks {
         let drop_panic = self.remove(task, Ghost(i), Tracked(owner));
         proof {
           assert forall |r: nat| self@.contains(r) implies
-            #[trigger] self.id(r) == old(self).id(r) && self.sm_id(r) == old(self).sm_id(r) by {
+            #[trigger] self.id(r) == old(self).id(r) && self.ticket_issuer(r) == old(self).ticket_issuer(r) by {
             old(self).lemma_index_of(r);
             assert(before.index(r) == old(self).index(r));
             assert(before.id(r) == old(self).id(r));
@@ -1301,7 +1305,7 @@ impl LiveTasks {
             }
           }
           assert forall |r: nat| self@.contains(r) implies
-            #[trigger] self.id(r) == old(self).id(r) && self.sm_id(r) == old(self).sm_id(r) by {
+            #[trigger] self.id(r) == old(self).id(r) && self.ticket_issuer(r) == old(self).ticket_issuer(r) by {
             old(self).lemma_index_of(r);
             let j = old(self).index(r);
             assert(self.index(r) == j);
@@ -1327,7 +1331,7 @@ impl LiveTasks {
       old(self).members@.id() == old(self).ids().members,
       old(self).members@@ == old(self).set@@,
       old(self).tasks@[i] == task.ptr,
-      task.sm_id() == owner.sm_id(),
+      task.ticket_issuer() == owner.ticket_issuer(),
       forall |j: int| #[trigger] old(self).owners@.contains_key(j) <==> 0 <= j < old(self).tasks@.len() && j != i,
       forall |j: int| 0 <= j < old(self).tasks@.len() && j != i ==> old(self).owner_ok(j),
       old(self).ids_ok_without(i),
@@ -1392,7 +1396,7 @@ impl LiveTasks {
     }
     proof {
       assert forall |r: nat| self@.contains(r) implies
-        #[trigger] self.id(r) == old(self).id(r) && self.sm_id(r) == old(self).sm_id(r) by {
+        #[trigger] self.id(r) == old(self).id(r) && self.ticket_issuer(r) == old(self).ticket_issuer(r) by {
         let j = self.lemma_index_of(r);
         let k = if j == i { last } else { j };
         old(self).lemma_contains_index(k);
@@ -1434,15 +1438,15 @@ impl Turn {
     {
       let header = task.header();
       let tracked shared = &task.token.borrow().shared;
-      let ghost k = task.token@.bits_key();
-      open_atomic_invariant!(shared.bits.borrow() => bits => {
-        header.bits.store(Tracked(&mut bits.perm), DONE);
+      let ghost k = task.token@.flags_key();
+      open_atomic_invariant!(shared.flags.borrow() => flags => {
+        header.flags.store(Tracked(&mut flags.perm), DONE);
         proof {
-          shared.sm.ticket_means_woken(token.value(), &bits.state, &token, &bits.holder);
-          live.delete_singleton(bits.live.tracked_take());
+          shared.sm.ticket_means_woken(token.value(), &flags.state, &token, &flags.holder);
+          live.delete_singleton(flags.live.tracked_take());
           members.delete_singleton(member);
-          let tracked token = bits.leave(k, &shared.sm, token, set);
-          shared.sm.use_up_ticket(TaskState::Done, &mut bits.state, token, &mut bits.holder);
+          let tracked token = flags.leave(k, &shared.sm, token, set);
+          shared.sm.use_up_ticket(TaskState::Done, &mut flags.state, token, &mut flags.holder);
         }
       });
     }
@@ -1463,8 +1467,8 @@ impl Turn {
     requires
       queue.key() == self.ctx_ids(),
       old(seen).instance_id() == queue.key().queue.sm,
-      turn.instance_id() == self.task.sm_id(),
-      polled.sm_id() == self.task.sm_id() && polled.turn() == turn.value(),
+      turn.instance_id() == self.task.ticket_issuer(),
+      polled.ticket_issuer() == self.task.ticket_issuer() && polled.turn() == turn.value(),
       self.holder() == Some(Place::Listed(old(set).id())),
     ensures
       final(set).id() == old(set).id(),
@@ -1483,19 +1487,19 @@ impl Turn {
     let v;
     {
       let header = ptr_ref(ptr, Tracked(token.header_perm()));
-      open_atomic_invariant!(shared.bits.borrow() => bits => {
+      open_atomic_invariant!(shared.flags.borrow() => flags => {
         open_atomic_invariant!(log.inv() => events => {
-          v = header.bits.fetch_and(Tracked(&mut bits.perm), AFTER_POLL);
+          v = header.flags.fetch_and(Tracked(&mut flags.perm), AFTER_POLL);
           proof {
             lemma_after_poll();
-            let k = token.bits_key();
-            shared.sm.ticket_means_woken(self.holder(), &bits.state, &ticket, &bits.holder);
+            let k = token.flags_key();
+            shared.sm.ticket_means_woken(self.holder(), &flags.state, &ticket, &flags.holder);
             if v == 2 {
-              let tracked ticket = bits.leave(k, &shared.sm, ticket, set);
-              shared.sm.use_up_ticket(TaskState::Idle, &mut bits.state, ticket, &mut bits.holder);
-              bits.member = Some(member);
+              let tracked ticket = flags.leave(k, &shared.sm, ticket, set);
+              shared.sm.use_up_ticket(TaskState::Idle, &mut flags.state, ticket, &mut flags.holder);
+              flags.member = Some(member);
             } else {
-              shared.sm.keep_ticket(TaskState::Queued, &mut bits.state);
+              shared.sm.keep_ticket(TaskState::Queued, &mut flags.state);
               again = Some((ticket, member, log.wake(k.id, &mut events)));
             }
           }

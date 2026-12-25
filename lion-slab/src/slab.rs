@@ -55,7 +55,9 @@ impl<V: View> Slab<V> {
   #[inline(never)]
   #[verifier::external_body]
   fn grow_front(&mut self, key: u64)
-    requires key < old(self).offset,
+    requires
+      key < old(self).offset,
+      old(self).inner@.len() + (old(self).offset - key) <= usize::MAX,
     ensures
       final(self).offset == key,
       final(self).inner@.len() == old(self).inner@.len() + (old(self).offset - key),
@@ -75,6 +77,7 @@ impl<V: View> Slab<V> {
   #[inline(always)]
   #[verifier::external_body]
   fn ensure_slot(&mut self, rel: u64)
+    requires rel < usize::MAX,
     ensures
       final(self).offset == old(self).offset,
       (rel as int) < final(self).inner@.len(),
@@ -107,6 +110,9 @@ impl<V: View> Slab<V> {
   pub fn insert(&mut self, key: u64, value: V)
     requires
       old(self).wf(),
+      // It has a place for each key between the first and the last.
+      key < usize::MAX,
+      key < old(self).offset ==> old(self).inner@.len() + (old(self).offset - key) <= usize::MAX,
     ensures
       final(self)@ == old(self)@.insert(key as nat, value@),
       final(self).wf(),

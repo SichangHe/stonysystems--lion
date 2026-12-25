@@ -17,6 +17,7 @@ pub mod types;
 mod current;
 mod handle;
 pub mod tls;
+pub mod coop;
 pub mod blocking;
 
 use std::future::Future;
@@ -81,7 +82,14 @@ impl Runtime {
   &self.handle
   }
 
+  /// # Panics
+  ///
+  /// Inside a task of this runtime, also in a destructor or a waker that runs there, as the other tasks would stand
+  /// still meanwhile. If the task is panicking already, the process aborts. Works inside the future of another
+  /// `block_on` of this runtime.
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+    // At once, not only when `future` has to wait.
+    assert!(self.executor.try_borrow_mut().is_ok(), "`block_on` inside a task of the same runtime");
     // Before `future` is pinned, so that its destructor runs in this runtime too.
     let _entered = self.built.enter();
     let mut future = pin!(future);
@@ -120,15 +128,22 @@ impl Drop for Runtime {
 }
 
 pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
-  let (handle, _refused) = current::with_handle(|h| {
-    h.expect("lion::spawn() called outside Lion runtime context").inner.spawn(future)
+  let spawned = current::with_handle(|handle| match handle {
+    Some(handle) => Ok(handle.inner.spawn(future)),
+    None => Err(future),
   });
-  handle
+  match spawned {
+    Ok((handle, _refused)) => handle,
+    Err(future) => {
+      // Not inside `with_handle`, and before the panic: its destructor may make a runtime, spawn, or panic.
+      drop(future);
+      panic!("lion::spawn() called outside Lion runtime context")
+    }
+  }
 }
 
 pub use types::JoinHandle;
-pub use types::JoinSender;
-pub use types::join_handle::JoinError;
+pub use types::join_handle::{contain, AbortHandle, Id, JoinError};
 pub use blocking::spawn_blocking;
 
 pub struct RuntimeBuilder {
