@@ -1,6 +1,5 @@
-//! `JoinHandle`, `AbortHandle` and `JoinSet`.
-//! Tests marked `tokio` are adapted from Tokio 1.55.0, tests/task_abort.rs and
-//! tests/task_join_set.rs, see LICENSE-tokio.
+//! `JoinHandle` and `AbortHandle`.
+//! Tests marked `tokio` are adapted from Tokio 1.55.0, see LICENSE-tokio.
 
 use lion_executor::{spawn, spawn_blocking, AbortHandle, Runtime};
 use lion_utility::sync::oneshot;
@@ -210,9 +209,6 @@ fn spawning_on_a_runtime_that_is_gone_is_cancelled() {
   drop(gone);
   run(async move { assert!(handle.spawn(async {}).await.unwrap_err().is_cancelled()) });
 }
-
-// tokio
-// Miri is too slow for the order of the timers.
 
 /// Its wake must not reach the queue, which holds the task as a new one.
 #[test]
