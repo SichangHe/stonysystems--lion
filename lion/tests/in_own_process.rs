@@ -295,8 +295,7 @@ fn main_obeys_its_arguments() -> Check {
   }
   let before = std::fs::read_dir("/proc/self/task").unwrap().count();
   let n = n_threads() - before;
-  // The caller's is the third one.
-  check(n == 2, format!("{n} new threads instead of 2"))
+  check(n == 3, format!("{n} new threads instead of 3"))
 }
 
 type Code = Arc<dyn Fn() + Send + Sync>;
@@ -442,7 +441,6 @@ tests! {
   a_wakers_clone_may_use_the_semaphore
   a_broadcast_value_may_hold_its_sender
   broadcast_drops_a_value_that_all_have_seen
-  #[ignore = "some run only inside `block_on`, see `MultiRuntime`"]
   tasks_run_without_block_on
   a_read_ends_after_the_runtime_did
   a_refused_udp_read_gives_an_error
