@@ -37,7 +37,7 @@ pub open spec fn ev_deregister_io(rid: ResourceIdView) -> UtilityEvent<IoMethod,
 }
 
 // ── Well-formedness on (log, registered io token) ──
-// The io resource is registered at construction and stays active until drop, so
+// The io resource stays active from its registration until drop, so
 // the coupling carries both forms used downstream (io_active_at for the wakeup
 // source, token_active_before for resource-ownership).
 pub open spec fn wf(l: IoLog, rid: Option<ResourceIdView>) -> bool {
@@ -57,7 +57,7 @@ pub open spec fn io_step_segment(rid: ResourceIdView, w: WakerView, m: IoMethod,
       seq![ev_tick_begin(w, m), ev_set_io_waker(rid, w), ev_tick_end(w, m, TickResult::Pending)],
   }
 }
-pub open spec fn new_segment(rid: ResourceIdView) -> IoLog { seq![ev_register_io(rid)] }
+pub open spec fn register_segment(rid: ResourceIdView) -> IoLog { seq![ev_register_io(rid)] }
 pub open spec fn drop_segment(rid: ResourceIdView) -> IoLog { seq![ev_deregister_io(rid)] }
 
 // ── Structural facts about a poll segment (no tick in the middle; no dereg) ──
@@ -94,7 +94,7 @@ proof fn lemma_seg_facts(pre: IoLog, rid: ResourceIdView, w: WakerView, m: IoMet
 // ── wakeup_guarantee preserved by a poll segment ──
 #[verifier::rlimit(50)]
 proof fn lemma_io_poll_wakeup(pre: IoLog, rid: ResourceIdView, w: WakerView, m: IoMethod, out: IoOutcome)
-  requires utility_inv(pre), io_active_at(pre, rid, pre.len() as int),
+  requires utility_inv(pre), out is WouldBlock ==> io_active_at(pre, rid, pre.len() as int),
   ensures action_safety_satisfied(wakeup_guarantee::<IoMethod, ()>(), pre + io_step_segment(rid, w, m, out)),
 {
   let suf = io_step_segment(rid, w, m, out);
@@ -146,7 +146,7 @@ proof fn lemma_io_poll_wakeup(pre: IoLog, rid: ResourceIdView, w: WakerView, m: 
 // ── resource_ownership preserved by a poll segment ──
 #[verifier::rlimit(50)]
 proof fn lemma_io_poll_resource(pre: IoLog, rid: ResourceIdView, w: WakerView, m: IoMethod, out: IoOutcome)
-  requires utility_inv(pre), token_active_before(pre, rid, pre.len() as int),
+  requires utility_inv(pre), out is WouldBlock ==> token_active_before(pre, rid, pre.len() as int),
   ensures action_safety_satisfied(resource_ownership::<IoMethod, ()>(), pre + io_step_segment(rid, w, m, out)),
 {
   let suf = io_step_segment(rid, w, m, out);
@@ -187,10 +187,15 @@ proof fn lemma_io_poll_resource(pre: IoLog, rid: ResourceIdView, w: WakerView, m
 }
 
 // ── A poll preserves wf (invariant + the registered token stays active) ──
+/// Without a registered token `rid` is any, and the poll does not suspend.
 #[verifier::rlimit(50)]
-pub proof fn lemma_io_poll_preserves(pre: IoLog, rid: ResourceIdView, w: WakerView, m: IoMethod, out: IoOutcome)
-  requires wf(pre, Some(rid)),
-  ensures wf(pre + io_step_segment(rid, w, m, out), Some(rid)),
+pub proof fn lemma_io_poll_preserves(
+  pre: IoLog, rid: ResourceIdView, registered: Option<ResourceIdView>, w: WakerView, m: IoMethod, out: IoOutcome,
+)
+  requires
+    wf(pre, registered),
+    registered == Some(rid) || (registered is None && out is Ready),
+  ensures wf(pre + io_step_segment(rid, w, m, out), registered),
 {
   let suf = io_step_segment(rid, w, m, out);
   let post = pre + suf;
@@ -205,34 +210,94 @@ pub proof fn lemma_io_poll_preserves(pre: IoLog, rid: ResourceIdView, w: WakerVi
   }
   assert forall |j: int| n <= j < post.len() implies !#[trigger] is_dereg_of_token_at(post, j, rid) by {
   }
-  lemma_io_active_at_extend(pre, suf, rid, post.len() as int);
-  lemma_token_active_before_extend(pre, suf, rid, post.len() as int);
+  if registered is Some {
+    lemma_io_active_at_extend(pre, suf, rid, post.len() as int);
+    lemma_token_active_before_extend(pre, suf, rid, post.len() as int);
+  }
 }
 
-// ── Construction (register the io resource) yields a well-formed kernel ──
-#[verifier::rlimit(50)]
-pub proof fn lemma_io_new_preserves(rid: ResourceIdView)
-  ensures wf(new_segment(rid), Some(rid)),
+// ── Construction ──
+pub proof fn lemma_io_empty()
+  ensures wf(IoLog::empty(), None),
 {
-  let l = new_segment(rid);
-  assert(l.len() == 1);
-  assert(l[0] == ev_register_io(rid));
-  assert(action_safety_satisfied(wakeup_guarantee::<IoMethod, ()>(), l)) by {
-    assert forall |i: int| #[trigger] (wakeup_guarantee::<IoMethod, ()>().acceptance)(l, i)
-      implies (wakeup_guarantee::<IoMethod, ()>().validity)(l, i) by {
-      assert(!is_tick_end_pending_at(l, i));
+  let l = IoLog::empty();
+  assert forall |i: int| #[trigger] (wakeup_guarantee::<IoMethod, ()>().acceptance)(l, i)
+    implies (wakeup_guarantee::<IoMethod, ()>().validity)(l, i) by {
+    assert(!is_tick_end_pending_at(l, i));
+  }
+  assert forall |i: int| #[trigger] (resource_ownership::<IoMethod, ()>().acceptance)(l, i)
+    implies (resource_ownership::<IoMethod, ()>().validity)(l, i) by {
+    assert(!resource_acceptance(l, i));
+  }
+}
+
+// ── Registering the io resource preserves the invariant ──
+/// Nothing was deregistered, so no token is used up.
+pub open spec fn never_deregistered(l: IoLog) -> bool {
+  forall |i: int| !#[trigger] is_deregister_io_at(l, i)
+}
+
+pub proof fn lemma_poll_deregisters_nothing(pre: IoLog, rid: ResourceIdView, w: WakerView, m: IoMethod, out: IoOutcome)
+  requires never_deregistered(pre),
+  ensures never_deregistered(pre + io_step_segment(rid, w, m, out)),
+{
+  let suf = io_step_segment(rid, w, m, out);
+  lemma_seg_facts(pre, rid, w, m, out);
+  assert forall |i: int| !#[trigger] is_deregister_io_at(pre + suf, i) by {
+    if 0 <= i < pre.len() {
+      lemma_index_prefix(pre, suf, i);
+      assert(!is_deregister_io_at(pre, i));
     }
   }
-  assert(action_safety_satisfied(resource_ownership::<IoMethod, ()>(), l)) by {
-    assert forall |i: int| #[trigger] (resource_ownership::<IoMethod, ()>().acceptance)(l, i)
-      implies (resource_ownership::<IoMethod, ()>().validity)(l, i) by {
-      assert(!resource_acceptance(l, i));
+}
+
+#[verifier::rlimit(50)]
+pub proof fn lemma_io_register_preserves(pre: IoLog, rid: ResourceIdView)
+  requires wf(pre, None), never_deregistered(pre),
+  ensures wf(pre + register_segment(rid), Some(rid)),
+{
+  let suf = register_segment(rid);
+  let post = pre + suf;
+  let p_w = wakeup_guarantee::<IoMethod, ()>();
+  let p_r = resource_ownership::<IoMethod, ()>();
+  let n = pre.len() as int;
+  lemma_index_suffix(pre, suf, 0);
+  assert(post[n] == ev_register_io(rid));
+  assert forall |i: int| 0 <= i < pre.len() implies
+    ((#[trigger] (p_w.acceptance)(post, i)) == (p_w.acceptance)(pre, i)) by { lemma_index_prefix(pre, suf, i); }
+  assert forall |i: int| 0 <= i < pre.len() && (p_w.validity)(pre, i) implies
+    #[trigger] (p_w.validity)(post, i) by {
+    if wakeup_validity(pre, i) { lemma_wakeup_validity_monotone(pre, suf, i); }
+  }
+  assert forall |i: int| !(0 <= i < pre.len()) && (#[trigger] (p_w.acceptance)(post, i)) implies
+    (p_w.validity)(post, i) by {
+    assert(!is_tick_end_pending_at(post, i));
+  }
+  lemma_action_safety_extend(p_w, pre, suf);
+  assert forall |i: int| 0 <= i < pre.len() implies
+    ((#[trigger] (p_r.acceptance)(post, i)) == (p_r.acceptance)(pre, i)) by { lemma_index_prefix(pre, suf, i); }
+  assert forall |i: int| 0 <= i < pre.len() && (p_r.validity)(pre, i) implies
+    #[trigger] (p_r.validity)(post, i) by {
+    lemma_index_prefix(pre, suf, i);
+    if resource_validity(pre, i) {
+      lemma_token_active_before_monotone(pre, suf, get_resource_token(pre[i]), i);
     }
   }
-  assert(is_register_io_succ_at(l, 0) && get_register_io_token(l[0]) == rid);
-  assert(is_register_succ_of_token_at(l, 0, rid));
-  assert(io_active_at(l, rid, 1));
-  assert(token_active_before(l, rid, 1));
+  assert forall |i: int| !(0 <= i < pre.len()) && (#[trigger] (p_r.acceptance)(post, i)) implies
+    (p_r.validity)(post, i) by {
+    assert(!resource_acceptance(post, i));
+  }
+  lemma_action_safety_extend(p_r, pre, suf);
+  assert(is_register_io_succ_at(post, n) && get_register_io_token(post[n]) == rid);
+  assert(is_register_succ_of_token_at(post, n, rid));
+  assert forall |k: int| !#[trigger] is_deregister_io_at(post, k) by {
+    if 0 <= k < n {
+      lemma_index_prefix(pre, suf, k);
+      assert(!is_deregister_io_at(pre, k));
+    }
+  }
+  assert(io_active_at(post, rid, n + 1));
+  assert(token_active_before(post, rid, n + 1));
 }
 
 // ── Drop (deregister the io resource) preserves the invariant ──

@@ -20,7 +20,7 @@ pub mod invariants;
 pub mod proof;
 pub mod alloc_verified;
 
-pub use handle::{ReactorHandle, SocketRecordRef, StandStill};
+pub use handle::{ReactorHandle, ReactorId, SocketRecordRef, StandStill};
 pub use io_resource::{Seen, SocketRecord};
 pub use lion_timer_wheel::Timer;
 pub use reactor::enter::set_current_reactor;

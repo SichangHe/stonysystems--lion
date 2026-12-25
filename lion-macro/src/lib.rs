@@ -65,8 +65,7 @@ fn expand(name: &str, test_attr: proc_macro2::TokenStream, Builder(builder): Bui
 }
 
 /// Runs the body of an `async fn` in `block_on` of a new runtime: on this thread, or with `flavor = "multi_thread"` or
-/// `worker_threads = n` on several. `n` counts this thread: 3 starts two more, where Tokio starts three.
-/// `lion::spawn` keeps a task on its thread. See `MultiRuntime` for tasks that outlive `block_on`.
+/// `worker_threads = n` on this thread and `n` more, which run all tasks: see `MultiRuntime`.
 #[proc_macro_attribute]
 pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
   let builder = parse_macro_input!(attr as Builder);
