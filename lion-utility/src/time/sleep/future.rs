@@ -40,7 +40,9 @@ impl Sleep {
   #[inline]
   fn release_timer(&mut self) {
     if let Some((rid, timer)) = self.timer.take() {
-      ReactorHandle::new().deregister_timer(rid, timer);
+      if let Some((rid, timer)) = ReactorHandle::new().deregister_timer(rid, timer) {
+        lion_executor::give_back_timer(rid, timer);
+      }
     }
   }
 
