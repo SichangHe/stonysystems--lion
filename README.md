@@ -177,7 +177,7 @@ without the Verus driver; it does not affect verification or the runtime crates.
 Every claim above is machine-checked *modulo* an explicitly trusted base, inventoried
 per-item in [`TCB_and_limitations.md`](TCB_and_limitations.md):
 
-- **`external_body` boundary functions** (115 across the six verified crates — OS/syscall
+- **`external_body` boundary functions** (119 across the six verified crates — OS/syscall
   wrappers, waker vtables, low-level slot operations) whose postconditions are trusted,
   not verified — plus one fully-unchecked `#[verifier::external]` item;
 - **the Verus toolchain and its SMT solver** (Verus pinned by `setup.sh`, bundling Z3 4.16.0; see `verus.config`);
@@ -195,7 +195,8 @@ The top-level theorem is a *bounded, filtered* liveness statement — "every `n`
 along which the environment assumptions hold at every state ends with the task completed"
 (a □env ⇒ ◇goal form) — with its assumptions' joint satisfiability and the theorem
 domain's non-vacuity machine-checked by concrete witness executions on all four wake
-paths. Known modeling limitations are listed in `TCB_and_limitations.md`.
+paths. **On this branch that theorem is not there**: it was removed in `one_queue_per_worker_for_all_threads`, and
+`plain_task_flags_and_theorem_for_many_workers` brings one back. Known modeling limitations are listed in `TCB_and_limitations.md`.
 
 An async program can hang for reasons on any layer — application logic, violated calling
 conventions, the runtime itself, or OS primitives breaking their implicit contracts. Lion

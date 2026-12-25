@@ -1,11 +1,13 @@
---- a/lion-executor/src/types/waker.rs
-+++ b/lion-executor/src/types/waker.rs
-@@ -152,7 +152,7 @@
-   pub fn send(&self, task: TaskRef) -> (r: Tracked<WakeNoted>)
-     ensures r@.sm_id() == task.sm_id(),
+diff --git a/lion-executor/src/collections/vec_deque.rs b/lion-executor/src/collections/vec_deque.rs
+index 6eabf3c..5035a6d 100644
+--- a/lion-executor/src/collections/vec_deque.rs
++++ b/lion-executor/src/collections/vec_deque.rs
+@@ -38,7 +38,7 @@ impl<T: View> VecDeque<T> {
+     no_unwind
    {
--    self.cross_thread_tx.send(task);
-+    // C1: wakes of other threads never sent
-     self.interrupt.wake();
-     Tracked::assume_new()
+   const { assert!(std::mem::size_of::<T>() > 0) };
+-  self.inner.push_back(value)
++  std::mem::forget(value); // C1: nothing gets into the queue
    }
+ 
+   #[verifier::external_body]

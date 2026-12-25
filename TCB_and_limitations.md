@@ -19,10 +19,10 @@ verified. Regenerate the raw list with:
 grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
 ```
 
-**Count**: 115 trusted `external_body` items — lion-reactor 52, lion-executor 53,
-lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 37 `semantic`,
+**Count**: 119 trusted `external_body` items: lion-reactor 52, lion-executor 57,
+lion-timer-wheel 6, lion-slab 4, lion-utility 0. By trust kind: 41 `semantic`,
 17 `ghost-log`, 37 `raw`, 24 `view` (definitions in §3). The ghost-log family of
-lion-reactor is macro-generated, so a raw grep undercounts (104 attribute lines for 115
+lion-reactor is macro-generated, so a raw grep undercounts (108 attribute lines for 119
 items); the §3 tables plus the macro-invocation list are the authoritative
 inventory. lion-executor writes its log in verified code. Beyond these: one axiom and the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), the `#[verifier::external]` item (`lion-slab
@@ -54,8 +54,8 @@ theorems:
 1. **The ghost-log action family** — every theorem quantifies over the ghost
    log, so the log faithfully reflecting real execution is the foundational
    guarantee everything above rests on. The trusted surface for log updates is
-   kept minimal: lion-executor has none, since `executor_log_action!` expands to verified
-   functions. In lion-reactor each action is an empty body appending exactly one fixed-shape
+   kept minimal: lion-executor writes both its logs, the worker's and the queue's, in verified
+   code. In lion-reactor each action is an empty body appending exactly one fixed-shape
    event and touching nothing else, and the family expands from one macro
    (`reactor_log_action!`), so auditing it reduces to the macro body. What
    remains trusted in both is the call protocol (each action invoked once, in order,
@@ -71,11 +71,12 @@ theorems:
    drop, free); that they are called on live memory, by one owner, and free it once is
    proven. A waker's data pointer is trusted to stand for one counted reference, as the
    `RawWaker` contract demands.
-4. **Channels between threads** — `try_recv_raw` hands over tasks and wakes with NO claims; wakes lost there remain covered by the model-side arrival
-   assumptions (`task_wake_queued_within`, injection schedule). The executor's queues are
-   verified.
+4. **The mutex of the queue** — `std::sync::Mutex` (`src/collections/mutex.rs`). Trusted: one thread at a
+   time holds it, and it gives back what was put in. All else about the queue is verified, also
+   that it is first in, first out, and that its log is right. Not claimed: that a thread that waits
+   for the lock gets it (see §2). The bits of a task are verified.
 5. **Trusted data-structure models** — vstd-style ensures on `VecDeque`
-   (FIFO-as-sequence semantics that the local-queue liveness derivation rides on),
+   (FIFO-as-sequence semantics that the order of the queue rides on),
    the slot-mutation leaves of the timer wheel (including their exact
    `level_counts` deltas), and the four lion-slab leaves.
 
@@ -93,19 +94,50 @@ theorems:
   `alloc_resource_id`'s contract and its preservation lemmas are still called);
   the invariant is maintained over a provably-empty free list, so it constrains
   nothing today and is ready for the generational-id restoration.
-- **What the ticket proof covers** (task wakes): a live task that is woken or being polled
-  has exactly one ticket, and one of its executor's queues must be able to show it
-  (`LocalInv`, `WokenInv`, `TaskSet`). A wake or yield on the executor's thread
-  returns a proof (`WakeNoted`) that the task was queued, due to be queued after the poll
-  that is running, or finished; and a task woken during its poll cannot go idle. A turn that
-  ends with the task unfinished takes a proof (`Polled`) that `poll_future` ran in this very
-  turn, after the step that forgets earlier wakes. A task
-  leaves the live set only after its future returned `Ready` or panicked. Not covered: a wake
-  that is never sent; a wake from another thread before `take_cross_thread_wakes` takes it (a trusted
-  channel, for which `WakeCtx::send` vouches); a spawned task in the injection channel, or
-  one that `LiveTasks::insert` refuses; wakes of `block_on`'s own future (a flag); and
-  that shutdown and the last reference free everything (tests under Miri check that). The
-  model-side arrival assumptions remain.
+- **What the ticket proof covers** (task wakes): a live task that is woken or is being polled
+  has exactly one ticket, and a place answers for it (`Bits`, `WokenInv`, `TaskSet`,
+  `Place`). Whoever wakes a task must end with a proof (`WakeNoted`): that the task was woken already or had
+  finished before this wake, that this thread put it into the queue, or that the executor is gone. Trusted: the plain Rust
+  of the waker makes one `OneWake` per call; a task woken during its poll cannot go idle. This holds for wakes from any
+  thread. In the step in which a thread wins a wake, the log of the queue gets the entry `Waking`,
+  and the ticket then goes into the queue. A turn that ends with the task unfinished takes a
+  proof (`Polled`) that `poll_future` ran in this very turn. A task leaves the live set only after
+  its future returned `Ready` or panicked. Not covered:
+  - A wake that nobody sends.
+  - The delay when a thread is paused while it tells the worker: `InterruptHandle::wake` lowers a flag and then makes
+    a system call. If it stops between the two, other threads see that the flag is down and skip their call, so
+    the worker may sleep on for up to 100 ms. Their tasks are in the queue, and the worker finds them after its sleep.
+  - What follows a panic. The panic of a task leaves its tick without an end in the log, and that of a foreign waker
+    inside the reactor's park leaves the ghost sleep token as if the worker slept. `block_on`, which is not
+    verified, calls `tick` again after both, though what `tick` requires is not shown then. The code uses neither
+    the log nor the token.
+  - That a thread which won a wake ever goes on. Proven is that its wake cannot return before the task has
+    joined, and that each `Joined` of a woken task has its own `Waking` before it. How long it may
+    take, which includes its wait for the lock, is not bounded yet. The theorem will need a bound, in ticks.
+  - That shutdown and the last reference free everything. Tests under Miri check that.
+- **Memory ordering is only tested.** vstd's atomics, which hold a task's bits and its count, are
+  sequentially consistent, but its contracts say nothing about what else one thread sees of another's writes.
+  A poll must see what was written before each wake, also before one that changed nothing because the
+  task was woken already. The code gets this by changing the bits in every wake from another
+  thread, and by a swap, not a store, before each poll. Verus also accepts a version in which such a wake
+  only reads the bits. The tests in `lion-utility/tests/atomic_bits.rs` catch that version under Miri. They do not
+  catch a store before the poll: the worker reads the bits just before, when it takes the task out of the queue, so
+  the store would lose only a wake that comes between the two.
+- **Wakes of `block_on`'s own future** go through a flag (`WakeCtx::wake_block_on`), as that future is no
+  task. Proven is only that the worker does not wait in a park in which it found that flag set. Verus accepts code that
+  never sets it; `lion-utility/tests/block_on_wake.rs` catches that. A wake that is missed costs a sleep of up to
+  100 ms, as `block_on` polls its future after every tick.
+- **That work ends the sleep.** Other threads make the system call only while the worker sleeps or is about to:
+  `WakeCtx::will_sleep` raises a flag in `InterruptHandle`, and whoever brings work reads it. Proven,
+  with `SleepToken`: before each wait the worker raises the flag, then looks at the queue under the lock and at the
+  flag of `block_on`, and finds both empty; it lowers its flag only when it will not wait. So a look before the
+  flag is raised does not verify. Trusted: `will_sleep` raises the flag, `tell` and `wake_block_on` read it after the
+  task joined or the other flag was set, and the system call ends the wait. Nothing
+  forbids verified code to add work on the worker's own thread after the look; `Executor::park` does not. That whoever comes after the look sees the flag
+  raised follows from the lock, or from the swaps of `block_on`'s flag, which both sides use.
+  `lion-reactor/tests/interrupt.rs` tests this rule under Miri, which finds a look that comes too early and an ordering
+  that is too weak. That test has its own copy of the worker's steps. `lion-utility/tests/sleep_and_wake.rs` runs the
+  executor's, but rarely hits the few nanoseconds that matter.
 - **Several runtimes on one thread**: inside `block_on`, `lion::spawn`, timers and sockets use the runtime
   that runs. Outside of any `block_on` they use the latest one that was built on the thread and still
   lives. If nobody drives that one, what is spawned there does not run. `src/current.rs` does this in plain
@@ -121,7 +153,19 @@ theorems:
   not hear of it, and its wakers live until that reactor polls again. One that is polled there
   stores its waker, but the log entry goes to the wrong reactor. Between threads, its wake
   can be lost. A sleep that is polled in another runtime moves there; the old timer stays in the
-  first until its time. Also not covered: `reactor/enter.rs`, which holds the current reactor.
+  first until its time. A sleep that is reset or dropped in its own runtime is deregistered in the
+  log at that point, with `result: true`, or `false` if its timer had fired. In the wheel it may
+  stay until just before the next `park` (`pending_deregister`), and the proofs allow for that. The
+  log has no deregistration if the sleep is dropped in another runtime or outside of all, or by a
+  waker while `park` calls it. Also not covered: `reactor/enter.rs`, which holds the current reactor.
+- **No theorem on the log forbids waking a timer that was deregistered or has fired.**
+  `timer_waker_validity` speaks only of wakes of timers that are still registered. The code does
+  not do it: `park` runs only when nothing is in `pending_deregister`, and then the wheel holds
+  just the registered timers (`timers_held`).
+- **The waker of a dropped timer must go before the last look for work** (`flush_dropped_timers`). Its destructor
+  may wake a task on the same thread, which ends no sleep. Verus accepts any order; `block_on_wake.rs` catches the
+  wrong one. One case is left, where such a task may wait up to 100 ms: a socket that was dropped in another
+  runtime keeps its wakers until the next park of its own (`free_released`), which is after the look.
 - **What nothing proves about a `park`**: that it handles every event it polled, waits no longer
   than asked, or frees what was released. A `park` that skips its events verifies. The proofs
   say what a handled event does.
@@ -129,8 +173,8 @@ theorems:
   handled, as the OS does not send events twice. Of several panics, the first goes on and the
   others are leaked. Plain Rust (`types/waker.rs`); `lion-utility/tests/waker_panics.rs` checks it. A
   waker's `clone` or destructor that panics there is not caught, so later events are lost.
-- **Code that runs while the reactor is borrowed**: `park` wakes tasks, frees released sockets
-  with their wakers, and flushes the last timer. The current reactor is a counted `RefCell`, so
+- **Code that runs while the reactor is borrowed**: `park` wakes tasks, and frees released
+  sockets with their wakers. The current reactor is a counted `RefCell`, so
   a waker that is not Lion's own cannot get a second `&mut Reactor` there. If it registers a
   timer or socket, or sets a waker, it panics. A timer that it drops stays until its time, and
   of a socket that it drops, the reactor's proofs do not hear.
@@ -144,9 +188,8 @@ theorems:
   - *Shown* (with the reactor's calls, not with a `TcpStream`): a socket used on another thread
     than its reactor's can miss an event between the failed read and `set_waker`, and then
     sleeps forever. Repaired in `repairs_and_tests_not_for_review`.
-  - *Shown*: a sleep can end up to 1 ms early, because the clock is rounded down to 1 ms. One of
-    more than about 584 million years ends at once, because the milliseconds overflow. Both are repaired in
-    `one_queue_per_worker_for_all_threads`, but the second one for programs that use `lion-reactor` alone in `repairs_and_tests_not_for_review`.
+  - *Shown*: with `lion-reactor` alone, a sleep of more than about 584 million years ends at once, because the milliseconds
+    overflow. `lion` is not affected. Repaired in `repairs_and_tests_not_for_review`.
   - *Only reasoned*: a socket holds one waker per direction, so of two tasks in `recv_from` or
     `accept` on one socket, the first is never woken. Repaired in `repairs_and_tests_not_for_review`.
   - *Only reasoned*: sockets ignore a failed deregistration when they are dropped. Their memory
@@ -154,12 +197,31 @@ theorems:
   - *Only reasoned*: the wheel's `cached_min` is never set, so each `park` scans the wheel for
     the next deadline. `park` also looks for due timers with the time from before its poll, so a
     timer that became due during the poll needs one more `park`. This series repairs neither.
+- **What Miri does not run** (`cargo +nightly miri test`, with `-Zmiri-disable-isolation`). It has no UDP, so five tests
+  are marked to be ignored there: `a_socket_dropped_in_another_runtime_silences_no_other`,
+  `a_socket_polled_in_another_runtime_silences_no_other` and
+  `a_socket_polled_in_another_runtime_is_woken_when_its_own_runs` in `tests/runtime_context.rs`,
+  `a_socket_outlives_its_runtime_or_leaves_its_thread` in `tests/resources.rs`, and `tests/bounded_memory.rs`.
+  So Miri never sees the code of `UdpSocket`. It does run the tests with TCP and Unix sockets. `tests/block_on_wake.rs` and
+  `tests/spawn_wakes_park.rs` measure time and fail under Miri, as it is too slow. `tests/waker_panics.rs`
+  leaks all panics of a park but the first on purpose, so it needs `-Zmiri-ignore-leaks`.
 - **A `lion_executor::Runtime` stays on the thread that made it**: it is not `Send`. A program that moves one does not compile.
 - **What was reviewed**: agents other than the author reviewed lion-executor's code when
   each task had just got an allocation of its own: its trusted functions and axiom, `Send` and `Sync`, shutdown and panics, reference
-  cycles, and what the ticket proof rules out. What changed right after that are mostly
-  the repairs of what they found; nobody has reviewed those.
-- **The top theorem is a bounded, filtered (□env ⇒ ◇goal) statement** (theorem statement scope): it quantifies
+  cycles, and what the ticket proof rules out. Another agent later reviewed the atomic bits that tasks have here, and the
+  trusted items, by reading only, and found no lost or doubled wake. Nobody has reviewed
+  what changed between these two reviews as a whole.
+- **The lock of the queue may hold a thread up.** The worker takes it at every turn and twice in each
+  park, any thread for each task it adds. No user code runs while it is held, only a few steps. But the system may stop a
+  thread just then, and `std::sync::Mutex` does not promise who gets it next. That the worker gets it falls under
+  the assumption that a tick ends, and that others get it under the one that each `Waking` is
+  followed by its `Joined` in time.
+- **The top theorem is not on this branch.** The joined liveness theorem over executor, reactor and tasks
+  fits the executor from before this queue, that of the branch `woken_tasks_straight_into_the_queue`, and its files are removed here. A
+  theorem for any number of workers comes in the branch `plain_task_flags_and_theorem_for_many_workers`. What this file says below about the theorem, its
+  assumptions and its environment is about the version before. On this branch lion-liveness proves the
+  parts: the wait in the queue (`waiting_task_is_polled`), and what the reactor does.
+- **The top theorem (before) is a bounded, filtered (□env ⇒ ◇goal) statement** (theorem statement scope): it quantifies
   over runs that maintain the environment assumptions at every state, and does not
   itself assert such runs exist from every qualifying state. Non-vacuity is
   machine-checked by concrete witness executions on all four wake paths
@@ -171,20 +233,13 @@ theorems:
   development — the non-vacuity claim holds for every environment whose
   parameters clear them. The response-filter witnesses instantiate the poll
   budget at `cap ∈ {1, 2}`; the theorem itself is proven for all `cap >= 1`.
-- **That a wake reaches the run queue is assumed in the model** (lion-liveness does not see the
-  waker's code). In lion-executor a wake puts its task into the local queue at once. The queue
-  can only grow at the back, and only the executor takes tasks out (`QueueSm` in
-  `src/types/queues.rs`); the tasks that joined are in the `joined` list of a later log
-  entry, so the logged queue equals the real one, as the executor last saw it. All that is
-  proven there. Also proven: `Executor::park` sleeps once and its `Park` is the next entry in the
-  log. It names every task that joined the queue since the entry before, until a look after that
-  sleep (`Sleep` in `queues.rs`). So a wake by the reactor in the sleep is named there. For wakes
-  that other threads send, it is proven that between the sleep and the look the channel is read
-  until it gives nothing. Not proven is that every wake sent is read from it, as `try_recv_raw`
-  claims nothing, nor that each one read is passed on, which the loop in `take_cross_thread_wakes`
-  shows to a reader. `Executor::inv` has as many `Park` entries as sleeps. Trusted: `park_raw` sleeps once,
-  and nobody but `park_action` calls it. The entry does not tell wakes in the sleep from those just before it.
-  The two crates share only the log. lion-liveness assumes:
+- **That a wake reaches the run queue was assumed in the model** (lion-liveness does not see the
+  waker's code). In lion-executor it is proven for wakes from any thread: whoever wins a wake puts
+  the task at the back of the queue, and the log of the queue has `Waking` and later `Joined`. The worker copies
+  that log to its own whenever it holds the lock, so its log has the same events in the same order.
+  Only the worker takes tasks out. `Executor::park` sleeps at most once, and what joined before the look that follows
+  the sleep is in the worker's log right after `Park`. Trusted: `park_raw` sleeps once. The log does not tell wakes in the sleep from those just before it. The two
+  crates share only the logs. The theorem before assumed:
   - `fired_wake_queued_step` (every step): if a timer or io that a pending task waits for has
     fired, the task is in the run queue or joins it in that step. If two tasks wait for one
     socket, one to read and one to write, the wake of one counts for both, so such runs are
@@ -193,11 +248,7 @@ theorems:
     another task or thread is in the run queue once that many ticks have ended since its last
     poll. This includes that somebody wakes it at all. A run in which nobody does is outside
     of the theorem.
-  - `deferred_drain_step` (every step): `Drain{Deferred}` lists every task that yielded in its
-    last poll and has not joined the run queue since that poll. That the drain happens in each
-    tick is proven.
-
-  From the run queue to the poll everything is derived.
+  - `deferred_drain_step`: about the queue of yields, which is gone. A yield is a wake by the task itself.
 - **io resource-hold assumption is currency-guarded** (assumption on correct user-code behavior): the
   environment obliges an io registration to remain registered only while some task
   is CURRENTLY awaiting its rid (io-active + waker set in the current poll cycle +
@@ -228,19 +279,10 @@ theorems:
   deadline); weakening it to non-decreasing would require a replacement
   progress source (e.g. a time-advances-across-park clause) and is left as
   future work.
-- **Three exec loops are exempt from termination checking** (implicit assumptions):
-  `Executor::pop_injection` (lion-executor `src/executor/tick.rs`) carries
-  `#[verifier::exec_allows_no_decreases_clause]` — its drain loop over the
-  injection channel is not proven terminating. Termination rests on the
-  injection queue being finite at each tick (the same finite-arrival modeling
-  the injection schedule makes explicit); a hostile unbounded producer could
-  starve the tick. The second is the same for wakes from other threads, `take_cross_thread_wakes`
-  (`ext.rs`), which was trusted as a whole before.
-  The third is in `lion-timer-wheel/src/timer.rs::TimerPlaces::new`, which runs once per
-  runtime and takes the wheel's number from a static counter by compare-and-exchange. A try
-  fails if another thread takes a number at that moment, and may fail for no reason, so no
-  bound on the tries can be proven. `fetch_add` has no loop but wraps, and then two wheels
-  could have one number. If all 2^64 numbers were used, the loop would never end.
+- **All loops are proven to end.** No `exec_allows_no_decreases_clause` is left. A tick has a
+  fixed number of turns, however many tasks other threads add. The loop that picks a wheel's
+  number (`lion-timer-wheel/src/timer.rs::TimerPlaces::new`) tries again only if another wheel
+  took the number, so the next one is higher. When all 2^64 are used, `Reactor::new` gives an error.
 - **SMT resource-limit (`rlimit`) debt**: the project policy is
   `#[verifier::rlimit(N)]` with N ≤ 50 for new proofs. A legacy corpus of ~68
   items exceeds 50, concentrated where quantifier density is inherent:
@@ -275,12 +317,12 @@ executes its decisions (see the lion-utility section in §4).
 
 For handwritten items, file:line is the
 `#[verifier::external_body]` attribute line; for items marked "(macro-generated)",
-file:line is the `reactor_log_action!` / `executor_log_action!` invocation site —
+file:line is the `reactor_log_action!` invocation site —
 the single external_body attribute lives in the macro body (reactor ext.rs:26,
-executor ext.rs:32), whose ensures/frame clauses are shared verbatim by every
+only lion-reactor has such a macro), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
-of this, `grep -rn "verifier::external_body"` is auxiliary only (104 attribute
-lines stand for the 115 items); the AUTHORITATIVE inventory is these tables plus
+of this, `grep -rn "verifier::external_body"` is auxiliary only (108 attribute
+lines stand for the 119 items); the AUTHORITATIVE inventory is these tables plus
 the macro-invocation list. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -297,7 +339,7 @@ Each item carries one of four categories:
 - **raw** — zero or near-zero ensures: a claim-free primitive effect;
 - **view** — opaque type wrapper or uninterpreted spec-view declaration.
 
-Tally: 115 items = 37 semantic + 17 ghost-log + 37 raw + 24 view.
+Tally: 119 items = 41 semantic + 17 ghost-log + 37 raw + 24 view.
 
 A pedantic satisfiability note on the exact-effect (`semantic`) rows: ensures of
 the form `count == old(count) + 1` carry no overflow-side `requires`, so at the
@@ -309,24 +351,24 @@ registrations, so it is physically unreachable; noted here for completeness.
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
-| src/reactor/ext.rs:42 | `Reactor::park_begin_action` | ghost-log | ghost log gains exactly one `Park{result:None}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:49 | `Reactor::park_end_action` | ghost-log | ghost log gains `Park{result:Some}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:56 | `Reactor::register_io_begin_action` | ghost-log | ghost log gains `RegisterIoResource{result:None}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:63 | `Reactor::register_io_end_action` | ghost-log | ghost log gains `RegisterIoResource{result:Some}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:70 | `Reactor::deregister_io_begin_action` | ghost-log | ghost log gains `DeregisterIoResource{result:None}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:77 | `Reactor::deregister_io_end_action` | ghost-log | ghost log gains `DeregisterIoResource{result:Some}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:84 | `Reactor::set_waker_begin_action` | ghost-log | ghost log gains `SetWaker{result:None}` recording rid/interest/waker; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:91 | `Reactor::set_waker_end_action` | ghost-log | ghost log gains `SetWaker{result:Ok(())}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:99 | `Reactor::register_timer_begin_action` | ghost-log | ghost log gains `RegisterTimer{result:None}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:107 | `Reactor::register_timer_end_action` | ghost-log | ghost log gains `RegisterTimer{result:Some}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:115 | `Reactor::deregister_timer_begin_action` | ghost-log | ghost log gains `DeregisterTimer{result:true}`; exec fields unchanged (macro-generated) |
-| src/reactor/ext.rs:126 | `Reactor::log_get_current_time_action` | ghost-log | ghost log gains `GetCurrentTime{t@}`; exec fields unchanged (macro-generated; clock monotonicity is PROVEN in the verified wrapper `get_current_time_action`, which clamps the raw reading to `wheel.elapsed`) |
-| src/reactor/ext.rs:136 | `Reactor::register_io_source_action` | ghost-log | log gains matching `Outbound::RegisterIoResource{result}`; source/fields unchanged. On success `registrations` gains the resource and its source under its ID (real effect: `IoDriver::register`, i.e. mio `registry.register` with a number as the token that no other registration gets, and an entry for it in a map) |
-| src/reactor/ext.rs:170 | `Reactor::deregister_io_source_action` | ghost-log | requires that this resource is registered with this source. Log gains matching `Outbound::DeregisterIoResource{result}`; source/fields unchanged; `registrations.sources` loses it (real effect: mio `registry.deregister`; the reference goes to the list for `free_released`) |
-| src/reactor/ext.rs:195 | `Reactor::poll_events_action` | ghost-log | log gains `Outbound::PollEvents` whose logged count equals the returned event vec length; fields unchanged; each event is for a resource that is not freed. Residual trust: the OS returns the tokens it was given, not after a successful deregister, and its flags match real readiness. If a source breaks that (`types/source.rs::OsSource` names the four that may be used), events get lost, but an event only reaches a resource that is found by its number, and no number is used twice |
-| src/reactor/ext.rs:224 | `Reactor::io_event_ready_action` | ghost-log | ghost log gains `IoEventReady{event@}`; exec fields unchanged |
-| src/reactor/ext.rs:243 | `Reactor::publish_cached_now` | raw | no ensures — writes the park-cycle clock observation into the trusted handle layer's thread-local cache (`handle.rs CACHED_NOW`), entirely outside verified state; a stale value can only delay a completion decision |
-| src/reactor/ext.rs:279 | `Reactor::wake_task_action` | ghost-log | log gains `WakeTask{waker@, source_rid@}`; fields unchanged (real effect: `wake`) |
+| src/reactor/ext.rs:43 | `Reactor::park_begin_action` | ghost-log | ghost log gains exactly one `Park{result:None}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:50 | `Reactor::park_end_action` | ghost-log | ghost log gains `Park{result:Some}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:57 | `Reactor::register_io_begin_action` | ghost-log | ghost log gains `RegisterIoResource{result:None}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:64 | `Reactor::register_io_end_action` | ghost-log | ghost log gains `RegisterIoResource{result:Some}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:71 | `Reactor::deregister_io_begin_action` | ghost-log | ghost log gains `DeregisterIoResource{result:None}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:78 | `Reactor::deregister_io_end_action` | ghost-log | ghost log gains `DeregisterIoResource{result:Some}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:85 | `Reactor::set_waker_begin_action` | ghost-log | ghost log gains `SetWaker{result:None}` recording rid/interest/waker; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:92 | `Reactor::set_waker_end_action` | ghost-log | ghost log gains `SetWaker{result:Ok(())}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:100 | `Reactor::register_timer_begin_action` | ghost-log | ghost log gains `RegisterTimer{result:None}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:108 | `Reactor::register_timer_end_action` | ghost-log | ghost log gains `RegisterTimer{result:Some}`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:116 | `Reactor::deregister_timer_begin_action` | ghost-log | ghost log gains `DeregisterTimer{result}` with the given ghost `result`; exec fields unchanged (macro-generated) |
+| src/reactor/ext.rs:127 | `Reactor::log_get_current_time_action` | ghost-log | ghost log gains `GetCurrentTime{t@}`; exec fields unchanged (macro-generated; clock monotonicity is PROVEN in the verified wrapper `get_current_time_action`, which clamps the raw reading to `wheel.elapsed`) |
+| src/reactor/ext.rs:137 | `Reactor::register_io_source_action` | ghost-log | log gains matching `Outbound::RegisterIoResource{result}`; source/fields unchanged. On success `registrations` gains the resource and its source under its ID (real effect: `IoDriver::register`, i.e. mio `registry.register` with a number as the token that no other registration gets, and an entry for it in a map) |
+| src/reactor/ext.rs:172 | `Reactor::deregister_io_source_action` | ghost-log | requires that this resource is registered with this source. Log gains matching `Outbound::DeregisterIoResource{result}`; source/fields unchanged; `registrations.sources` loses it (real effect: mio `registry.deregister`; the reference goes to the list for `free_released`) |
+| src/reactor/ext.rs:198 | `Reactor::poll_events_action` | ghost-log | log gains `Outbound::PollEvents` whose logged count equals the returned event vec length; fields unchanged; each event is for a resource that is not freed. Residual trust: the OS returns the tokens it was given, not after a successful deregister, and its flags match real readiness. If a source breaks that (`types/source.rs::OsSource` names the four that may be used), events get lost, but an event only reaches a resource that is found by its number, and no number is used twice |
+| src/reactor/ext.rs:228 | `Reactor::io_event_ready_action` | ghost-log | ghost log gains `IoEventReady{event@}`; exec fields unchanged |
+| src/reactor/ext.rs:248 | `Reactor::publish_cached_now` | raw | no ensures — writes the park-cycle clock observation into the trusted handle layer's thread-local cache (`handle.rs CACHED_NOW`), entirely outside verified state; a stale value can only delay a completion decision |
+| src/reactor/ext.rs:285 | `Reactor::wake_task_action` | ghost-log | log gains `WakeTask{waker@, source_rid@}`; fields unchanged (real effect: `wake`) |
 | src/io_driver.rs:24 | `struct IoDriver` | view | opaque: the mio registry, the resources by their number, and the list of released ones |
 | src/io_driver.rs:31 | `struct IoResourcePtr` | view | opaque: a counted reference to the `IoResource` that an event is for |
 | src/io_driver.rs:40 | `struct Registrations` | view | opaque: the epoll instance, its events, and the shared `IoDriver`. Its two maps, `resources` (not freed) and `sources` (to be deregistered), are uninterpreted, so only the leaves here say anything of them. |
@@ -344,43 +386,40 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/lock.rs:83 | `Taken::put` | semantic | requires the invariant; unlocks |
 | src/types/waker.rs:27 | `Waker::clone` | semantic | clone views equal to original (`result@ == self@`) |
 | src/types/waker.rs:83 | `resume_waker_panic` | raw | no ensures — at the end of a park, continues the first panic of a waker in it |
-| src/reactor/timer.rs:564 | `Reactor::next_deadline` | raw | no ensures (opaque effect) — reads wheel's next deadline |
-| src/reactor/timer.rs:573 | `Reactor::flush_pending_deregister` | raw | no ensures (state havoced) — deregisters the timer that was deferred, if it is still in the wheel. A call site of `deregister_timer`, see below |
+| src/reactor/timer.rs:554 | `Reactor::next_deadline` | raw | no ensures (opaque effect) — reads wheel's next deadline |
 | src/types/source.rs:6 | `struct Source` | view | opaque wrapper of `&mut dyn mio::event::Source` |
 | src/types/source.rs:14 | `Source::view` | view | uninterpreted spec view onto `SourceView` |
-| src/types/interrupt_handle.rs:36 | `struct InterruptHandle` | view | opaque wrapper (Arc + AtomicBool + mio::Waker) |
-| src/types/interrupt_handle.rs:44 | `InterruptHandle::view` | view | uninterpreted spec view (`int`) |
-| src/types/interrupt_handle.rs:51 | `InterruptHandle::clone` | raw | no ensures (opaque effect) |
-| src/types/interrupt_handle.rs:60 | `InterruptHandle::wake` | raw | no ensures (opaque effect) — cross-thread mio wake, dedup via AtomicBool |
-| src/types/interrupt_handle.rs:65 | `InterruptHandle::reset` | raw | no ensures (opaque effect) — clears the notified flag, returns what it was |
+| src/types/interrupt_handle.rs:57 | `struct InterruptHandle` | view | opaque wrapper (Arc + AtomicBool + mio::Waker) |
+| src/types/interrupt_handle.rs:65 | `InterruptHandle::view` | view | uninterpreted spec view (`int`) |
+| src/types/interrupt_handle.rs:72 | `InterruptHandle::clone` | raw | no ensures (opaque effect) |
+| src/types/interrupt_handle.rs:81 | `InterruptHandle::wake` | raw | no ensures (opaque effect) — mio wake if the flag is up, which it lowers |
+| src/types/interrupt_handle.rs:86 | `InterruptHandle::will_sleep` | raw | no ensures (opaque effect) — raises the flag: `wake` makes the system call from now on |
+| src/types/interrupt_handle.rs:91 | `InterruptHandle::awake` | raw | no ensures (opaque effect) — lowers the flag |
 | src/types/io_result.rs:6 | `struct IoError` | view | opaque wrapper of `std::io::Error` |
 | src/types/io_result.rs:14 | `IoError::view` | view | uninterpreted spec view (`int`) |
 | src/types/io_result.rs:48 | `IoError::resource_id_overflow` | raw | no ensures (opaque effect) |
 | src/types/time.rs:67 | `Duration::from_std` | raw | no ensures (opaque effect) |
 | src/types/time.rs:74 | `Instant::now` | raw | no ensures (opaque effect) — millis since process-start baseline |
-| src/types/time.rs:82 | `Instant::elapsed` | raw | no ensures (opaque effect) — saturating sub against now() |
-| src/types/time.rs:92 | `Instant::add` | raw | no ensures (opaque effect) — saturating add |
-| src/types/time.rs:101 | `Instant::sub` | raw | no ensures (opaque effect) — saturating sub |
+| src/types/time.rs:79 | `Instant::elapsed` | raw | no ensures (opaque effect) — saturating sub against now() |
+| src/types/time.rs:89 | `Instant::add` | raw | no ensures (opaque effect) — saturating add |
+| src/types/time.rs:98 | `Instant::sub` | raw | no ensures (opaque effect) — saturating sub |
 
 Plain Rust, not seen by Verus: `handle.rs`, `reactor/enter.rs`, and in `io_driver.rs` the bodies
 behind the leaves above (`IoDriver::{register, deregister}`, `Registrations::{setup, poll, close}`).
 
-**Requirements that `handle.rs` must meet itself.** Verus does not check its calls. Besides the
+**Requirements that `handle.rs` and `park_raw` must meet themselves.** Verus does not check their calls. Besides the
 invariants, which every function of `Reactor` keeps:
 
 | call | requirement | why it holds |
 |---|---|---|
-| `register_timer` → `renew_timer` | the timer is in the wheel under the old ID, with this deadline | `pending_deregister` only ever gets a timer that `owns` accepted, with the ID that its `Sleep` got for it; `get` just returned its entry and deadline |
-| `register_timer` → `deregister_timer` | the timer is in the wheel under this ID | as above |
-| `register_timer` → `register_timer` | the timer is this wheel's and not in it | it is new; or it is the pending one (`debug_assert` on `owns`), and has fired or was deregistered in the line before |
-| `deregister_timer` → `deregister_timer` | the timer is in the wheel under this ID | the pending one, as above; `contains` was just checked |
-| `flush_pending_deregister` → `deregister_timer` | the same | the same |
-| `register_timer` → `renew_timer`, `register_timer` | the deadline is after `wheel.elapsed` | `register_timer` raises an earlier deadline to 1 ms after `wheel.elapsed` |
+| `register_timer` → `register_timer` | the deadline is after `wheel.elapsed` | `register_timer` raises an earlier deadline to 1 ms after `wheel.elapsed` |
+| `deregister_timer` → `deregister_timer` | this reactor registered the timer under this ID (`is_pair`) | `owns` was just checked; `register_timer` gave the `Sleep` both together |
+| lion-executor's `park_raw` → `park` | no timer waits in `pending_deregister` | `flush_dropped_timers` ran before, until none was left; between the two, `Executor::park` runs no code of the user |
 | `set_waker` → `set_waker` | this reactor registered the resource and has not deregistered it (`is_registered`) | the socket owns the resource and deregisters it only when dropped. **Does not hold** for a socket that is polled inside another runtime than its own (§2) |
 | `deregister_io_resource` → `deregister_io_resource` | `is_registered`, and with this source | the resource's driver was just compared with the reactor's; once: only the sockets' `Drop` calls it |
 | `deregister_io_resource` → `IoDriver::deregister` | the resource was registered with this driver, and is deregistered once | the driver comes from the resource; the same |
 
-### lion-executor (53 items)
+### lion-executor (57 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
@@ -402,8 +441,11 @@ invariants, which every function of `Reactor` keeps:
 | src/types/instant.rs:34 | `Instant::less_than` | raw | no ensures (opaque effect) |
 | src/types/instant.rs:40 | `Instant::duration_since` | raw | no ensures (opaque effect) — saturating subtraction |
 | src/types/instant.rs:48 | `From<ReactorInstant>` | raw | no ensures (opaque effect) |
-| src/collections/mpsc_queue.rs:8 | `struct MpscSender<T>` | view | opaque wrapper of `std::sync::mpsc::Sender` |
-| src/collections/mpsc_queue.rs:14 | `struct MpscReceiver<T>` | view | opaque wrapper of `std::sync::mpsc::Receiver` |
+| src/collections/mutex.rs:15 | `struct Mutex<K, V, P>` | view | opaque wrapper of `std::sync::Mutex`; uninterpreted `constant`, the value that the invariant `P` is about |
+| src/collections/mutex.rs:25 | `struct Held` | view | opaque wrapper of `MutexGuard`: the right to unlock, once. A guard that is lost, for example in a panic, leaves the mutex locked |
+| src/collections/mutex.rs:37 | `Mutex::new` | semantic | has the constant given; requires that `P` holds for the proof value put in |
+| src/collections/mutex.rs:45 | `Mutex::lock` | semantic | gives out a proof value for which `P` holds, so one thread at a time has it. Does not say that a thread that waits gets the lock at some time |
+| src/collections/mutex.rs:61 | `Held::unlock` | raw | no ensures; requires a proof value for which `P` holds |
 | src/types/reactor.rs:9 | `struct Reactor` | view | opaque wrapper of lion-reactor `Reactor` |
 | src/types/reactor.rs:16 | `Reactor::new` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:14 | `Duration::view` | view | uninterpreted spec view (`nat`) |
@@ -414,29 +456,30 @@ invariants, which every function of `Reactor` keeps:
 | src/types/duration.rs:45 | `Duration::into_reactor` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:53 | `From<ReactorDuration>` | raw | no ensures (opaque effect) |
 | src/types/duration.rs:61 | `From<Duration> for ReactorDuration` | raw | no ensures (opaque effect) |
-| src/types/task_raw.rs:36 | `struct TaskVTable` | view | the three functions that know the type of the future |
-| src/types/task_raw.rs:44 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
-| src/types/task_raw.rs:78 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
-| src/types/task_raw.rs:107 | `deallocate` | raw | no ensures; requires both permissions back |
-| src/types/task_raw.rs:118 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
-| src/types/task_raw.rs:150 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn |
-| src/types/task_raw.rs:174 | `struct PanicPayload` | view | opaque panic payload |
-| src/types/task_raw.rs:179 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
-| src/executor/ext.rs:171 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
-| src/types/task_raw.rs:200 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
-| src/types/task_raw.rs:219 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/task_raw.rs:233 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
-| src/types/waker.rs:59 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queues and sets are its own |
-| src/types/waker.rs:133 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
-| src/types/waker.rs:77 | `WakeCtx::from_parts` | semantic | keeps the queues and IDs it is given; the caller must be on the thread that the IDs name |
-| src/types/waker.rs:122 | `WakeCtx::queue` | semantic | returns the queue that the IDs name |
-| src/types/waker.rs:142 | `WakeCtx::is_same` | semantic | `Arc`s that point to the same context are equal |
-| src/types/waker.rs:151 | `WakeCtx::send` | semantic | the wake will take effect: sends it to the executor's thread and interrupts its park |
-| src/tls.rs:27 | `tls::set_block_on_woken` | raw | no ensures — sets the TLS flag for a wake of `block_on`'s own future |
-| src/executor/ext.rs:83 | `Executor::try_recv_raw` | raw | no ensures — plain mpsc `try_recv`, no executor access, no claims about what comes out; that an accepted task's address is not in use is proven |
-| src/executor/ext.rs:183 | `Executor::park_raw` | raw | no ensures — reactor flush + park. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the local queue. Verified code logs the park |
-| src/executor/ext.rs:210 | `Executor::reset_interrupt_action` | raw | no ensures (opaque effect) — resets the park interrupt, returns whether there was one |
-| src/executor/ext.rs:243 | `Executor::take_block_on_woken_action` | raw | no ensures (opaque effect) — takes the TLS flag for a wake of `block_on`'s own future |
+| src/types/task_raw.rs:39 | `struct TaskVTable` | view | the three functions that know the type of the future |
+| src/types/task_raw.rs:47 | `struct FuturePerm` | view | the right to use a task's future; uninterpreted `ptr`, `vtable` and `pollable` |
+| src/types/task_raw.rs:81 | `allocate` | semantic | one allocation holding the given header fields and the future; hands out the only permissions to both |
+| src/types/task_raw.rs:112 | `deallocate` | raw | no ensures; requires both permissions back |
+| src/types/task_raw.rs:123 | `drop_future` | semantic | the permission is still for the same task; a panic of the destructor is returned |
+| src/types/task_raw.rs:155 | `poll_future` | semantic | result is Ready or Pending; after Pending the future can be polled again, after Ready it is finished. A panic counts as Ready and is returned. Also returns `Polled`, a proof of the poll that names the task and its turn |
+| src/types/task_raw.rs:181 | `struct PanicPayload` | view | opaque panic payload |
+| src/types/task_raw.rs:186 | `PanicPayload::first` | raw | no ensures — picks one of two panics and leaks the other |
+| src/types/task_raw.rs:207 | `count_new_ref` | semantic | the count grows by one, without overflow: aborts above `isize::MAX`, as `std::sync::Arc` does. The contract also allows a count near `usize::MAX`, where another thread could see it wrap just before the abort; reaching one takes more than `isize::MAX` threads inside this function |
+| src/types/task_raw.rs:226 | `TaskRef::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/task_raw.rs:240 | `LiveTask::into_parts` | semantic | takes the fields out of a type that has a `Drop`; restates its type invariant |
+| src/types/waker.rs:40 | `struct WakeCtx` | view | opaque, since Verus rejects the type cycle task -> context -> queue -> task; uninterpreted `ids`: the executor's thread and which queue, log and sets are its own |
+| src/types/waker.rs:60 | `WakeCtx::from_parts` | semantic | the context carries the IDs given; the caller must be on the thread that the IDs name |
+| src/types/waker.rs:100 | `WakeCtx::queue` | semantic | returns the queue that the IDs name; does not unwind |
+| src/types/waker.rs:111 | `WakeCtx::is_here` | semantic | true exactly on that thread, with vstd's `IsThread` token; like `vstd::thread::thread_id`, with the ID cached |
+| src/types/waker.rs:121 | `WakeCtx::wake_block_on` | raw | no ensures: sets the flag for a wake of `block_on`'s own future, and ends the sleep if called on another thread |
+| src/types/waker.rs:132 | `WakeCtx::take_block_on_woken` | raw | no ensures: takes that flag |
+| src/types/waker.rs:139 | `WakeCtx::will_sleep` | semantic | raises the flag of the interrupt. The only way to the stage `AboutToSleep`, with nothing looked at yet |
+| src/types/waker.rs:155 | `WakeCtx::block_on_woken_before_sleep` | semantic | `take_block_on_woken`; the sleep token gets what it returns |
+| src/types/waker.rs:172 | `WakeCtx::awake` | raw | no ensures: lowers the flag of the interrupt. Requires that the worker will not wait before it raises the flag again |
+| src/types/waker.rs:184 | `WakeCtx::tell` | semantic | ends the sleep of the worker, unless this is its thread. Takes the proof that a task joined, and hands out one (`Told`) that the worker was told of it |
+| src/executor/ext.rs:65 | `Executor::continue_panic` | semantic | does not return: continues a panic caught in a future. Requires `Executor::inv`, since whoever catches the panic may go on using the runtime |
+| src/executor/ext.rs:77 | `Executor::flush_dropped_timers` | raw | ensures only that nothing but the reactor changes — takes the last dropped timer out of the wheel and drops its waker, which may run any code |
+| src/executor/ext.rs:88 | `Executor::park_raw` | semantic | the reactor's park, once: up to 100 ms if `wait`, else not at all. Requires the stage for that, and ensures that it needs a new look to wait again. Takes only the reactor and the sleep token, no executor access; wakers called there may add tasks to the queue. Verified code logs the park |
 
 One axiom, `same_address_same_task` (`src/types/task_raw.rs`): two permissions to task headers
 that coexist and have the same address are equal, because the allocator hands out no address
@@ -453,23 +496,24 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
   does between any two steps and whenever a future's panic leaves the executor. An executor
   dropped without it would leak its tasks.
 - `unsafe impl Send` for `TaskRef` and `LiveTask`, and `Send` and `Sync` for `WokenQueue`. The
-  plain cells in them belong to the owner thread; verified code reaches them only with a
-  proof of being on it. Plain Rust would not be asked for the proof, so `WakeCtx` and the
-  queues are private to the crate, and its unverified code must not call the queues' methods.
+  future of a task belongs to the owner thread, and the plain cells of the queue to whoever has the lock;
+  verified code reaches them only with a proof of that. Plain Rust would not be asked for the proof, so `WakeCtx` and the
+  queue are private to the crate, and its unverified code must not call the queue's methods.
 - The `RawWaker` vtable and `CURRENT_TASK`: a data pointer stands for one `TaskRef`.
 - The vtable functions behind the leaves above, and `block_on`.
 - `src/current.rs`: which runtime is the current one. It shares each reactor of the thread through an
   `Rc<RefCell<..>>`. A waker that is not Lion's own and uses a timer or socket inside a park panics.
+- `src/handle.rs`, `src/blocking.rs` and `src/types/join_handle.rs`: spawning, blocking tasks, and results of tasks.
 
 ### lion-timer-wheel (6 items)
 
 | file:line | fn name | category | trusted postcondition |
 |---|---|---|---|
-| src/timer.rs:101 | `numbers_static` | semantic | a reference to the static counter that gives each wheel its number; its ghost constant is `numbers()`. Only because a spec cannot name a static. What the counter guarantees is proven with vstd's atomics |
+| src/timer.rs:111 | `numbers_static` | semantic | a reference to the static counter that gives each wheel its number; its ghost constant is `numbers()`. Only because a spec cannot name a static. What the counter guarantees is proven with vstd's atomics |
 | src/wheel.rs:32 | `struct ExWaker` | view | tells Verus that `std::task::Waker` exists; opaque |
-| src/wheel.rs:3530 | `TimerWheel::slot_push` | semantic | exactly slot `[level][slot]` gains the entry at the end; all other slots/fields unchanged; structural_wf preserved; `level_counts[level]` exactly +1, other levels unchanged |
-| src/wheel.rs:3562 | `TimerWheel::slot_swap_remove` | semantic | returns element at `idx`; slot shrinks by 1 with swap-remove semantics; all other state unchanged; `level_counts[level]` exactly −1 |
-| src/wheel.rs:3608 | `TimerWheel::slot_drain` | semantic | returns exactly the old slot contents; slot becomes empty; all other state unchanged; `level_counts[level]` exactly −len |
+| src/wheel.rs:3558 | `TimerWheel::slot_push` | semantic | exactly slot `[level][slot]` gains the entry at the end; all other slots/fields unchanged; structural_wf preserved; `level_counts[level]` exactly +1, other levels unchanged |
+| src/wheel.rs:3590 | `TimerWheel::slot_swap_remove` | semantic | returns element at `idx`; slot shrinks by 1 with swap-remove semantics; all other state unchanged; `level_counts[level]` exactly −1 |
+| src/wheel.rs:3636 | `TimerWheel::slot_drain` | semantic | returns exactly the old slot contents; slot becomes empty; all other state unchanged; `level_counts[level]` exactly −len |
 | src/helpers.rs:5 | `wrapping_sub_u64` | semantic | if `a >= b` then result equals `a - b` (wrapping case unconstrained) |
 
 Everything about a timer's place, deadline and waker is verified (`timers_wf`): each entry has
@@ -511,13 +555,12 @@ nothing else). `Reactor::new` is verified: only the mio handles are opaque. Wher
 shared with other threads, a mutex with an invariant is trusted; what it protects, and the
 use of the freed-or-not memory of sockets, is verified (`src/io_resource.rs`).
 
-**lion-executor (53).** Scheduling plumbing: claim-free raw access to the
-channels from other threads (`try_recv_raw`), the single point where arbitrary user code runs
+**lion-executor (57).** The mutex of the queue, the single point where arbitrary user code runs
 (`poll_future`, a free function with no executor access), the memory of
-a task and its `Drop` and waker glue, and a semantic `VecDeque` FIFO model the
-local-queue liveness derivation rides on. TID freshness, the log and
-its match with the real queue are verified, not trusted. So are the reference count, the ticket rule and the live set
-(`src/types/{task,task_state,queues}.rs`).
+a task and its `Drop` and waker glue, and a semantic `VecDeque` FIFO model that the
+order of the queue rides on. TID freshness, both logs and their
+match with the real queue are verified, not trusted. So are the task's bits, the reference
+count, the ticket rule and the live set (`src/types/{task,task_state,queue_state,queues}.rs`).
 
 **lion-timer-wheel (6).** A trusted framing layer over `Vec` slot mutations —
 each ensures pins the exact single-slot effect plus the exact `level_counts`
@@ -584,7 +627,7 @@ share no statement):
    (the crate's real per-primitive content);
 3. the glue maps the id to the real `Waker` and calls `wake()` — trusted, now
    regression-tested including the cancellation paths;
-4. the wake puts the task into the executor's local queue — proven in lion-executor, but
+4. the wake puts the task into the executor's queue — proven in lion-executor, but
    lion-liveness has it as the ASSUMPTION `task_wake_queued_within` (see §2 above);
 5. FIFO→poll — derived in lion-liveness.
 

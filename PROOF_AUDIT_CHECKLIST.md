@@ -23,6 +23,10 @@
 
 ---
 
+**On this branch the module `composed`, the end-to-end theorem, is not there** (see
+`TCB_and_limitations.md` §2). Items about it are for the branches
+before, up to `woken_tasks_straight_into_the_queue`.
+
 ## §0. Mechanical gate (first step of every audit; must be all green)
 
 - [ ] `./ci.sh` — all 9 crates at `0 errors`. This is the only authoritative gate
@@ -44,13 +48,7 @@
       to its declared trust category (utility whole-module glue / type wrappers / OS
       boundary), that it contains **no verus!{} proof code counted as verified**, and
       no undisclosed executable logic.
-- [ ] Inventory `#[verifier::exec_allows_no_decreases_clause]` (currently 3 sites: the
-      drain loops in executor's `pop_injection` and `take_cross_thread_wakes`, and the
-      timer wheel's `TimerPlaces::new`): an exec loop is allowed to skip its
-      termination proof — for a liveness project this is a sensitive point. Every site
-      must have a comment stating its termination argument (the first two rely on the
-      two channels being finite / the injection schedule, an implicit assumption
-      that must be written down both in the comment and in TCB_and_limitations.md).
+- [ ] `grep -rn "exec_allows_no_decreases_clause"` returns empty: every exec loop is proven to end.
 - [ ] `grep -rn "Ghost::assume_new"` returns empty (ghost values must be legitimately
       constructed via Ghost(..)).
 - [ ] Full unsafe inventory (not just slab): `grep -rn "unsafe" <crate>/src`.
@@ -61,7 +59,7 @@
       warnings is the #1 source of the "sloppy mistakes" impression.
 - [ ] Baseline numbers agree three ways: verify output vs TCB_and_limitations.md vs
       README. Mismatched numbers mean someone changed something without updating the docs.
-- [ ] **Mutation regression**: `cd mutation-test && ./run.sh` — expected: M01–M09 all
+- [ ] **Mutation regression**: `cd mutation-test && ./run.sh` — expected: all M mutants
       CAUGHT, C1/C3 SURVIVED, C2 CAUGHT (see the baseline in
       mutation-test/results/matrix.md). Any deviation = some refactor weakened an
       invariant or moved a trust boundary; investigate immediately.
@@ -180,9 +178,9 @@
       assumed true by some assumption).
 - [ ] Specifically re-check fairness-style assumptions ("the queue is drained
       infinitely often"): the occurrence of a drain must be **derived**
-      never assumed. Confirm that the TCB doc lists every assumption on how a woken task gets
-      into the run queue (`wake_queues.rs`: `fired_wake_queued_step`, `task_wake_queued_within`,
-      `deferred_drain_step`), and that everything from the run queue to the poll is derived.
+      never assumed. That a woken task gets into the queue is proven in lion-executor, but not how long a thread
+      may take from `Waking` to `Joined`: confirm that the TCB doc says so, and that everything from the
+      queue to the poll is derived.
 
 ### 2.3 Assumption strength (over-strong)
 - [ ] For every assumption ask: "could it be weaker?" A known positive example:

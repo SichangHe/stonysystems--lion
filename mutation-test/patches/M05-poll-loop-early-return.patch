@@ -1,11 +1,13 @@
 diff --git a/lion-executor/src/executor/tick.rs b/lion-executor/src/executor/tick.rs
+index 7b7dd9f..77963ab 100644
 --- a/lion-executor/src/executor/tick.rs
 +++ b/lion-executor/src/executor/tick.rs
-@@ -93,6 +93,7 @@
-     let ghost entry_log = self.log@;
-     let ghost entry_len = self.log@.len();
-     let ghost mut poll_witness: int = 0;
+@@ -94,6 +94,8 @@ impl Executor {
+         || finds_empty_between(final(self).log@, old(self).log@.len() as int, final(self).log@.len() as int),
+       old(self).queue().len() > 0 && *old(count) < old(self).event_interval ==> *final(count) > *old(count),
+   {
 +    return; // M05
- 
-     if *count >= event_interval {
-       return;
++    #[allow(unreachable_code)]
+     while *count < self.event_interval
+       invariant
+         self.inv(),

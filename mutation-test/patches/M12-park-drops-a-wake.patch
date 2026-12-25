@@ -1,10 +1,13 @@
---- a/lion-executor/src/executor/ext.rs
-+++ b/lion-executor/src/executor/ext.rs
-@@ -233,6 +233,7 @@
-       let Some(task) = next else { break; };
-       task.wake();
-       next = Self::try_recv_raw(&self.cross_thread_wakes);
-+      break;
+diff --git a/lion-executor/src/types/task.rs b/lion-executor/src/types/task.rs
+index fcd28ff..ea83b49 100644
+--- a/lion-executor/src/types/task.rs
++++ b/lion-executor/src/types/task.rs
+@@ -270,6 +270,8 @@ impl TaskRef {
+     if !won {
+       return Tracked(r.tracked_unwrap_err());
      }
-     proof {
-       if self.sleep@@.stage is Asleep { self.sleep.borrow_mut().take_wakes(next); }
++    return Tracked(r.tracked_unwrap_err()); // M12: the winner forgets to queue the task
++    #[allow(unreachable_code)]
+     let tracked Won { ticket, member, slot } = r.tracked_unwrap();
+     let task = self.clone();
+     match ctx.queue().push_woken(task, Tracked(ticket), Tracked(member), Tracked(slot)) {

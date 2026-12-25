@@ -51,14 +51,14 @@ can print their own results, including 18 verified for `lion-utility-spec`.
 | crate | verified |
 |---|---|
 | lion-framework-spec | 8 |
-| lion-executor-spec | 15 |
+| lion-executor-spec | 11 |
 | lion-slab | 5 |
-| lion-timer-wheel | 144 |
+| lion-timer-wheel | 145 |
 | lion-reactor-spec | 63 |
-| lion-reactor | 230 |
-| lion-executor | 199 |
+| lion-reactor | 231 |
+| lion-executor | 243 |
 | lion-utility | 94 |
-| lion-liveness | 549 |
+| lion-liveness | 140 |
 
 and the run ends with:
 
