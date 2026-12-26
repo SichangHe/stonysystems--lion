@@ -1,0 +1,13 @@
+diff --git a/lion-executor/src/types/task.rs b/lion-executor/src/types/task.rs
+index 9add4a7..7d6e7d3 100644
+--- a/lion-executor/src/types/task.rs
++++ b/lion-executor/src/types/task.rs
+@@ -227,7 +227,7 @@ impl TaskRef {
+         },
+         // It was stolen meanwhile. Again, with its new owner.
+         Woken::Elsewhere(now, one) => {
+-          word = now;
++          let _ = now; // M100
+           proof { unused = Some(one.get()); }
+         },
+       }
