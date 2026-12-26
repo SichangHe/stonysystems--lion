@@ -1,4 +1,4 @@
-//! Wakes and spawns from any thread, and from destructors.
+//! Wakes and spawns from any thread go straight to the back of the worker's queue.
 
 use lion_executor::{spawn, Runtime};
 use std::cell::RefCell;
@@ -107,6 +107,38 @@ fn a_task_that_always_wakes_itself_starves_no_other_source() {
   other_thread.join().unwrap();
 }
 
+/// The other thread is done before the busy task goes on, so the number of polls is not a matter of luck.
+fn polls_until_a_remote_wake_is_seen() -> usize {
+  let slot = Slot::default();
+  let is_done = Arc::new(AtomicBool::new(false));
+  Runtime::new().unwrap().block_on(async {
+    let (slot2, is_done2) = (slot.clone(), is_done.clone());
+    let waits = spawn(async move {
+      wait_in(slot2).await;
+      is_done2.store(true, SeqCst);
+    });
+    let busy = spawn(async move {
+      while slot.lock().unwrap().is_none() {
+        turns(1).await;
+      }
+      std::thread::spawn(move || wake(&slot)).join().unwrap();
+      let mut n_polls = 0;
+      while !is_done.load(SeqCst) {
+        turns(1).await;
+        n_polls += 1;
+      }
+      n_polls
+    });
+    waits.await.unwrap();
+    busy.await.unwrap()
+  })
+}
+
+#[test]
+fn a_wake_from_another_thread_is_seen_soon_though_the_queue_never_runs_empty() {
+  assert_eq!(polls_until_a_remote_wake_is_seen(), 1);
+}
+
 /// Whether the worker sleeps or not, all of them get polled.
 #[test]
 fn many_spawns_and_wakes_from_other_threads_at_once() {
@@ -212,4 +244,32 @@ fn a_destructor_may_wake_a_queued_or_idle_task_at_shutdown() {
   assert!(slot.lock().unwrap().is_some());
   drop(runtime);
   assert!(slot.lock().unwrap().is_none());
+}
+
+#[test]
+fn a_task_spawned_on_this_thread_joins_the_queue_behind_the_others() {
+  let log = Arc::new(Mutex::new(Vec::new()));
+  let slots = [Slot::default(), Slot::default()];
+  let runtime = Runtime::new().unwrap();
+  runtime.block_on(async {
+    for (name, slot) in ["woken first", "woken last"].into_iter().zip(&slots) {
+      let (log, slot) = (log.clone(), slot.clone());
+      drop(spawn(async move {
+        wait_in(slot).await;
+        log.lock().unwrap().push(name);
+      }));
+    }
+    turns(2).await;
+    let log = log.clone();
+    let task = spawn(async move {
+      wake(&slots[0]);
+      let log2 = log.clone();
+      drop(spawn(async move { log2.lock().unwrap().push("spawned") }));
+      wake(&slots[1]);
+      log.lock().unwrap().push("now");
+    });
+    let _ = task.await;
+    turns(3).await;
+  });
+  assert_eq!(*log.lock().unwrap(), ["now", "woken first", "spawned", "woken last"]);
 }

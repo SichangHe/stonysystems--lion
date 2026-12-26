@@ -5,6 +5,8 @@
 //! CPUs. Such rounds are left out and counted. A wake was missed if the round took long after all work was brought, and
 //! the threads that had to run then did not wait for a CPU. Only Linux tells how long they waited. If too many rounds
 //! are left out, the test fails, too, as it says nothing then.
+//!
+//! For the order of the steps under Miri see `interrupt.rs` in lion-reactor.
 #![cfg(not(miri))]
 
 use lion_executor::{spawn, Runtime};

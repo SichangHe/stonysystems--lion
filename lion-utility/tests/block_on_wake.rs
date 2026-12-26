@@ -2,13 +2,13 @@
 // for up to 100 ms when idle, so a wake it misses shows up as a delay of that length.
 
 use lion_executor::{spawn, Runtime};
-use lion_utility::yield_now;
+use lion_utility::{time::sleep, yield_now};
 use std::future::{poll_fn, Future};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Poll, Waker};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 /// Well below the 100 ms sleep, well above scheduling noise.
@@ -164,4 +164,38 @@ fn wake_before_a_nested_block_on_that_panics() {
       Poll::Pending
     }))
   });
+}
+
+/// Wakes a task when it is dropped.
+struct WakesWhenDropped(Waker);
+
+impl Wake for WakesWhenDropped {
+  fn wake(self: Arc<Self>) {}
+}
+
+impl Drop for WakesWhenDropped {
+  fn drop(&mut self) {
+    self.0.wake_by_ref();
+  }
+}
+
+/// The executor keeps the timer that was dropped last until just before its sleep, and the timer's waker
+/// with it.
+#[test]
+fn wake_by_the_waker_of_a_dropped_timer() {
+  let rt = Runtime::new().unwrap();
+  let wait = || {
+    let mut is_first = true;
+    poll_fn(move |cx| {
+      if !std::mem::take(&mut is_first) {
+        return Poll::Ready(());
+      }
+      let waker = Waker::from(Arc::new(WakesWhenDropped(cx.waker().clone())));
+      let mut timer = Box::pin(sleep(Duration::from_secs(10)));
+      assert!(timer.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+      Poll::Pending
+    })
+  };
+  assert_no_sleep(|| rt.block_on(async { spawn(wait()).await.unwrap() }));
+  assert_no_sleep(|| rt.block_on(wait()));
 }
