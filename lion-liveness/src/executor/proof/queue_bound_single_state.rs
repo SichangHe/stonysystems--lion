@@ -19,8 +19,7 @@ verus! {
 //   queue_length_bounded_single(l) = exists b. queue_bound_at(l, b)
 //
 // This is inhabited (proved below at the empty log with b = 0), in contrast to
-// the persistent form which is false for every l. It is the executor-side
-// analogue of composed/proof/assumption_satisfiable.rs::env_holds_at_state.
+// the persistent form which is false for every l.
 // ============================================================================
 
 pub open spec fn queue_bound_at(l: Log, b: nat) -> bool {

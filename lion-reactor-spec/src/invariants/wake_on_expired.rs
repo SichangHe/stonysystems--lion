@@ -17,8 +17,8 @@ verus! {
 // invariant collapses to the SAFETY property "no expired timer is ever left
 // awaiting a wake". Satisfiable, meaningful, and sound — but the `exists j
 // (wake) ... timely` machinery is effectively DEAD: it does NOT assert that
-// any wake actually fires. The real liveness content lives in the env-form
-// timer path (env_timer_wake_general_at).
+// any wake actually fires. The real liveness content lives in the proof
+// of the timer's wake (`timer_wakes` in lion-liveness).
 // NOTE: timeout_triggers_wake_lemma closes one branch ex falso through this
 // contradiction — intentional, but fragile if the definition changes.
 //
@@ -51,9 +51,9 @@ verus! {
 //    reactor/proof/timeout_triggers_wake.rs) case-splits on whether a wake for
 //    the rid exists at all; in the no-wake branch the antecedent holds, the
 //    invariant's unsatisfiable consequent yields the contradiction, and the
-//    branch closes — so "a wake exists" is extracted, with no timing. The timer
-//    contract's round bound (K) is derived on the env-form clock path
-//    (env_timer_wake_general_at / compute_bound), never from this invariant.
+//    branch closes — so "a wake exists" is extracted, with no timing. How many
+//    rounds pass until the timeout is assumed in lion-liveness
+//    (`deadline_comes_within`), never taken from this invariant.
 //
 // RECURSION VS CHOOSE: lion-liveness's timely clause uses the constructive
 // first_timeout_point_rec below; lion-reactor's inlined R16 uses the

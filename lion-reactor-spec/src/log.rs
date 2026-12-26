@@ -458,29 +458,6 @@ pub open spec fn max_timestamp_up_to(l: Log, i: int) -> InstantView
   }
 }
 
-// CLOCK-GRANULARITY IDEALIZATION: strict monotonicity is an environment
-// idealization — the implementation clock guarantees only non-strict
-// monotonicity (millisecond granularity, clamped to wheel.elapsed). Runs where
-// two GetCurrentTime reads observe the same millisecond are outside this
-// clause. Single definition: lion-liveness re-exports this spec fn
-// (composed/spec/assumptions.rs). See TCB_and_limitations.md §2 for why
-// strictness is load-bearing.
-pub open spec fn timestamps_strictly_increasing(l: Log) -> bool {
-  forall |i: int, j: int|
-    #![trigger get_current_timestamp(l[i]), get_current_timestamp(l[j])]
-    0 <= i < j < l.len() &&
-    is_get_current_time_at(l, i) &&
-    is_get_current_time_at(l, j) ==>
-    get_current_timestamp(l[i]) < get_current_timestamp(l[j])
-}
-
-pub open spec fn timestamps_positive(l: Log) -> bool {
-  forall |i: int| #![trigger l[i]]
-    0 <= i < l.len() &&
-    is_get_current_time_at(l, i) ==>
-    get_current_timestamp(l[i]) >= 1
-}
-
 // ============================================================================
 // Prefix and Extension
 // ============================================================================

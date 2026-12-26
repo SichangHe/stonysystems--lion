@@ -78,7 +78,6 @@ impl SleepKernel {
     let ghost d = self.deadline as int;
 
     if now >= self.deadline {
-      self.rid = None;
       proof {
         lemma_poll_preserves(old_log, w, d, old_rid_view, PollOutcome::Expired);
         self.log@ = old_log + step_segment(w, d, old_rid_view, PollOutcome::Expired);
