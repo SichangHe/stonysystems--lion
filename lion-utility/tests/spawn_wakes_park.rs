@@ -1,4 +1,4 @@
-// A task spawned after `pop_injection` ran must keep the executor from sleeping in that tick.
+// A task spawned late in a tick must keep the executor from sleeping in that tick.
 
 use lion_executor::{spawn, RuntimeBuilder};
 use lion_utility::sync::oneshot;

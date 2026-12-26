@@ -188,3 +188,60 @@ fn watch_cancelled_changed_is_clean() {
   let mut c2 = Box::pin(rx.changed());
   assert!(matches!(poll_once(&mut c2), Poll::Ready(Ok(()))));
 }
+
+/// So a flag may be checked between `notified()` and `.await`.
+#[test]
+fn notify_waiters_reaches_one_made_before_it() {
+  let n = Notify::new();
+  let before = n.notified();
+  n.notify_waiters();
+  let after = n.notified();
+  let mut cx = Context::from_waker(Waker::noop());
+  assert!(std::pin::pin!(before).poll(&mut cx).is_ready());
+  assert!(std::pin::pin!(after).poll(&mut cx).is_pending());
+}
+
+// A waiter that `notify_waiters` sent away and that is dropped before it looks must not take the
+// notification that `notify_one` kept for the next one to come.
+#[test]
+fn dropped_notified_leaves_the_kept_notification() {
+  let notify = Notify::new();
+  let mut a = Box::pin(notify.notified());
+  assert!(poll_once(&mut a).is_pending()); // a waits
+  notify.notify_waiters(); // a is sent away, but does not look
+  notify.notify_one(); // nobody waits: one notification is kept
+  drop(a); // a goes away without looking
+  let mut b = Box::pin(notify.notified());
+  assert!(poll_once(&mut b).is_ready(), "the kept notification is gone");
+}
+
+// The ID of one that was sent away, but did not look, must not come again: else its leaving takes the new one out of the line.
+#[test]
+fn who_was_sent_away_does_not_take_the_next_one_along() {
+  let notify = Notify::new();
+  let mut old = Box::pin(notify.notified());
+  assert!(poll_once(&mut old).is_pending());
+  notify.notify_waiters();
+  let mut new = Box::pin(notify.notified());
+  assert!(poll_once(&mut new).is_pending());
+  assert!(poll_once(&mut old).is_ready(), "notify_waiters did not reach the old one");
+  notify.notify_one();
+  assert!(poll_once(&mut new).is_ready(), "the one that waits was not served");
+}
+
+// The same, after another one came and left, so that the line was empty again.
+#[test]
+fn who_leaves_an_empty_line_does_not_make_ids_come_again() {
+  let notify = Notify::new();
+  let mut old = Box::pin(notify.notified());
+  assert!(poll_once(&mut old).is_pending());
+  notify.notify_waiters();
+  let mut other = Box::pin(notify.notified());
+  assert!(poll_once(&mut other).is_pending());
+  drop(other);
+  let mut new = Box::pin(notify.notified());
+  assert!(poll_once(&mut new).is_pending());
+  assert!(poll_once(&mut old).is_ready(), "notify_waiters did not reach the old one");
+  notify.notify_one();
+  assert!(poll_once(&mut new).is_ready(), "the one that waits was not served");
+}

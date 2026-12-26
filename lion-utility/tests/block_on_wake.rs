@@ -4,6 +4,7 @@
 use lion_executor::{spawn, Runtime};
 use lion_utility::yield_now;
 use std::future::{poll_fn, Future};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -126,8 +127,8 @@ fn wake_from_another_thread_around_the_park() {
     });
     n_slow += (start.elapsed() >= LIMIT) as usize;
     thread.join().unwrap();
+    assert!(n_slow <= n_rounds / 1000, "{n_slow} of the first {} rounds slept", i + 1);
   }
-  assert!(n_slow <= n_rounds / 1000, "{n_slow} of {n_rounds} rounds slept");
 }
 
 #[test]
@@ -142,6 +143,24 @@ fn wake_before_a_nested_block_on() {
       first = false;
       cx.waker().wake_by_ref();
       rt.block_on(async {});
+      Poll::Pending
+    }))
+  });
+}
+
+#[test]
+fn wake_before_a_nested_block_on_that_panics() {
+  let rt = Runtime::new().unwrap();
+  assert_no_sleep(|| {
+    let mut first = true;
+    rt.block_on(poll_fn(|cx| {
+      if !first {
+        return Poll::Ready(());
+      }
+      first = false;
+      cx.waker().wake_by_ref();
+      let nested = catch_unwind(AssertUnwindSafe(|| rt.block_on(async { panic!("on purpose") })));
+      assert!(nested.is_err());
       Poll::Pending
     }))
   });
