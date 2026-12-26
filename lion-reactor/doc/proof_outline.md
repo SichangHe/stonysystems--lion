@@ -51,6 +51,8 @@ Aggregated in `invariants/mod.rs`, in three groups (`reactor_wf = reactor_inv âˆ
 - **Closing the loop onto exec**: the contracts of the public API (`park` / `register_timer` / `deregister_timer` / `register_io_resource` /
   `deregister_io_resource` / `set_waker` / `next_deadline`) **require & ensure `reactor_wf`**,
   and the function bodies establish `reactor_inv(log_final)`.
+- **One `park`** (`proof/park_events.rs`): `park` also ensures `is_one_park`: every event that the poll returned is
+  marked and logged, once and in order, and the poll waits no longer than asked nor than the first timer.
 - **0 `assume` / 0 `admit`**.
 
 ## Trust base (justified and minimal)

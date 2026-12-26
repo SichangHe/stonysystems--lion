@@ -1,13 +1,13 @@
 diff --git a/lion-reactor/src/io_driver.rs b/lion-reactor/src/io_driver.rs
 --- a/lion-reactor/src/io_driver.rs
 +++ b/lion-reactor/src/io_driver.rs
-@@ -193,7 +193,8 @@
+@@ -250,7 +250,8 @@
+     interest: Interest,
    ) -> IoResult<()> {
-     let record_ref = Arc::into_raw(record.clone());
-     let token = mio::Token(record_ref.expose_provenance());
--    match self.registry.register(source.inner, token, interest_to_mio(interest)) {
+     let token = mio::Token(Arc::as_ptr(record).expose_provenance());
+-    match self.registry.register(&mut SourceFd(&source.fd), token, interest_to_mio(interest)) {
 +    let skip = Ok(()); // C3: registration skipped
-+    match if true { skip } else { self.registry.register(source.inner, token, interest_to_mio(interest)) } {
-       Ok(()) => IoResult::Ok(()),
-       Err(e) => {
-         // SAFETY: from `into_raw` just above. An `OsSource` that fails did not register it.
++    match if true { skip } else { self.registry.register(&mut SourceFd(&source.fd), token, interest_to_mio(interest)) } {
+       // This is the thread that polls, so no event comes before the record is in the table.
+       Ok(()) => {
+         lock(&self.table).insert(record.clone());

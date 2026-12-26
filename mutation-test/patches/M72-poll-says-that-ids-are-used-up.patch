@@ -1,0 +1,24 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -257,20 +257,7 @@
+       None => match self.try_take(n) {
+         Ok(grant) => Step::Has(grant),
+         Err(TryAcquireError::Closed) => Step::Closed,
+-        Err(TryAcquireError::NoPermits) => match own.take() {
+-          Some(waker) => match self.queue.park(n as u64, waker) {
+-            Ok(id) => {
+-              assert(self.queue.line() == old(self).queue.line().push(waiting(id, n as u64, (*old(own)).unwrap())));
+-              proof { lemma_unseen_push(old(self).queue.line(), waiting(id, n as u64, (*old(own)).unwrap())); }
+-              Step::Waits(id)
+-            }
+-            Err(waker) => {
+-              *own = Some(waker);
+-              Step::UsedUp
+-            }
+-          },
+-          None => Step::NeedsWaker,
+-        },
++        Err(TryAcquireError::NoPermits) => Step::UsedUp,
+       },
+     }
+   }

@@ -34,23 +34,35 @@ pub enum Handle {
     Lion(LionHandle),
 }
 
+/// The task has no output: it panicked or was cancelled.
+#[derive(Debug)]
+pub struct JoinError;
+
+impl std::fmt::Display for JoinError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "task failed")
+    }
+}
+
+impl std::error::Error for JoinError {}
+
 pub enum SpawnHandle<T> {
     Tokio(tokio::task::JoinHandle<T>),
     Lion(lion::JoinHandle<T>),
 }
 
 impl<T> std::future::Future for SpawnHandle<T> {
-    type Output = Result<T, lion::JoinError>;
+    type Output = Result<T, JoinError>;
     fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
         match self.get_mut() {
             SpawnHandle::Tokio(jh) => {
                 match std::pin::Pin::new(jh).poll(cx) {
                     std::task::Poll::Ready(Ok(v)) => std::task::Poll::Ready(Ok(v)),
-                    std::task::Poll::Ready(Err(_)) => std::task::Poll::Ready(Err(lion::JoinError)),
+                    std::task::Poll::Ready(Err(_)) => std::task::Poll::Ready(Err(JoinError)),
                     std::task::Poll::Pending => std::task::Poll::Pending,
                 }
             }
-            SpawnHandle::Lion(jh) => std::pin::Pin::new(jh).poll(cx),
+            SpawnHandle::Lion(jh) => std::pin::Pin::new(jh).poll(cx).map_err(|_| JoinError),
         }
     }
 }

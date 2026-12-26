@@ -1,0 +1,14 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -290,10 +290,7 @@
+   ensures called_by(r@) == all_of(wakers),
+ {
+   match wakers {
+-    Some(wakers) => {
+-      let Tracked(called) = wake_all(wakers);
+-      Tracked(Some(called))
+-    }
++    Some(_wakers) => Tracked(None),
+     None => Tracked(None),
+   }
+ }

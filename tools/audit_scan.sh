@@ -27,8 +27,7 @@ echo "$hi" | sed "s/:.*//" | sort | uniq -c | sort -rn | head -8 | sed "s/^/  /"
 # blanket rationale in TCB_and_limitations.md §2) — inventory stays informational.
 echo "  (rlimit debt justified in TCB_and_limitations.md §2; not a FLAG)"
 
-echo "== exec_allows_no_decreases_clause (each needs a termination-argument comment) =="
-grep -rn "exec_allows_no_decreases" --include="*.rs" */src 2>/dev/null || echo "  none"
+./tools/check_source.py || flag "see the FLAG lines above, of tools/check_source.py"
 
 echo "== verus::trusted file inventory =="
 n=$(grep -rln "verus::trusted" --include="*.rs" */src 2>/dev/null | wc -l)

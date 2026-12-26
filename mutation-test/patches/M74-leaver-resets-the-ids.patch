@@ -1,0 +1,12 @@
+--- a/lion-utility/src/sync/queue.rs
++++ b/lion-utility/src/sync/queue.rs
+@@ -464,6 +464,9 @@
+     }
+     let left = self.waiters.remove(position);
+     self.skip_served();
++    if self.waiters.len() == 0 {
++      self.next_id = 0;
++    }
+     match left {
+       Some(Waiter { turn: Turn::Served(given), .. }) => (Some(given), None),
+       Some(Waiter { turn: Turn::Waits(waker), .. }) => (None, Some(waker)),

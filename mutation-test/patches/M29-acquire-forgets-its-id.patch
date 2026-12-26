@@ -1,0 +1,11 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -765,8 +765,6 @@
+       Step::Waits(id) => {
+         assert(exists |semaphore: Semaphore| semaphore.id() == self.owner.unwrap().permits_id()
+           && #[trigger] semaphore.may_say(self.waits, self.n, Step::Waits(id)));
+-        self.waits = Some(id);
+-        assert(self.waits.unwrap() == id);
+         return Some(Poll::Pending);
+       }
+       Step::UsedUp => return None,

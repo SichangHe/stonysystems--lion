@@ -1,0 +1,15 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -317,11 +317,7 @@
+       r is Err ==> *final(self) == *old(self),
+       r is Err <==> old(self).permits.free() + n > MAX_PERMITS,
+   {
+-    if self.permits.free() > MAX_PERMITS as u64 || n as u64 > MAX_PERMITS as u64 - self.permits.free() {
+-      return Err(());
+-    }
+-    self.permits.add(n as u64);
+-    Ok(self.queue.serve_all(&mut self.permits))
++    Err(())
+   }
+ 
+   fn close(&mut self) -> (r: Wakers)
