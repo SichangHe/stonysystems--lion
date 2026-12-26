@@ -152,6 +152,18 @@ theorems:
     for a thief, or until its own worker is free.
   - That these pairs come in the same order in both logs, and that at most one `StolenBy` per thief, the last, has no `StolenFrom` yet. Both are
     true, as a thief carries one loot at a time. Proven is only that one worker cannot steal twice before it has put the first loot down.
+  - **What the theorem about steals (`lion-liveness/src/stealing/spec/steps.rs`) says of the steps of the code, and is not proven of the code.**
+    All else in that file is proven of it.
+    - `PutsDown`: that the worker's own log gets its `StolenFrom` in the same hold as the log of its queue. By reading: `put_loot`.
+      Proven is that it comes before all else that the worker logs.
+    - `may_log`: that a poll or `FoundEmpty` gets into the worker's log in the hold that ends the poll or finds nothing. By reading: `next_task`.
+    - `Steals`, `PutsDown`: the order of the pairs, as said above.
+    - `Other`: that the steps of all workers form one sequence. Each queue and its log change together under its lock, but nothing has all logs.
+    - `may_log`: that a tick begins only after the last one has ended. True of `Executor::tick` unless a panic ends it.
+    - `only_grows`: that the logs of reactor and tasks only grow rests on trusted functions, and that `events` ties a task's log to
+      the reactor's is assumed. These logs are in three crates.
+    - `worker_ok`: that the rules about whole ticks hold in the middle of a tick, too, and that one tick is one park in the reactor's log.
+    - `keeps_the_rules`: that `tick` is called with what it requires. The loop in `block_on` is plain Rust.
 - **A task that blocks its thread holds up timers and sockets of tasks that have left.** A timer or socket stays with the reactor of
   its worker. The other tasks of a blocked worker can be stolen. But one that waits for a timer or socket of that worker, wherever it is now, is not
   woken before the worker goes on. Without steals this happens only to tasks of the blocked worker.
@@ -448,6 +460,22 @@ theorems:
   the assumption that a tick ends. That others get it falls under those that a called waker, or somebody else's wake, puts the task
   into the queue in time (`called_wakers_wake`, `somebody_wakes_in_time`). The wait comes before `Joined`.
   When an executor goes away, it holds the lock until all its tasks are marked as done, however many there are.
+- **A second theorem, for workers that steal, is not joined to the code yet.** `lion-liveness/src/stealing/spec/theorem.rs` says it and
+  `stealing/proof/every_task_finishes.rs` proves it, for a task that may itself be stolen, any number of times. It is about
+  the steps in `stealing/spec/steps.rs`. What is not proven of the code there is listed above, under "What the proof about steals covers". It counts the ticks of the worker that
+  owns the task at that moment. If this worker hangs, the theorem says nothing of the task. It needs one source of task IDs for all
+  workers, which `Seat::for_all` in lion-executor makes. What it assumes is in `stealing/spec/assumptions.rs`.
+  - **A tick may also end with a logged steal.** Proven of a tick that begins with a task in the queue is only that it polls
+    something, or that its log names a steal from this worker.
+  - **Assumed, not proven: that a task which waits for a socket of another worker is woken in time.** After a steal this is the usual case.
+    It falls under the assumption for waits for another task or thread (`somebody_wakes_in_time`). So it is assumed of Lion's own code,
+    too: that worker goes on, hears that the socket is ready, and wakes all in the socket's list (`Waiters`). Only tests check it
+    (`lion-utility/tests/{socket_threads,socket_threads_in_order,other_thread}.rs`).
+  - **Not covered:** the second of two tasks that wait for one direction of a socket of their own worker; a task that waits for a quiet
+    socket of its own worker and a busy one of another; and a task that polls only some
+    of its futures and asks for nothing new, as with `FuturesUnordered`. The last one also with one worker.
+  - One whole run shows that the assumptions do not contradict each other (`stealing/proof/example_run.rs`). In it a task is stolen and yields
+    once. It never waits for a timer or a socket.
 - **The top theorem holds under assumptions.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
   of workers (`every_task_finishes`), and `composed/proof/every_task_finishes.rs` proves it. The proof speaks of logs. That the
   code writes such logs is proven only where that file says PROVEN. The assumptions do not contradict each other. Three whole
@@ -460,7 +488,7 @@ theorems:
   `grows_when_polled`, of which the head of `composed/spec/alignment.rs` says so. Known limits:
   - **It assumes that nobody steals our task** (`stays_with_its_worker`). A runtime with several workers now steals of itself, and nothing in it
     keeps our task from it. So the theorem holds only where the runtime has one worker, or stealing is switched off
-    (`Builder::never_steal`), or nobody happens to steal our task. Other tasks may be stolen.
+    (`Builder::never_steal`), or nobody happens to steal our task. Other tasks may be stolen. The theorem above is the one for a task that may be stolen.
   - In this theorem, each worker has its own reactor and its own task numbers. In the code, all workers of a runtime take their numbers from one source, which gives none twice. One reactor for all workers does not fit.
   - **Nobody may take a socket or timer away while our task waits for it.** A task may use a socket that another one opened,
     one may read while another writes, and nothing is asked of sockets that our task does not wait for. But until our waker

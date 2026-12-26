@@ -35,7 +35,8 @@ Both are in `lion-framework-spec`:
 - Proven from these rules (`waiting_task_is_polled`): a task with k others before it in the queue is polled
   within k / `per_tick` + 1 ticks, whatever joins meanwhile, and whatever other tasks are stolen from the front.
 - lion-liveness uses all rules but `poll_within_tick`. Of `tick_polls_if_runnable` it only shows that the example runs keep it.
-- The end-to-end theorem over executor, reactor and tasks is in lion-liveness: `composed/spec/theorem.rs`. It holds only under assumptions.
+- The end-to-end theorems over executor, reactor and tasks are in lion-liveness: `composed/spec/theorem.rs`, and
+  `stealing/spec/theorem.rs` for a task that may be stolen. Both hold only under assumptions.
 
 Both crates take rules and events from `lion-executor-spec`, so the two sides cannot drift apart.
 
