@@ -21,6 +21,7 @@ use lion_executor_spec::fifo_queue::{just_stolen, queue_after};
 //   Meanwhile worker 1 finds its queue empty, steals ours, and polls it. Ours is finished.
 //   From then on, both workers find nothing in each tick. Worker 1 stays the owner of ours, so its ticks count.
 // NOT TRIED HERE: what we assume of timers, sockets and other tasks, as ours never waits for them. The logs of the reactors are empty.
+// `example_run_with_a_timer.rs` has a run with a timer.
 
 verus! {
 

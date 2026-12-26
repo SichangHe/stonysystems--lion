@@ -55,8 +55,10 @@ M81 and M82 came when a task's word began to name its owner, M83 with the table 
 
 M84 to M88 and M92 came with the steal. Verus rejects them. M89 and M90 are what no proof shows, so Verus accepts them, and only a test catches them: M89 a wake that finds the mark
 and returns without the lock (`a_wake_between_the_holds_comes_before_the_poll` under Miri), M90 workers with one and the same interrupt
-(`lion/tests/wakes_end_sleeps.rs`). So does M91, a worker that sleeps without a look at the queues of the others (`steal_tests.rs`). Verus accepts M100, too, a wake that
-tries the old owner of a stolen task again and again, as that loop is not proven to end: `a_wake_that_comes_too_late_goes_to_the_new_owner` catches it.
+(`lion/tests/wakes_end_sleeps.rs`). So does M91, a worker that sleeps without a look at the queues of the others (`steal_tests.rs`). M93 is a fault in
+who wakes a sleeper for the task of a busy worker (`src/crew.rs`), of which nothing is proven (`sleepers_come_for_the_tasks_of_a_busy_worker`).
+M94 to M98 leave out other parts of its rules, and M99 counts wrongly for `wake_limit`. Tests in `crew.rs` and `steal_tests.rs` catch them. Verus accepts M100, too, a wake that
+tries the old owner of a stolen task again and again, as that loop is not proven to end: `a_wake_that_comes_too_late_goes_to_the_new_owner` catches it. `lion/tests/idle.rs` tests that workers without tasks sleep.
 
 M13 is new too. A review found that Verus accepted it; since `OneWake`, Verus rejects it. The test `queue_from_threads` in lion-utility hangs on it.
 
@@ -86,9 +88,6 @@ M51 since `park` says that it deregisters nothing. Its second round found M57: `
 An attack on all of Lion found M53 to M56. Verus rejects M53 and M54 since the reactor's functions say what they log, and M55 and M56 since five trusted functions
 of the timer wheel and the slab require more. They need no `assert(false)`: it only shows that Verus believed anything there.
 Verus accepts M45, M46 and M52, and always will: `tools/check_source.py`, which `ci.sh` and `run.sh` run first, rejects them.
-
-**When**: what Verus says of each mutant was checked again on the code of this branch. The runs under stress were made when each
-mutant was fitted, on earlier states of the code, and not repeated.
 
 ## Expected output
 

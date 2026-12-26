@@ -1,0 +1,13 @@
+diff --git a/lion-executor/src/executor/steal.rs b/lion-executor/src/executor/steal.rs
+index 11ceed8..009a7c3 100644
+--- a/lion-executor/src/executor/steal.rs
++++ b/lion-executor/src/executor/steal.rs
+@@ -163,7 +163,7 @@ impl Executor {
+       },
+   {
+     if self.steal_limit == 0 || !self.may_steal { return None; }
+-    self.may_steal = false;
++    // M97
+     let n = self.me.n_workers();
+     if n < 2 { return None; }
+     self.random = next_random(self.random);

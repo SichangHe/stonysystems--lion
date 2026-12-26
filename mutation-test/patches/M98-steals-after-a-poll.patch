@@ -1,0 +1,13 @@
+diff --git a/lion-executor/src/executor/steal.rs b/lion-executor/src/executor/steal.rs
+index 11ceed8..038911c 100644
+--- a/lion-executor/src/executor/steal.rs
++++ b/lion-executor/src/executor/steal.rs
+@@ -236,7 +236,7 @@ impl Executor {
+       }
+     }
+     // The poll takes away the mark with which a thief must look: rule 4 of `crew.rs`.
+-    if next.is_some() { self.may_steal = false; }
++    // M98
+     if next.is_some() || !wants_next { return next; }
+     let next = self.steal();
+     proof { if next is Some { grows_trans(l, l1, self.log@, in_loop(), in_loop()); } }
