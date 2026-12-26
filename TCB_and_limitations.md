@@ -429,6 +429,7 @@ theorems:
   woken task joins only the queue that it was spawned into is proven at the code (`WokenQueue::wake` in lion-executor),
   and is no part of the theorem. What the statement assumes is marked ASSUMED in that file, but for
   `grows_when_polled`, of which the head of `composed/spec/alignment.rs` says so. Known limits:
+  - **It assumes that nobody steals our task** (`stays_with_its_worker`). Other tasks may be stolen. No code steals yet, so today this holds.
   - Each worker has its own reactor and its own task numbers, as in the code. One reactor for all workers does not fit.
   - **Nobody may take a socket or timer away while our task waits for it.** A task may use a socket that another one opened,
     one may read while another writes, and nothing is asked of sockets that our task does not wait for. But until our waker
