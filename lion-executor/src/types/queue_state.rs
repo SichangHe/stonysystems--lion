@@ -5,16 +5,17 @@
 //!   log is the order in the queue.
 //! - The executor copies what is new into its own log each time it looks, and it looks each time it
 //!   has the lock.
-//! - Another worker may take the first tasks at any time: `steal`. PLANNED: no code does it yet, but all proofs allow for it.
+//! - Another worker may take the first tasks at any time: `steal`. It puts them into its own queue with `put_stolen`.
 
 use lion_executor_spec::events::{How, Joined, QueueEvent};
 #[cfg(verus_keep_ghost)]
 use lion_executor_spec::fifo_queue::queue_after;
 use verus_state_machines_macros::tokenized_state_machine;
-use vstd::invariant::{AtomicInvariant, InvariantPredicate};
+use vstd::invariant::AtomicInvariant;
 use vstd::prelude::*;
 use vstd::tokens::{InstanceId, KeyValueToken, ValueToken};
 use super::task_state::{HeaderPerm, Shared};
+use super::receipts::{LogHeld, LogKey, QueueLogInv};
 use super::{TID, WorkerId};
 
 verus! {
@@ -46,6 +47,7 @@ pub open spec fn live_after(live: Set<TID>, e: QueueEvent) -> Set<TID> {
   match e {
     QueueEvent::Joined(Joined { id, how: How::Spawned }) => live.insert(id),
     QueueEvent::StolenBy { ids, .. } => live.filter(|id: TID| !ids.contains(id)),
+    QueueEvent::StolenFrom { first, rest, .. } => live.union(rest.to_set()).insert(first),
     _ => live,
   }
 }
@@ -76,14 +78,14 @@ pub open spec fn news_ok(queue: Seq<TID>, news: Seq<QueueEvent>) -> bool
 }
 
 /// It makes no difference whether a task ends before others change the queue, or after that.
-pub proof fn lemma_live_without(live: Set<TID>, news: Seq<QueueEvent>, id: TID)
-  requires !spawned_in(news, id),
+pub proof fn lemma_live_without(live: Set<TID>, queue: Seq<TID>, news: Seq<QueueEvent>, id: TID)
+  requires !spawned_in(news, id) && news_ok(queue, news),
   ensures live_after_news(live.remove(id), news) == live_after_news(live, news).remove(id),
   decreases news.len(),
 {
   if news.len() > 0 {
     spawned_one_more(news, news.last(), id);
-    lemma_live_without(live, news.drop_last(), id);
+    lemma_live_without(live, queue, news.drop_last(), id);
   }
   assert(live_after_news(live.remove(id), news) =~= live_after_news(live, news).remove(id));
 }
@@ -137,11 +139,13 @@ pub ghost struct Seen {
   pub live: Set<TID>,
   /// The task that the executor took out for a poll which it has not ended yet.
   pub polling: Option<HeaderPerm>,
+  /// The executor found the queue empty since it last stole, so it may steal.
+  pub found_empty: bool,
 }
 
 impl Seen {
   pub open spec fn empty() -> Seen {
-    Seen { log: Seq::empty(), queue: Seq::empty(), live: Set::empty(), polling: None }
+    Seen { log: Seq::empty(), queue: Seq::empty(), live: Set::empty(), polling: None, found_empty: false }
   }
 
   /// What came into the log after `old`.
@@ -153,7 +157,7 @@ impl Seen {
   pub open spec fn extends(self, old: Seen) -> bool {
     let news = self.news(old);
     &&& self.log == old.log + news
-    &&& self.polling == old.polling
+    &&& self.polling == old.polling && self.found_empty == old.found_empty
     &&& self.queue == queue_after_news(old.queue, news)
     &&& self.live == live_after_news(old.live, news)
     &&& news_ok(old.queue, news)
@@ -204,6 +208,8 @@ QueueSm {
     #[sharding(persistent_map)] pub joined: Map<nat, Joined>,
     /// What the log was at some times before.
     #[sharding(persistent_set)] pub logged: Set<Seq<QueueEvent>>,
+    /// At this place in the log, this thief stole these tasks. In a `Receipt`.
+    #[sharding(map)] pub given: Map<nat, (Seq<TID>, WorkerId)>,
     /// Held by the executor. It must go through all the stages for each sleep. It may wait only if it
     /// found nothing to do after it said that it will sleep.
     #[sharding(variable)] pub sleep: Sleep,
@@ -231,6 +237,12 @@ QueueSm {
   }
 
   #[invariant]
+  pub fn given_are_logged(&self) -> bool {
+    forall |i: nat| #[trigger] self.given.dom().contains(i) ==> i < self.log.len()
+      && self.log[i as int] == (QueueEvent::StolenBy { ids: self.given[i].0, thief: self.given[i].1 })
+  }
+
+  #[invariant]
   pub fn log_only_grows(&self) -> bool {
     forall |l: Seq<QueueEvent>| #[trigger] self.logged.contains(l) ==> l.is_prefix_of(self.log)
   }
@@ -245,6 +257,7 @@ QueueSm {
       init seen = Seen::empty();
       init joined = Map::empty();
       init logged = Set::empty();
+      init given = Map::empty();
       init sleep = Sleep { stage: SleepStage::Awake, n_over: 0 };
     }
   }
@@ -270,6 +283,7 @@ QueueSm {
       update queue = queue_after(pre.queue, e);
       update live = live_after(pre.live, e);
       update news = pre.news.push(e);
+      add given += [pre.log.len() => (pre.queue.subrange(0, n as int), thief)];
     }
   }
 
@@ -342,6 +356,30 @@ QueueSm {
     }
   }
 
+  /// The executor looks for the next task, and nothing is there.
+  transition! {
+    find_empty() {
+      require(pre.news.len() == 0 && pre.queue.len() == 0);
+      update seen = Seen { found_empty: true, ..pre.seen };
+    }
+  }
+
+  /// The executor stole these tasks from another worker. The first goes straight to its poll, the others before all that
+  /// waits. For the other side see `steal`. A `Receipt` ties both together.
+  transition! {
+    put_stolen(h: HeaderPerm, rest: Seq<TID>, victim: WorkerId) {
+      require(pre.news.len() == 0 && pre.polling is None && pre.seen.found_empty);
+      let e = QueueEvent::StolenFrom { first: id_of(h), rest, victim };
+      update log = pre.log.push(e);
+      update queue = rest + pre.queue;
+      update live = live_after(pre.live, e);
+      update polling = Some(h);
+      update seen = Seen {
+        log: pre.seen.log.push(e), queue: rest + pre.queue, live: live_after(pre.live, e), polling: Some(h), found_empty: false,
+      };
+    }
+  }
+
   transition! {
     take_first(h: HeaderPerm) {
       require(pre.news.len() == 0 && pre.polling is None);
@@ -402,6 +440,13 @@ QueueSm {
   }
 
   property! {
+    given_is_logged(i: nat, what: (Seq<TID>, WorkerId)) {
+      have given >= [i => what];
+      assert(i < pre.log.len() && pre.log[i as int] == (QueueEvent::StolenBy { ids: what.0, thief: what.1 }));
+    }
+  }
+
+  property! {
     now_extends_seen() {
       assert({
         let now = Seen { log: pre.log, queue: pre.queue, live: pre.live, ..pre.seen };
@@ -434,9 +479,14 @@ QueueSm {
   #[inductive(fall_asleep)] fn fall_asleep_inductive(pre: Self, post: Self, wait: bool) { }
   #[inductive(back_from_reactor)] fn back_from_reactor_inductive(pre: Self, post: Self) { }
   #[inductive(look_after_sleep)] fn look_after_sleep_inductive(pre: Self, post: Self) { assert(post.log =~= post.seen.log + post.news); }
+  #[inductive(find_empty)] fn find_empty_inductive(pre: Self, post: Self) { }
+  #[inductive(put_stolen)] fn put_stolen_inductive(pre: Self, post: Self, h: HeaderPerm, rest: Seq<TID>, victim: WorkerId) {
+    assert(post.log =~= post.seen.log + post.news);
+    assert forall |l: Seq<QueueEvent>| #[trigger] post.logged.contains(l) implies l.is_prefix_of(post.log) by { assert(pre.logged.contains(l)); }
+  }
   #[inductive(take_first)] fn take_first_inductive(pre: Self, post: Self, h: HeaderPerm) { }
   #[inductive(finish)] fn finish_inductive(pre: Self, post: Self) {
-    lemma_live_without(pre.seen.live, pre.news, id_of(pre.polling->0));
+    lemma_live_without(pre.seen.live, pre.seen.queue, pre.news, id_of(pre.polling->0));
   }
   #[inductive(end_poll)] fn end_poll_inductive(pre: Self, post: Self) { }
   #[inductive(take_all)] fn take_all_inductive(pre: Self, post: Self) { assert(post.log =~= post.seen.log + post.news); }
@@ -531,41 +581,37 @@ impl SleepToken {
   }
 }
 
-pub struct QueueLogInv;
-
-impl InvariantPredicate<InstanceId, QueueSm::log> for QueueLogInv {
-  open spec fn inv(k: InstanceId, v: QueueSm::log) -> bool {
-    v.instance_id() == k
-  }
-}
-
 /// The queue's log, for every thread.
 pub tracked struct QueueLog {
   tracked sm: QueueSm::Instance,
-  tracked log: Shared<AtomicInvariant<InstanceId, QueueSm::log, QueueLogInv>>,
+  tracked log: Shared<AtomicInvariant<LogKey, LogHeld, QueueLogInv>>,
 }
 
 impl QueueLog {
   #[verifier::type_invariant]
   spec fn wf(self) -> bool {
-    self.log@.constant() == self.sm.id() && self.log@.namespace() == 5
+    self.log@.constant().sm == self.sm.id() && self.log@.namespace() == 5
   }
 
   pub closed spec fn id(self) -> InstanceId {
     self.sm.id()
   }
 
-  pub(super) proof fn new(tracked sm: QueueSm::Instance, tracked log: QueueSm::log) -> (tracked r: Self)
-    requires log.instance_id() == sm.id(),
-    ensures r.id() == sm.id(),
+  pub closed spec fn key(self) -> LogKey {
+    self.log@.constant()
+  }
+
+  pub(super) proof fn new(tracked sm: QueueSm::Instance, tracked log: QueueSm::log, k: LogKey) -> (tracked r: Self)
+    requires log.instance_id() == sm.id() && k.sm == sm.id() && log.value().len() == 0,
+    ensures r.id() == sm.id() && r.key() == k,
   {
-    let ghost id = sm.id();
-    QueueLog { sm, log: Shared::new(AtomicInvariant::new(id, log, 5)) }
+    let tracked held = LogHeld { log, receipts: Map::tracked_empty() };
+    QueueLog { sm, log: Shared::new(AtomicInvariant::new(k, held, 5)) }
   }
 
   /// To open in the step in which a task joins.
-  pub(super) proof fn inv(tracked &self) -> (tracked r: &AtomicInvariant<InstanceId, QueueSm::log, QueueLogInv>)
-    ensures r.constant() == self.id() && r.namespace() == 5,
+  pub(super) proof fn inv(tracked &self) -> (tracked r: &AtomicInvariant<LogKey, LogHeld, QueueLogInv>)
+    ensures r.constant() == self.key() && self.key().sm == self.id() && r.namespace() == 5,
   {
     use_type_invariant(self);
     self.log.borrow()

@@ -19,21 +19,25 @@ impl Executor {
       result.inv(),
       executor_inv(result.log@, result.event_interval as nat),
   {
-    let (wake_ctx, Tracked(tokens)) = seat.into_parts();
+    let (me, wake_ctx, Tracked(tokens)) = seat.into_parts();
     let (_, Tracked(here)) = thread_id();
     let tracked ExecutorTokens { seen, sleep, ids } = tokens;
+    let random = (me.worker() as u32 + 1).wrapping_mul(0x9e37_79b9);
+    let carried = Vec::with_capacity(config.room_for_loot(me.n_workers()));
     let r = Executor {
       here: Tracked(here),
       seen: Tracked(seen),
       ids: Tracked(ids),
       sleep: Tracked(sleep),
       wake_ctx,
+      me,
+      steal_limit: config.steal_limit,
+      random,
+      carried,
       reactor: Reactor::new(reactor),
       event_interval: config.event_interval,
       log: Ghost(Seq::empty()),
     };
-    proof {
-    }
     r
   }
 }

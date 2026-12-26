@@ -6,6 +6,7 @@ use lion::runtime::{Handle, MultiRuntime};
 use lion::sync::oneshot;
 use lion::task::{block_in_place, spawn_blocking, yield_now};
 use lion::time::{sleep, timeout};
+use lion::RuntimeBuilder;
 use std::future::pending;
 use std::io::{ErrorKind, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -79,7 +80,9 @@ fn all_workers_may_wait_in_block_in_place() {
 /// time. Else none comes before the closure ends, so that the task has to wait also if it runs late.
 fn a_task_of_the_closure_reads_from_outside(n_workers: usize, is_registered: bool, is_sent: bool) -> std::io::Result<u8> {
   in_time(move || {
-    let rt = MultiRuntime::new(n_workers).unwrap();
+    // Else another worker may steal the task between its first wait and the closure. Then the socket needs no worker that waits.
+    let builder = if is_registered { RuntimeBuilder::new().never_steal() } else { RuntimeBuilder::new() };
+    let rt = MultiRuntime::with_workers(n_workers, builder).unwrap();
     rt.block_on(rt.handle().spawn(async move {
       let (mut ours, mut theirs) = pair();
       if is_registered {
