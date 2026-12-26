@@ -46,6 +46,13 @@ pub struct IoEvent {
   pub write_closed: bool,
 }
 
+impl IoEvent {
+  /// The side that the event is for takes or sends no more.
+  pub open spec fn closed(&self) -> bool {
+    match self.mode { IoMode::Readable => self.read_closed, IoMode::Writable => self.write_closed }
+  }
+}
+
 impl View for IoEvent {
   type V = IoEventView;
 

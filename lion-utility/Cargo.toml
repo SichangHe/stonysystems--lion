@@ -8,13 +8,18 @@ license = "MIT"
 
 [dependencies]
 vstd = "=0.0.0-2026-12-20-0236"
+verus_state_machines_macros = "=0.0.0-2026-12-06-0432"
 lion-utility-spec = { path = "lion-utility-spec", package = "lion-utility-spec" }
 lion-framework-spec = { path = "../lion-framework-spec", package = "lion-framework-spec" }
 lion-reactor = { path = "../lion-reactor", package = "lion-reactor" }
 lion-executor = { path = "../lion-executor", package = "lion-executor" }
-mio = { version = "1.0", features = ["os-poll", "net"] }
+mio = { version = "1.2.1", features = ["os-poll", "net"] }
+bytes = "1"
 socket2 = { version = "0.5", features = ["all"] }
-tokio = { version = "1", default-features = false, features = ["io-util"] }
+tokio = { version = "1", default-features = false, features = ["io-util", "net"] }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["macros"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ["cfg(verus_keep_ghost)"] }

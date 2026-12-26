@@ -33,10 +33,17 @@ pub enum IoAction {
   Arm,
 }
 
+/// `after` is `before` and one poll, by some waker.
+pub open spec fn logs_poll(before: IoLog, after: IoLog, rid: ResourceIdView, m: IoMethod, out: IoOutcome) -> bool {
+  exists |w: WakerView| after == before + #[trigger] io_step_segment(rid, w, m, out)
+}
+
 impl IoKernel {
   // Construct from a freshly-registered reactor token.
   pub fn new(reg_rid: u64) -> (s: IoKernel)
-    ensures well_formed(s),
+    ensures
+      well_formed(s),
+      s.rid == Some(reg_rid) && s.log@ == new_segment(reg_rid as nat),
   {
     let s = IoKernel { rid: Some(reg_rid), log: Ghost(new_segment(reg_rid as nat)) };
     proof { lemma_io_new_preserves(reg_rid as nat); }
@@ -56,6 +63,9 @@ impl IoKernel {
     ensures
       well_formed(*final(self)),
       (a is Arm) <==> (!was_ready || would_block),
+      final(self).rid == old(self).rid,
+      logs_poll(old(self).log@, final(self).log@, old(self).rid.unwrap() as nat, m,
+        if a is Arm { IoOutcome::WouldBlock } else { IoOutcome::Ready }),
   {
     let arm = !was_ready || would_block;
     let ghost w: WakerView = arbitrary();
@@ -73,7 +83,11 @@ impl IoKernel {
   // Record dropping the resource (deregister), preserving the invariant.
   pub fn drop_step(&mut self)
     requires well_formed(*old(self)),
-    ensures well_formed(*final(self)),
+    ensures
+      well_formed(*final(self)),
+      final(self).rid is None,
+      final(self).log@ == old(self).log@
+        + if old(self).rid is Some { drop_segment(old(self).rid.unwrap() as nat) } else { Seq::empty() },
   {
     if let Some(r) = self.rid {
       let ghost old_log = self.log@;

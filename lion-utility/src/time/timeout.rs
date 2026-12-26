@@ -6,10 +6,9 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use super::timeout_kernel::{poll_step, TimeoutAction};
-use super::Sleep;
-use lion_reactor::Duration;
+use super::{sleep, Duration, Instant, Sleep};
 use std::fmt;
-use std::future::Future;
+use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -52,9 +51,16 @@ impl<F: Future> Future for Timeout<F> {
   }
 }
 
-pub fn timeout<F: Future>(duration: impl Into<Duration>, future: F) -> Timeout<F> {
-  Timeout {
-    future: Box::pin(future),
-    sleep: Box::pin(Sleep::for_duration(duration.into())),
+pub fn timeout<F: IntoFuture>(duration: Duration, future: F) -> Timeout<F::IntoFuture> {
+  Timeout { future: Box::pin(future.into_future()), sleep: Box::pin(sleep(duration)) }
+}
+
+pub fn timeout_at<F: IntoFuture>(deadline: Instant, future: F) -> Timeout<F::IntoFuture> {
+  Timeout { future: Box::pin(future.into_future()), sleep: Box::pin(Sleep::new(deadline)) }
+}
+
+impl From<Elapsed> for std::io::Error {
+  fn from(_: Elapsed) -> Self {
+    std::io::ErrorKind::TimedOut.into()
   }
 }

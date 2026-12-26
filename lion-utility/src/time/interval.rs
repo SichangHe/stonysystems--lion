@@ -1,69 +1,133 @@
-// Trusted combinator: a periodic timer built on the verified Sleep. Each tick is
-// one verified Sleep; the verified interval_kernel owns the deadline ledger and
-// proves it advances by exactly `period` per tick (strictly monotonic — no drift
-// or regression). This layer performs the real Sleep in lockstep. Plain Rust /
-// `verus::trusted`.
+// Trusted combinator: a periodic timer built on the verified Sleep. The verified
+// interval_kernel owns the deadline ledger and proves it advances by exactly `period` per
+// tick, so ticks do not drift. A tick that comes late may start a new ledger, as the
+// `MissedTickBehavior` says. Plain Rust / `verus::trusted`.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use super::interval_kernel::IntervalKernel;
-use super::Sleep;
-use lion_reactor::{Duration, Instant};
+use super::{Instant, Sleep};
 use std::future::Future;
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::task::{ready, Context, Poll};
+use std::time::Duration;
 
-pub struct Interval {
-  sleep: Sleep,
-  ikern: IntervalKernel,
+/// What to do when a tick comes more than 5 ms late.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MissedTickBehavior {
+  /// Tick at once until all missed ticks are made up for.
+  #[default]
+  Burst,
+  /// The next tick is one period after the late one.
+  Delay,
+  /// The next tick is at the next multiple of the period after the first tick.
+  Skip,
 }
 
-fn period_ticks(period: Duration) -> u64 {
-  let n = period.as_millis();
-  if n == 0 {
-    1
-  } else {
-    n
+const LATE: Duration = Duration::from_millis(5);
+
+#[derive(Debug)]
+pub struct Interval {
+  sleep: Sleep,
+  /// Where the ledger's time, in ns, starts.
+  base: Instant,
+  ledger: IntervalKernel,
+  period: Duration,
+  missed_tick_behavior: MissedTickBehavior,
+}
+
+fn ns(duration: Duration) -> u64 {
+  duration.as_nanos().try_into().unwrap_or(u64::MAX)
+}
+
+/// The first tick is at once.
+#[track_caller]
+pub fn interval(period: Duration) -> Interval {
+  interval_at(Instant::now(), period)
+}
+
+/// The first tick is at `start`.
+#[track_caller]
+pub fn interval_at(start: Instant, period: Duration) -> Interval {
+  assert!(period > Duration::ZERO, "`period` must be non-zero.");
+  Interval {
+    sleep: Sleep::new(start),
+    base: start,
+    ledger: IntervalKernel::new(0, ns(period)),
+    period,
+    missed_tick_behavior: MissedTickBehavior::default(),
   }
 }
 
 impl Interval {
-  pub fn new(period: Duration) -> Self {
-    Self::new_at(Instant::now() + period, period)
-  }
-
-  pub fn new_at(start: Instant, period: Duration) -> Self {
-    // Tick unit: 1 tick = 1 ms. Instant.inner and Duration.as_millis() are both
-    // milliseconds, so the instant<->tick conversion is exact (lossless); the
-    // only adjustment is period_ticks clamping a zero period up to 1 tick.
-    Self { sleep: Sleep::until(start), ikern: IntervalKernel::new(start.inner, period_ticks(period)) }
-  }
-
+  /// Gives the time that the tick was due. Cancel safe.
   pub async fn tick(&mut self) -> Instant {
     std::future::poll_fn(|cx| self.poll_tick(cx)).await
   }
 
   pub fn poll_tick(&mut self, cx: &mut Context<'_>) -> Poll<Instant> {
-    match Pin::new(&mut self.sleep).poll(cx) {
-      Poll::Ready(()) => {
-        let now = Instant::now();
-        // The verified ledger decides the next deadline (first + fires*period,
-        // proven drift-free); re-arm the Sleep to that ABSOLUTE deadline, not
-        // to now() + period.
-        let next = self.ikern.tick_step();
-        self.sleep = Sleep::until(Instant { inner: next });
-        Poll::Ready(now)
+    ready!(Pin::new(&mut self.sleep).poll(cx));
+    let due = self.sleep.deadline();
+    let now = Instant::now();
+    let late = now - due;
+    match self.missed_tick_behavior {
+      MissedTickBehavior::Delay if late > LATE => self.reset_from(now, self.period),
+      MissedTickBehavior::Skip if late > LATE => {
+        let since_multiple = late.as_nanos() % self.period.as_nanos();
+        // Less than the period, which is less than what the clock cannot express.
+        self.reset_from(now, self.period - Duration::from_nanos_u128(since_multiple));
       }
-      Poll::Pending => Poll::Pending,
+      _ => {
+        let next = if self.ledger.deadline.checked_add(self.ledger.period).is_some() {
+          self.base.checked_add(Duration::from_nanos(self.ledger.tick_step()))
+        } else {
+          None
+        };
+        self.sleep.set_deadline(next.unwrap_or_else(Instant::far_future));
+      }
     }
+    Poll::Ready(due)
+  }
+
+  /// The next tick is one period from now.
+  pub fn reset(&mut self) {
+    self.reset_after(self.period);
+  }
+
+  pub fn reset_immediately(&mut self) {
+    self.reset_at(Instant::now());
+  }
+
+  pub fn reset_after(&mut self, after: Duration) {
+    self.reset_from(Instant::now(), after);
+  }
+
+  fn reset_from(&mut self, now: Instant, after: Duration) {
+    self.reset_at(now.checked_add(after).unwrap_or_else(Instant::far_future));
+  }
+
+  pub fn reset_at(&mut self, deadline: Instant) {
+    self.base = deadline;
+    self.ledger = IntervalKernel::new(0, ns(self.period));
+    self.sleep.set_deadline(deadline);
+  }
+
+  pub fn missed_tick_behavior(&self) -> MissedTickBehavior {
+    self.missed_tick_behavior
+  }
+
+  pub fn set_missed_tick_behavior(&mut self, behavior: MissedTickBehavior) {
+    self.missed_tick_behavior = behavior;
+  }
+
+  pub fn period(&self) -> Duration {
+    self.period
   }
 }
 
-pub fn interval(period: impl Into<Duration>) -> Interval {
-  Interval::new(period.into())
-}
-
-pub fn interval_at(start: Instant, period: impl Into<Duration>) -> Interval {
-  Interval::new_at(start, period.into())
+impl std::fmt::Debug for IntervalKernel {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("IntervalKernel").field("deadline", &self.deadline).finish()
+  }
 }
 
 #[cfg(test)]
@@ -71,25 +135,17 @@ mod tests {
   use super::*;
   use std::task::Waker;
 
-  // No-drift (F6): the armed deadline after n fires is first + n*period at tick
-  // granularity, derived from the verified ledger — NOT now() + period. Fired
-  // deadlines are placed in the past so each Sleep completes without touching
-  // the reactor (now >= deadline never registers a timer).
+  /// The deadline after n ticks is the first one plus n periods, also if the ticks are late.
+  /// All are in the past, so that no `Sleep` needs a reactor.
   #[test]
-  fn interval_third_deadline_is_first_plus_two_periods() {
-    let _ = Instant::now(); // anchor the process clock
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    let start = Instant { inner: 0 };
-    let period = Duration::from_millis(1);
-    let mut iv = interval_at(start, period);
-    assert_eq!(iv.ikern.deadline, 0); // kernel initialized with the REAL start
-    assert_eq!(iv.sleep.deadline().inner, 0);
+  fn late_ticks_do_not_move_later_ones() {
+    let start = Instant::now();
+    std::thread::sleep(Duration::from_millis(10));
+    let period = Duration::from_micros(1500);
+    let mut interval = interval_at(start, period);
     let mut cx = Context::from_waker(Waker::noop());
-    assert!(iv.poll_tick(&mut cx).is_ready()); // fire 1 (deadline = 0)
-    assert!(iv.poll_tick(&mut cx).is_ready()); // fire 2 (deadline = 1)
-    // Wall-clock now is >= 10ms, but the third deadline must be exactly
-    // first + 2*period — no accumulation from re-arming off now().
-    assert_eq!(iv.ikern.deadline, 2);
-    assert_eq!(iv.sleep.deadline().inner, 2);
+    for n in 0..4 {
+      assert_eq!(interval.poll_tick(&mut cx), Poll::Ready(start + n * period));
+    }
   }
 }

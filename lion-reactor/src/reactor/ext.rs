@@ -1,5 +1,6 @@
 use crate::reactor::Reactor;
-use crate::io_resource::IoResource;
+use crate::io_resource::{IoResource, Marked};
+use crate::types::waker::Called;
 use crate::spec::log::*;
 use crate::spec::types::ResourceIdView;
 use std::sync::Arc;
@@ -33,6 +34,7 @@ macro_rules! reactor_log_action {
             final(self).free_rids == old(self).free_rids,
             final(self).registrations == old(self).registrations,
             final(self).io_wakers == old(self).io_wakers,
+            final(self).pending_deregister == old(self).pending_deregister,
         { }
       }
     }
@@ -114,10 +116,10 @@ reactor_log_action! {
 
 reactor_log_action! {
   #[inline]
-  pub fn deregister_timer_begin_action(&mut self, resource_id: ResourceId) =>
+  pub fn deregister_timer_begin_action(&mut self, resource_id: ResourceId, result: Ghost<bool>) =>
     ReactorEvent::Inbound(InboundCall::DeregisterTimer {
       resource_id: resource_id@,
-      result: true,
+      result: result@,
     })
 }
 
@@ -163,6 +165,7 @@ impl Reactor {
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
       final(self).io_wakers == old(self).io_wakers,
+      final(self).pending_deregister == old(self).pending_deregister,
   {
     self.registrations.driver().register(resource, source, interest)
   }
@@ -188,15 +191,17 @@ impl Reactor {
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
       final(self).io_wakers == old(self).io_wakers,
+      final(self).pending_deregister == old(self).pending_deregister,
   {
-    // SAFETY: as required.
-    unsafe { self.registrations.driver().deregister(resource, source) }
+    self.registrations.driver().deregister(resource, source)
   }
 
   #[verifier::external_body]
   pub(crate) fn poll_events_action(&mut self, timeout: Option<Duration>)
     -> (result: IoResult<Vec<IoEvent>>)
+    requires old(self).registrations.has_freed(),
     ensures
+      final(self).registrations.polled() == match result { IoResult::Ok(events) => events@, IoResult::Err(_) => Seq::empty() },
       result matches IoResult::Ok(events) ==> forall |i: int| 0 <= i < events@.len() ==>
         final(self).registrations.has((#[trigger] events@[i]).resource),
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::PollEvents {
@@ -218,12 +223,19 @@ impl Reactor {
       final(self).registrations.resources() == old(self).registrations.resources(),
       final(self).registrations.sources() == old(self).registrations.sources(),
       final(self).io_wakers == old(self).io_wakers,
+      final(self).pending_deregister == old(self).pending_deregister,
   {
     self.registrations.poll(timeout)
   }
 
+  /// Logs that a polled event was handled, once its resource is marked ready and the waker that
+  /// was set elsewhere, which has no place in this log, was called.
   #[verifier::external_body]
-  pub fn io_event_ready_action(&mut self, event: &IoEvent)
+  pub(crate) fn io_event_ready_action(&mut self, event: &IoEvent, marked: Tracked<Marked>, called: Tracked<Option<Called>>)
+    requires
+      marked@.event() == *event,
+      marked@.elsewhere() matches Some(waker) ==> (called@ matches Some(called) && called.waker() == waker),
+      old(self).registrations.polled().contains(*event),
     ensures
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::IoEventReady {
         event: event@,
@@ -234,6 +246,7 @@ impl Reactor {
       final(self).free_rids == old(self).free_rids,
       final(self).registrations == old(self).registrations,
       final(self).io_wakers == old(self).io_wakers,
+      final(self).pending_deregister == old(self).pending_deregister,
   { }
 
   // Publishes the park-cycle clock observation to the thread-local cache in
@@ -263,6 +276,7 @@ impl Reactor {
       final(self).free_rids == old(self).free_rids,
       final(self).registrations == old(self).registrations,
       final(self).io_wakers == old(self).io_wakers,
+      final(self).pending_deregister == old(self).pending_deregister,
       result.inner >= old(self).wheel.elapsed,
   {
     let raw = Instant::now();
@@ -289,8 +303,9 @@ impl Reactor {
       final(self).free_rids == old(self).free_rids,
       final(self).registrations == old(self).registrations,
       final(self).io_wakers == old(self).io_wakers,
+      final(self).pending_deregister == old(self).pending_deregister,
   {
-    waker.inner.wake();
+    crate::types::waker::wake_in_park(waker);
   }
 }
 

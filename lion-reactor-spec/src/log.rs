@@ -204,7 +204,7 @@ pub proof fn timer_retired_preserved(l: Log, e: ReactorEvent, rid: ResourceIdVie
 
 pub proof fn not_timer_retired(l: Log, rid: ResourceIdView, k: int)
   requires
-    !(is_deregister_timer_at(l, k) && get_deregister_timer_rid(l[k]) == rid),
+    !(is_succ_deregister_timer_at(l, k) && get_deregister_timer_rid(l[k]) == rid),
     !(is_wake_task_at(l, k) && get_wake_task_source_rid(l[k]) == rid),
   ensures
     !timer_retired_at(l, rid, k),

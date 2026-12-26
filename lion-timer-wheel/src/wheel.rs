@@ -1,9 +1,8 @@
 use vstd::prelude::*;
 use crate::helpers::*;
-use crate::timer::{Timer, TimerPlaces};
+use crate::timer::{Timer, TimerId, TimerPlaces};
 use std::sync::Arc;
 use std::task::Waker;
-use vstd::cell::CellId;
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::iter::IteratorSpec;
 
@@ -33,6 +32,10 @@ pub const NOWHERE: WheelPos = WheelPos { level: 5, slot: 0, idx: 0 };
 pub struct ExWaker(Waker);
 
 /// What the wheel holds for a timer.
+// TODO: slow: each move and each end of a timer writes its new place into the timer, which has an
+// allocation of its own. With many timers that is probably a cache miss each time, and why tasks
+// that sleep once take more CPU than with one dense array of places; not measured. Better: keep the
+// places of all timers together again, without a table that never shrinks.
 pub struct Entry {
   pub deadline: u64,
   pub timer: Arc<Timer>,
@@ -304,6 +307,8 @@ impl TimerWheel {
   #[verifier::opaque]
   pub open spec fn timers_wf(&self) -> bool {
     &&& self.places.wf()
+    // So there are fewer entries than IDs, and no count is full (`has_room`).
+    &&& !self.entries@.contains_key(0)
     &&& forall |rid: u64| #[trigger] self.entries@.contains_key(rid) <==> self.deadlines@.contains_key(rid)
     &&& forall |rid: u64| self.entries@.contains_key(rid) ==> {
           let e = #[trigger] self.entries@[rid];
@@ -313,7 +318,7 @@ impl TimerWheel {
         }
     &&& forall |a: u64, b: u64| self.entries@.contains_key(a) && self.entries@.contains_key(b)
           && #[trigger] self.entries@[a].timer.id() == #[trigger] self.entries@[b].timer.id() ==> a == b
-    &&& forall |t: CellId| #[trigger] self.places.holds(t) ==>
+    &&& forall |t: TimerId| #[trigger] self.places.holds(t) ==>
           exists |rid: u64| self.entries@.contains_key(rid) && #[trigger] self.entries@[rid].timer.id() == t
     &&& forall |l: int, s: int, i: int| #![trigger self.levels@[l]@[s]@[i]]
           0 <= l < NUM_LEVELS as int && 0 <= s < WHEEL_SIZE as int && 0 <= i < self.levels@[l]@[s]@.len() ==>
@@ -349,6 +354,107 @@ impl TimerWheel {
     &&& self.level_band()
   }
 
+  spec fn ids_in(&self, l: int, upto: int) -> Seq<int>
+    decreases upto,
+  {
+    if upto <= 0 {
+      Seq::empty()
+    } else {
+      self.ids_in(l, upto - 1) + self.levels@[l]@[upto - 1]@.map_values(|e: Entry| e.id@ as int)
+    }
+  }
+
+  /// No ID is there twice, as each entry knows its one place.
+  proof fn ids_are_distinct(&self, l: int, upto: int)
+    requires
+      self.timers_wf(),
+      0 <= l < NUM_LEVELS,
+      0 <= upto <= WHEEL_SIZE,
+    ensures
+      self.ids_in(l, upto).len() == Self::slots_len_sum(self.levels@[l]@, upto),
+      self.ids_in(l, upto).no_duplicates(),
+      forall |k: int| 0 <= k < self.ids_in(l, upto).len() ==> self.is_in(l, upto, #[trigger] self.ids_in(l, upto)[k]),
+    decreases upto,
+  {
+    reveal(TimerWheel::slots_len_sum);
+    reveal(TimerWheel::timers_wf);
+    if upto > 0 {
+      self.ids_are_distinct(l, upto - 1);
+      let before = self.ids_in(l, upto - 1);
+      let slot = self.levels@[l]@[upto - 1]@;
+      let here = slot.map_values(|e: Entry| e.id@ as int);
+      let all = self.ids_in(l, upto);
+      assert forall |k: int| 0 <= k < all.len() implies self.is_in(l, upto, #[trigger] all[k]) by {
+        if k < before.len() {
+          assert(all[k] == before[k]);
+          assert(self.is_in(l, upto - 1, before[k]));
+          let (s, i) = choose |s: int, i: int| #![trigger self.levels@[l]@[s]@[i]]
+            0 <= s < upto - 1 && 0 <= i < self.levels@[l]@[s]@.len() && self.levels@[l]@[s]@[i].id@ == before[k];
+          assert(self.levels@[l]@[s]@[i].id@ == all[k]);
+        } else {
+          assert(all[k] == self.levels@[l]@[upto - 1]@[k - before.len()].id@);
+        }
+      };
+      assert forall |a: int, b: int| 0 <= a < b < all.len() implies all[a] != all[b] by {
+        if b >= before.len() {
+          let i = b - before.len();
+          assert(self.entry_at(self.levels@[l]@[upto - 1]@[i], l, upto - 1, i));
+          if a >= before.len() {
+            let j = a - before.len();
+            assert(self.entry_at(self.levels@[l]@[upto - 1]@[j], l, upto - 1, j));
+          } else {
+            assert(all[a] == before[a]);
+            assert(self.is_in(l, upto - 1, before[a]));
+            let (s, j) = choose |s: int, j: int| #![trigger self.levels@[l]@[s]@[j]]
+              0 <= s < upto - 1 && 0 <= j < self.levels@[l]@[s]@.len() && self.levels@[l]@[s]@[j].id@ == before[a];
+            assert(self.entry_at(self.levels@[l]@[s]@[j], l, s, j));
+          }
+        } else {
+          assert(all[a] == before[a] && all[b] == before[b]);
+        }
+      };
+    }
+  }
+
+  spec fn is_in(&self, l: int, upto: int, id: int) -> bool {
+    exists |s: int, i: int| #![trigger self.levels@[l]@[s]@[i]]
+      0 <= s < upto && 0 <= i < self.levels@[l]@[s]@.len() && self.levels@[l]@[s]@[i].id@ == id
+  }
+
+  /// One more entry fits into the count: the others have IDs of their own, and none has 0.
+  proof fn has_room(&self, l: int, rid: u64)
+    requires
+      self.timers_wf(),
+      self.level_counts_wf(),
+      0 <= l < NUM_LEVELS,
+      rid > 0,
+      self.lacks(rid),
+    ensures self.level_counts@[l] < u64::MAX,
+  {
+    let all = self.ids_in(l, WHEEL_SIZE as int);
+    self.ids_are_distinct(l, WHEEL_SIZE as int);
+    all.unique_seq_to_set();
+    let range = vstd::set_lib::set_int_range(1, 0x1_0000_0000_0000_0000);
+    vstd::set_lib::lemma_int_range(1, 0x1_0000_0000_0000_0000);
+    assert forall |id: int| #[trigger] all.to_set().insert(rid as int).contains(id) implies range.contains(id) by {
+      if id != rid {
+        let k = choose |k: int| 0 <= k < all.len() && all[k] == id;
+        assert(self.is_in(l, WHEEL_SIZE as int, all[k]));
+        let (s, i) = choose |s: int, i: int| #![trigger self.levels@[l]@[s]@[i]]
+          0 <= s < WHEEL_SIZE && 0 <= i < self.levels@[l]@[s]@.len() && self.levels@[l]@[s]@[i].id@ == id;
+        reveal(TimerWheel::timers_wf);
+        assert(self.entry_at(self.levels@[l]@[s]@[i], l, s, i));
+      }
+    };
+    assert(!all.to_set().contains(rid as int)) by {
+      if all.to_set().contains(rid as int) {
+        let k = choose |k: int| 0 <= k < all.len() && all[k] == rid;
+        assert(self.is_in(l, WHEEL_SIZE as int, all[k]));
+      }
+    };
+    vstd::set_lib::lemma_len_subset(all.to_set().insert(rid as int), range);
+  }
+
   proof fn lacking(&self, rid: u64)
     requires
       self.pos_levels_consistent(),
@@ -365,8 +471,8 @@ impl TimerWheel {
     requires
       before.timers_wf(),
       self.places.wf() || self.places == before.places,
-      forall |t: CellId| #[trigger] self.places.holds(t) ==> before.places.holds(t),
-      forall |t: CellId| #[trigger] before.places@.contains_key(t) ==>
+      forall |t: TimerId| #[trigger] self.places.holds(t) ==> before.places.holds(t),
+      forall |t: TimerId| #[trigger] before.places@.contains_key(t) ==>
         self.places@.contains_key(t) && self.places@[t] == before.places@[t],
       self.entries@ == before.entries@,
       self.deadlines@ == before.deadlines@,
@@ -375,7 +481,7 @@ impl TimerWheel {
     ensures self.timers_wf(),
   {
     reveal(TimerWheel::timers_wf);
-    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+    assert forall |t: TimerId| #[trigger] self.places.holds(t) implies
       exists |rid: u64| self.entries@.contains_key(rid) && #[trigger] self.entries@[rid].timer.id() == t
     by { assert(before.places.holds(t)); };
   }
@@ -477,6 +583,7 @@ impl TimerWheel {
   proof fn named(&self, before: Self, e: Entry)
     requires
       before.timers_wf(),
+      e.id@ > 0,
       before.lacks(e.id@),
       before.is_pair(*e.timer, e.id@),
       !before.places.holds(e.timer.id()),
@@ -493,7 +600,7 @@ impl TimerWheel {
       self.is_entry(e),
   {
     reveal(TimerWheel::timers_wf);
-    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+    assert forall |t: TimerId| #[trigger] self.places.holds(t) implies
       exists |rid: u64| self.entries@.contains_key(rid) && #[trigger] self.entries@[rid].timer.id() == t
     by {
       assert(before.places.holds(t));
@@ -516,7 +623,7 @@ impl TimerWheel {
     ensures self.timers_wf(),
   {
     reveal(TimerWheel::timers_wf);
-    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+    assert forall |t: TimerId| #[trigger] self.places.holds(t) implies
       exists |r: u64| self.entries@.contains_key(r) && #[trigger] self.entries@[r].timer.id() == t
     by {
       assert(before.places.holds(t));
@@ -549,11 +656,11 @@ impl TimerWheel {
       },
     ensures
       self.timers_wf(),
-      forall |t: CellId| self.places@.contains_key(t) == before.places@.contains_key(t),
-      forall |t: CellId| #[trigger] self.places.holds(t) == (t == e.timer.id() || before.places.holds(t)),
+      forall |t: TimerId| self.places@.contains_key(t) == before.places@.contains_key(t),
+      forall |t: TimerId| #[trigger] self.places.holds(t) == (t == e.timer.id() || before.places.holds(t)),
   {
     reveal(TimerWheel::timers_wf);
-    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+    assert forall |t: TimerId| #[trigger] self.places.holds(t) implies
       exists |rid: u64| self.entries@.contains_key(rid) && #[trigger] self.entries@[rid].timer.id() == t
     by {
       if t == e.timer.id() {
@@ -606,7 +713,7 @@ impl TimerWheel {
     assert forall |i: int| 0 <= i < before.levels@[level]@[slot]@.len() implies
       self.places.holds((#[trigger] before.levels@[level]@[slot]@[i]).timer.id())
     by { assert(before.entry_at(before.levels@[level]@[slot]@[i], level, slot, i)); };
-    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+    assert forall |t: TimerId| #[trigger] self.places.holds(t) implies
       exists |rid: u64| self.entries@.contains_key(rid) && #[trigger] self.entries@[rid].timer.id() == t
     by { assert(before.places.holds(t)); };
     assert forall |l: int, s: int, i: int| #![trigger self.levels@[l]@[s]@[i]]
@@ -645,18 +752,18 @@ impl TimerWheel {
       }),
     ensures
       self.timers_wf(),
-      forall |t: CellId| self.places@.contains_key(t) == before.places@.contains_key(t),
-      forall |t: CellId| #[trigger] self.places.holds(t) == (t != e.timer.id() && before.places.holds(t)),
+      forall |t: TimerId| self.places@.contains_key(t) == before.places@.contains_key(t),
+      forall |t: TimerId| #[trigger] self.places.holds(t) == (t != e.timer.id() && before.places.holds(t)),
   {
     reveal(TimerWheel::timers_wf);
     let old = before.levels@[level]@[slot]@;
     let last = old.len() - 1;
     assert(before.entry_at(old[idx], level, slot, idx));
     assert(before.entry_at(old[last], level, slot, last));
-    assert forall |t: CellId| #[trigger] self.places.holds(t) == (t != e.timer.id() && before.places.holds(t)) by {
+    assert forall |t: TimerId| #[trigger] self.places.holds(t) == (t != e.timer.id() && before.places.holds(t)) by {
       assert(before.places.holds(old[last].timer.id()));
     };
-    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+    assert forall |t: TimerId| #[trigger] self.places.holds(t) implies
       exists |rid: u64| self.entries@.contains_key(rid) && #[trigger] self.entries@[rid].timer.id() == t
     by { assert(before.places.holds(t)); };
     assert forall |l: int, s: int, i: int| #![trigger self.levels@[l]@[s]@[i]]
@@ -691,13 +798,13 @@ impl TimerWheel {
       self.places@ == before.places@.insert(e.timer.id(), NOWHERE),
     ensures
       self.timers_wf(),
-      forall |t: CellId| self.places@.contains_key(t) == before.places@.contains_key(t),
-      forall |t: CellId| #[trigger] self.places.holds(t) == (t != e.timer.id() && before.places.holds(t)),
+      forall |t: TimerId| self.places@.contains_key(t) == before.places@.contains_key(t),
+      forall |t: TimerId| #[trigger] self.places.holds(t) == (t != e.timer.id() && before.places.holds(t)),
   {
     reveal(TimerWheel::timers_wf);
     let last = before.pending@.len() - 1;
     assert(before.entry_at(before.pending@[last], PENDING as int, 0, last));
-    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+    assert forall |t: TimerId| #[trigger] self.places.holds(t) implies
       exists |r: u64| self.entries@.contains_key(r) && #[trigger] self.entries@[r].timer.id() == t
     by {
       assert(before.places.holds(t));
@@ -727,16 +834,38 @@ impl TimerWheel {
     reveal(TimerWheel::timers_wf);
   }
 
+  pub proof fn pair(&self, timer: &Timer, rid: u64)
+    requires
+      self.full_wf(),
+      self.is_pair(*timer, rid),
+    ensures
+      self.entries@.contains_key(rid) == self.places.holds(timer.id()),
+      forall |e: Entry| #[trigger] self.is_entry(e) && e.timer.id() == timer.id() ==> e.id@ == rid,
+  {
+    reveal(TimerWheel::timers_wf);
+    if self.entries@.contains_key(rid) { self.placed(rid); }
+    assert forall |e: Entry| #[trigger] self.is_entry(e) && e.timer.id() == timer.id() implies e.id@ == rid by {
+      self.placed(e.id@);
+    };
+  }
+
   // ---- public methods ----
 
-  pub exec fn new() -> (result: Self)
+  /// `None` if there are no numbers for wheels left.
+  pub exec fn new() -> (result: Option<Self>)
     ensures
-      result@ == IMap::<nat, int>::empty(),
-      result.wf(),
-      result.full_wf(),
-      result.pending@.len() == 0,
-      result.elapsed == 0,
+      result matches Some(wheel) ==> {
+        &&& wheel@ == IMap::<nat, int>::empty()
+        &&& wheel.wf()
+        &&& wheel.full_wf()
+        &&& wheel.pending@.len() == 0
+        &&& wheel.elapsed == 0
+      },
   {
+    let places = match TimerPlaces::new() {
+      Some(places) => places,
+      None => return None,
+    };
     let mut levels: Vec<Vec<Vec<Entry>>> = Vec::with_capacity(NUM_LEVELS);
     let mut li: usize = 0;
     while li < NUM_LEVELS
@@ -771,7 +900,7 @@ impl TimerWheel {
     level_counts.push(0);
     level_counts.push(0);
     let result = TimerWheel {
-      places: TimerPlaces::new(),
+      places,
       levels,
       elapsed: 0,
       pending: Vec::new(),
@@ -803,7 +932,7 @@ impl TimerWheel {
       assert(result.pending@.len() == 0);
       reveal(TimerWheel::timers_wf);
     }
-    result
+    Some(result)
   }
 
   pub fn new_timer(&mut self) -> (r: Arc<Timer>)
@@ -831,7 +960,7 @@ impl TimerWheel {
   #[inline(always)]
   pub fn owns(&self, timer: &Timer) -> (r: bool)
     requires self.full_wf(),
-    ensures r ==> self.places@.contains_key(timer.id()),
+    ensures r == self.places@.contains_key(timer.id()),
   {
     proof { reveal(TimerWheel::timers_wf); }
     self.places.owns(timer)
@@ -899,7 +1028,7 @@ impl TimerWheel {
   }
 
   /// A timer that is in the wheel has its entry where it says.
-  proof fn found(&self, t: CellId)
+  proof fn found(&self, t: TimerId)
     requires
       self.timers_wf(),
       self.dl_pos_consistent(),
@@ -1177,12 +1306,13 @@ impl TimerWheel {
       old(self).full_wf(),
       old(self).pending@.len() == 0,
       deadline > old(self).elapsed,
+      rid > 0,
       old(self).is_pair(*timer, rid),
     ensures
       result == old(self).get_entry(rid),
       final(self).entries@ == old(self).entries@.insert(rid, Entry { deadline, timer, waker, id: Ghost(rid) }),
-      forall |t: CellId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
-      forall |t: CellId| #[trigger] final(self).places.holds(t) == (t == timer.id() || old(self).places.holds(t)),
+      forall |t: TimerId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
+      forall |t: TimerId| #[trigger] final(self).places.holds(t) == (t == timer.id() || old(self).places.holds(t)),
       final(self)@ == old(self)@.insert(rid as nat, deadline as int),
       final(self).wf(),
       final(self).full_wf(),
@@ -1232,6 +1362,10 @@ impl TimerWheel {
     }
     let (level, slot) = Self::level_slot(deadline, self.elapsed);
     let ghost pre_push_state = *self;
+    proof {
+      post_wr_state.lacking(rid);
+      post_wr_state.has_room(level as int, rid);
+    }
     let ghost mid_slot_vec = self.levels@[level as int]@[slot as int]@;
     let idx = self.levels[level][slot].len() as u64;
     let ghost idx_val = mid_slot_vec.len();
@@ -1374,8 +1508,8 @@ impl TimerWheel {
     ensures
       result == old(self).get_entry(rid),
       final(self).entries@ == old(self).entries@.remove(rid),
-      forall |t: CellId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
-      forall |t: CellId| #[trigger] final(self).places.holds(t) == (t != timer.id() && old(self).places.holds(t)),
+      forall |t: TimerId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
+      forall |t: TimerId| #[trigger] final(self).places.holds(t) == (t != timer.id() && old(self).places.holds(t)),
       final(self)@ == old(self)@.remove(rid as nat),
       final(self).wf(),
       final(self).full_wf(),
@@ -1512,6 +1646,7 @@ impl TimerWheel {
   pub fn renew(&mut self, timer: &Timer, Ghost(old_id): Ghost<u64>, Ghost(new_id): Ghost<u64>, waker: Waker)
     -> (result: Waker)
     requires
+      new_id > 0,
       old(self).full_wf(),
       old(self).pending@.len() == 0,
       old(self).is_pair(*timer, old_id),
@@ -1557,6 +1692,7 @@ impl TimerWheel {
       before.pending@.len() == 0,
       before.positions@.contains_key(old_id),
       before.positions@[old_id] == pos,
+      new.id@ > 0,
       !before.entries@.contains_key(new.id@),
       self.structural_wf(),
       self.pending == before.pending,
@@ -1645,7 +1781,7 @@ impl TimerWheel {
       let was = if rid == id { old_id } else { rid };
       assert(before.positions@[was] == self.positions@[rid]);
     };
-    assert forall |t: CellId| #[trigger] self.places.holds(t) implies
+    assert forall |t: TimerId| #[trigger] self.places.holds(t) implies
       exists |rid: u64| self.entries@.contains_key(rid) && #[trigger] self.entries@[rid].timer.id() == t
     by {
       let rid = choose |rid: u64| before.entries@.contains_key(rid) && #[trigger] before.entries@[rid].timer.id() == t;
@@ -1692,15 +1828,15 @@ impl TimerWheel {
       result matches Some(e) ==> {
         &&& old(self).is_entry(e)
         &&& final(self).entries@ == old(self).entries@.remove(e.id@)
-        &&& forall |t: CellId| #[trigger] final(self).places.holds(t) == (t != e.timer.id() && old(self).places.holds(t))
+        &&& forall |t: TimerId| #[trigger] final(self).places.holds(t) == (t != e.timer.id() && old(self).places.holds(t))
       },
       result.is_none() ==> {
         &&& final(self)@ == old(self)@
         &&& forall |r: nat| #![auto] old(self)@.contains_key(r) ==> old(self)@[r] > now as int
         &&& final(self).entries@ == old(self).entries@
-        &&& forall |t: CellId| #[trigger] final(self).places.holds(t) == old(self).places.holds(t)
+        &&& forall |t: TimerId| #[trigger] final(self).places.holds(t) == old(self).places.holds(t)
       },
-      forall |t: CellId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
+      forall |t: TimerId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
       final(self).elapsed <= now,
       result.is_none() ==> final(self).pending@.len() == 0,
   {
@@ -1788,8 +1924,8 @@ impl TimerWheel {
       final(self)@ == old(self)@.remove(entry.id@ as nat),
       final(self).entries@ == old(self).entries@.remove(entry.id@),
       final(self).elapsed == old(self).elapsed,
-      forall |t: CellId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
-      forall |t: CellId| #[trigger] final(self).places.holds(t) == (t != entry.timer.id() && old(self).places.holds(t)),
+      forall |t: TimerId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
+      forall |t: TimerId| #[trigger] final(self).places.holds(t) == (t != entry.timer.id() && old(self).places.holds(t)),
   {
     let ghost old_dl = self.deadlines@;
     let ghost pre_pop_pending = ids(self.pending@);
@@ -1893,6 +2029,8 @@ impl TimerWheel {
   // minimum guarantee rests on the verified cached_min_valid invariant (cached_min,
   // when Some, is the minimum) for the fast path, and scan_wheel_min for the
   // fallback.
+  // TODO: slow: nothing sets cached_min from None, so each sleep of the executor scans the
+  // wheel. Better: keep the result of the scan in cached_min.
   pub exec fn next_deadline(&self) -> (result: Option<u64>)
     requires self.full_wf(),
     ensures
@@ -2004,8 +2142,8 @@ impl TimerWheel {
       final(self).deadlines == old(self).deadlines,
       final(self).deadlines@ == old(self).deadlines@,
       final(self).entries == old(self).entries,
-      forall |t: CellId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
-      forall |t: CellId| #[trigger] final(self).places.holds(t) == old(self).places.holds(t),
+      forall |t: TimerId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
+      forall |t: TimerId| #[trigger] final(self).places.holds(t) == old(self).places.holds(t),
       final(self).cached_min == old(self).cached_min,
       final(self).elapsed == now,
       forall |rid: u64| final(self).deadlines@.contains_key(rid) && final(self).deadlines@[rid] <= now ==>
@@ -2038,8 +2176,8 @@ impl TimerWheel {
         self.structural_wf(),
         self.timers_wf(),
         self.entries == old(self).entries,
-        forall |t: CellId| self.places@.contains_key(t) == old(self).places@.contains_key(t),
-        forall |t: CellId| #[trigger] self.places.holds(t) == old(self).places.holds(t),
+        forall |t: TimerId| self.places@.contains_key(t) == old(self).places@.contains_key(t),
+        forall |t: TimerId| #[trigger] self.places.holds(t) == old(self).places.holds(t),
         self.deadlines == old(self).deadlines,
       self.deadlines@ == old(self).deadlines@,
         self.cached_min == old(self).cached_min,
@@ -2119,8 +2257,8 @@ impl TimerWheel {
           self.structural_wf(),
           self.timers_wf(),
           self.entries == old(self).entries,
-          forall |t: CellId| self.places@.contains_key(t) == old(self).places@.contains_key(t),
-          forall |t: CellId| #[trigger] self.places.holds(t) == old(self).places.holds(t),
+          forall |t: TimerId| self.places@.contains_key(t) == old(self).places@.contains_key(t),
+          forall |t: TimerId| #[trigger] self.places.holds(t) == old(self).places.holds(t),
           self.deadlines == old(self).deadlines,
       self.deadlines@ == old(self).deadlines@,
           self.cached_min == old(self).cached_min,
@@ -2389,8 +2527,8 @@ impl TimerWheel {
             self.structural_wf(),
             self.timers_wf(),
             self.entries == old(self).entries,
-            forall |t: CellId| self.places@.contains_key(t) == old(self).places@.contains_key(t),
-            forall |t: CellId| #[trigger] self.places.holds(t) == old(self).places.holds(t),
+            forall |t: TimerId| self.places@.contains_key(t) == old(self).places@.contains_key(t),
+            forall |t: TimerId| #[trigger] self.places.holds(t) == old(self).places.holds(t),
             self.deadlines == old(self).deadlines,
       self.deadlines@ == old(self).deadlines@,
             self.cached_min == old(self).cached_min,
@@ -3533,6 +3671,8 @@ impl TimerWheel {
       old(self).structural_wf(),
       level < NUM_LEVELS,
       slot < WHEEL_SIZE,
+      old(self).level_counts_wf(),
+      old(self).level_counts@[level as int] < u64::MAX,
     ensures
       final(self).structural_wf(),
       final(self).levels@[level as int]@[slot as int]@ == old(self).levels@[level as int]@[slot as int]@.push(entry),
@@ -3565,6 +3705,7 @@ impl TimerWheel {
       old(self).structural_wf(),
       level < NUM_LEVELS,
       slot < WHEEL_SIZE,
+      old(self).level_counts_wf(),
       idx < old(self).levels@[level as int]@[slot as int]@.len(),
       old(self).levels@[level as int]@[slot as int]@.len() > 0,
     ensures
@@ -3611,6 +3752,7 @@ impl TimerWheel {
       old(self).structural_wf(),
       level < NUM_LEVELS,
       slot < WHEEL_SIZE,
+      old(self).level_counts_wf(),
     ensures
       final(self).structural_wf(),
       result@ == old(self).levels@[level as int]@[slot as int]@,
@@ -3652,8 +3794,8 @@ impl TimerWheel {
       result == old(self).get_entry(rid),
       final(self).timers_wf(),
       final(self).entries == old(self).entries,
-      forall |t: CellId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
-      forall |t: CellId| #[trigger] final(self).places.holds(t) == (t != timer.id() && old(self).places.holds(t)),
+      forall |t: TimerId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
+      forall |t: TimerId| #[trigger] final(self).places.holds(t) == (t != timer.id() && old(self).places.holds(t)),
       final(self).structural_wf(),
       final(self).deadlines == old(self).deadlines,
       final(self).deadlines@ == old(self).deadlines@,
@@ -4022,6 +4164,7 @@ impl TimerWheel {
   fn wheel_insert_inner(&mut self, entry: Entry, elapsed_for_slot: u64)
     requires
       old(self).structural_wf(),
+      old(self).level_counts_wf(),
       entry.deadline >= elapsed_for_slot,
       old(self).timers_wf(),
       old(self).is_entry(entry),
@@ -4029,8 +4172,8 @@ impl TimerWheel {
     ensures
       final(self).timers_wf(),
       final(self).entries == old(self).entries,
-      forall |t: CellId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
-      forall |t: CellId| #[trigger] final(self).places.holds(t) == (t == entry.timer.id() || old(self).places.holds(t)),
+      forall |t: TimerId| final(self).places@.contains_key(t) == old(self).places@.contains_key(t),
+      forall |t: TimerId| #[trigger] final(self).places.holds(t) == (t == entry.timer.id() || old(self).places.holds(t)),
       final(self).structural_wf(),
       final(self).deadlines == old(self).deadlines,
       final(self).deadlines@ == old(self).deadlines@,
@@ -4069,7 +4212,10 @@ impl TimerWheel {
     let ghost old_levels = self.levels@;
     let idx = self.levels[level][slot].len() as u64;
     let pos = WheelPos { level: level as u8, slot: slot as u8, idx };
-    proof { reveal(TimerWheel::timers_wf); }
+    proof {
+      reveal(TimerWheel::timers_wf);
+      self.has_room(level as int, rid);
+    }
     self.places.set(&entry.timer, pos);
     self.slot_push(level, slot, entry);
     proof {

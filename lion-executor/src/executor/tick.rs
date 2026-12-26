@@ -12,8 +12,8 @@ use vstd::prelude::*;
 verus! {
 
 impl Executor {
-  // TERMINATION (unproven — the only exec loop in the repo exempted from the
-  // decreases check; disclosed in TCB_and_limitations.md §2): the drain loop
+  // TERMINATION (unproven, as for `Readiness::clear` in lion-reactor;
+  // disclosed in TCB_and_limitations.md §2): the drain loop
   // below runs until the injection channel is empty. Termination rests on the
   // arrival set at each tick being finite — the same finite-arrival modeling
   // the liveness proof's injection schedule makes explicit. An unbounded

@@ -207,6 +207,13 @@ pub(crate) fn with_task_context<R>(task: &TaskRef, f: impl FnOnce(&mut Context<'
   f(&mut Context::from_waker(&waker))
 }
 
+/// Wakes `task`, and keeps its memory, but not its future. Must not be woken before the task's first poll: see `abort`
+/// in `join_handle.rs`.
+pub(crate) fn waker_of(task: &TaskRef) -> Waker {
+  // SAFETY: `clone` takes the data of a task that lives, and gives a new reference.
+  unsafe { Waker::from_raw(TaskWaker::<false>::clone(task.raw() as *const ())) }
+}
+
 pub fn create_reactor_waker_for_current() -> Waker {
   let raw = tls::with_current_task(|data| unsafe { TaskWaker::<true>::clone(data) })
     .expect("create_reactor_waker_for_current called outside task context");

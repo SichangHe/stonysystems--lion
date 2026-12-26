@@ -76,7 +76,7 @@ impl OneshotKernel {
       ok_wf(*final(self)),
       (d is Ready) == (old(self).st is Full),
       d is Ready ==> final(self).st is Taken && final(self).delivered@ == old(self).delivered@ + 1,
-      d is Park ==> old(self).st is Empty,
+      (d is Park) == (old(self).st is Empty),
       !(d is Ready) ==> final(self).st == old(self).st && final(self).delivered@ == old(self).delivered@,
   {
     if matches!(self.st, OState::Full) {
@@ -100,6 +100,7 @@ impl OneshotKernel {
       ok_wf(*final(self)),
       final(self).sent@ == old(self).sent@,
       final(self).delivered@ == old(self).delivered@,
+      final(self).st == if old(self).st is Empty { OState::Closed } else { old(self).st },
   {
     if matches!(self.st, OState::Empty) {
       self.st = OState::Closed;
