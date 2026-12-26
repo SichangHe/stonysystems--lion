@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/executor/park.rs b/lion-executor/src/executor/park.rs
-index b94569a..4a0653e 100644
+index 70fd33f..96e44f8 100644
 --- a/lion-executor/src/executor/park.rs
 +++ b/lion-executor/src/executor/park.rs
-@@ -24,10 +24,10 @@ impl Executor {
+@@ -29,10 +29,10 @@ impl Executor {
    {
      self.flush_dropped_timers();
      // First say it, then look: whoever has work for this thread after the look ends the sleep.
@@ -13,5 +13,5 @@ index b94569a..4a0653e 100644
      locked.unlock();
 +    self.wake_ctx.will_sleep(Tracked(self.sleep.borrow_mut()));
      let block_on_woken = self.wake_ctx.block_on_woken_before_sleep(Tracked(self.sleep.borrow_mut()));
-     self.park_action(!has_task && !block_on_woken);
-     self.log_park_action();
+     // If others have too much, this tick still has turns to steal it, or the next one has.
+     let may_wait = !has_task && !block_on_woken && !self.sees_loot();

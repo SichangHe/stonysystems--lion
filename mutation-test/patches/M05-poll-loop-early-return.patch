@@ -1,8 +1,8 @@
 diff --git a/lion-executor/src/executor/tick.rs b/lion-executor/src/executor/tick.rs
-index d4556b6..a52b3ce 100644
+index 7edb6da..4352775 100644
 --- a/lion-executor/src/executor/tick.rs
 +++ b/lion-executor/src/executor/tick.rs
-@@ -125,6 +125,8 @@ impl Executor {
+@@ -103,6 +103,8 @@ impl Executor {
        old(self).queue().len() > 0 && *old(count) < old(self).event_interval ==> *final(count) > *old(count)
          || stolen_between(final(self).log@, old(self).log@.len() as int, final(self).log@.len() as int),
    {
