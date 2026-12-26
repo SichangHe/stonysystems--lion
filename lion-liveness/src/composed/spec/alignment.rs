@@ -13,7 +13,8 @@ use crate::utilities::spec::log as task_log;
 verus! {
 
 /// The reactor's event r says the same as the task's operation e.
-/// The log of one reactor does not say whose it is, so this compares only the numbers.
+/// The log of one reactor does not say whose it is, so this compares only the numbers. The theorem with stealing
+/// also asks for the right worker (`waits_have_events`).
 pub open spec fn is_event_of(r: re::ReactorEvent, e: ue::UtilityEvent) -> bool {
   match e {
     ue::UtilityEvent::Outbound(ue::OutboundCall::RegisterTimer { resource_id, .. }) =>
