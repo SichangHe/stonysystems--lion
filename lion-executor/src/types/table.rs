@@ -65,6 +65,17 @@ impl Table {
     self.workers.len()
   }
 
+  /// Whether a task waits at any worker now. Takes one lock after the other.
+  pub fn has_waiting(&self) -> bool {
+    for w in 0..self.workers.len() {
+      let locked = self.workers[w].queue().lock();
+      let has_task = locked.len() > 0;
+      locked.unlock();
+      if has_task { return true; }
+    }
+    false
+  }
+
   pub fn name(&self) -> (r: Tracked<&RuntimeName>)
     ensures r@@ == self.ids() && r@.id() == self.ids().tasks,
   {

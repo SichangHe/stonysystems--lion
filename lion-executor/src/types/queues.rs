@@ -12,8 +12,9 @@
 //! changes each time, also if the worker is alone. A thread that is stopped while it has the lock
 //! holds up all others. The worst case measured: beside one thread that wakes tasks without pause, 10 busy
 //! tasks get 4.8 instead of 21.9 million polls per second. Better: a slot for the next task that
-//! only the worker uses, or the worker takes all entries at once, but then other workers
-//! could not easily steal them. The lock itself is trusted, not proven.
+//! only the worker uses, or the worker takes all entries at once, but then other workers could not
+//! easily steal them.
+//! The lock itself is trusted, not proven.
 
 use vstd::cell::pcell::{self, PCell};
 use vstd::cell::CellId;
@@ -408,6 +409,8 @@ impl QueueParts {
   }
 }
 
+/// A cache line of its own, as other threads take the lock.
+#[repr(align(64))]
 pub struct WokenQueue {
   /// The number of its worker.
   worker: u16,
@@ -435,8 +438,8 @@ pub struct Locked<'a> {
 pub enum Woken {
   /// The task was woken already, or it is polled and will be queued again after that, or it is done.
   Already(Tracked<WakeNoted>),
-  /// It is in the queue now. The caller must tell the worker.
-  Joined(Tracked<QueueSm::joined>),
+  /// It is in the queue now. The caller must tell the worker. The number: how many wait there now.
+  Joined(Tracked<QueueSm::joined>, usize),
   /// Another worker stole the task before this thread had the lock. The word names the new owner.
   Elsewhere(u64, Tracked<OneWake>),
 }
@@ -512,13 +515,13 @@ impl WokenQueue {
   }
 
   /// Makes a new task live, and puts it at the back. If the executor is gone, gives it back: dropping its future can
-  /// run any code.
-  pub fn push_new(&self, new: NewTask) -> (r: Result<Tracked<QueueSm::joined>, LiveTask>)
+  /// run any code. The number: how many wait there now.
+  pub fn push_new(&self, new: NewTask) -> (r: Result<(Tracked<QueueSm::joined>, usize), LiveTask>)
     requires
       new.ctx_ids().of(new.owner()) == Some(self.key()),
     ensures
       match r {
-        Ok(joined) => joined@.instance_id() == self.key().queue.sm,
+        Ok((joined, _)) => joined@.instance_id() == self.key().queue.sm,
         Err(back) => back.ticket_issuer() == new.ticket_issuer(),
       },
   {
@@ -528,8 +531,9 @@ impl WokenQueue {
       return Err(new.turn_away(None).0);
     }
     let joined = locked.push_new(new);
+    let n_waiting = locked.len();
     locked.unlock();
-    Ok(joined)
+    Ok((joined, n_waiting))
   }
 
   /// A wake of a task that was in this worker's list a moment ago, as its word said. Puts it into the queue if it is idle. If the worker polls it, the
@@ -544,7 +548,7 @@ impl WokenQueue {
     ensures
       match r {
         Woken::Already(noted) => noted@.ticket_issuer() == task.ticket_issuer(),
-        Woken::Joined(joined) => joined@.instance_id() == self.key().queue.sm
+        Woken::Joined(joined, _) => joined@.instance_id() == self.key().queue.sm
           && joined@.value() == (Joined { id: task.id(), how: How::Woken }),
         Woken::Elsewhere(now, _) => now & 0x6_0000 == 0 && task.ctx_ids().of(place_in(now).owner) is Some,
       },
@@ -615,8 +619,9 @@ impl WokenQueue {
     }
     if let Flags::Idle = flags {
       let joined = locked.push(TaskPtr { ptr: task.raw() }, Ghost(Joined { id, how: How::Woken }), Tracked(None));
+      let n_waiting = locked.len();
       locked.unlock();
-      Woken::Joined(joined)
+      Woken::Joined(joined, n_waiting)
     } else {
       locked.unlock();
       Woken::Already(Tracked(noted.tracked_unwrap()))

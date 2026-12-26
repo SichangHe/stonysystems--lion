@@ -1,6 +1,7 @@
 //! Which executor gets a new task, or a socket.
 
-use crate::config::RuntimeConfig;
+use crate::config::{default_wake_limit, RuntimeConfig};
+use crate::crew::{Crew, Member};
 use crate::current::with_current;
 use crate::handle::InnerHandle;
 use crate::stand_in::StandIns;
@@ -45,9 +46,15 @@ pub struct Worker {
 impl Workers {
   /// To be called once. Gives each worker its seat, in the same order.
   pub fn start(&self, all: Vec<Newcomer>) -> Vec<Seat> {
+    let steal = all.len() > 1 && all.iter().all(|new| new.config.steal_limit > 0);
+    let limit = all.first().and_then(|new| new.config.wake_limit);
     let room = all.first().map_or(0, |new| new.config.room_for_loot(all.len()));
     let (interrupts, reactors): (Vec<_>, Vec<_>) = all.into_iter().map(|new| (new.interrupt, new.reactor)).unzip();
+    let crew = steal.then(|| Crew::new(interrupts.clone(), limit.unwrap_or_else(default_wake_limit)));
     let seats = Seat::for_all(interrupts, room).expect("too many workers");
+    if let Some(crew) = crew {
+      for seat in &seats { seat.me().ctx().join_crew(Member::new(crew.clone(), seat.me().worker())); }
+    }
     let worker = |(seat, reactor): (&Seat, ReactorId)| Worker { executor: InnerHandle::new(seat.me().clone()), reactor };
     let all: Box<[Worker]> = seats.iter().zip(reactors).map(worker).collect();
     assert!(!all.is_empty() && self.all.set(all).is_ok(), "started twice, or without a worker");

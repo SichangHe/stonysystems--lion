@@ -96,9 +96,9 @@ impl Executor {
     proof { self.sleep.borrow_mut().fall_asleep(wait); }
     if wait {
       Self::park_raw(&mut self.reactor, true, Tracked(self.sleep.borrow_mut()));
-      self.wake_ctx.awake(Tracked(self.sleep.borrow()));
+      self.wake_ctx.awake(true, Tracked(self.sleep.borrow()));
     } else {
-      self.wake_ctx.awake(Tracked(self.sleep.borrow()));
+      self.wake_ctx.awake(false, Tracked(self.sleep.borrow()));
       Self::park_raw(&mut self.reactor, false, Tracked(self.sleep.borrow_mut()));
     }
   }

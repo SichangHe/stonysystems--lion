@@ -32,6 +32,7 @@ impl Executor {
       wake_ctx,
       me,
       steal_limit: config.steal_limit,
+      may_steal: false,
       random,
       carried,
       reactor: Reactor::new(reactor),

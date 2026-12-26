@@ -32,6 +32,9 @@ pub struct Executor {
   pub me: WorkerRef,
   /// See `RuntimeBuilder::steal_limit`. 0: it never steals.
   pub steal_limit: usize,
+  /// The last look before a sleep saw a task at another worker, and nothing was polled since. Only then it steals, and once: rule 4 of `crew.rs`. Nothing is
+  /// proven of this.
+  pub may_steal: bool,
   /// Chooses the worker from which it first tries to steal.
   pub random: u32,
   /// The tasks of a steal between its two holds. Empty otherwise, but keeps its memory.
