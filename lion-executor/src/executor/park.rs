@@ -34,7 +34,9 @@ impl Executor {
     let has_task = locked.len_before_sleep(Tracked(self.sleep.borrow_mut())) > 0;
     locked.unlock();
     let block_on_woken = self.wake_ctx.block_on_woken_before_sleep(Tracked(self.sleep.borrow_mut()));
-    self.park_action(!has_task && !block_on_woken);
+    // If others have too much, this tick still has turns to steal it, or the next one has.
+    let may_wait = !has_task && !block_on_woken && !self.sees_loot();
+    self.park_action(may_wait);
     self.log_park_action();
     let ghost mid = *self;
     proof { state_after_quiet_event(*old(self), mid, mid.log@.last()); }

@@ -111,7 +111,9 @@ pub open spec fn somebody_wakes_in_time(s: RuntimeState, w: WorkerId, tid: TaskI
   ==> waiting(s.workers[w]).contains(tid)
 }
 
-/// ASSUMED: thieves may take other tasks out of w's queue, but not tid. lion-executor does not steal, so this holds.
+/// ASSUMED: thieves may take other tasks out of w's queue, but not tid. A runtime with several workers steals of itself, and nothing in it
+/// keeps tid from that. So this is sure to hold only if the runtime has one worker, or if stealing is switched off (`never_steal`). Else it
+/// holds for a task that nobody happens to steal.
 pub open spec fn stays_with_its_worker(s: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
   nobody_steals(s.workers[w].queue, tid)
 }

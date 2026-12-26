@@ -87,7 +87,7 @@ impl Taken<'_> {
   }
 
   /// Tells the thread of the stand-in who waits for its tasks, so that these do not wait for a socket there. As its queue is in order,
-  /// all tasks that it gets later find this.
+  /// all tasks that it gets later find this. Nobody steals there, as a stand-in has one worker.
   fn note(&self, waits: StandStill) {
     drop(self.handle().spawn(async { waits.note() }));
   }

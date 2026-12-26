@@ -63,12 +63,12 @@ fn tasks_of_spawn_serve_connections() {
     serve(|task| spawn(task)).await
   }
   let threads = run();
-  assert!(threads.len() == 3 && !threads.contains(&thread::current().id()));
+  assert!(!threads.contains(&thread::current().id()));
 }
 
 #[test]
 fn workers_serve_connections() {
-  let runtime = MultiRuntime::new(3).unwrap();
+  let runtime = MultiRuntime::with_workers(3, lion::RuntimeBuilder::new().never_steal()).unwrap();
   let handle = runtime.handle().clone();
   assert_eq!(runtime.block_on(serve(move |task| handle.spawn(task))).len(), 3);
 }
@@ -77,5 +77,5 @@ fn workers_serve_connections() {
 fn the_handle_of_the_builders_runtime_serves_connections() {
   let runtime = Builder::new_multi_thread().worker_threads(3).build().unwrap();
   let threads = runtime.block_on(serve(|task| runtime.handle().spawn(task)));
-  assert!(threads.len() == 3 && !threads.contains(&thread::current().id()));
+  assert!(!threads.contains(&thread::current().id()));
 }

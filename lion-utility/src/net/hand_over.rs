@@ -57,7 +57,7 @@ impl Asked {
     slot.result.take()
   }
 
-  /// To be run by the worker.
+  /// To be run by the worker, as a task. A thief may run it instead. Then the socket is registered there, and stays there.
   pub(crate) fn answer(self: Arc<Self>) -> impl std::future::Future<Output = ()> + Send + 'static {
     let answers = Answers(self);
     async move { answers.0.end(|source, interest| register(source, interest)) }
