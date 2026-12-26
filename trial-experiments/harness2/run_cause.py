@@ -22,6 +22,7 @@ ARMS = {
     "lion": lion(0, 0), "lion-twin": lion(0, 0), "lion+slot": lion(0, 1), "lion+waker": lion(1, 0), "lion+both": lion(1, 1),
     "tokio-changed": changed(0, 0), "tokio-changed+slot": changed(0, 1), "tokio-changed+waker": changed(1, 0), "tokio-changed+both": changed(1, 1),
     "tokio": ("tokio", {}),
+    "tokio-changed+nopause": ("nopause", changed(0, 0)[1]), "tokio-changed+handoff": ("changed", {"TOKIO_QUEUES": changed(0, 0)[1]["TOKIO_QUEUES"] + ",handoff=1"}),
 }
 
 client = [c for part in CLIENT.split(",") for c in range(int(part.split("-")[0]), int(part.split("-")[-1]) + 1)]

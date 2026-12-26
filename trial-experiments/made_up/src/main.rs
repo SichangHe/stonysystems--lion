@@ -2,6 +2,8 @@
 //! usage: made_up wait BUSY_US SECS | memory KB TASKS SECS | pair PAIRS SECS
 //! wait: a task wakes another, then computes for BUSY_US without a pause. How long until the woken one runs?
 //! memory: 32 messages go around among TASKS tasks at random; who gets one reads and writes its own KB of memory, then sends it on.
+//! sockets CONNECTIONS BUSY_US SECS: tasks that answer one byte on a connection each. In turn, one of them computes for BUSY_US without a pause; how long do
+//!   the others take to answer? At most one worker of the 8 is busy, so another one is always free. The client is one thread per connection, which asks every 2 ms.
 //! pair: in each pair, two tasks take turns, as a web request and its database connection do.
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::{sync::Arc, time::{Duration, Instant}};
@@ -77,6 +79,33 @@ async fn run(a: Vec<String>) -> Vec<u64> {
                 }));
             }
             for t in all { waits.extend(t.await.unwrap()); }
+        }
+        "sockets" => {
+            use std::io::{Read, Write};
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (conns, us) = (n(2), n(3));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let at = listener.local_addr().unwrap();
+            // Connection 0 only asks for the computing, one after the other.
+            let clients: Vec<_> = (0..conns).map(|i| std::thread::spawn(move || {
+                let mut s = std::net::TcpStream::connect(at).unwrap(); s.set_nodelay(true).unwrap(); let (mut v, mut b) = (vec![], [0u8; 1]);
+                std::thread::sleep(Duration::from_millis(200));
+                while !STOP.load(Relaxed) {
+                    let t = Instant::now(); s.write_all(&[(i == 0) as u8]).unwrap(); s.read_exact(&mut b).unwrap();
+                    if i > 0 { v.push(t.elapsed().as_nanos() as u64); std::thread::sleep(Duration::from_millis(2)); }
+                }
+                v
+            })).collect();
+            for _ in 0..conns {
+                let (mut s, _) = listener.accept().await.unwrap(); s.set_nodelay(true).unwrap();
+                tokio::spawn(async move {
+                    let (mut b, mut last) = ([0u8; 1], 0);
+                    while s.read_exact(&mut b).await.is_ok() { step(&mut last); if b[0] == 1 { busy(us); } if s.write_all(&b).await.is_err() { break; } }
+                });
+            }
+            waits = tokio::task::spawn_blocking(move || clients.into_iter().flat_map(|c| c.join().unwrap()).collect()).await.unwrap();
+            // By time, not by number of answers: a client that waits asks less often.
+            let stuck: u64 = waits.iter().filter(|w| **w > 3_000_000).sum();
+            eprintln!("connections stuck for over 3 ms: {:.1}% of the time", stuck as f64 / 1e7 / (conns - 1) as f64 / secs as f64);
         }
         x => panic!("{x}"),
     }

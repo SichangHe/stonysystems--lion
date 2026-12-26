@@ -40,19 +40,19 @@ ROWS = {"lion+slot": "Lion + slot", "lion+waker": "Lion + waker's queue", "lion+
 def by_change(cells, out):
     rates = sorted({k[0] for k in cells if k[0]}); top = max(rates) if rates else 0
     light = min(rates, key=lambda r: abs(r / top - 0.4 / 0.9)) if rates else None; heavy = min(rates, key=lambda r: abs(r / top - 0.8 / 0.9)) if rates else None
-    panels = [(light, "p50", "P50,\nmedium load", "better"), (light, "p99", "P99,\nmedium load", "better"), (heavy, "p99", "P99,\nheavy load", "better"), (heavy, "cpu_us", "CPU time per\nrequest, heavy", "better"), (0.0, "per_s", "requests per\nsecond, full speed", "more")]
+    panels = [(light, "p50", "P50,\nmedium load", "better"), (light, "p99", "P99,\nmedium load", "better"), (heavy, "p99", "P99,\nheavy load", "better"), (light, "cpu_us", "CPU time per\nrequest, medium", "better"), (0.0, "per_s", "requests per\nsecond, full speed", "more")]
     fig, axes = plt.subplots(1, len(panels), figsize=(19, 5.6), sharey=True)
     for ax, (rate, metric, title, _) in zip(axes, panels):
         band = noise(cells, rate, metric) or 0; ax.axvspan(-band, band, color="#e3e3e3", lw=0); ax.axvline(0, color="#555555", lw=1.5)
-        ends = [band]
+        ends = [band]; low = -band
         for i, arm in enumerate(ROWS):
             c = compare(cells, rate, arm, metric)
             if not c: continue
             color, marker = look(arm); y = -i - (0.5 if i > 2 else 0)
             ax.plot(c[1:3], [y, y], color=color, lw=3, solid_capstyle="butt"); ax.plot(c[0], y, marker=marker, color=color, ms=11, mec="white", mew=1)
-            ax.text(1.03, y, (f"{c[0]:+.0f}%" if abs(c[0]) >= 0.5 else "0%"), transform=ax.get_yaxis_transform(), va="center", ha="left", fontsize=17); ends += [abs(c[1]), abs(c[2])]
-        ax.set_title(title, fontsize=19); half = max(max(ends) * 1.08, 4); ax.set_xlim(-half, half); ax.spines["left"].set_visible(False); ax.tick_params(axis="y", length=0)
-        ax.xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(3, symmetric=True)); ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:+.0f}%" if v else "0"))
+            ax.text(1.03, y, (f"{c[0]:+.0f}%" if abs(c[0]) >= 0.5 else "0%"), transform=ax.get_yaxis_transform(), va="center", ha="left", fontsize=17); ends += [abs(c[1]), abs(c[2])]; low = min(low, c[1])
+        ax.set_title(title, fontsize=19); half = max(max(ends) * 1.08, 4); ax.set_xlim(max(low * 1.08 - 0.12 * half, -half), half); ax.spines["left"].set_visible(False); ax.tick_params(axis="y", length=0)
+        ax.xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(2)); ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:+.0f}%" if v else "0"))
         ax.set_xlabel("more is better →" if metric == "per_s" else "← less is better", fontsize=17)
     axes[0].set_yticks([-i - (0.5 if i > 2 else 0) for i in range(len(ROWS))], ROWS.values())
     fig.tight_layout(w_pad=2.2); save(fig, out)
