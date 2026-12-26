@@ -36,7 +36,8 @@ assumptions it is guaranteed to be driven to completion."*
 A detailed treatment of L2S will appear in the Lion paper (SOSP '26); an
 extended technical report is available in
 [`lion-liveness/doc/`](lion-liveness/doc/) (prebuilt `main.pdf`; rebuild with
-`build.sh`). Where the artifact and the submitted manuscript differ — the
+`build.sh`). That report describes an earlier theorem, for one worker. Today's is in
+`lion-liveness/src/composed/spec/theorem.rs`. Where the artifact and the submitted manuscript differ — the
 evaluation numbers were re-collected on new machines for the camera-ready — the
 paragraph "Known exceptions to the parity claim" below says what to expect.
 
@@ -177,7 +178,7 @@ without the Verus driver; it does not affect verification or the runtime crates.
 Every claim above is machine-checked *modulo* an explicitly trusted base, inventoried
 per-item in [`TCB_and_limitations.md`](TCB_and_limitations.md):
 
-- **`external_body` boundary functions** (136 across the six verified crates — OS/syscall
+- **`external_body` boundary functions** (132 across the six verified crates — OS/syscall
   wrappers, waker vtables, low-level slot operations) whose postconditions are trusted,
   not verified — plus one fully-unchecked `#[verifier::external]` item;
 - **the Verus toolchain and its SMT solver** (Verus pinned by `setup.sh`, bundling Z3 4.16.0; see `verus.config`);
@@ -191,11 +192,10 @@ per-item in [`TCB_and_limitations.md`](TCB_and_limitations.md):
   real effect) and the utilities layer's crate-local invariants — there is still no
   mechanized refinement proof from the compiled runtime to the model.
 
-The top-level theorem is a *bounded, filtered* liveness statement — "every `n`-step run
-along which the environment assumptions hold at every state ends with the task completed"
-(a □env ⇒ ◇goal form) — with its assumptions' joint satisfiability and the theorem
-domain's non-vacuity machine-checked by concrete witness executions on all four wake
-paths. Known modeling limitations are listed in `TCB_and_limitations.md`.
+The top-level theorem is a *bounded, filtered* liveness statement — "once the worker that owns a
+task has done `n` ticks, and the assumptions held all along, the task is completed", for any number
+of workers (a □env ⇒ ◇goal form) — with its assumptions' joint satisfiability and the theorem
+domain's non-vacuity machine-checked by three whole example runs. Known modeling limitations are listed in `TCB_and_limitations.md`.
 
 An async program can hang for reasons on any layer — application logic, violated calling
 conventions, the runtime itself, or OS primitives breaking their implicit contracts. Lion

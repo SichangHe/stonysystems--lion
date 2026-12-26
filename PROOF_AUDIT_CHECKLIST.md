@@ -23,6 +23,9 @@
 
 ---
 
+**The items about the end-to-end proof were written for an earlier theorem, for one worker with several queues.** The theorem of now is in
+`composed` of lion-liveness: see `TCB_and_limitations.md` §2.
+
 ## §0. Mechanical gate (first step of every audit; must be all green)
 
 - [ ] `./ci.sh` — all 9 crates at `0 errors`. This is the only authoritative gate
@@ -45,7 +48,7 @@
       boundary), that it contains **no verus!{} proof code counted as verified**, and
       no undisclosed executable logic.
 - [ ] `tools/check_source.py` passes: every loop and recursion that Verus reads is proven to end, except those on its list
-      (`ENDS_UNPROVEN`, now `Executor::pop_injection` and `Readiness::clear`). Check that `TCB_and_limitations.md` argues why each of these ends.
+      (`ENDS_UNPROVEN`, now `Readiness::clear` alone). Check that `TCB_and_limitations.md` argues why each of these ends.
 - [ ] The same script lists every `cfg` mark, as the compiler may read other code than Verus there. Check that each on its list
       (`ALLOWED_CFG`) is harmless, and that each `use` line only for Verus changes no name that code which runs uses.
 - [ ] `grep -rn "Ghost::assume_new"` returns empty (ghost values must be legitimately
@@ -165,7 +168,7 @@
     explanation of "why it cannot be derived", otherwise delete it.
 - [ ] For every (E)/(U): confirm it is **bounded**. An unbounded "eventually" offloads
       the liveness obligation onto the assumption. Focus: the bounds of
-      `taskwake_arrival_within`, the injection schedule, `get_max_timer_deadline_gap`, etc.
+      `somebody_wakes_in_time`, `called_wakers_wake`, and each field of `Limits`.
 
 ### 2.2 Circularity — the most fatal
 - [ ] For every assumption, ask: does it **directly or transitively imply the
@@ -177,9 +180,9 @@
       assumed true by some assumption).
 - [ ] Specifically re-check fairness-style assumptions ("the queue is drained
       infinitely often"): the occurrence of a drain must be **derived**
-      (fire→drain→FIFO→poll), never assumed. Confirm the documented claim (TCB doc) that "on the
-      delivery side only the external arrivals are assumptions, everything else is
-      derived" matches the code (the `*_drain_step` clauses in `wake_queues.rs`).
+      never assumed. That a woken task gets into the queue is proven in lion-executor, but not how long a waking thread
+      may wait for the queue's lock: confirm that the TCB doc says so, and that everything from the
+      queue to the poll is derived.
 
 ### 2.3 Assumption strength (over-strong)
 - [ ] For every assumption ask: "could it be weaker?" A known positive example:
@@ -221,18 +224,15 @@
 - [ ] The ∀-quantified trace domain of the top-level theorem **must have a nonempty
       witness**: a **concretely constructed real trace** that satisfies all premises
       (well_formed + all assumptions) and actually walks pending→wake→poll→Ready.
-      This project already has `b_domain_inhabited` (`inhabitation_goal_wake.rs`,
+      This project already has `the_assumptions_can_hold` (`example_run.rs`,
       timer-wake path). Confirm it **still compiles** and **still satisfies all current
       assumptions** (§2.3: every assumption change must regress this witness).
-- [ ] Coverage: do the witnesses cover **every wake path**? the repo documents "all four
-      wake witnesses done" (injection / defer / reactor-wake / task-wake). Confirm each
-      of the four witnesses exists, compiles, and is non-trivial.
-      `grep -rn "domain_inhabited\|inhabited" src/`.
-- [ ] **Dischargeability of the witnesses' premises**: the four domain_inhabited
-      witnesses are conditional on lower bounds for the `arbitrary()` environment
-      constants (e.g. queue capacity ≥ 1), and **no caller can discharge them** —
-      confirm this conditionality is explicitly disclosed in TCB_and_limitations.md,
-      and that the witnesses' requires have not been silently strengthened.
+- [ ] Coverage: do the witnesses cover **every wake path**? There are three example runs
+      (`example_run*.rs`): a timer; a socket, a timer dropped early and a wake by another thread; and a
+      server. Confirm that each exists, compiles, and is non-trivial.
+- [ ] **Dischargeability of the witnesses' premises**: each run asks for limits that are large
+      enough for it (`requires`). Confirm that such limits exist, and that these requirements have
+      not been silently strengthened.
 - [ ] **Proof sensitivity** (structural defense line): the 13-mutation baseline in
       mutation-test/ (see the mutation-regression item in §0).
 - [ ] For every key lemma with premises (`H ⟹ G`), at least mentally walk through:

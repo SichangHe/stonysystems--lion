@@ -41,12 +41,19 @@ mutant), then human-reviewed and locked before execution.
 5. **One mutant at a time**: apply → build → verify → record → revert
    (git checkout). No stacking.
 
-**After the run**: the code has changed since, and only the patches follow it. C1 and M05–M09
-were fitted to the new executor (Verus still catches M05–M09 and passes C1). M10 is deleted:
-the ledger it broke is gone. results/ and RESULTS.md show the original run. Two mutants are
-milder now: M09 takes the second task and puts the head last, which only breaks the order, and
-C1 loses only wakes from other threads. Both pass stress; under C1,
-`lion-utility/tests/task_alloc.rs::wakes_from_other_threads_arrive` hangs. M05–M08 hang stress.
+**After the run**: the code has changed since, and only the patches follow it; results/ and RESULTS.md show the
+original run. C1, M05–M09, M11 and M12 fit the executor with one queue behind a mutex. M10 is deleted: the ledger
+it broke is gone. M11 and M12 are new. Some mutants keep their number but aim at the code that does
+the job today, as their text says: C1 loses all that joins the queue, M07 loses tasks that yield, M08 all that join, M12
+those that are woken while idle, and M09 polls the newest task first. Verus catches M05–M09, M11 and M12, and passes C1. Under
+stress, C1, M05–M08 and M12 hang 3 times out of 3. M09, which only breaks the order, and M11, which changes only
+the proof, pass.
+
+M80 came when one hold began to end a poll and to take the next task. Verus rejects it.
+
+M13 is new too. A review found that Verus accepted it; since `OneWake`, Verus rejects it. The test `queue_from_threads` in lion-utility hangs on it.
+
+M14 came with the flag that says that the worker sleeps. Verus rejects it.
 
 M15 to M18 came with the proof of what a `park` must have done. Verus accepted all four before, and rejects them now.
 A review then found M19 and M20, which that proof still accepted. Verus rejects them since `park` promises more.
@@ -71,7 +78,7 @@ A review found M48 to M51, which it still accepted. Verus rejects M48 to M50 sin
 M51 since `park` says that it deregisters nothing. Its second round found M57: `Word::set_of_event` now uses the proof up.
 An attack on all of Lion found M53 to M56. Verus rejects M53 and M54 since the reactor's functions say what they log, and M55 and M56 since five trusted functions
 of the timer wheel and the slab require more. They need no `assert(false)`: it only shows that Verus believed anything there.
-(M10 to M14 and M45 are not used here.) Verus accepts M46 and M52, and always will: `tools/check_source.py`, which `ci.sh` and `run.sh` run first, rejects them.
+Verus accepts M45, M46 and M52, and always will: `tools/check_source.py`, which `ci.sh` and `run.sh` run first, rejects them.
 
 **When**: what Verus says of each mutant was checked again on the code of this branch. The runs under stress were made when each
 mutant was fitted, on earlier states of the code, and not repeated.

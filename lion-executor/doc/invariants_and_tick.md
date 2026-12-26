@@ -1,109 +1,96 @@
 # Invariants and how `tick()` is verified
 
-> What the executor's invariants are, WHERE each is defined, and how they relate to the
-> verification of the `tick()` API. The short version: there are **two distinct kinds** of
-> invariant, `park`/`poll_task`/… carry only the first kind, and the log-only `executor_inv`
-> (the `fifo_task_selection` family) is established one level up — at `tick()` — as a
-> **preservation** proof. See also [proof_outline.md](./proof_outline.md).
+(authored by agents)
 
-## Two kinds of invariant — do not conflate them
+The executor keeps a ghost log of what it does. Its rules are claims about that log. Two kinds of
+invariant lead there: one ties the log to the real data, the other is about the log alone. See
+also [proof_outline.md](./proof_outline.md).
 
-### (1) Coupling invariants — log ↔ runtime data structures
+## The log and the real data: `Executor::inv`
 
-These tie the ghost `log@` to the concrete executor state (`local_queue@`, `task_slab@`):
+Defined in `src/executor/inv.rs`. Every step of the executor requires and ensures it.
 
-| Invariant | Definition | Meaning |
-|---|---|---|
-| `queue_ok(queue)` | `src/executor/inv.rs` | exec IDs in `local_queue` match, one by one, the FIFO of ghost IDs derived from `l`; every entry is live and there is one per task (`LocalQueue::wf`) |
-| `all_queue_tids_injected(l, queue)` | `src/proof/invariants.rs` | every tid in the local queue was popped from injection |
-| `slab_matches_log(slab, l)` | `src/proof/invariants.rs` | the live tasks (`live_tasks`: `task_slab` under ghost IDs) match what the log records |
-| `task_slab.wf()` | `src/types/task.rs` (`LiveTasks`) | the live set holds the owner token of each of its tasks, at the index the task knows |
+| Part | Meaning |
+|---|---|
+| `parts_ok` | The queue, the live task list and the tokens belong to this executor, and a tick has at least one turn. |
+| `steps_ok` | Every event was allowed when it was logged. See below. |
+| two logs | What the worker's log says of the queue is the start of the queue's own log: all that the worker has seen. |
+| the queue | The tasks that waited when the worker last looked are, one by one, those that its log implies. None is there twice, and all are live. |
+| live tasks | A task is live (`IdLog::live`) exactly if the log names it as spawned and not as finished. |
+| `is_awake` | There are as many `Park` entries as sleeps, and the worker has looked at the queue since the last one. |
 
-**Every exec sub-function carries these in its `requires`/`ensures`**: `park`, `poll_task`,
-`pop_injection`, `next_task`, `wake_deferred`, `tick`
-(`src/executor/{park,poll_task,next_task,wake_deferred,tick}.rs`). They are threaded step by
-step so the concrete state and the ghost log never drift apart.
+`Executor::new` proves `inv` for the empty log.
 
-Five facts about each task hold between any two steps of any thread. They live in the tokens
-of `TaskSm` and in each task's own invariant (`src/types/task_state.rs`), not in `Executor::inv`, so that they need not change
-when a ticket moves to another worker:
+### One queue, two logs
 
-- a woken or running, unfinished task has exactly one ticket;
-- one of its executor's queues answers for that ticket, so dropping it does not verify
-  (`LocalInv`, with `WokenInv` and `LocalQueue::no_turn` for the queues);
-- a task that was woken during its poll does not go idle afterwards (`use_up_ticket`), and
-  every wake shows that it took effect (`WakeNoted`);
-- the count equals the references held, and the last one frees the task;
-- a held reference keeps the address from being reused.
+- **The queue** (`src/types/queues.rs`) is a mutex around a `VecDeque`. The same mutex guards the live task list and the flags of
+  each task in it. Any thread adds tasks at the back: new
+  ones, woken ones, and tasks that yield, which is a wake by the task itself. Only the worker takes tasks out,
+  at the front.
+- **The queue's log** (`QueueSm` in `src/types/queue_state.rs`) is written at once, by any thread that has the lock.
+  `Joined` is written when a task gets its place. It says whether the task is new or was woken.
+- **The worker's log** also has the worker's own events: polls, parks, and looks that found the queue empty. The worker
+  cannot name what others do at the time they do it. So whenever it has the lock, it copies to its log what is new
+  in the queue's. It does that at every turn and after every sleep.
 
-The coupling invariants are bundled in `Executor::inv` (`src/executor/inv.rs`).
+No waker, destructor or future runs while the lock is held.
 
-**This is why `park`'s signature shows `inv`
-but NOT `executor_inv` / `fifo_task_selection`** — those are the *other* kind, below.
+### Each task
 
-### (2) `executor_inv` — log-only invariants (the `fifo_task_selection` family)
+A live task's flags are plain memory (`Flags` in `src/types/task_state.rs`): `Idle`, `Queued`, `Running` or
+`RunningWoken`. Whoever has the lock may read and change them. A wake turns `Idle` into `Queued` and puts the task into the queue. It
+turns `Running` into `RunningWoken`, and the worker queues the task when the poll is over. Otherwise it does nothing.
 
-Pure properties of `l` alone (no reference to `local_queue`/`task_slab`). Defined together in
-`src/proof/invariants.rs`, each in **two forms plus a bridge**:
+One more word per task is atomic, so that a wake can look at it without the lock: whether the task is live, done, or a
+stand-in for the future of `block_on`. It changes only under the lock. A wake looks again once it has the lock.
 
-- `inv_X(l)` — the direct predicate (e.g. `inv_fifo_task_selection`);
-- `X()` — the framework struct (`fifo_task_selection() -> ActionSafety<Log>` `:99`;
-  or `tick_polls_if_runnable() -> LocalLiveness<Log>` `:168`);
-- `eq_X` — proves `action_safety_satisfied(X(), l) <==> inv_X(l)` (e.g. `eq_fifo_task_selection`).
+These facts hold whenever nobody has the lock:
 
-Aggregated (`src/proof/invariants.rs`): `executor_inv(l) = structural_inv(l) && semantic_inv(l)`, **9 conjuncts**:
+- A task is in the queue exactly if its flags are `Queued`, and it is there once.
+- Every task in the queue is in the live task list. That list's reference keeps the memory, so the queue has only pointers.
+- During a poll the worker has that reference (`Turn`), and the list only the flags and the index.
+- A task woken during its poll does not go idle afterwards.
 
-- `structural_inv` (5): `park_drain_reactor_wake` (local-liveness), `tick_has_park`,
-  `tick_has_pop_injection`, `tick_has_drain_deferred`, `tick_has_drain_task_wake` (action-safety);
-- `semantic_inv` (4): `tick_polls_if_runnable` (local-liveness), `poll_within_tick`,
-  `valid_task_polling`, `fifo_task_selection` (action-safety).
+And between any two atomic steps: the count equals the references held, and the last one frees the task.
 
-## How `executor_inv` reaches the `tick()` API
+What of this is not proven, above all about memory ordering, is in
+[TCB_and_limitations.md](../../TCB_and_limitations.md).
 
-`executor_inv` is **not** carried by the sub-functions. It is established one level up:
+### A sleep must show in the log at once
 
-1. **Per-conjunct preservation lemmas** (`src/proof/preservation.rs`): one proof fn per conjunct —
-   `fifo_task_selection_preserved`, `tick_has_park_preserved`,
-   `poll_within_tick_preserved`, `valid_task_polling_preserved`,
-   `tick_polls_if_runnable_preserved`, `park_drain_reactor_wake_preserved`,
-   and the three `tick_has_drain_*`/`pop_injection` ones. Each proves its conjunct holds on
-   `new_log` given `executor_inv(old_log)` + the **structural facts** a well-formed tick segment
-   provides.
+The executor owns a `SleepToken`. `park_action`, the only sleep, puts it to `Asleep`, and
+`look_after_sleep` puts it back to `Awake` and counts one more sleep. `inv` demands `Awake`. So a park
+that sleeps twice for one entry, or that does not look afterwards, does not verify.
 
-2. **Aggregators** (`preservation.rs`): `structural_inv_preserved`,
-   `semantic_inv_preserved`, and `executor_inv_preserved` —
-   `executor_inv(old_log) ==> executor_inv(new_log)` for a well-formed tick segment.
+## The log alone: `executor_inv`
 
-3. **`tick()`** (`src/executor/tick.rs`):
-   ```
-   requires executor_inv(old(self).log@) && <coupling invariants>
-   ensures  executor_inv(self.log@)      && <coupling invariants>
-   ```
-   Its body runs `park` / `pop_injection` / `poll_task` / drains (which establish the log
-   STRUCTURE + coupling), then calls `executor_inv_preserved` to turn that structure into
-   `executor_inv(self.log@)`.
+Defined in `src/proof/invariants.rs`. The rules themselves are in `lion-executor-spec/src/invariants/`,
+which lion-liveness uses too. [proof_outline.md](./proof_outline.md) lists all seven.
 
-So `fifo_task_selection` (and the rest of `executor_inv`) **is genuinely proven** — inside
-`fifo_task_selection_preserved` / `executor_inv_preserved`, and surfaced as a `tick()`
-postcondition. The sub-functions only supply the raw material (structure + coupling).
+They are proven in two ways:
 
-## Scope / trust boundary (important, honest)
+1. **Rules about single events** (three of them) are checked once, when the event is logged:
+   `event_ok` in `src/proof/log_steps.rs` is a claim about the event and the log before it. `steps_ok`
+   says that it held for all events, and `steps_follow_rules` derives the rules.
+2. **Rules about whole ticks** (four: `tick_has_park`, `poll_within_tick`, `tick_polls_if_runnable`,
+   `tick_has_all_turns`) need the shape of a tick. `tick()` (`src/executor/tick.rs`) records what
+   each of its parts adds to the log, and `executor_inv_after_tick`
+   (`src/proof/preservation.rs`) derives all rules for the longer log.
 
-`executor_inv` is verified as a **preservation** (inductive step), NOT as an always-holding
-runtime fact:
+So `park` and `next_task` carry `inv` but not `executor_inv`. Only `tick()` requires
+and ensures both.
 
-- **`tick()` PRESERVES it** (`executor_inv(old) ==> executor_inv(new)`) — this inductive step is
-  genuinely proven, over single-state (satisfiable) invariants.
-- **The base case is NOT established in verified code**: `Reactor`/executor construction —
-  `Executor::new` (`src/executor/new.rs`) — does **not** `ensures executor_inv(self.log@)` (it
-  just sets `log = empty`). `executor_inv(empty)` is in fact true (the ∀-over-indices are
-  vacuous on the empty log), but that is not wired.
-- **The driver is trusted**: the real drive loop `block_on` (`src/lib.rs`, the `loop { … exec.tick() }`)
-  sits **outside `verus!`**, so `tick()`'s `requires executor_inv(…)` is never discharged by a
-  verified caller.
+## A tick
 
-Net: "the executor **maintains** `fifo_task_selection` (and the rest of `executor_inv`)" is a
-**proven preservation**; "the **running** executor **always satisfies** it from startup" relies
-on the **trusted** base case (`new`) and the **trusted** (un-verified) driver loop. When
-`lion-liveness` consumes `executor_inv`, it consumes this preservation guarantee (its own
-parallel spec copy of the same invariants), not a fully-grounded runtime theorem.
+1. Log the begin.
+2. Poll until the tick had its turns (`event_interval`, 128) or the queue is empty. `next_task` ends one poll and takes the
+   next task in the same hold of the lock. A poll that panicked is ended alone, so that no poll is open when the panic goes on.
+3. `park`: run the reactor. Sleep only if there is nothing to do.
+4. Poll again, with the turns that are left.
+5. Log the end.
+
+## What is trusted here
+
+- `Executor::new` proves both `inv` and `executor_inv` for the empty log, and `tick()` keeps both.
+- The loop in `block_on` (`src/lib.rs`), which calls `tick()`, is plain Rust. Verus does not check that
+  it upholds what `tick()` requires.

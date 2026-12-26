@@ -1,11 +1,8 @@
 crate: lion-executor
-# M08 — an injected task is accepted but never enrolled
+# M08 — a new task is accepted but never queued
 
-**Target**: `pop_injection_action` in `ext.rs`.
-**Mutation**: delete `self.local_queue.push_back(turn, ..);` (variant M08b:
-delete the slab insert as well).
-**Liveness violation**: a spawned task is popped off the injection queue and
-then never queued — it is never polled.
-**Predicted catch**: the invariant after the injection (the log's
-PopInjection{Some} grows the spec queue while the real queue does not).
+**Target**: `Locked::push` in `types/queues.rs`, through which every task joins, also a new one.
+**Mutation**: delete the `push_back`.
+**Liveness violation**: a spawned task is never polled, though the log says that it joined.
+**Predicted catch**: the mutex's invariant: the real queue holds what the ghost queue does.
 **Validity**: compiles.

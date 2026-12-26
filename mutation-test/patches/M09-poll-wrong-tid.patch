@@ -1,12 +1,13 @@
-diff --git a/lion-executor/src/executor/next_task.rs b/lion-executor/src/executor/next_task.rs
---- a/lion-executor/src/executor/next_task.rs
-+++ b/lion-executor/src/executor/next_task.rs
-@@ -27,6 +27,8 @@
-   {
-     let ghost queue = self.queue();
-     proof { self.local_queue.lemma_live(self.task_slab); }
-+    let head = self.local_queue.pop_front(&self.task_slab)?;
-+    self.local_queue.push_back(head, &self.task_slab); // M09
-     let ticket = self.local_queue.pop_front(&self.task_slab)?;
-     let ghost id = self.live_map@[ticket@];
-     proof {
+diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
+index efb4388..4038c98 100644
+--- a/lion-executor/src/types/queues.rs
++++ b/lion-executor/src/types/queues.rs
+@@ -848,7 +848,7 @@ impl Locked<'_> {
+       g.sm.polling_is_seen(&g.polling, seen);
+     }
+     let ghost old_g = self.tokens@;
+-    let TaskPtr { ptr } = self.queue.ptrs.borrow_mut(Tracked(&mut self.tokens.borrow_mut().ptrs)).pop_front()?;
++    let TaskPtr { ptr } = self.queue.ptrs.borrow_mut(Tracked(&mut self.tokens.borrow_mut().ptrs)).pop_back()?; // M09
+     let ghost queue0 = old_g.contents();
+     let ghost id = queue0[0].id;
+     assert(old_g.entries.contains_key(id));

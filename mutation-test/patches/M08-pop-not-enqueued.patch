@@ -1,12 +1,13 @@
-diff --git a/lion-executor/src/executor/ext.rs b/lion-executor/src/executor/ext.rs
---- a/lion-executor/src/executor/ext.rs
-+++ b/lion-executor/src/executor/ext.rs
-@@ -124,7 +124,7 @@
-         let ghost r = turn@;
-         let ghost id = self.ids@.next();
-         self.log_pop_injection_action(Ghost(Some(TaskView { id })));
--        self.local_queue.push_back(turn, &self.task_slab);
-+        // M08: enqueue dropped
-         self.live_map = Ghost(self.live_map@.insert(r, id));
-         proof {
-           self.ids.borrow_mut().take();
+diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
+index efb4388..355ab26 100644
+--- a/lion-executor/src/types/queues.rs
++++ b/lion-executor/src/types/queues.rs
+@@ -980,7 +980,7 @@ impl Locked<'_> {
+     let ghost k = self.queue.key();
+     let ghost before = self.tokens@;
+     let ghost q0 = before.contents();
+-    self.queue.ptrs.borrow_mut(Tracked(&mut self.tokens.borrow_mut().ptrs)).push_back(ptr);
++    // M08: enqueue dropped
+     let tracked log = self.queue.log.borrow();
+     let tracked mut joined = None;
+     open_atomic_invariant!(log.inv() => events => {

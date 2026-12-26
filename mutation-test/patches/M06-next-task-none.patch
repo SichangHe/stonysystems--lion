@@ -1,11 +1,13 @@
 diff --git a/lion-executor/src/executor/next_task.rs b/lion-executor/src/executor/next_task.rs
+index d6b3a18..0c7c6bf 100644
 --- a/lion-executor/src/executor/next_task.rs
 +++ b/lion-executor/src/executor/next_task.rs
-@@ -59,6 +59,7 @@
-         None => final(self).inv(),
-       },
+@@ -110,6 +110,8 @@ impl Executor {
+         }
+       }),
    {
 +    return None; // M06
-     let mut next = self.pop_current();
-     if next.is_none() {
-       self.drain_reactor_ready_into_local();
++    #[allow(unreachable_code)]
+     let mut locked = self.wake_ctx.queue().lock();
+     let mut finished_turn = None;
+     let mut panic = None;
