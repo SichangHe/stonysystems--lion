@@ -245,7 +245,8 @@ fn a_sleep_polled_in_another_runtime_stops_no_other() {
 fn a_sleep_ends_in_the_runtime_that_polls_it() {
   run(|| {
     let (first, second) = (Runtime::new().unwrap(), Runtime::new().unwrap());
-    let mut moved = Box::pin(sleep(SHORT * 4));
+    // Under Miri, 20 ms may be over before the first poll.
+    let mut moved = Box::pin(sleep(if cfg!(miri) { SHORT * 100 } else { SHORT * 4 }));
     let wakes = Arc::new(CountWakes::default());
     first.block_on(async { wakes.wait_for(moved.as_mut()) });
     second.block_on(moved);

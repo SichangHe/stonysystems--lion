@@ -1,10 +1,10 @@
-//! Spawns and wakes from other threads while the worker goes to sleep, and while the runtime
-//! goes away. Run these under Miri too.
+//! Several threads at the one queue of a worker: at once, in order, while the worker goes to
+//! sleep, and while the runtime goes away. Run these under Miri too.
 
 use lion_executor::{spawn, Runtime};
 use std::future::{poll_fn, Future};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::task::{Poll, Waker};
 
 const N_THREADS: usize = 3;
@@ -28,6 +28,43 @@ fn hand_over_waker(to: mpsc::Sender<Waker>) -> impl Future<Output = ()> + Send {
     let _ = to.send(cx.waker().clone());
     Poll::Pending
   })
+}
+
+#[test]
+fn spawns_and_wakes_of_all_threads_run_in_the_order_they_came() {
+  let log = Arc::new(Mutex::new(Vec::new()));
+  let runtime = Runtime::new().unwrap();
+  let handle = runtime.handle().clone();
+  runtime.block_on(async {
+    let (send, wakers) = mpsc::channel();
+    let push = |name| {
+      let log = log.clone();
+      move || log.lock().unwrap().push(name)
+    };
+    let (first, last) = (push("woken here"), push("woken there"));
+    let mut tasks = vec![
+      spawn({ let wait = hand_over_waker(send.clone()); async move { wait.await; first() } }),
+      spawn({ let wait = hand_over_waker(send); async move { wait.await; last() } }),
+    ];
+    // Both of them run before this one, which joins behind them.
+    spawn(async {}).await.unwrap();
+    let here = wakers.recv().unwrap();
+    let there = wakers.recv().unwrap();
+    let (a, b, c) = (push("spawned there 1"), push("spawned there 2"), push("spawned here"));
+    // The worker is in one turn all the time.
+    here.wake();
+    tasks.extend(std::thread::spawn(move || {
+      let one = handle.spawn(async move { a() });
+      there.wake();
+      [one, handle.spawn(async move { b() })]
+    }).join().unwrap());
+    tasks.push(spawn(async move { c() }));
+    for task in tasks {
+      task.await.unwrap();
+    }
+  });
+  let log = log.lock().unwrap();
+  assert_eq!(*log, ["woken here", "spawned there 1", "woken there", "spawned there 2", "spawned here"]);
 }
 
 /// Each wake comes about when the worker goes to sleep. A lost one would hang this test.
