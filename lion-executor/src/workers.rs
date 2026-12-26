@@ -2,6 +2,7 @@
 
 use crate::current::with_current;
 use crate::handle::InnerHandle;
+use crate::stand_in::StandIns;
 use crate::types::JoinHandle;
 use lion_reactor::{ReactorId, ResourceId, Timer};
 use std::future::Future;
@@ -24,6 +25,7 @@ pub struct Workers {
   all: OnceLock<Box<[Worker]>>,
   /// Who is next, modulo their number.
   next: AtomicUsize,
+  pub stand_ins: StandIns,
 }
 
 pub struct Worker {
@@ -71,8 +73,18 @@ impl ExecutorHandle {
     }
   }
 
+  /// If a worker waits in `block_in_place` until this thread is done.
+  pub(crate) fn stand_ins(&self) -> Option<&StandIns> {
+    let To::InTurn(workers) = &self.0 else { return None };
+    workers.all().iter().any(|worker| worker.reactor.stands_still()).then_some(&workers.stand_ins)
+  }
+
+  /// Inside `block_in_place` on a worker of that runtime, the task runs on a further thread, as for `block_on`, so the closure may wait for it.
   pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
-    self.next().spawn(future).0
+    match self.stand_ins() {
+      Some(stand_ins) => stand_ins.spawn(future),
+      None => self.next().spawn(future).0,
+    }
   }
 }
 

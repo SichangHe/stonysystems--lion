@@ -16,6 +16,7 @@ mod proof;
 pub mod types;
 mod current;
 mod handle;
+mod stand_in;
 mod workers;
 pub mod tls;
 pub mod blocking;
@@ -30,6 +31,7 @@ use lion_reactor::{Reactor, ReactorId};
 use config::RuntimeConfig;
 use current::{Built, Entry};
 use handle::InnerHandle;
+pub use stand_in::StandIn;
 pub use workers::{give_back_timer, ExecutorHandle, Home, Worker, Workers};
 use types::{NewTask, WakeCtx};
 use executor::Executor;
@@ -125,6 +127,7 @@ fn new_caller() -> Runtime {
 /// # Panics
 ///
 /// Inside another `block_on`, also in a task: what runs there would stand still meanwhile. `block_in_place` makes it possible.
+#[track_caller]
 pub fn block_on_beside<F: Future>(workers: &ExecutorHandle, future: F) -> F::Output {
   assert!(!is_inside_block_on(), "`block_on` inside another one or in a task: await the future there, or use `block_in_place`");
   let mut future = Some(future);
@@ -154,10 +157,17 @@ impl Drop for Runtime {
   }
 }
 
+/// In a closure of `spawn_blocking` or `block_in_place`, the same as `Handle::current().spawn`.
+///
 /// # Panics
 ///
 /// Without a current runtime.
 pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
+  if !is_inside_block_on() {
+    if let Ok(works_for) = ExecutorHandle::try_current() {
+      return works_for.spawn(future);
+    }
+  }
   spawn_with(|current| Ok(current.handle.next()), future)
 }
 
@@ -192,7 +202,7 @@ fn spawn_with<T: Send + 'static>(
   }
 }
 
-pub use current::is_inside_block_on;
+pub use current::{is_inside_block_on, TryCurrentError, WorksFor};
 pub use types::JoinHandle;
 pub use types::join_handle::{contain, AbortHandle, Id, JoinError};
 pub use blocking::spawn_blocking;

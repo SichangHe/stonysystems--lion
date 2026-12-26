@@ -39,6 +39,7 @@ use std::hash::BuildHasher;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
+use crate::current::WorksFor;
 use crate::types::join_handle::{contain, JoinHandle, Shared};
 
 type Task = Box<dyn FnOnce() + Send>;
@@ -312,7 +313,8 @@ where
   F: FnOnce() -> R + Send + 'static,
   R: Send + 'static,
 {
-  BlockingPool::shared().pool().spawn((), f)
+  let works_for = WorksFor::here();
+  BlockingPool::shared().pool().spawn((), || works_for.run(f))
 }
 
 impl BlockingPool {
