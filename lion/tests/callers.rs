@@ -2,7 +2,7 @@
 
 use lion::runtime::{Builder, MultiRuntime};
 use lion::spawn;
-use lion::task::{block_in_place, spawn_blocking, yield_now};
+use lion::task::{block_in_place, spawn_blocking, yield_now, LocalSet};
 use lion::time::{sleep, timeout};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{mpsc, Arc, Barrier};
@@ -151,6 +151,21 @@ fn spawn_needs_block_on_or_a_handle() {
     assert!(catch_unwind(|| drop(spawn(async {}))).is_err());
     rt.block_on(rt.handle().spawn(async {})).unwrap();
   }).join().unwrap();
+}
+
+#[test]
+fn local_tasks_rest_until_the_next_block_on() {
+  thread::spawn(|| {
+    let rt = runtime(1);
+    let set = LocalSet::new();
+    let early = set.spawn_local(async { sleep(SHORT).await; thread::current().id() });
+    rt.block_on(async {});
+    assert_eq!(rt.block_on(set.run_until(async { timeout(BOUND, early).await.unwrap() })).unwrap(), thread::current().id());
+    // One that is left ends with its set, one without a set with the thread.
+    let left = set.spawn_local(std::future::pending::<()>());
+    let free = rt.block_on(async { yield_now().await; lion::task::spawn_local(std::future::pending::<()>()) });
+    [left, free]
+  }).join().unwrap().map(|task| assert!(runtime(1).block_on(task).unwrap_err().is_cancelled()));
 }
 
 #[test]
