@@ -36,8 +36,8 @@ assumptions it is guaranteed to be driven to completion."*
 A detailed treatment of L2S will appear in the Lion paper (SOSP '26); an
 extended technical report is available in
 [`lion-liveness/doc/`](lion-liveness/doc/) (prebuilt `main.pdf`; rebuild with
-`build.sh`). That report describes an earlier theorem, for one worker. Today's is in
-`lion-liveness/src/composed/spec/theorem.rs`. Where the artifact and the submitted manuscript differ — the
+`build.sh`). That report describes an earlier theorem, for one worker. Today's two are in
+`lion-liveness/src/composed/spec/theorem.rs` and, with work stealing, `stealing/spec/theorem.rs`. Where the artifact and the submitted manuscript differ — the
 evaluation numbers were re-collected on new machines for the camera-ready — the
 paragraph "Known exceptions to the parity claim" below says what to expect.
 
@@ -194,8 +194,9 @@ per-item in [`TCB_and_limitations.md`](TCB_and_limitations.md):
 
 The top-level theorem is a *bounded, filtered* liveness statement — "once the worker that owns a
 task has done `n` ticks, and the assumptions held all along, the task is completed", for any number
-of workers (a □env ⇒ ◇goal form) — with its assumptions' joint satisfiability and the theorem
-domain's non-vacuity machine-checked by three whole example runs. Known modeling limitations are listed in `TCB_and_limitations.md`.
+of workers (a □env ⇒ ◇goal form). There are two such theorems: one for a task that other workers may
+steal, and an older one for a task that nobody steals. Whole example runs, checked by Verus, show that the
+assumptions of each can hold together. Known modeling limitations are listed in `TCB_and_limitations.md`.
 
 An async program can hang for reasons on any layer — application logic, violated calling
 conventions, the runtime itself, or OS primitives breaking their implicit contracts. Lion

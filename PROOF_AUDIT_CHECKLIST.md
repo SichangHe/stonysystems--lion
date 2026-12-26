@@ -23,8 +23,8 @@
 
 ---
 
-**The items about the end-to-end proof were written for an earlier theorem, for one worker with several queues.** The theorem of now is in
-`composed` of lion-liveness: see `TCB_and_limitations.md` §2.
+**The items about the end-to-end proof were written for an earlier theorem, for one worker with several queues.** The theorems of now are in
+`composed` and `stealing` of lion-liveness: see `TCB_and_limitations.md` §2.
 
 ## §0. Mechanical gate (first step of every audit; must be all green)
 
@@ -227,8 +227,8 @@
       This project already has `the_assumptions_can_hold` (`example_run.rs`,
       timer-wake path). Confirm it **still compiles** and **still satisfies all current
       assumptions** (§2.3: every assumption change must regress this witness).
-- [ ] Coverage: do the witnesses cover **every wake path**? There are three example runs
-      (`example_run*.rs`): a timer; a socket, a timer dropped early and a wake by another thread; and a
+- [ ] Coverage: do the witnesses cover **every wake path**? The theorem in `stealing` has its own, see `TCB_and_limitations.md` §2.
+      That in `composed` has three example runs (`example_run*.rs`): a timer; a socket, a timer dropped early and a wake by another thread; and a
       server. Confirm that each exists, compiles, and is non-trivial.
 - [ ] **Dischargeability of the witnesses' premises**: each run asks for limits that are large
       enough for it (`requires`). Confirm that such limits exist, and that these requirements have
