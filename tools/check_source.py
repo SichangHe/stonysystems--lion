@@ -58,7 +58,6 @@ ALLOWED_CFG = [
 
 # (file, the function). `TCB_and_limitations.md` argues why each ends.
 ENDS_UNPROVEN = [
-    ("lion-executor/src/executor/tick.rs", "pub fn pop_injection(&mut self)"),
     ("lion-reactor/src/readiness.rs", "pub fn clear(&self, seen: u32, bit: u32)"),
 ]
 

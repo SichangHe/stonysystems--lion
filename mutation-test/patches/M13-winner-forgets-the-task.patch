@@ -1,0 +1,18 @@
+diff --git a/lion-executor/src/types/queues.rs b/lion-executor/src/types/queues.rs
+index efb4388..fdb6000 100644
+--- a/lion-executor/src/types/queues.rs
++++ b/lion-executor/src/types/queues.rs
+@@ -646,6 +646,13 @@ impl WokenQueue {
+         before, *g, self.key(), n, id, if before.entries[id].flags.value() is Idle { Some(id) } else { None });
+     }
+     if let Flags::Idle = flags {
++      // M13: the task says that it is queued, so it was woken already
++      let tracked mut e = locked.tokens.borrow_mut().entries.tracked_remove(id);
++      if let Flags::Queued = header.flags.read(Tracked(&e.cell)) {
++        let tracked (_, again) = wake(&e.shared.sm, e.flags, unused.tracked_unwrap());
++        locked.unlock();
++        return Woken::Already(Tracked(again.tracked_unwrap()));
++      }
+       let joined = locked.push(TaskPtr { ptr: task.raw() }, Ghost(Entry { id, spawned: false }));
+       locked.unlock();
+       Woken::Joined(joined)

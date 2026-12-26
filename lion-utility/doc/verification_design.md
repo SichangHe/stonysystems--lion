@@ -91,7 +91,7 @@ runtime Core. This bounds what verifying them can and cannot achieve:
   their invariants in different vocabularies (a generic waker-keyed model here;
   a task-log model there), and the correspondence between them is an informal,
   per-clause argument rather than a mechanized theorem. Delivery from the
-  shell's `wake()` to the executor's wake queues is likewise part of the
+  shell's `wake()` to the executor's local queue is likewise part of the
   composed proof's own bounded-arrival assumption, not something this crate
   proves.
 
