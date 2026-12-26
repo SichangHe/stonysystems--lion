@@ -29,7 +29,6 @@ use lion_reactor::Reactor;
 use config::RuntimeConfig;
 use current::Built;
 use handle::InnerHandle;
-use collections::mpsc_queue;
 use types::{NewTask, WakeCtx};
 use executor::Executor;
 
@@ -40,7 +39,7 @@ pub struct ExecutorHandle {
 
 impl ExecutorHandle {
   pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> types::JoinHandle<T> {
-  self.inner.spawn(future)
+  self.inner.spawn(future).0
   }
 }
 
@@ -67,18 +66,8 @@ impl Runtime {
     }
   };
 
-  let (cross_thread_tx, cross_thread_rx) = mpsc_queue();
-
-  let (injection_sender, injection_receiver) = mpsc_queue();
-  let mut executor = Box::new(Executor::new(
-    reactor,
-    injection_receiver,
-    cross_thread_tx,
-    cross_thread_rx,
-    interrupt_handle,
-    config,
-  ));
-  let inner_handle = InnerHandle::new(injection_sender, executor.wake_ctx.clone());
+  let mut executor = Box::new(Executor::new(reactor, interrupt_handle, config));
+  let inner_handle = InnerHandle::new(executor.wake_ctx.clone());
   let handle = ExecutorHandle { inner: inner_handle };
 
   let built = Built::new(handle.clone(), executor.reactor.share());
@@ -106,26 +95,27 @@ impl Runtime {
     // Stands in for `future`, which stays on this stack.
     let task = NewTask::new(std::future::ready(()), self.handle.inner.ctx.clone()).into_block_on();
 
-    let _wake_outer = WakesOuterBlockOn;
+    let _wake_outer = WakesOuterBlockOn(&self.handle.inner.ctx);
     loop {
-      tls::set_block_on_woken(false);
+      self.handle.inner.ctx.take_block_on_woken();
       let poll_result = types::with_task_context(&task, |cx| future.as_mut().poll(cx));
       if let Poll::Ready(result) = poll_result {
         return result;
       }
       let mut exec = self.executor.borrow_mut();
-      exec.tick();
+      let earlier = self.handle.inner.ctx.queue().note_log();
+      exec.tick(earlier);
     }
   }
 }
 
 /// If a `block_on` is nested in another one, both use the same flag for wakes. So when it ends, also
 /// by a panic, the outer one polls its future again before it sleeps.
-struct WakesOuterBlockOn;
+struct WakesOuterBlockOn<'a>(&'a WakeCtx);
 
-impl Drop for WakesOuterBlockOn {
+impl Drop for WakesOuterBlockOn<'_> {
   fn drop(&mut self) {
-    tls::set_block_on_woken(true);
+    self.0.wake_block_on();
   }
 }
 
@@ -151,7 +141,6 @@ pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static
 
 pub use types::JoinHandle;
 pub use types::join_handle::{contain, AbortHandle, Id, JoinError};
-pub use types::waker::create_reactor_waker_for_current;
 pub use blocking::spawn_blocking;
 
 pub struct RuntimeBuilder {

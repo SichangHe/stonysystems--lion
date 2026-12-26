@@ -1,69 +1,44 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, RawWaker, RawWakerVTable, Waker};
 use lion_reactor::InterruptHandle;
 use std::sync::Arc;
 use vstd::cell::CellId;
 use vstd::prelude::*;
-use vstd::resource::Loc;
 use vstd::thread::{thread_id, IsThread, ThreadId};
-use super::queues::{WokenKey, WokenQueue};
+use super::queues::{ExecutorTokens, QueueIds, QueueParts, WokenQueue};
 use super::task::TaskRef;
-use super::task_state::{TaskSet, WakeNoted};
-use crate::collections::MpscSender;
+use vstd::tokens::{InstanceId, KeyValueToken, ValueToken};
+use super::ids::IdSource;
+use super::queue_state::{QueueSm, Sleep, SleepStage, SleepToken};
+use lion_executor_spec::events::Joined;
 use crate::tls;
 
 verus! {
 
-/// Where a woken task waits until its executor looks for wakes.
-#[derive(Clone, Copy)]
-pub enum WakeQueue {
-  Task,
-  Reactor,
-  /// Tasks that yielded, to run after the others.
-  Deferred,
-}
-
-/// What the proofs know about a `WakeCtx`: the executor's thread and its `TaskSet`s.
+/// What the proofs know about a `WakeCtx`: the executor's thread, its queue and its tasks.
 pub ghost struct CtxIds {
   pub thread: ThreadId,
-  /// The set of its `LiveTasks`.
-  pub live: Loc,
-  /// The sets and cells of its queues.
-  pub local: Loc,
-  pub task: (Loc, CellId),
-  pub reactor: (Loc, CellId),
-  pub deferred: (Loc, CellId),
-}
-
-impl CtxIds {
-  pub open spec fn woken(self, queue: WakeQueue) -> WokenKey {
-    let (set, cell) = match queue {
-      WakeQueue::Task => self.task,
-      WakeQueue::Reactor => self.reactor,
-      WakeQueue::Deferred => self.deferred,
-    };
-    WokenKey { cell, set, live: self.live, local: self.local, thread: self.thread }
-  }
-
-  pub open spec fn has_queue(self, set: Loc) -> bool {
-    set == self.local || exists |q: WakeQueue| set == (#[trigger] self.woken(q)).set
-  }
+  pub queue: QueueIds,
+  /// The `IdSm` that names the tasks.
+  pub tasks: InstanceId,
 }
 
 /// What waking a task needs to know about its executor. Shared by all tasks of
-/// one executor. The receiving end of `cross_thread_tx` belongs to the executor, not to
-/// this struct: otherwise a queued task would keep its own queue alive.
+/// one executor.
 /// Opaque because Verus rejects the cycle task -> context -> queue -> task.
 #[verifier::external_body]
 pub struct WakeCtx {
-  cross_thread_tx: MpscSender<TaskRef>,
   pub(crate) interrupt: InterruptHandle,
   thread_id: std::thread::ThreadId,
-  /// By `WakeQueue`. Queued tasks keep this struct alive and it them, until
-  /// `LiveTasks::shut_down` empties the queues.
-  queues: [WokenQueue; 3],
+  /// Live tasks keep this struct alive and it them, until `WokenQueue::shut_down` empties the
+  /// queue.
+  queue: WokenQueue,
+  /// `block_on`'s own future was woken or yielded since its last poll. It is no task, so its
+  /// wakes enter no queue; while this is set, the executor must not sleep.
+  block_on_woken: AtomicBool,
 }
 
 impl WakeCtx {
@@ -76,98 +51,149 @@ impl WakeCtx {
 
   #[verifier::external_body]
   fn from_parts(
-    cross_thread_tx: MpscSender<TaskRef>,
     interrupt: InterruptHandle,
-    queues: [WokenQueue; 3],
+    queue: WokenQueue,
     ids: Ghost<CtxIds>,
     here: Tracked<&IsThread>,
   ) -> (r: Self)
     requires
-      queues@.len() == 3,
-      queues@[WakeQueue::Task as int].key() == ids@.woken(WakeQueue::Task),
-      queues@[WakeQueue::Reactor as int].key() == ids@.woken(WakeQueue::Reactor),
-      queues@[WakeQueue::Deferred as int].key() == ids@.woken(WakeQueue::Deferred),
+      queue.key() == ids@,
       ids@.thread == here@@,
     ensures
       r.ids() == ids@,
   {
-    WakeCtx { cross_thread_tx, interrupt, thread_id: tls::thread_id(), queues }
+    WakeCtx { interrupt, thread_id: tls::thread_id(), queue, block_on_woken: AtomicBool::new(false) }
   }
 
-  /// The context of a new executor on this thread, and the empty sets for its local queue
-  /// and its live tasks.
-  pub fn new(cross_thread_tx: MpscSender<TaskRef>, interrupt: InterruptHandle)
-    -> (r: (Self, Tracked<IsThread>, Tracked<TaskSet>, Tracked<TaskSet>))
+  /// The context of a new executor on this thread, with what that executor owns.
+  pub fn new(interrupt: InterruptHandle) -> (r: (Self, Tracked<ExecutorTokens>))
     ensures
-      r.1@@ == r.0.thread(),
-      r.2@.id() == r.0.ids().local && r.2@@ == Set::<nat>::empty(),
-      r.3@.id() == r.0.ids().live && r.3@@ == Set::<nat>::empty(),
+      r.1@.wf(r.0.ids()),
   {
     let (_, Tracked(here)) = thread_id();
-    let tracked (local, _) = TaskSet::new(Set::empty());
-    let tracked (live, _) = TaskSet::new(Set::empty());
-    let task = WokenQueue::new(Ghost(here@), Ghost(live.id()), Ghost(local.id()));
-    let reactor = WokenQueue::new(Ghost(here@), Ghost(live.id()), Ghost(local.id()));
-    let deferred = WokenQueue::new(Ghost(here@), Ghost(live.id()), Ghost(local.id()));
-    let ghost ids = CtxIds {
+    let tracked (source, ids) = IdSource::new();
+    let (queue, Tracked(seen), Tracked(sleep)) = QueueParts::new();
+    let ghost ctx_ids = CtxIds {
       thread: here@,
-      live: live.id(),
-      local: local.id(),
-      task: (task.key().set, task.key().cell),
-      reactor: (reactor.key().set, reactor.key().cell),
-      deferred: (deferred.key().set, deferred.key().cell),
+      queue: queue.ids(),
+      tasks: ids.id(),
     };
-    let queues = [task, reactor, deferred];
-    let ctx = Self::from_parts(cross_thread_tx, interrupt, queues, Ghost(ids), Tracked(&here));
-    (ctx, Tracked(here), Tracked(local), Tracked(live))
+    let queue = WokenQueue::new(Ghost(ctx_ids), queue, Tracked(source));
+    let ctx = Self::from_parts(interrupt, queue, Ghost(ctx_ids), Tracked(&here));
+    (ctx, Tracked(ExecutorTokens { here, seen, sleep, ids }))
   }
 
   #[verifier::external_body]
   #[inline(always)]
-  pub fn queue(&self, queue: WakeQueue) -> (r: &WokenQueue)
-    ensures r.key() == self.ids().woken(queue),
+  pub fn queue(&self) -> (r: &WokenQueue)
+    ensures r.key() == self.ids(),
     opens_invariants none
     no_unwind
   {
-    &self.queues[queue as usize]
+    &self.queue
   }
 
-  /// Whether the caller is on that thread. As `vstd::thread::thread_id`, with the ID cached.
+  /// `block_on`'s future wants another poll.
+  #[verifier::external_body]
+  pub fn wake_block_on(&self) {
+    // A swap, not a store: that would hide what an earlier waker wrote.
+    self.block_on_woken.swap(true, Ordering::AcqRel);
+    if tls::thread_id() != self.thread_id {
+      self.interrupt.wake();
+    }
+  }
+
+  /// Whether `block_on`'s future was woken since the last call. What the waker wrote before is
+  /// visible afterwards.
+  #[verifier::external_body]
+  pub fn take_block_on_woken(&self) -> bool {
+    self.block_on_woken.swap(false, Ordering::AcqRel)
+  }
+
+  /// The worker says that it will sleep. From now on `tell` and `wake_block_on` end the sleep. It must look for
+  /// work after this: nothing ends the sleep for what came before.
   #[verifier::external_body]
   #[inline(always)]
-  pub fn is_here(&self) -> (r: (bool, Tracked<IsThread>))
+  pub fn will_sleep(&self, Tracked(sleep): Tracked<&mut SleepToken>)
+    requires
+      old(sleep).id() == self.ids().queue.sm,
+      old(sleep)@.stage is Awake,
     ensures
-      r.0 <==> r.1@@ == self.thread(),
+      final(sleep).id() == old(sleep).id(),
+      final(sleep)@ == (Sleep {
+        stage: SleepStage::AboutToSleep { queue_empty: false, block_on_quiet: false }, ..old(sleep)@
+      }),
   {
-    (tls::thread_id() == self.thread_id, Tracked::assume_new())
+    self.interrupt.will_sleep();
   }
 
+  /// `take_block_on_woken` for the look before a sleep.
   #[verifier::external_body]
   #[inline(always)]
-  pub fn is_same(self: &Arc<Self>, other: &Arc<Self>) -> (r: bool)
-    ensures r ==> self == other,
+  pub fn block_on_woken_before_sleep(&self, Tracked(sleep): Tracked<&mut SleepToken>) -> (r: bool)
+    requires
+      old(sleep).id() == self.ids().queue.sm,
+      old(sleep)@.stage is AboutToSleep,
+    ensures
+      final(sleep).id() == old(sleep).id(),
+      final(sleep)@ == (Sleep {
+        stage: SleepStage::AboutToSleep { queue_empty: old(sleep)@.stage->queue_empty, block_on_quiet: !r },
+        ..old(sleep)@
+      }),
   {
-    Arc::ptr_eq(self, other)
+    self.take_block_on_woken()
   }
 
-  /// Hands a wake over to the executor's thread and interrupts its park.
+  /// Nobody needs to end a sleep now. Only saves system calls.
   #[verifier::external_body]
-  pub fn send(&self, task: TaskRef) -> (r: Tracked<WakeNoted>)
-    ensures r@.sm_id() == task.sm_id(),
+  #[inline(always)]
+  pub fn awake(&self, sleep: Tracked<&SleepToken>)
+    requires
+      sleep@.id() == self.ids().queue.sm,
+      // Otherwise a wake would be lost.
+      sleep@@.stage == (SleepStage::Asleep { may_wait: false }),
   {
-    self.cross_thread_tx.send(task);
-    self.interrupt.wake();
+    self.interrupt.awake();
+  }
+
+  /// Tells the worker that a task joined: ends its sleep, unless this is its thread.
+  #[verifier::external_body]
+  pub fn tell(&self, joined: Tracked<QueueSm::joined>) -> (r: Tracked<Told>)
+    requires
+      joined@.instance_id() == self.ids().queue.sm,
+    ensures
+      r@.queue() == joined@.instance_id(),
+      r@.joined() == joined@.value(),
+  {
+    if tls::thread_id() != self.thread_id {
+      self.interrupt.wake();
+    }
     Tracked::assume_new()
+  }
+}
+
+/// Shows that the worker was told of a task that joined. Only `WakeCtx::tell` makes one.
+pub tracked struct Told {
+  ghost queue: InstanceId,
+  ghost joined: Joined,
+}
+
+impl Told {
+  pub closed spec fn queue(self) -> InstanceId {
+    self.queue
+  }
+
+  pub closed spec fn joined(self) -> Joined {
+    self.joined
   }
 }
 
 } // end verus!
 
 /// A waker's data pointer is a `TaskRef`'s; each waker owns one reference.
-struct TaskWaker<const FROM_REACTOR: bool>;
+struct TaskWaker;
 
-impl<const FROM_REACTOR: bool> TaskWaker<FROM_REACTOR> {
-  const QUEUE: WakeQueue = if FROM_REACTOR { WakeQueue::Reactor } else { WakeQueue::Task };
+impl TaskWaker {
   const VTABLE: &'static RawWakerVTable =
     &RawWakerVTable::new(Self::clone, Self::wake, Self::wake_by_ref, Self::drop);
 
@@ -178,16 +204,23 @@ impl<const FROM_REACTOR: bool> TaskWaker<FROM_REACTOR> {
   }
 
   unsafe fn wake(data: *const ()) {
-    unsafe { TaskRef::from_waker_data(data) }.wake(Self::QUEUE);
+    unsafe { TaskRef::from_waker_data(data) }.wake(Tracked::assume_new());
   }
 
   unsafe fn wake_by_ref(data: *const ()) {
-    ManuallyDrop::new(unsafe { TaskRef::from_waker_data(data) }).wake_by_ref(Self::QUEUE);
+    ManuallyDrop::new(unsafe { TaskRef::from_waker_data(data) }).wake_by_ref(Tracked::assume_new());
   }
 
   unsafe fn drop(data: *const ()) {
     drop(unsafe { TaskRef::from_waker_data(data) });
   }
+}
+
+/// Wakes `task`, and keeps its memory, but not its future. Must not be woken before the task's first poll:
+/// see `TaskRef::accepted`.
+pub(crate) fn waker_of(task: TaskRef) -> Waker {
+  // SAFETY: the waker takes over `task`'s reference.
+  unsafe { Waker::from_raw(RawWaker::new(ManuallyDrop::new(task).raw() as *const (), TaskWaker::VTABLE)) }
 }
 
 /// Runs `f` with `task` as the current task and with its waker. Both borrow `task`'s
@@ -202,20 +235,7 @@ pub(crate) fn with_task_context<R>(task: &TaskRef, f: impl FnOnce(&mut Context<'
   }
   let data = task.raw() as *const ();
   let _restore = Restore(tls::CURRENT_TASK.replace(data));
-  let raw = RawWaker::new(data, TaskWaker::<false>::VTABLE);
+  let raw = RawWaker::new(data, TaskWaker::VTABLE);
   let waker = ManuallyDrop::new(unsafe { Waker::from_raw(raw) });
   f(&mut Context::from_waker(&waker))
-}
-
-/// Wakes `task`, and keeps its memory, but not its future. Must not be woken before the task's first poll: see `abort`
-/// in `join_handle.rs`.
-pub(crate) fn waker_of(task: &TaskRef) -> Waker {
-  // SAFETY: `clone` takes the data of a task that lives, and gives a new reference.
-  unsafe { Waker::from_raw(TaskWaker::<false>::clone(task.raw() as *const ())) }
-}
-
-pub fn create_reactor_waker_for_current() -> Waker {
-  let raw = tls::with_current_task(|data| unsafe { TaskWaker::<true>::clone(data) })
-    .expect("create_reactor_waker_for_current called outside task context");
-  unsafe { Waker::from_raw(raw) }
 }

@@ -6,7 +6,7 @@ use crate::net::tcp::method::IoMethod;
 pub(crate) use crate::net::waiters::POLLER;
 use crate::net::waiters::{Waiter, Waiters};
 use bytes::BufMut;
-use lion_executor::{coop, create_reactor_waker_for_current, tls::is_own_waker};
+use lion_executor::{coop, tls::is_own_waker};
 use lion_reactor::{IoResult, OsSource, ReactorHandle, Seen, SocketRecord, SocketRecordRef};
 use std::future::poll_fn;
 use std::io::{ErrorKind, Result};
@@ -193,9 +193,7 @@ impl<S: OsSource> Io<S> {
     if let Some(own) = waker.take_if(|waker| is_own_waker(waker) && reactor.is_here(seen.record())) {
       match waiters.hold(key, &own) {
         Ok(older) => {
-          // Another waker of the same task, which tells the executor that the reactor woke it.
-          let of_reactor = lion_reactor::Waker::from_std(create_reactor_waker_for_current());
-          waker = reactor.set_waker(seen, interest, of_reactor).err().map(|_| own);
+          waker = reactor.set_waker(seen, interest, lion_reactor::Waker::from_std(own)).err().map(|waker| waker.inner);
           _older = older;
         }
         Err(()) => waker = Some(own),

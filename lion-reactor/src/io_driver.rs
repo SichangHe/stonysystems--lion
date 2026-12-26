@@ -480,6 +480,7 @@ mod tests {
     let (mut socket_poller, interrupt) = socket_poller();
     let (socket, _other) = UnixStream::pair().unwrap();
     let _record = register(&socket_poller, 1, &socket, BOTH);
+    interrupt.will_sleep();
     interrupt.wake();
     assert_eq!(poll(&mut socket_poller), [(1, false, false, false, false)]);
   }

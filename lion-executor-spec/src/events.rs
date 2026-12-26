@@ -3,12 +3,22 @@ use crate::types::{TID, TaskView, PollResult};
 
 verus! {
 
-// Drain source: where wakeup tasks come from
-#[derive(PartialEq, Eq)]
-pub enum DrainSource {
-  ReactorWake,  // from reactor (timer/io ready)
-  TaskWake,     // from other tasks (sync utilities)
-  Deferred,     // from yield_now / defer
+/// Why a task joins the queue.
+pub enum How {
+  /// It is new, so no earlier event names it.
+  Spawned,
+  /// It was woken, or it yielded: that is a wake by the task itself.
+  Woken,
+}
+
+/// A task that joins the queue.
+pub struct Joined {
+  pub id: TID,
+  pub how: How,
+}
+
+pub open spec fn ids(joined: Seq<Joined>) -> Seq<TID> {
+  joined.map_values(|j: Joined| j.id)
 }
 
 // Inbound: external calls into Executor (has Begin/End phases)
@@ -18,8 +28,8 @@ pub enum InboundCall {
 }
 
 // Outbound: operations initiated by Executor (no phases, atomic)
-#[allow(inconsistent_fields)]
 pub enum OutboundCall {
+  /// The task was the first in the queue.
   PollTask {
     task_id: TID,
     task: Option<TaskView>,
@@ -27,19 +37,22 @@ pub enum OutboundCall {
     /// Queue entries this poll used up; see `fifo_queue_at`.
     consumed: nat,
   },
-  Drain {
-    source: DrainSource,
-    task_ids: Seq<TID>,
-  },
   Park,
-  PopInjection {
-    task: Option<TaskView>,
-  },
+}
+
+/// What happens to the worker's queue, besides that the worker takes the first task for a poll.
+/// Any thread lets tasks join. The worker sees that when it next locks the queue, and its log names it from then on.
+pub enum QueueEvent {
+  /// A task got its place at the back. One that was woken was idle until this step, or its poll ended in it.
+  Joined(Joined),
+  /// The worker looked, and nothing was there.
+  FoundEmpty,
 }
 
 pub enum ExecutorEvent {
   Inbound(InboundCall),
   Outbound(OutboundCall),
+  Queue(QueueEvent),
 }
 
 // === Inbound predicates ===
@@ -58,16 +71,22 @@ pub open spec fn is_poll_task(e: ExecutorEvent) -> bool {
   matches!(e, ExecutorEvent::Outbound(OutboundCall::PollTask { .. }))
 }
 
-pub open spec fn is_drain(e: ExecutorEvent) -> bool {
-  matches!(e, ExecutorEvent::Outbound(OutboundCall::Drain { .. }))
-}
-
 pub open spec fn is_park(e: ExecutorEvent) -> bool {
-  matches!(e, ExecutorEvent::Outbound(OutboundCall::Park))
+  matches!(e, ExecutorEvent::Outbound(OutboundCall::Park { .. }))
 }
 
-pub open spec fn is_pop_injection(e: ExecutorEvent) -> bool {
-  matches!(e, ExecutorEvent::Outbound(OutboundCall::PopInjection { .. }))
+/// Something that any thread may have done to the queue.
+pub open spec fn is_news(e: ExecutorEvent) -> bool {
+  e matches ExecutorEvent::Queue(q) && !(q is FoundEmpty)
+}
+
+pub open spec fn is_found_empty(e: ExecutorEvent) -> bool {
+  e == ExecutorEvent::Queue(QueueEvent::FoundEmpty)
+}
+
+/// tid gets a place in the queue.
+pub open spec fn joins(e: ExecutorEvent, tid: TID) -> bool {
+  e matches ExecutorEvent::Queue(QueueEvent::Joined(j)) && j.id == tid
 }
 
 // === Accessors ===
@@ -100,25 +119,9 @@ pub open spec fn get_poll_task(e: ExecutorEvent) -> Option<TaskView> {
   }
 }
 
-pub open spec fn get_drain_source(e: ExecutorEvent) -> DrainSource {
-  match e {
-    ExecutorEvent::Outbound(OutboundCall::Drain { source, .. }) => source,
-    _ => arbitrary(),
-  }
-}
-
-pub open spec fn get_drain_task_ids(e: ExecutorEvent) -> Seq<TID> {
-  match e {
-    ExecutorEvent::Outbound(OutboundCall::Drain { task_ids, .. }) => task_ids,
-    _ => arbitrary(),
-  }
-}
-
-pub open spec fn get_pop_injection_task(e: ExecutorEvent) -> Option<TaskView> {
-  match e {
-    ExecutorEvent::Outbound(OutboundCall::PopInjection { task }) => task,
-    _ => arbitrary(),
-  }
+/// tid joins the queue as a new task.
+pub open spec fn spawns(e: ExecutorEvent, tid: TID) -> bool {
+  e == ExecutorEvent::Queue(QueueEvent::Joined(Joined { id: tid, how: How::Spawned }))
 }
 
 }

@@ -1,34 +1,33 @@
 mod new;
 mod tick;
 mod next_task;
-mod poll_task;
 mod park;
-mod wake_deferred;
 mod ext;
 mod inv;
 
-use crate::collections::MpscReceiver;
 use crate::spec::log::Log;
-use crate::types::{GhostIdAllocator, LiveTasks, LocalQueue, NewTask, Reactor, TaskRef, WakeCtx, TID};
+use crate::types::{IdLog, QueueSm, Reactor, SleepToken, WakeCtx};
 use std::sync::Arc;
 use vstd::prelude::*;
+use vstd::thread::IsThread;
 
 verus! {
 
 pub struct Executor {
-  pub task_slab: LiveTasks,
-  pub local_queue: LocalQueue,
-  pub injection_queue: MpscReceiver<NewTask>,
-  pub cross_thread_wakes: MpscReceiver<TaskRef>,
+  /// Keeps the executor on its thread: that thread's wakes tell nobody.
+  pub here: Tracked<IsThread>,
+  /// The queue of `wake_ctx`, and its log, as the executor last saw them, and the task that it polls. Without this,
+  /// nobody takes a task out.
+  pub seen: Tracked<QueueSm::seen>,
+  /// The IDs of the tasks that `log` names as spawned, and of those that are unfinished.
+  pub ids: Tracked<IdLog>,
+  /// Makes every sleep end with a look at the queue and one `Park` in the log: see `inv`.
+  pub sleep: Tracked<SleepToken>,
   pub wake_ctx: Arc<WakeCtx>,
   pub reactor: Reactor,
+  /// How many turns a tick has at most: see `RuntimeBuilder`.
   pub event_interval: usize,
   pub log: Ghost<Log>,
-  /// Exec ID to ghost ID, for live tasks. The log names tasks by ghost ID, which
-  /// is never reused; an exec ID is the task's address, which may be reused once
-  /// no reference to the finished task is left.
-  pub live_map: Ghost<Map<TID, TID>>,
-  pub ids: Tracked<GhostIdAllocator>,
 }
 
 }
