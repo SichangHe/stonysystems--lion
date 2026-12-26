@@ -16,3 +16,13 @@
     - the waker's queue also shortens P50 on Lion by 2 to 7% up to 80% load
     - Lion's P99 is less than half of all Tokio versions' at 40 to 80% load (Tokio +108 to +162%), but Tokio needs 8 to 23% less CPU time per request (at 40 to 90% load). Cause of either not known yet
     - at 90% load the P99 of the twins differs by up to 45%: no claims there about Lion's choices
+- Dec 25, Pingora, 12 rounds, all 720 cells, no run disturbed:
+    - on Lion, the waker's queue needs less CPU time per request: -11, -13, -9, -4, -2% at 20, 40, 60, 80, 90% load; with the slot too: -13, -15, -12, -6, -3%. It shortens P50 by 2 to 10% from 40% load on. The slot alone changes little
+    - full speed: all within 2% of Lion as planned
+    - P99: no difference can be claimed. The medians of all variants lie within about 20% of each other at each load, and 25 of 600 runs, of all kinds, have a P99 over 3 times the median of their variant, so the 95% intervals are very wide. Those runs have a delay of about 0.1 s for all at once; cause not known. Runs with a delay over 80 ms: Lion's five rows 37 of 300, changed Tokio 9 of 240, released Tokio 8 of 60
+    - Pingora logs "failed to acquire reusable stream" and opens a new connection for up to 2.4% of requests on Lion as planned, 1.8% with the slot, 0.004% with the waker's queue, none with both; changed Tokio 1.3, 1.0, 0.5%, none; released Tokio none
+        - a race in Pingora (`pingora-core/src/connectors/mod.rs:293`): a task frees a lock, which wakes the next, and only then drops its reference; if the woken task runs meanwhile on another worker, `Arc::try_unwrap` fails. Tokio's slot and waker's queue hide the race, as the woken task has to wait for the waker
+- Why the waker's queue saves CPU time in axum and Pingora: fewer sleeps and wakes of workers
+    - at 20% load, thread switches per request on Lion: axum 9.1 as planned, 6.2 with the waker's queue, 5.2 with both; Pingora 3.9, 1.9, 1.7
+    - over all of Lion's variants and loads, CPU time per request grows by about 10 us per switch (axum 9.8, Pingora 11.0; correlation 0.97, 0.98). Only a correlation, and load changes both; but the variants keep nearly the same order at 20 and 40% load
+    - in Pingora, a part may come from the new connections that the race causes
