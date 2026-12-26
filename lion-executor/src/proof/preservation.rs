@@ -123,18 +123,18 @@ proof fn tick_polls_if_runnable_preserved(
   assert forall |i: int|
     is_tick_begin_at(new_log, i) && has_live_entry(new_log, i) implies
     exists |j: int| #![auto]
-      j > i && is_poll_task_at(new_log, j) &&
+      j > i && (is_poll_task_at(new_log, j) || is_stolen_at(new_log, j)) &&
       (forall |k: int| i < k < j ==> !#[trigger] is_tick_end_at(new_log, k))
   by {
     if i < old_log.len() as int {
       assert(is_tick_begin_at(old_log, i));
       crate::spec::fifo_queue::has_live_entry_prefix(old_log, new_log, i);
       assert(has_live_entry(old_log, i));
-      let j = choose |j: int| j > i && is_poll_task_at(old_log, j) &&
+      let j = choose |j: int| j > i && (is_poll_task_at(old_log, j) || is_stolen_at(old_log, j)) &&
         (forall |k: int| i < k < j ==> !is_tick_end_at(old_log, k));
       assert(j < old_log.len());
       assert(old_log[j] == new_log[j]);
-      assert(is_poll_task_at(new_log, j));
+      assert(is_poll_task_at(new_log, j) || is_stolen_at(new_log, j));
       assert forall |k: int| i < k < j implies !is_tick_end_at(new_log, k) by {
         assert(new_log[k] == old_log[k]);
         assert(!is_tick_end_at(old_log, k));

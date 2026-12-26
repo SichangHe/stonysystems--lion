@@ -26,12 +26,12 @@ use crate::framework::module_spec::*;
 verus! {
 
 /// One tick of worker w, and the environment behaves after it.
-pub open spec fn good_tick(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId) -> bool {
+pub open spec fn good_tick(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
   one_tick_of(s, s2, w, tid) && environment_ok(s2, w, tid)
 }
 
 /// n such ticks, one after the other.
-pub open spec fn ticks(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n: nat) -> bool
+pub open spec fn ticks(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, n: nat) -> bool
   decreases n,
 {
   if n == 0 {
@@ -42,7 +42,7 @@ pub open spec fn ticks(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n
 }
 
 /// All that the theorem assumes of a state, but where the task is.
-pub open spec fn state_ok(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
+pub open spec fn state_ok(s: RuntimeState, w: WorkerId, tid: TaskId) -> bool {
   &&& runtime_ok(s, w)
   &&& task_logs_fit(s, w, tid)
   &&& environment_ok(s, w, tid)
@@ -51,7 +51,7 @@ pub open spec fn state_ok(s: RuntimeState, w: Wid, tid: TaskId) -> bool {
 
 // === A run is many ticks ===
 
-proof fn states_in_a_row_are_ticks(row: Seq<RuntimeState>, w: Wid, tid: TaskId)
+proof fn states_in_a_row_are_ticks(row: Seq<RuntimeState>, w: WorkerId, tid: TaskId)
   requires
     row.len() >= 1,
     forall |i: int| 0 <= i < row.len() - 1 ==> one_tick_of(#[trigger] row[i], row[i + 1], w, tid),
@@ -73,7 +73,7 @@ proof fn states_in_a_row_are_ticks(row: Seq<RuntimeState>, w: Wid, tid: TaskId)
 
 /// What it says: the run of the theorem is n good ticks. Why: the framework gives the run as a row of states, each one tick
 /// after the one before.
-pub proof fn a_run_is_ticks(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n: nat)
+pub proof fn a_run_is_ticks(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, n: nat)
   requires
     runs(s, s2, w, tid, n),
   ensures
@@ -95,7 +95,7 @@ pub proof fn a_run_is_ticks(s: RuntimeState, s2: RuntimeState, w: Wid, tid: Task
 }
 
 /// What it says: a + b ticks are a ticks and then b. `mid` is the state in between.
-pub proof fn cut_ticks(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, a: nat, b: nat) -> (mid: RuntimeState)
+pub proof fn cut_ticks(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, a: nat, b: nat) -> (mid: RuntimeState)
   requires
     ticks(s, s2, w, tid, a + b),
   ensures
@@ -117,7 +117,7 @@ pub proof fn cut_ticks(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, a
 
 /// What it says: after a tick all assumptions still hold, and w still owns the task. Why: the statement assumes
 /// most of it after each tick. The owner stays, since nothing is ever removed from the log of the queue.
-proof fn a_tick_keeps_all(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId)
+proof fn a_tick_keeps_all(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId)
   requires
     state_ok(s, w, tid),
     good_tick(s, s2, w, tid),
@@ -135,7 +135,7 @@ proof fn a_tick_keeps_all(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId
 }
 
 /// What it says: the same after n ticks, and the worker's log shows n ends of ticks since then. Why: tick by tick.
-pub proof fn ticks_keep_all(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n: nat)
+pub proof fn ticks_keep_all(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, n: nat)
   requires
     state_ok(s, w, tid),
     ticks(s, s2, w, tid, n),
@@ -158,7 +158,7 @@ pub proof fn ticks_keep_all(s: RuntimeState, s2: RuntimeState, w: Wid, tid: Task
 }
 
 /// What it says: n ticks of the theorem are n ticks of the worker's queue, so the lemmas on the wait in the queue apply.
-pub proof fn ticks_are_queue_ticks(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId, n: nat)
+pub proof fn ticks_are_queue_ticks(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId, n: nat)
   requires
     state_ok(s, w, tid),
     ticks(s, s2, w, tid, n),
