@@ -1,44 +1,54 @@
 use crate::spec::log::*;
-use crate::spec::fifo_queue::*;
-use crate::proof::invariants::*;
-use crate::proof::helpers::*;
-use crate::proof::fifo_helpers::*;
-use crate::types::WakeQueue;
+use crate::proof::log_steps::*;
 use super::Executor;
 use super::inv::*;
+use crate::types::QueueSm;
 use vstd::prelude::*;
+use vstd::tokens::ValueToken;
 
 verus! {
 
 impl Executor {
-  pub fn park(&mut self)
+  /// Sleeps until something happens, unless there is work. Logs the sleep, and then what came into
+  /// the queue until the look that follows it, for example what the reactor woke. `earlier`: what was in the queue's
+  /// log at some time before, and so is in the worker's log now.
+  pub fn park(&mut self, earlier: Tracked<&QueueSm::logged>)
     requires
       old(self).inv(),
+      earlier@.instance_id() == old(self).wake_ctx.ids().queue.sm,
     ensures
       final(self).inv(),
-      final(self).log@.len() == old(self).log@.len() + 3,
-      old(self).log@ =~= final(self).log@.subrange(0, old(self).log@.len() as int),
-      is_park_at(final(self).log@, old(self).log@.len() as int),
-      is_drain_reactor_wake_at(final(self).log@, (old(self).log@.len() + 1) as int),
-      is_drain_task_wake_at(final(self).log@, (old(self).log@.len() + 2) as int),
+      final(self).event_interval == old(self).event_interval,
+      final(self).log@.len() > old(self).log@.len(),
+      is_park(final(self).log@[old(self).log@.len() as int]),
+      grows_by(old(self).log@.push(final(self).log@[old(self).log@.len() as int]), final(self).log@, is_prep()),
+      earlier@.element().is_prefix_of(queue_log(final(self).log@)),
+      final(self).wake_ctx.ids() == old(self).wake_ctx.ids(),
+      // One sleep: nothing else ends a sleep.
+      final(self).sleep@@.n_over == old(self).sleep@@.n_over + 1,
   {
-    let tracked here = self.task_slab.here();
-    let has_deferred = self.wake_ctx.queue(WakeQueue::Deferred).len(Tracked(here)) > 0;
-    let has_reactor_ready = self.wake_ctx.queue(WakeQueue::Reactor).len(Tracked(here)) > 0;
-    // Also true if a task was spawned since `pop_injection`: its `wake` interrupts no park if
-    // an earlier one set the flag already.
-    let was_interrupted = self.reset_interrupt_action();
-    self.take_cross_thread_wakes();
-    let has_task_ready = self.wake_ctx.queue(WakeQueue::Task).len(Tracked(here)) > 0;
-    let has_local_tasks = self.local_queue.len() > 0;
-
-    let block_on_woken = self.take_block_on_woken_action();
-    let require_timeout = !was_interrupted && !block_on_woken && !has_deferred && !has_reactor_ready && !has_task_ready && !has_local_tasks;
-
-    self.park_action(require_timeout);
-    proof { inv_after_event(*old(self), *self, self.log@.last(), old(self).queue()); }
-    self.drain_reactor_ready_into_local();
-    self.drain_task_ready_into_local();
+    self.flush_dropped_timers();
+    // First say it, then look: whoever has work for this thread after the look ends the sleep.
+    self.wake_ctx.will_sleep(Tracked(self.sleep.borrow_mut()));
+    let locked = self.wake_ctx.queue().lock();
+    let has_task = locked.len_before_sleep(Tracked(self.sleep.borrow_mut())) > 0;
+    locked.unlock();
+    let block_on_woken = self.wake_ctx.block_on_woken_before_sleep(Tracked(self.sleep.borrow_mut()));
+    self.park_action(!has_task && !block_on_woken);
+    self.log_park_action();
+    let ghost mid = *self;
+    proof { state_after_quiet_event(*old(self), mid, mid.log@.last()); }
+    let mut locked = self.wake_ctx.queue().lock();
+    locked.look_after_sleep(
+      Tracked(self.seen.borrow_mut()), Tracked(self.ids.borrow_mut()), Tracked(self.sleep.borrow_mut()), earlier);
+    locked.unlock();
+    self.log = Ghost(with_news(self.log@, self.seen@.value().news(mid.seen@.value())));
+    proof {
+      state_after_look(mid, *self);
+      let n = old(self).log@.len() as int;
+      assert(mid.log@ == self.log@.subrange(0, n + 1));
+      assert(self.log@[n] == mid.log@[n]);
+    }
   }
 }
 

@@ -480,6 +480,7 @@ mod tests {
     let pairs = [(); 2].map(|_| UnixStream::pair().unwrap());
     let sockets = [&pairs[0].0, &pairs[1].0];
     let resources: Vec<_> = (1..).zip(sockets).map(|(id, s)| register(&registrations, id, s, BOTH)).collect();
+    interrupt.will_sleep();
     interrupt.wake();
     // As if another thread deregistered it after the OS gave the event.
     lock(&registrations.driver.registered).resources.remove(resources[0].key.load(Ordering::Relaxed) as u64);
