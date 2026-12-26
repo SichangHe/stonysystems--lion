@@ -1,0 +1,13 @@
+diff --git a/lion-reactor/src/reactor/park.rs b/lion-reactor/src/reactor/park.rs
+index e8c3df0..ccbb7ef 100644
+--- a/lion-reactor/src/reactor/park.rs
++++ b/lion-reactor/src/reactor/park.rs
+@@ -1194,6 +1194,8 @@ impl Reactor {
+     }
+ 
+     // process IO events
++    // M19: too early
++    resume_waker_panic(self, Ghost(*old(self)), timeout, &IoResult::Ok(()));
+     self.process_io_events(&io_events);
+     let ghost log_pre_end = self.log@;
+ 

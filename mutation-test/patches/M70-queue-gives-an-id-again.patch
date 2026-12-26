@@ -1,0 +1,15 @@
+--- a/lion-utility/src/sync/queue.rs
++++ b/lion-utility/src/sync/queue.rs
+@@ -379,10 +379,10 @@
+         &&& final(self).next() == if old(self).next() is Some { old(self).next() } else { Some(n) }
+       },
+   {
+-    let id = self.next_id;
+-    if id == u64::MAX {
++    if self.next_id == u64::MAX {
+       return Err(waker);
+     }
++    let id = if self.waiters.len() > 0 { self.waiters[self.waiters.len() - 1].id + 1 } else { 0 };
+     self.next_id = id + 1;
+     self.waiters.push_back(Waiter { id, n, turn: Turn::Waits(waker) });
+     Ok(id)

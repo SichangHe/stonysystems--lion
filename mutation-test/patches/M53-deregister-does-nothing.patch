@@ -1,0 +1,159 @@
+--- a/lion-reactor/src/reactor/register.rs
++++ b/lion-reactor/src/reactor/register.rs
+@@ -261,155 +261,7 @@
+         }))
+         .push(ReactorEvent::Inbound(InboundCall::DeregisterIoResource { resource_id: resource@, result: Some(r.0@) })),
+   {
+-    let ghost old_log = self.log@;
+-    let ghost old_ts = self.resources.timer_set_view();
+-    let ghost old_tm = self.resources.timer_map_view();
+-    let ghost old_tw = self.resources.timer_wakers_view();
+-    let ghost old_rw = self.resources.read_wakers_view();
+-    let ghost old_ww = self.resources.write_wakers_view();
+-    let ghost old_next_rid = self.next_resource_id as nat;
+-    let ghost rid = resource@;
+-
+-    let resource_id = resource.id();
+-    self.deregister_io_begin_action(resource_id);
+-
+-    let ghost log1 = self.log@;
+-
+-    proof {
+-      let e1 = log1[old_log.len() as int];
+-      assert(log1 == old_log.push(e1));
+-      reactor_inv_preserved_by_non_trigger(old_log, e1);
+-      reactor_ext_inv_preserved_by_non_trigger(old_log, e1);
+-      alloc_inv_preserved_by_non_registration(old_log, e1, old_next_rid);
+-    }
+-
+-    let ghost pre_dereg_free_rids = self.free_rids@;
+-    let ghost pre_dereg_resources = self.resources@;
+-
+-    self.resources.v_remove_io_slot(Ghost(resource_id.0));
+-    let wakers = resource.clear_wakers(Tracked(self.io_wakers.borrow_mut().tracked_borrow_mut(rid)));
+-    // [RID-REUSE DISABLED — restore when generational ids are added]
+-    // self.free_rids.push(resource_id.0);
+-
+-    let ghost new_rw = self.resources.read_wakers_view();
+-    let ghost new_ww = self.resources.write_wakers_view();
+-
+-    proof {
+-      assert(new_rw == old_rw.remove(rid));
+-      assert(new_ww == old_ww.remove(rid));
+-
+-      let e1 = log1[old_log.len() as int];
+-      io_not_active_after_deregister(old_log, e1, rid);
+-
+-      timer_heap_entries_valid_preserved_by_non_timer_event(old_ts, old_log, e1);
+-      active_timers_in_heap_preserved_by_non_timer_event(old_tm, old_log, e1);
+-      timer_wakers_match_preserved_by_append(old_tw, old_tm, old_log, e1);
+-      read_wakers_valid_after_deregister_io_and_remove(old_rw, old_log, e1, rid);
+-      write_wakers_valid_after_deregister_io_and_remove(old_ww, old_log, e1, rid);
+-      read_wakers_complete_preserved_by_non_trigger(old_rw, old_log, e1);
+-      read_wakers_complete_remove_deregistered(old_rw, log1, rid);
+-      write_wakers_complete_preserved_by_non_trigger(old_ww, old_log, e1);
+-      write_wakers_complete_remove_deregistered(old_ww, log1, rid);
+-
+-      assert(data_inv(old_ts, old_tm, old_tw, new_rw, new_ww, log1));
+-
+-      if pre_dereg_resources.contains_key(rid) {
+-        if old_tm.contains_key(rid) {
+-          self.resources.timer_map_key_is_timer(rid);
+-          assert(false);
+-        }
+-        assert(!old_tm.contains_key(rid));
+-
+-        assert forall |k: int| 0 <= k < old_log.len() && is_succ_register_timer_at(old_log, k) && get_register_timer_rid(old_log[k]) == rid implies
+-          exists |j: int| k < j < old_log.len() && timer_retired_at(old_log, rid, j)
+-        by {
+-          assert(active_timers_in_heap(old_tm, old_log));
+-          if timer_active_at(old_log, k, old_log.len() as int) {
+-            assert forall |k2: int| k < k2 < old_log.len() implies
+-              !(is_wake_task_at(old_log, k2) && get_wake_task_source_rid(old_log[k2]) == rid)
+-            by {
+-              if is_wake_task_at(old_log, k2) && get_wake_task_source_rid(old_log[k2]) == rid {
+-                timer_retired_from_wake(old_log, rid, k2);
+-                assert(timer_retired_at(old_log, rid, k2));
+-                assert(false);
+-              }
+-            };
+-            assert(timer_awaiting_wake(old_log, k));
+-            assert(old_tm.contains_key(rid));
+-            assert(false);
+-          }
+-        }
+-
+-        // [RID-REUSE DISABLED — restore when generational ids are added]
+-        // Push removed: free_rids stays unchanged. Re-derive free_rids_wf for the
+-        // UNCHANGED seq across the begin-event append + io-slot removal (the first two
+-        // steps the push lemma performed internally, minus the final push).
+-        free_rids_wf_preserved_by_append(
+-          pre_dereg_free_rids, old_log, e1, pre_dereg_resources, old_next_rid,
+-        );
+-        free_rids_wf_preserved_by_resource_remove(
+-          pre_dereg_free_rids, log1, pre_dereg_resources, old_next_rid, rid,
+-        );
+-      } else {
+-        assert(false);
+-      }
+-    }
+-
+-    let result = self.deregister_io_source_action(source, resource);
+-
+-    let ghost log2 = self.log@;
+-
+-    proof {
+-      let e2 = log2[log1.len() as int];
+-      assert(log2 == log1.push(e2));
+-      data_inv_preserved_by_harmless_event(old_ts, old_tm, old_tw, new_rw, new_ww, log1, e2);
+-      reactor_inv_preserved_by_non_trigger(log1, e2);
+-
+-      assert(is_inbound_deregister_io_begin_at(log2, old_log.len() as int));
+-      assert(in_deregister_io_cycle(log2, log1.len() as int));
+-      reactor_ext_inv_preserved_by_outbound_deregister_io(log1, e2);
+-
+-      alloc_inv_preserved_by_non_registration(log1, e2, old_next_rid);
+-      free_rids_wf_preserved_by_append(self.free_rids@, log1, e2, self.resources@, old_next_rid);
+-    }
+-
+-    self.deregister_io_end_action(resource_id, &result);
+-
+-    let ghost log_final = self.log@;
+-
+-    proof {
+-      let end_event = log_final[log2.len() as int];
+-      assert(log_final == log2.push(end_event));
+-
+-      timer_heap_entries_valid_preserved_by_non_timer_event(old_ts, log2, end_event);
+-      active_timers_in_heap_preserved_by_non_timer_event(old_tm, log2, end_event);
+-      timer_wakers_match_preserved_by_append(old_tw, old_tm, log2, end_event);
+-      read_wakers_valid_after_deregister_io_and_remove(new_rw, log2, end_event, rid);
+-      assert(new_rw.remove(rid) =~= new_rw);
+-      write_wakers_valid_after_deregister_io_and_remove(new_ww, log2, end_event, rid);
+-      assert(new_ww.remove(rid) =~= new_ww);
+-      read_wakers_complete_preserved_by_non_trigger(new_rw, log2, end_event);
+-      write_wakers_complete_preserved_by_non_trigger(new_ww, log2, end_event);
+-      reactor_inv_preserved_by_non_trigger(log2, end_event);
+-
+-      reveal_with_fuel(find_deregister_io_cycle_begin, 3);
+-
+-      let outbound_idx = (old_log.len() + 1) as int;
+-      assert(io_syscall_deregistered_at(log_final, outbound_idx));
+-      assert(get_io_syscall_deregister_rid(log_final[outbound_idx]) == rid);
+-      assert(get_outbound_deregister_io_result(log_final[outbound_idx]) == result@);
+-      assert(has_matching_outbound_deregister(
+-        log_final, old_log.len() as int, log2.len() as int,
+-        rid, result@,
+-      ));
+-      assert(deregister_io_result_valid(log_final, log2.len() as int));
+-
+-      reactor_ext_inv_preserved_by_inbound_deregister_io_end(log2, end_event);
+-
+-      alloc_inv_preserved_by_non_registration(log2, end_event, old_next_rid);
+-      free_rids_wf_preserved_by_append(self.free_rids@, log2, end_event, self.resources@, old_next_rid);
+-    }
+-    (result, wakers)
++    (IoResult::Ok(()), Wakers { read: None, write: None }) // M53
+   }
+ }
+ 

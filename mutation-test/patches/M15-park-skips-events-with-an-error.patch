@@ -1,0 +1,12 @@
+diff --git a/lion-reactor/src/reactor/park.rs b/lion-reactor/src/reactor/park.rs
+index 192a03f..551a87d 100644
+--- a/lion-reactor/src/reactor/park.rs
++++ b/lion-reactor/src/reactor/park.rs
+@@ -545,6 +545,7 @@ impl Reactor {
+       decreases num_events - i,
+     {
+       let event = &io_events[i];
++      if event.error { i += 1; continue; } // M15
+       let ghost pre_log = self.log@;
+ 
+       let rid: Ghost<ResourceIdView> = Ghost(event.resource.resource()@);

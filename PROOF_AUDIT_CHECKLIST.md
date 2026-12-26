@@ -44,12 +44,10 @@
       to its declared trust category (utility whole-module glue / type wrappers / OS
       boundary), that it contains **no verus!{} proof code counted as verified**, and
       no undisclosed executable logic.
-- [ ] Inventory `#[verifier::exec_allows_no_decreases_clause]` (currently 2 sites: the
-      drain loop in executor's `pop_injection`, and `TimerPlaces::new` in the timer wheel): an exec loop is allowed to skip its
-      termination proof — for a liveness project this is a sensitive point. Every site
-      must have a comment stating its termination argument (the first one relies on the
-      injection queue being finite / the injection schedule, an implicit assumption
-      that must be written down both in the comment and in TCB_and_limitations.md).
+- [ ] `tools/check_source.py` passes: every loop and recursion that Verus reads is proven to end, except those on its list
+      (`ENDS_UNPROVEN`, now `Executor::pop_injection` and `Readiness::clear`). Check that `TCB_and_limitations.md` argues why each of these ends.
+- [ ] The same script lists every `cfg` mark, as the compiler may read other code than Verus there. Check that each on its list
+      (`ALLOWED_CFG`) is harmless, and that each `use` line only for Verus changes no name that code which runs uses.
 - [ ] `grep -rn "Ghost::assume_new"` returns empty (ghost values must be legitimately
       constructed via Ghost(..)).
 - [ ] Full unsafe inventory (not just slab): `grep -rn "unsafe" <crate>/src`.
@@ -60,7 +58,7 @@
       warnings is the #1 source of the "sloppy mistakes" impression.
 - [ ] Baseline numbers agree three ways: verify output vs TCB_and_limitations.md vs
       README. Mismatched numbers mean someone changed something without updating the docs.
-- [ ] **Mutation regression**: `cd mutation-test && ./run.sh` — expected: M01–M09 all
+- [ ] **Mutation regression**: `cd mutation-test && ./run.sh` — expected: all M mutants
       CAUGHT, C1/C3 SURVIVED, C2 CAUGHT (see the baseline in
       mutation-test/results/matrix.md). Any deviation = some refactor weakened an
       invariant or moved a trust boundary; investigate immediately.

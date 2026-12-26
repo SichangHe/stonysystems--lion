@@ -1,0 +1,11 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -788,7 +788,7 @@
+   {
+     let grant = self.take_all();
+     if grant.n() > 0 {
+-      self.owner.semaphore().give_back(grant);
++      self.owner.semaphore().forget(grant);
+     }
+   }
+ 

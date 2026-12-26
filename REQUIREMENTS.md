@@ -40,7 +40,7 @@ conclusions, not absolute numbers" for what is expected to reproduce.
 
 | | |
 |---|---|
-| OS | Linux x86_64 or macOS arm64/x86_64 (`setup.sh` aborts on anything else). The experiments were only ever run on Linux. |
+| OS | Linux x86_64 or macOS arm64/x86_64 (`setup.sh` aborts on anything else). The experiments were only ever run on Linux. Lion does not compile for 32-bit systems. |
 | Memory | **≥ 16 GB.** Every step but one peaks below 2 GB; the micro benchmark's timer panels reach ~10 GB in a single process — see §4. |
 | Disk | ~10 GB all told — see §4. |
 | Cores | No minimum. Measurement wall time is set by the protocol, not by core count (§4), so more cores buy build time only. The micro benchmark's multi-thread panels use at most 4 runtime threads. |

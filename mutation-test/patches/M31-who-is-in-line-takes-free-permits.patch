@@ -1,0 +1,11 @@
+--- a/lion-utility/src/sync/semaphore.rs
++++ b/lion-utility/src/sync/semaphore.rs
+@@ -455,7 +455,7 @@
+       !(r is NeedsWaker),
+       self.may_say(waits, n, r),
+   {
+-    if waits.is_none() {
++    if n > 0 {
+       match self.try_take(n) {
+         Ok(grant) => return Step::Has(grant),
+         Err(TryAcquireError::Closed) => return Step::Closed,
