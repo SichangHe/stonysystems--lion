@@ -7,7 +7,7 @@ use lion_framework_spec::local_liveness::*;
 verus! {
 
 // TICK_POLLS_IF_RUNNABLE: If the FIFO queue is non-empty at Tick::Begin,
-// then a PollTask occurs before Tick::End.
+// then a PollTask occurs before Tick::End, or the worker sees that a task was stolen.
 //
 // Trigger is non-prophetic: only checks queue state at tick begin.
 
@@ -16,7 +16,7 @@ pub open spec fn trigger_fn(l: Log, i: int) -> bool {
 }
 
 pub open spec fn response_fn(l: Log, i: int, j: int) -> bool {
-  is_poll_task_at(l, j)
+  is_poll_task_at(l, j) || is_stolen_at(l, j)
 }
 
 pub open spec fn timely_fn(l: Log, i: int, j: int) -> bool {

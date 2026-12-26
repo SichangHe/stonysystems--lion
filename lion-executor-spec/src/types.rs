@@ -5,6 +5,9 @@ verus! {
 
 pub type TID = nat;
 
+/// Which worker.
+pub type WorkerId = int;
+
 pub struct TaskView {
   pub id: TID,
 }

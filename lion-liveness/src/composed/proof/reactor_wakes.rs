@@ -1,7 +1,7 @@
 use vstd::prelude::*;
 use crate::composed::spec::alignment::*;
 use crate::composed::spec::assumptions::*;
-use crate::composed::spec::runtime::{RuntimeState, Wid};
+use crate::composed::spec::runtime::{RuntimeState, WorkerId};
 use crate::composed::spec::state::*;
 use crate::composed::spec::theorem::{one_tick_of, task_logs_fit, worker_logs_grow};
 use crate::composed::spec::types::TaskId;
@@ -70,7 +70,7 @@ pub open spec fn rounds_without(s: WorkerView, s2: WorkerView, tid: TaskId, n: n
 
 /// What it says: a tick of the theorem in which tid is not polled is such a round. Why: a task's log grows only when
 /// the task is polled.
-pub proof fn tick_without_poll_is_a_round(s: RuntimeState, s2: RuntimeState, w: Wid, tid: TaskId)
+pub proof fn tick_without_poll_is_a_round(s: RuntimeState, s2: RuntimeState, w: WorkerId, tid: TaskId)
   requires
     s.has_worker(w),
     one_tick_of(s, s2, w, tid),
@@ -121,7 +121,7 @@ pub proof fn rounds_count(s: WorkerView, s2: WorkerView, tid: TaskId, n: nat)
 
 /// What it says: the reactor registered a timer at r. Nobody took it away, and the reactor looked at the clock often enough. So
 /// it called the waker. Why: one of these looks showed the deadline, and then the reactor calls the waker in the same round.
-proof fn timer_fires(l: rl::Log, r: int, n: nat)
+pub proof fn timer_fires(l: rl::Log, r: int, n: nat)
   requires
     reactor_inv(l),
     0 <= r < l.len() && rl::is_succ_register_timer_at(l, r),
@@ -163,7 +163,7 @@ proof fn latest_waker_is(l: rl::Log, r: int, reading: bool, before: int) -> (at:
 /// and not that of a task that waits for the other direction. Why: the reactor calls the latest waker of the direction that got
 /// ready, and that is ours.
 #[verifier::rlimit(50)]
-proof fn socket_wakes(l: rl::Log, r: int, reading: bool)
+pub proof fn socket_wakes(l: rl::Log, r: int, reading: bool)
   requires
     reactor_inv(l),
     rl::is_succ_set_waker_at(l, r) && is_for(l[r], reading),

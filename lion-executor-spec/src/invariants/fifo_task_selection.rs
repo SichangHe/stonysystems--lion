@@ -31,4 +31,45 @@ pub open spec fn fifo_task_selection() -> ActionSafety<Log> {
   }
 }
 
+/// A thief takes at least one task and at most all, and always the first ones. So a steal moves every other waiting entry forward.
+pub open spec fn stolen_were_first(l: Log, i: int) -> bool {
+  let q = fifo_queue_at(l, i);
+  l[i] matches ExecutorEvent::Queue(QueueEvent::StolenBy { ids, .. }) && 1 <= ids.len() <= q.len()
+    && ids == q.subrange(0, ids.len() as int)
+}
+
+pub open spec fn thieves_take_the_first() -> ActionSafety<Log> {
+  ActionSafety {
+    acceptance: |l: Log, i: int| is_stolen_at(l, i),
+    validity: |l: Log, i: int| stolen_were_first(l, i),
+  }
+}
+
+/// In this tick, before i, the worker looked and found its queue empty.
+pub open spec fn found_empty_in_tick(l: Log, i: int) -> bool {
+  exists |p: int| 0 <= p < i && #[trigger] is_found_empty_at(l, p) && no_tick_begin_between(l, p, i)
+}
+
+/// A worker steals only after it found its queue empty, in the same tick. Others may join its queue while it steals.
+pub open spec fn steals_when_empty() -> ActionSafety<Log> {
+  ActionSafety {
+    acceptance: |l: Log, i: int| is_theft_at(l, i),
+    validity: |l: Log, i: int| found_empty_in_tick(l, i),
+  }
+}
+
+/// Right after a worker logs a steal, it logs the poll of the first task that it stole. This task was never in its queue, so the poll takes
+/// nothing out of it.
+pub open spec fn first_stolen_is_polled(l: Log, i: int) -> bool {
+  l[i] matches ExecutorEvent::Queue(QueueEvent::StolenFrom { first, .. })
+    && (i + 1 < l.len() ==> is_poll_task_at(l, i + 1) && get_poll_task_id(l[i + 1]) == first && get_poll_consumed(l[i + 1]) == 0)
+}
+
+pub open spec fn stolen_task_runs_next() -> ActionSafety<Log> {
+  ActionSafety {
+    acceptance: |l: Log, i: int| is_theft_at(l, i),
+    validity: |l: Log, i: int| first_stolen_is_polled(l, i),
+  }
+}
+
 }

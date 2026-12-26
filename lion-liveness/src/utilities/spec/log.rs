@@ -108,12 +108,14 @@ proof fn empty_log_waits_for_nothing()
   reveal_with_fuel(find_last_poll_begin, 3);
 }
 
+spec fn seven() -> RID { ResourceId { worker: 0, number: 7 } }
+
 spec fn begins() -> UtilityEvent { UtilityEvent::Inbound(InboundCall::Poll { result: None }) }
 
 spec fn pending() -> UtilityEvent { UtilityEvent::Inbound(InboundCall::Poll { result: Some(PollResult::Pending) }) }
 
 spec fn sets(interest: Interest) -> UtilityEvent {
-  UtilityEvent::Outbound(OutboundCall::SetWaker { resource_id: 7, interest, result: Some(()) })
+  UtilityEvent::Outbound(OutboundCall::SetWaker { resource_id: seven(), interest, result: Some(()) })
 }
 
 /// A second waker for writing leaves the one for reading alone. A second one for reading, or a drop of the socket, does not.
@@ -129,16 +131,16 @@ proof fn what_ends_the_wait_for_a_socket()
     }),
     ({
       let l = seq![
-        begins(), sets(Interest::Readable), UtilityEvent::Outbound(OutboundCall::DeregisterIo { resource_id: 7 }), pending(),
+        begins(), sets(Interest::Readable), UtilityEvent::Outbound(OutboundCall::DeregisterIo { resource_id: seven() }), pending(),
       ];
       !has_active_wakeup_source(l, 3)
     }),
 {
   reveal_with_fuel(find_last_poll_begin, 5);
   let l = seq![begins(), sets(Interest::Readable), sets(Interest::ReadableWritable), pending()];
-  assert(sets_waker(l[2], 7, true));
+  assert(sets_waker(l[2], seven(), true));
   let l3 = seq![
-    begins(), sets(Interest::Readable), UtilityEvent::Outbound(OutboundCall::DeregisterIo { resource_id: 7 }), pending(),
+    begins(), sets(Interest::Readable), UtilityEvent::Outbound(OutboundCall::DeregisterIo { resource_id: seven() }), pending(),
   ];
   assert(is_deregister_io(l3[2]));
   assert forall |t: int, reading: bool| !#[trigger] waits_for_socket(l3, t, reading, 3) by {
@@ -150,8 +152,8 @@ proof fn what_ends_the_wait_for_a_socket()
 proof fn what_ends_the_wait_for_a_timer()
   ensures
     ({
-      let timer = UtilityEvent::Outbound(OutboundCall::RegisterTimer { resource_id: 7, deadline: 10 });
-      let drops = UtilityEvent::Outbound(OutboundCall::DeregisterTimer { resource_id: 7, result: false });
+      let timer = UtilityEvent::Outbound(OutboundCall::RegisterTimer { resource_id: seven(), deadline: 10 });
+      let drops = UtilityEvent::Outbound(OutboundCall::DeregisterTimer { resource_id: seven(), result: false });
       &&& waits_for_timer(seq![begins(), timer, pending()], 1, 2)
       &&& !waits_for_timer(seq![begins(), timer, drops, pending()], 1, 3)
       &&& !waits_for_timer(seq![begins(), timer, pending(), begins(), pending()], 1, 4)
@@ -159,10 +161,10 @@ proof fn what_ends_the_wait_for_a_timer()
     }),
 {
   reveal_with_fuel(find_last_poll_begin, 6);
-  let timer = UtilityEvent::Outbound(OutboundCall::RegisterTimer { resource_id: 7, deadline: 10 });
-  let drops = UtilityEvent::Outbound(OutboundCall::DeregisterTimer { resource_id: 7, result: false });
+  let timer = UtilityEvent::Outbound(OutboundCall::RegisterTimer { resource_id: seven(), deadline: 10 });
+  let drops = UtilityEvent::Outbound(OutboundCall::DeregisterTimer { resource_id: seven(), result: false });
   let l = seq![begins(), timer, drops, pending()];
-  assert(is_deregister_timer(l[2]) && get_resource_id(l[2]) == Some(7nat));
+  assert(is_deregister_timer(l[2]) && get_resource_id(l[2]) == Some(seven()));
 }
 
 }
