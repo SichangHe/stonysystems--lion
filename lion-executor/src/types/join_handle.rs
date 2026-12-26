@@ -116,13 +116,13 @@ const ABORTED: u8 = 2;
 pub(crate) struct Shared<T> {
   id: AtomicUsize,
   /// `STARTED` and `ABORTED`.
-  flags: AtomicU8,
+  pub(crate) flags: AtomicU8,
   finished: AtomicBool,
   stage: Mutex<Stage<T>>,
 }
 
 /// No code of the task, and no wake, runs under a lock of this file.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -159,15 +159,20 @@ impl<T> Shared<T> {
     JoinHandle { shared: self, task, is_taken: false }
   }
 
-  fn cancelled(&self) -> JoinError {
+  pub(crate) fn is_finished(&self) -> bool {
+    self.finished.load(Ordering::Acquire)
+  }
+
+  pub(crate) fn cancelled(&self) -> JoinError {
     JoinError { id: Id(self.id()), panic: None }
   }
 
-  fn panicked(&self, payload: PanicPayload) -> JoinError {
+  pub(crate) fn panicked(&self, payload: PanicPayload) -> JoinError {
     JoinError { panic: Some(Mutex::new(payload)), ..self.cancelled() }
   }
 
-  fn finish(&self, result: Result<T, JoinError>) {
+  /// Only the first call counts.
+  pub(crate) fn finish(&self, result: Result<T, JoinError>) {
     let mut stage = lock(&self.stage);
     self.finished.store(true, Ordering::Release);
     if let Stage::Running(waker) = &mut *stage {
@@ -274,7 +279,7 @@ impl<T> JoinHandle<T> {
   }
 
   pub fn is_finished(&self) -> bool {
-    self.shared.finished.load(Ordering::Acquire)
+    self.shared.is_finished()
   }
 
   /// Wakes `waker` when the task has finished, at once if it has already.
@@ -303,7 +308,7 @@ impl<T: 'static> JoinHandle<T> {
 
 /// Wakes the task only if it has started: before, it is in the queue anyway, and as a new task it must not be
 /// woken (see `TaskRef::accepted`). If this does not see `STARTED`, the first poll sees `ABORTED`.
-fn abort(flags: &AtomicU8, task: &Option<Waker>) {
+pub(crate) fn abort(flags: &AtomicU8, task: &Option<Waker>) {
   // Before the wake: the poll that follows it must see this.
   let is_started = flags.fetch_or(ABORTED, Ordering::AcqRel) & STARTED != 0;
   if let (true, Some(task)) = (is_started, task) {

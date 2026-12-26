@@ -366,8 +366,11 @@ theorems:
   the socket inside the call, or wait for the task outside of `block_in_place`.
 - **`Handle::current()` and `block_in_place` panic as Tokio's do**: the first outside of any runtime (`try_current` gives an error), the second in a
   runtime of one thread. Unlike Tokio's, `block_in_place` also panics in destructors that run as such a runtime is dropped.
-- **A task of `spawn_local` stays**, also when the runtime of several threads is gone, until its thread ends. `LocalSet` keeps nothing: its tasks
-  are those of `spawn_local`, and do not end with the set.
+- **A `LocalSet` belongs to the thread and runtime that first run it**; in others it panics, where Tokio's may move. Until its first
+  `run_until` or `block_on` it keeps its tasks. Then they go into the queue of that thread's executor, and run whenever that runs, also
+  while nobody waits in the set. Dropping the set drops their futures at once. `lion-executor/src/local_set.rs`, plain Rust, does this;
+  `lion/tests/local_set.rs` tests it. To the proofs, such a task is any other that ends when it is cancelled. A task of
+  `spawn_local` without a set stays, also when the runtime of several threads is gone, until its thread ends.
 - **Each worker watches only its own sockets and timers.** While one task runs for long without a pause, no socket of its worker is
   looked at: tasks on other workers that wait for such a socket wait as well. So give long work to `spawn_blocking`, which has
   threads of its own. `block_in_place` does not help: its worker waits until the closure is done.
@@ -703,6 +706,7 @@ Plain Rust that Verus does not check (`src/types/{task_raw,waker}.rs`, `src/tls.
 - The `RawWaker` vtable and `CURRENT_TASK`: a data pointer stands for one `TaskRef`.
 - The vtable functions behind the leaves above, and `block_on`.
 - `src/workers.rs`: which worker gets a new task or socket.
+- `src/local_set.rs`: `LocalSet`.
 - `src/stand_in.rs`: `Handle::block_on`, and the further workers for it and for `Handle::spawn` in `block_in_place`.
 - `src/lib.rs`: `block_on_beside`, the `block_on` of a runtime of several threads.
 - `src/current.rs`: which runtime is the current one, also of `Handle::current`. It shares each reactor of the thread through an
