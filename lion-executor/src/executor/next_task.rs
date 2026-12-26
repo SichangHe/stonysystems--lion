@@ -79,6 +79,7 @@ impl Executor {
   /// Ends the poll of the last turn, if there was one, and takes the task for the next, both in one hold of the lock. That
   /// is the first task in the queue, if there is one, and only if the tick still `wants_next`. If the last poll panicked,
   /// continues the panic instead.
+  #[verifier::spinoff_prover]
   pub fn next_task(&mut self, ended: Option<Ended>, wants_next: bool) -> (ret: Option<Turn>)
     requires
       match ended {

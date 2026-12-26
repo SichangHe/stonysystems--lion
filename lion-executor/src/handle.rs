@@ -14,8 +14,8 @@ fn spawn(worker: &WorkerRef, new: NewTask) -> (refused: Option<LiveTask>)
 {
   let ctx = worker.ctx();
   match ctx.queue().push_new(new) {
-    Ok(joined) => {
-      ctx.tell(joined);
+    Ok((joined, n_waiting)) => {
+      ctx.tell(joined, n_waiting);
       None
     },
     Err(task) => Some(task),

@@ -191,7 +191,7 @@ pub proof fn inv_after_look(pre: Executor, post: Executor)
 pub proof fn state_after_quiet_event(pre: Executor, post: Executor, e: ExecutorEvent)
   requires
     pre.state_ok(pre.queue()) && !ends_with_theft(pre.log@),
-    post == (Executor { log: post.log, sleep: post.sleep, reactor: post.reactor, ..pre }),
+    post == (Executor { log: post.log, sleep: post.sleep, reactor: post.reactor, may_steal: post.may_steal, ..pre }),
     post.sleep@.id() == pre.sleep@.id(),
     post.log@ == pre.log@.push(e),
     !is_poll_task(e) && !is_news(e),

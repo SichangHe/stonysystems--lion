@@ -146,7 +146,7 @@ impl Executor {
     turn
   }
 
-  /// Tries all other workers once, from a random one on. Gives the first stolen task for its poll.
+  /// If the last look saw a task: tries all other workers once, from a random one on. Gives the first stolen task for its poll.
   fn steal(&mut self) -> (next: Option<Turn>)
     requires
       old(self).inv() && old(self).found_empty(),
@@ -162,7 +162,8 @@ impl Executor {
         None => final(self).inv() && final(self).log == old(self).log,
       },
   {
-    if self.steal_limit == 0 { return None; }
+    if self.steal_limit == 0 || !self.may_steal { return None; }
+    self.may_steal = false;
     let n = self.me.n_workers();
     if n < 2 { return None; }
     self.random = next_random(self.random);
@@ -200,7 +201,7 @@ impl Executor {
     false
   }
 
-  /// `next_task`. If the queue is empty, tries to steal.
+  /// `next_task`. If the queue is empty, it may steal.
   pub fn next_turn(&mut self, ended: Option<Ended>, wants_next: bool) -> (next: Option<Turn>)
     requires
       match ended {
@@ -234,6 +235,8 @@ impl Executor {
         found_empty_ends(l, l, l1);
       }
     }
+    // The poll takes away the mark with which a thief must look: rule 4 of `crew.rs`.
+    if next.is_some() { self.may_steal = false; }
     if next.is_some() || !wants_next { return next; }
     let next = self.steal();
     proof { if next is Some { grows_trans(l, l1, self.log@, in_loop(), in_loop()); } }
