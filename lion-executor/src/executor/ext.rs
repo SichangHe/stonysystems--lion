@@ -42,11 +42,6 @@ executor_log_action! {
     ExecutorEvent::Outbound(OutboundCall::Park)
 }
 
-executor_log_action! {
-  pub(super) fn found_empty_action(&mut self) =>
-    ExecutorEvent::Queue(QueueEvent::FoundEmpty)
-}
-
 verus! {
 
 impl Executor {

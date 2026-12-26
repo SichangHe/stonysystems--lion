@@ -59,6 +59,7 @@ ALLOWED_CFG = [
 # (file, the function). `TCB_and_limitations.md` argues why each ends.
 ENDS_UNPROVEN = [
     ("lion-reactor/src/readiness.rs", "pub fn clear(&self, seen: u32, bit: u32)"),
+    ("lion-executor/src/types/task.rs", "pub fn wake_by_ref(&self, Tracked(one): Tracked<OneWake>) -> (r: Tracked<WakeNoted>)"),
 ]
 
 SKIPPED = re.compile(

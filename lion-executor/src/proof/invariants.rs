@@ -140,7 +140,7 @@ pub open spec fn executor_inv(l: Log, per_tick: nat) -> bool {
   &&& action_safety_satisfied(valid_task_polling(), l)
   &&& action_safety_satisfied(fifo_task_selection(), l)
   &&& action_safety_satisfied(finds_what_waits(), l)
-  // No code steals yet, so today these two say nothing.
+  // No code steals yet, so the logs name no steal.
   &&& action_safety_satisfied(thieves_take_the_first(), l)
   &&& action_safety_satisfied(steals_when_empty(), l)
 }

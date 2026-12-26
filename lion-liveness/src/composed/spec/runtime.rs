@@ -10,8 +10,9 @@ use crate::reactor::spec::log::Log as ReactorLog;
 use crate::utilities::spec::log::Log as TaskLog;
 
 // A runtime with any number of workers. Each worker has its own queue, reactor, tasks, and logs. There is no log of
-// all workers together, so nothing says in what order events of two workers came. Workers number their
-// tasks on their own, so a `TaskId` means something only together with its worker.
+// all workers together, so nothing says in what order events of two workers came. Each worker has its own map of tasks here, so
+// a `TaskId` is looked up together with its worker. In the code, all workers take their IDs from one source, which gives none
+// twice. This theorem does not need that.
 //
 // The thread that calls `block_on` is no worker, and is not in here. Its future is no task.
 
