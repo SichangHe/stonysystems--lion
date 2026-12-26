@@ -12,7 +12,7 @@ lion-framework-spec = { path = "../lion-framework-spec", package = "lion-framewo
 lion-reactor-spec = { path = "../lion-reactor-spec", package = "lion-reactor-spec" }
 lion-utility-spec = { path = "../lion-utility/lion-utility-spec", package = "lion-utility-spec" }
 lion-timer-wheel = { path = "../lion-timer-wheel", package = "lion-timer-wheel" }
-mio = { version = "1.0", features = ["os-poll", "net"] }
+mio = { version = "1.2.1", features = ["os-poll", "os-ext", "net"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ["cfg(verus_keep_ghost)"] }

@@ -1,8 +1,6 @@
-// Trusted glue: yield_now — cooperatively defer the current task once. Plain Rust
-// over the executor's defer mechanism; verus::trusted under Verus.
+// Trusted glue: `yield_now` lets the other tasks run once. It wakes the waker of whoever polls it.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use lion_executor::tls;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -18,12 +16,13 @@ struct YieldNow {
 impl Future for YieldNow {
   type Output = ();
 
-  fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+  fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
     if self.yielded {
       Poll::Ready(())
     } else {
       self.yielded = true;
-      tls::defer_current();
+      // The caller's waker: it may be of a part of the task, as in `FuturesUnordered`.
+      cx.waker().wake_by_ref();
       Poll::Pending
     }
   }

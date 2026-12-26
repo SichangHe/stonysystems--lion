@@ -1,7 +1,8 @@
 use std::future::Future;
 use std::sync::Arc;
 use crate::collections::MpscSender;
-use crate::types::{JoinHandle, NewTask, WakeCtx};
+use crate::types::join_handle::{Joined, Shared};
+use crate::types::{waker_of, JoinHandle, NewTask, WakeCtx};
 
 #[derive(Clone)]
 pub(crate) struct InnerHandle {
@@ -15,10 +16,12 @@ impl InnerHandle {
   }
 
   pub fn spawn<T: Send + 'static>(&self, future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
-    let (handle, sender) = JoinHandle::new();
-    let future = async move { sender.complete(future.await) };
-    self.injection_queue.send(NewTask::new(future, self.ctx.clone()));
+    let shared = Shared::new();
+    let task = NewTask::new(Joined::new(future, shared.clone()), self.ctx.clone());
+    let waker = waker_of(task.task());
+    shared.name_after(&waker);
+    self.injection_queue.send(task);
     self.ctx.interrupt.wake();
-    handle
+    shared.handle(Some(waker))
   }
 }

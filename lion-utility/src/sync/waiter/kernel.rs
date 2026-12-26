@@ -70,10 +70,12 @@ pub open spec fn well_formed(k: WaiterKernel) -> bool {
 }
 
 impl WaiterKernel {
-  pub fn new() -> (k: WaiterKernel)
+  pub const fn new() -> (k: WaiterKernel)
     ensures
       well_formed(k),
       k.log@ == Seq::<UtilityEvent<SyncMethod, ()>>::empty(),
+      k.permit == 0 && k.init@ == 0,
+      k.queue@.len() == 0,
   {
     let k = WaiterKernel { permit: 0, queue: Vec::new(), log: Ghost(Seq::empty()), init: Ghost(0) };
     proof {
@@ -88,6 +90,8 @@ impl WaiterKernel {
     ensures
       well_formed(k),
       k.log@ == Seq::<UtilityEvent<SyncMethod, ()>>::empty(),
+      k.permit == p && k.init@ == p,
+      k.queue@.len() == 0,
   {
     let k = WaiterKernel { permit: p, queue: Vec::new(), log: Ghost(Seq::empty()), init: Ghost(p as int) };
     proof {
@@ -107,6 +111,8 @@ impl WaiterKernel {
     ensures
       well_formed(*final(self)),
       ok == (old(self).permit > 0),
+      final(self).queue@ == old(self).queue@ && final(self).init == old(self).init,
+      final(self).permit == if ok { (old(self).permit - 1) as u64 } else { old(self).permit },
       final(self).log@ == if ok {
         old(self).log@ + wait_segment(0, WaitOutcome::Ready)
       } else {
@@ -135,6 +141,10 @@ impl WaiterKernel {
     ensures
       well_formed(*final(self)),
       (a is Ready) <==> (old(self).permit > 0),
+      a matches WaitAction::Park(wid) ==> wid == id,
+      final(self).init == old(self).init,
+      final(self).permit == if a is Ready { (old(self).permit - 1) as u64 } else { old(self).permit },
+      final(self).queue@ == if a is Ready { old(self).queue@ } else { old(self).queue@.push(id) },
       final(self).log@ == old(self).log@ + wait_segment(id as int,
         if a is Ready { WaitOutcome::Ready } else { WaitOutcome::Park }),
   {
@@ -171,6 +181,11 @@ impl WaiterKernel {
       well_formed(*final(self)),
       final(self).log@ == old(self).log@ + signal_segment(notifier as int,
         match a { SignalAction::Woke(wid) => SignalOutcome::Woke(wid as int), SignalAction::Stored => SignalOutcome::Stored }),
+      (a is Woke) <==> old(self).queue@.len() > 0,
+      final(self).init == old(self).init,
+      final(self).permit == if a is Woke { old(self).permit } else { (old(self).permit + 1) as u64 },
+      a matches SignalAction::Woke(wid) ==> wid == old(self).queue@[0] && final(self).queue@ == old(self).queue@.drop_first(),
+      a is Stored ==> final(self).queue@ == old(self).queue@,
   {
     let ghost old_log = self.log@;
     let ghost old_q = self.queue@;

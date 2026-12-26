@@ -15,7 +15,8 @@ pub use lion_macro::test;
 pub mod task {
   pub use lion_utility_verified::yield_now;
   pub use crate::spawn_blocking;
-  pub use crate::JoinHandle;
+  pub use crate::{JoinError, JoinHandle};
+  pub use lion_executor::{AbortHandle, Id};
 
   // Trusted compat glue: a LocalSet API mirroring tokio's surface so the SAME
   // source can run on Lion. Lion is current-thread (thread-per-core), so a task
@@ -70,13 +71,23 @@ pub mod task {
   // it on an isolated scoped thread so that a nested block_on inside the closure
   // gets its own runtime/TLS and cannot perturb this worker's executor queues.
   // The worker thread blocks on the join, which is exactly block_in_place's
-  // contract (this worker is given over to blocking work).
+  // contract (this worker is given over to blocking work). A socket of this
+  // worker that has to wait there gives an error, as no event of it can come.
+  // If the closure panics, that panic goes on here.
   pub fn block_in_place<F, R>(f: F) -> R
   where
     F: FnOnce() -> R + Send,
     R: Send,
   {
-    std::thread::scope(|s| s.spawn(f).join().unwrap())
+    let stand_still = lion_reactor::StandStill::new();
+    std::thread::scope(|s| {
+      s.spawn(move || {
+        stand_still.note();
+        f()
+      })
+      .join()
+      .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
   }
 }
 
@@ -138,19 +149,20 @@ pub mod runtime {
   }
 
   pub struct Builder {
-    num_threads: usize,
+    /// `None` for all on the thread that calls `block_on`.
+    num_threads: Option<usize>,
   }
 
   impl Builder {
     pub fn new_current_thread() -> Self {
-      Self { num_threads: 1 }
+      Self { num_threads: None }
     }
 
     pub fn new_multi_thread() -> Self {
       let num_cpus = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
-      Self { num_threads: num_cpus }
+      Self { num_threads: Some(num_cpus) }
     }
 
     pub fn enable_all(&mut self) -> &mut Self {
@@ -169,17 +181,20 @@ pub mod runtime {
       self
     }
 
+    /// For `new_multi_thread`; without effect for `new_current_thread`. Counts the thread that calls `block_on`, so it
+    /// starts `n - 1`: Tokio starts `n`. Panics if `n` is 0.
+    #[track_caller]
     pub fn worker_threads(&mut self, n: usize) -> &mut Self {
-      self.num_threads = n;
+      assert!(n > 0, "Worker threads cannot be set to 0");
+      self.num_threads = self.num_threads.map(|_| n);
       self
     }
 
     pub fn build(&mut self) -> std::io::Result<RuntimeInstance> {
-      if self.num_threads <= 1 {
-        Ok(RuntimeInstance::Single(Runtime::new()?))
-      } else {
-        Ok(RuntimeInstance::Multi(MultiRuntime::new(self.num_threads)?))
-      }
+      Ok(match self.num_threads {
+        None => RuntimeInstance::Single(Runtime::new()?),
+        Some(n) => RuntimeInstance::Multi(MultiRuntime::new(n)?),
+      })
     }
   }
 
@@ -196,6 +211,8 @@ pub mod runtime {
       }
     }
 
+    /// Of the thread that calls `block_on`, also with several threads: its tasks run there, and only while somebody is
+    /// inside `block_on` (see `MultiRuntime`). To spread tasks, use `MultiRuntime::handle`.
     pub fn handle(&self) -> &crate::Handle {
       match self {
         RuntimeInstance::Single(rt) => rt.handle(),

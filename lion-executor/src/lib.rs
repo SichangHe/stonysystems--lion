@@ -14,9 +14,11 @@ mod framework;
 mod spec;
 mod proof;
 pub mod types;
+mod current;
 mod handle;
 pub mod tls;
 pub mod blocking;
+pub mod coop;
 
 use std::future::Future;
 use std::pin::pin;
@@ -25,9 +27,10 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use lion_reactor::Reactor;
 use config::RuntimeConfig;
+use current::Built;
 use handle::InnerHandle;
 use collections::mpsc_queue;
-use types::{NewTask, ReactorGuard, WakeCtx};
+use types::{NewTask, WakeCtx};
 use executor::Executor;
 
 #[derive(Clone)]
@@ -41,14 +44,11 @@ impl ExecutorHandle {
   }
 }
 
-thread_local! {
-  static CURRENT_HANDLE: RefCell<Option<ExecutorHandle>> = RefCell::new(None);
-}
-
 pub struct Runtime {
   executor: RefCell<Box<Executor>>,
   handle: ExecutorHandle,
-  _guard: ReactorGuard,
+  /// Dropped last.
+  built: Built,
 }
 
 impl Runtime {
@@ -78,18 +78,14 @@ impl Runtime {
     interrupt_handle,
     config,
   ));
-  let guard = executor.enter();
   let inner_handle = InnerHandle::new(injection_sender, executor.wake_ctx.clone());
   let handle = ExecutorHandle { inner: inner_handle };
 
-  CURRENT_HANDLE.with(|h| {
-    *h.borrow_mut() = Some(handle.clone());
-  });
-
+  let built = Built::new(handle.clone(), executor.reactor.share());
   Ok(Runtime {
     executor: RefCell::new(executor),
     handle,
-    _guard: guard,
+    built,
   })
   }
 
@@ -97,17 +93,24 @@ impl Runtime {
   &self.handle
   }
 
+  /// # Panics
+  ///
+  /// Inside a task of this runtime, whose other tasks would stand still meanwhile. Works inside the future of
+  /// another `block_on` of it.
   pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+    // At once, not only when `future` has to wait.
+    assert!(self.executor.try_borrow_mut().is_ok(), "`block_on` inside a task of the same runtime");
+    // Before `future` is pinned, so that its destructor runs in this runtime too.
+    let _entered = self.built.enter();
     let mut future = pin!(future);
     // Stands in for `future`, which stays on this stack.
     let task = NewTask::new(std::future::ready(()), self.handle.inner.ctx.clone()).into_block_on();
 
+    let _wake_outer = WakesOuterBlockOn;
     loop {
       tls::set_block_on_woken(false);
       let poll_result = types::with_task_context(&task, |cx| future.as_mut().poll(cx));
       if let Poll::Ready(result) = poll_result {
-        // If this call is nested in another `block_on`, that one's wakes used the same flag.
-        tls::set_block_on_woken(true);
         return result;
       }
       let mut exec = self.executor.borrow_mut();
@@ -116,26 +119,38 @@ impl Runtime {
   }
 }
 
+/// If a `block_on` is nested in another one, both use the same flag for wakes. So when it ends, also
+/// by a panic, the outer one polls its future again before it sleeps.
+struct WakesOuterBlockOn;
+
+impl Drop for WakesOuterBlockOn {
+  fn drop(&mut self) {
+    tls::set_block_on_woken(true);
+  }
+}
+
 impl Drop for Runtime {
   fn drop(&mut self) {
-  // A runtime kept in a thread-local may outlive this one.
-  let _ = CURRENT_HANDLE.try_with(|h| h.take());
+  // Destructors of tasks may use timers or spawn.
+  let _entered = self.built.enter();
   self.executor.get_mut().shut_down();
   }
 }
 
 pub fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
-  CURRENT_HANDLE.with(|h| {
-  h.borrow()
-    .as_ref()
-    .expect("lion::spawn() called outside Lion runtime context")
-    .spawn(future)
-  })
+  // Not inside `with_handle`: a runtime that has ended drops `future`, and its destructor may make a runtime or spawn.
+  match current::with_handle(|handle| handle.cloned()) {
+    Some(handle) => handle.spawn(future),
+    None => {
+      // Before the panic, as it may panic, too.
+      drop(future);
+      panic!("lion::spawn() called outside Lion runtime context")
+    }
+  }
 }
 
 pub use types::JoinHandle;
-pub use types::JoinSender;
-pub use types::join_handle::JoinError;
+pub use types::join_handle::{contain, AbortHandle, Id, JoinError};
 pub use types::waker::create_reactor_waker_for_current;
 pub use blocking::spawn_blocking;
 

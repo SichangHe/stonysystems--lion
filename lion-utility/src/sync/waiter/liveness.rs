@@ -30,7 +30,7 @@ pub open spec fn waiter_module_spec() -> ModuleSpec<SyncLog> {
 // has no non-trivial liveness content of its own to prove (unlike the reactor timer/IO, whose
 // wake is downstream of a proven cause). So the pass-waker contract is genuinely an
 // ENVIRONMENTAL assumption: "a passed waker is delivered a WakeWaker". We state it, mirroring
-// lion-liveness's `wake_delivers_here`, as a SATISFIABLE single-state implication.
+// lion-liveness's `task_wake_queued_within`, as a SATISFIABLE single-state implication.
 //
 // This REPLACES the old `bounded_wake_assumption`/`wakes_within`, which was identically
 // false (unsatisfiable): `wakes_within(l,w,n) = forall l2. progress_n(l,l2,n) ==> new_wake_waker_since(l,l2,w)`

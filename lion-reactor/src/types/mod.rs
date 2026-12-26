@@ -5,7 +5,7 @@ mod io_result;
 mod resource_id;
 mod source;
 mod time;
-mod waker;
+pub(crate) mod waker;
 
 pub use interest::Interest;
 pub use interrupt_handle::{InterruptHandle, InterruptHandleInner};

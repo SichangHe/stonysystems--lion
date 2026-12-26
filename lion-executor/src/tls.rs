@@ -49,3 +49,13 @@ pub fn defer_current() {
 pub(crate) fn thread_id() -> ThreadId {
   THREAD_ID.with(|id| *id)
 }
+
+/// Whether this is the own waker of the task being polled.
+pub fn is_own_waker(waker: &std::task::Waker) -> bool {
+  with_current_task(|data| data == waker.data()).unwrap_or(false)
+}
+
+/// Whether this thread may block: no runtime polls anything here.
+pub fn may_block() -> bool {
+  CURRENT_TASK.get().is_null()
+}
