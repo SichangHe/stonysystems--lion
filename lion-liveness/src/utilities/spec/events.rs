@@ -51,7 +51,7 @@ pub enum OutboundCall {
   // of the pass-waker contract).
   PassWaker { uid: UID },
   // The waker registered on utility `uid` was invoked (fulfillment of the
-  // pass-waker contract); the owning task is enqueued to the task-wake queue.
+  // pass-waker contract); the owning task joins the local queue.
   Woken { uid: UID },
 }
 
