@@ -4,12 +4,15 @@
 //! - The count equals the references held: one per `ref` token, plus one for the live task list, which has
 //!   `owner`. Holding either keeps the allocation, so its address is not reused.
 //! - The word is atomic, and any thread may read it at any time. It changes only under the lock of the
-//!   worker's queue. While it says `Live`, the list has the task: `WordInv` holds the proof.
+//!   worker's queue. It names the owner: the worker whose list has the task. `WordInv` holds the proof. If the owner has the
+//!   mark `moving`, it stole the task and carries it to its list. PLANNED: no code steals yet, so the owner never changes.
 //! - The flags are plain. The permission to use them lies in the task's `Listed`, under that lock. They change only
 //!   as `TaskSm` allows. So no step turns a task that was woken during its poll into an idle one.
+//! - Whoever has the flags may read the header (`flags_guard_header`), also while the worker polls the task and so has
+//!   `owner`: a task that leaves the list gives its index to the last one, which may be that task.
 
 use verus_state_machines_macros::tokenized_state_machine;
-use vstd::atomic::{PermissionU8, PermissionUsize};
+use vstd::atomic::{PermissionU64, PermissionUsize};
 use vstd::invariant::{AtomicInvariant, InvariantPredicate};
 use vstd::multiset::Multiset;
 use vstd::prelude::*;
@@ -20,6 +23,7 @@ use super::task_raw::{FuturePerm, TaskHeader};
 use super::task::TaskRef;
 use lion_executor_spec::events::{How, Joined};
 use super::waker::Told;
+use super::WorkerId;
 #[cfg(verus_keep_ghost)]
 pub(super) use vstd::shared::Shared;
 /// vstd leaves the ghost type out of plain builds, where only its name is needed.
@@ -55,30 +59,87 @@ impl Flags {
   }
 }
 
-/// The word of a task that is new or in the live task list.
-pub const LIVE: u8 = 0;
-/// The task finished, or its executor went away before it did. Wakes do nothing.
-pub const DONE: u8 = 1;
-/// The task stands in for `block_on`'s future, which no queue holds.
-pub const BLOCK_ON: u8 = 2;
+/// Which worker's live task list has a task.
+pub ghost struct Place {
+  pub owner: WorkerId,
+  /// The owner stole the task, and has not put it into its list yet.
+  pub moving: bool,
+}
 
-/// What the word says.
+/// What the word says. In memory a `Place` is: 16 bits for the owner, then one for the mark. The next two are 0, and the rest is not used.
 pub ghost enum Word {
-  /// Spawned, and not yet in the live task list. Nobody wakes it.
-  New,
-  Live,
+  /// Spawned, and not yet in the live task list. Nobody wakes it. It says already where it will be.
+  New(Place),
+  At(Place),
   Done,
-  BlockOn,
+  /// Stands in for the future of the `block_on` on this worker's thread.
+  BlockOn(WorkerId),
+}
+
+const MOVING: u64 = 0x1_0000;
+/// The task finished, or its executor went away before it did. Wakes do nothing.
+pub const DONE: u64 = 0x2_0000;
+/// The task stands in for `block_on`'s future, which no queue holds. 16 bits name the worker, as above.
+const BLOCK_ON: u64 = 0x4_0000;
+
+pub open spec fn place_in(word: u64) -> Place {
+  Place { owner: (word & 0xffff) as WorkerId, moving: word & 0x1_0000 != 0 }
 }
 
 impl Word {
-  pub open spec fn is(self, word: u8) -> bool {
+  pub open spec fn is(self, word: u64) -> bool {
     match self {
-      Word::New | Word::Live => word == LIVE,
+      Word::New(p) | Word::At(p) => word & 0x6_0000 == 0 && place_in(word) == p,
       Word::Done => word == DONE,
-      Word::BlockOn => word == BLOCK_ON,
+      Word::BlockOn(w) => word & 0x6_0000 == 0x4_0000 && place_in(word).owner == w,
     }
   }
+}
+
+/// The word of a task in its owner's list, or of a new one.
+pub fn new_word(owner: u16) -> (r: u64)
+  ensures
+    Word::New(Place { owner: owner as WorkerId, moving: false }).is(r),
+    Word::At(Place { owner: owner as WorkerId, moving: false }).is(r),
+{
+  let r = owner as u64;
+  assert(r & 0xffff == r && r & 0x6_0000 == 0 && r & 0x1_0000 == 0) by (bit_vector) requires r <= 0xffff;
+  r
+}
+
+/// The word of a stand-in for `block_on`'s future.
+pub fn block_on_word(worker: u16) -> (r: u64)
+  ensures Word::BlockOn(worker as WorkerId).is(r),
+{
+  let w = worker as u64;
+  assert((w | 0x4_0000) & 0xffff == w && (w | 0x4_0000) & 0x6_0000 == 0x4_0000) by (bit_vector) requires w <= 0xffff;
+  w | BLOCK_ON
+}
+
+/// Whether the word names a place.
+#[inline(always)]
+pub fn has_place(word: u64) -> (r: bool)
+  ensures
+    r == (word & 0x6_0000 == 0),
+    word == DONE || word & 0x6_0000 == 0x4_0000 ==> !r,
+{
+  assert(0x2_0000u64 & 0x6_0000 != 0) by (bit_vector);
+  word & 0x6_0000 == 0
+}
+
+#[inline(always)]
+pub fn owner_in(word: u64) -> (r: u16)
+  ensures r as WorkerId == place_in(word).owner,
+{
+  assert(word & 0xffff <= 0xffff) by (bit_vector);
+  (word & 0xffff) as u16
+}
+
+#[inline(always)]
+pub fn is_moving(word: u64) -> (r: bool)
+  ensures r == place_in(word).moving,
+{
+  word & MOVING != 0
 }
 
 pub type HeaderPerm = PointsTo<TaskHeader>;
@@ -97,12 +158,18 @@ TaskSm {
     /// The live task list's reference.
     #[sharding(option)] pub owner: Option<HeaderPerm>,
     #[sharding(variable)] pub word: Word,
-    /// Goes with a new task. Whoever has it may make the task live.
-    #[sharding(option)] pub newcomer: Option<()>,
+    /// Goes with a new task, and names its worker. Whoever has it may make the task live.
+    #[sharding(option)] pub newcomer: Option<WorkerId>,
     /// The task is no longer new, and whether it stands in for `block_on`'s future.
     #[sharding(persistent_option)] pub accepted: Option<bool>,
+    /// The header of a task that is or was live.
+    #[sharding(persistent_option)] pub named: Option<HeaderPerm>,
+    /// No live task list has the task: it is new, turned away or done.
+    #[sharding(option)] pub unlisted: Option<()>,
     /// Lies beside the flags, under the lock, and is as they are. Whoever has it may end the task.
     #[sharding(option)] pub flags: Option<Flags>,
+    /// Goes with the flags: what the word says, as long as it says a place.
+    #[sharding(option)] pub place: Option<Place>,
     /// How many polls were started.
     #[sharding(variable)] pub turn: nat,
   }
@@ -114,7 +181,9 @@ TaskSm {
 
   #[invariant]
   pub fn owner_agrees(&self) -> bool {
-    self.owner matches Some(h) ==> self.header == Some(h)
+    &&& self.owner matches Some(h) ==> self.header == Some(h)
+    &&& self.named is Some && self.header is Some ==> self.named == self.header
+    &&& self.newcomer is Some ==> self.named is None
   }
 
   #[invariant]
@@ -134,22 +203,34 @@ TaskSm {
 
   #[invariant]
   pub fn word_agrees(&self) -> bool {
-    &&& self.newcomer is Some <==> self.word is New
+    &&& self.newcomer == match self.word { Word::New(p) => Some(p.owner), _ => None }
     &&& self.accepted matches Some(b) ==> !(self.word is New) && (b <==> self.word is BlockOn)
-    &&& self.flags is Some <==> self.word is Live
+    &&& self.flags is Some <==> self.word is At
+    &&& self.place == match self.word { Word::At(p) => Some(p), _ => None }
+    &&& self.flags is Some <==> self.unlisted is None
+    // The list's reference keeps the memory.
+    &&& self.flags is Some ==> self.owner is Some
+  }
+
+  #[invariant]
+  pub fn only_queued_tasks_move(&self) -> bool {
+    self.word matches Word::At(p) ==> p.moving ==> self.flags == Some(Flags::Queued)
   }
 
   init! {
-    initialize() {
+    initialize(owner: WorkerId) {
       init n_refs = 0;
       init header = None;
       init future = None;
       init refs = Multiset::empty();
       init owner = None;
-      init word = Word::New;
-      init newcomer = Some(());
+      init word = Word::New(Place { owner, moving: false });
+      init newcomer = Some(owner);
       init accepted = None;
+      init named = None;
+      init unlisted = Some(());
       init flags = None;
+      init place = None;
       init turn = 0;
     }
   }
@@ -157,6 +238,7 @@ TaskSm {
   transition! {
     allocate(h: HeaderPerm) {
       require(pre.n_refs == 0);
+      have newcomer >= Some(let _);
       update n_refs = 1;
       deposit header += Some(h);
       add owner += Some(h);
@@ -165,10 +247,15 @@ TaskSm {
 
   /// A new task becomes live, and is woken.
   transition! {
-    accept() {
-      remove newcomer -= Some(());
+    accept(h: HeaderPerm) {
+      remove newcomer -= Some(let _);
+      remove unlisted -= Some(());
+      have owner >= Some(h);
+      add named (union)= Some(h);
       add accepted (union)= Some(false);
-      update word = Word::Live;
+      require let Word::New(p) = pre.word;
+      update word = Word::At(p);
+      add place += Some(p);
       add flags += Some(Flags::Queued);
     }
   }
@@ -176,8 +263,8 @@ TaskSm {
   /// A new task never becomes live.
   transition! {
     turn_away(w: Word) {
-      remove newcomer -= Some(());
-      require(w is Done || w is BlockOn);
+      remove newcomer -= Some(let owner);
+      require(w is Done || w == Word::BlockOn(owner));
       add accepted (union)= Some(w is BlockOn);
       update word = w;
     }
@@ -223,6 +310,7 @@ TaskSm {
   transition! {
     retire(h: HeaderPerm, f: FuturePerm) {
       remove owner -= Some(h);
+      have unlisted >= Some(());
       require(f.fits(h));
       deposit future += Some(f);
       add refs += {h};
@@ -239,6 +327,8 @@ TaskSm {
   transition! {
     start_poll() {
       remove flags -= Some(Flags::Queued);
+      have place >= Some(let p);
+      require(!p.moving);
       add flags += Some(Flags::Running);
       update turn = pre.turn + 1;
     }
@@ -263,7 +353,31 @@ TaskSm {
   transition! {
     end() {
       remove flags -= Some(let _);
+      remove place -= Some(let _);
+      add unlisted += Some(());
       update word = Word::Done;
+    }
+  }
+
+  /// Another worker steals it: it takes the task out of its owner's list. Only a task that waits in the queue.
+  /// PLANNED, as the next: no code steals yet.
+  transition! {
+    leave(thief: WorkerId) {
+      have flags >= Some(Flags::Queued);
+      remove place -= Some(let _);
+      let now = Place { owner: thief, moving: true };
+      update word = Word::At(now);
+      add place += Some(now);
+    }
+  }
+
+  /// The thief puts it into its own list.
+  transition! {
+    arrive() {
+      remove place -= Some(let p);
+      let now = Place { moving: false, ..p };
+      update word = Word::At(now);
+      add place += Some(now);
     }
   }
 
@@ -288,17 +402,26 @@ TaskSm {
     }
   }
 
+  /// Also while another thread has the list's reference, for a poll.
   property! {
-    flags_mean_live(f: Flags) {
+    flags_guard_header(h: HeaderPerm, f: Flags) {
       have flags >= Some(f);
-      assert(pre.word is Live);
+      have named >= Some(h);
+      guard header >= Some(h);
     }
   }
 
   property! {
-    newcomer_is_new() {
-      have newcomer >= Some(());
-      assert(pre.word is New);
+    word_says_place(p: Place) {
+      have place >= Some(p);
+      assert(pre.word == Word::At(p));
+    }
+  }
+
+  property! {
+    newcomer_is_new(owner: WorkerId) {
+      have newcomer >= Some(owner);
+      assert(pre.word matches Word::New(p) && p.owner == owner);
     }
   }
 
@@ -309,9 +432,9 @@ TaskSm {
     }
   }
 
-  #[inductive(initialize)] fn initialize_inductive(post: Self) { }
+  #[inductive(initialize)] fn initialize_inductive(post: Self, owner: WorkerId) { }
   #[inductive(allocate)] fn allocate_inductive(pre: Self, post: Self, h: HeaderPerm) { }
-  #[inductive(accept)] fn accept_inductive(pre: Self, post: Self) { }
+  #[inductive(accept)] fn accept_inductive(pre: Self, post: Self, h: HeaderPerm) { }
   #[inductive(turn_away)] fn turn_away_inductive(pre: Self, post: Self, w: Word) { }
   #[inductive(clone_ref)] fn clone_ref_inductive(pre: Self, post: Self, h: HeaderPerm) {
     assert(pre.refs.count(h) > 0);
@@ -329,6 +452,8 @@ TaskSm {
   #[inductive(wait_for_wake)] fn wait_for_wake_inductive(pre: Self, post: Self) { }
   #[inductive(queue_again)] fn queue_again_inductive(pre: Self, post: Self) { }
   #[inductive(end)] fn end_inductive(pre: Self, post: Self) { }
+  #[inductive(leave)] fn leave_inductive(pre: Self, post: Self, thief: WorkerId) { }
+  #[inductive(arrive)] fn arrive_inductive(pre: Self, post: Self) { }
 }
 }
 
@@ -350,9 +475,9 @@ impl InvariantPredicate<HeaderPerm, Count> for CountInv {
 
 /// The task's word and what goes with it. Opened for one atomic step, by any thread.
 pub tracked struct WordHeld {
-  pub tracked perm: PermissionU8,
+  pub tracked perm: PermissionU64,
   pub tracked word: TaskSm::word,
-  /// The task's place among the `names` of its worker's queue.
+  /// The task's place among the `names` of its owner's queue, unless it is on its way.
   pub tracked member: Option<GhostSingleton<HeaderPerm>>,
 }
 
@@ -363,7 +488,12 @@ impl InvariantPredicate<HeaderPerm, WordHeld> for WordInv {
     &&& v.perm.id() == h.value().word.id()
     &&& v.word.instance_id() == h.value().ticket_issuer@
     &&& v.word.value().is(v.perm.value())
-    &&& v.word.value() is Live ==> (v.member matches Some(m) && m@ == h && m.id() == h.value().ctx.ids().queue.names)
+    &&& v.word.value() matches Word::New(p) ==> h.value().ctx.ids().of(p.owner) is Some && !p.moving
+    &&& v.word.value() matches Word::BlockOn(w) ==> h.value().ctx.ids().of(w) is Some
+    &&& v.word.value() matches Word::At(p) ==> {
+      &&& h.value().ctx.ids().of(p.owner) matches Some(k)
+        && (!p.moving ==> (v.member matches Some(m) && m@ == h && m.id() == k.queue.names))
+    }
   }
 }
 
@@ -388,11 +518,19 @@ impl WakeNoted {
   pub proof fn told(tracked told: &Told, task: &TaskRef) -> (tracked r: Self)
     requires
       told.joined() == (Joined { id: task.id(), how: How::Woken }),
-      told.queue() == task.ctx_ids().queue.sm,
+      exists |w: WorkerId| #[trigger] task.ctx_ids().of(w) matches Some(k) && told.queue() == k.queue.sm,
     ensures
       r.ticket_issuer() == task.ticket_issuer(),
   {
     WakeNoted { ticket_issuer: task.ticket_issuer() }
+  }
+
+  /// The task is on its way into its owner's queue. Its flags say `Queued`.
+  pub proof fn moving(tracked word: &TaskSm::word, tracked one: OneWake) -> (tracked r: Self)
+    requires word.value() matches Word::At(p) && p.moving,
+    ensures r.ticket_issuer() == word.instance_id(),
+  {
+    WakeNoted { ticket_issuer: word.instance_id() }
   }
 
   /// The word says that no queue is to have the task.

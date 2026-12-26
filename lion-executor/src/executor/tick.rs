@@ -28,7 +28,7 @@ proof fn after_tick(l0: Log, l1: Log, l3: Log, l4: Log, l5: Log, l6: Log, per_ti
     n_polls(l5) - n_polls(l4) + n_polls(l3) - n_polls(l1) >= per_tick
       || finds_empty_between(l5, l4.len() as int, l5.len() as int),
     polled ==> n_polls(l3) > n_polls(l1),
-    has_live_entry(l0, l0.len() as int) ==> polled,
+    has_live_entry(l0, l0.len() as int) ==> polled || stolen_between(l3, l1.len() as int, l3.len() as int),
   ensures
     executor_inv(l6, per_tick),
 {
@@ -62,13 +62,17 @@ proof fn after_tick(l0: Log, l1: Log, l3: Log, l4: Log, l5: Log, l6: Log, per_ti
   if has_live_entry(l6, start) {
     fifo_queue_prefix_preserved(l0, l6, start);
     has_live_entry_prefix(l0, l6, start);
-    assert(polled);
-    n_polls_grows(l5, l4.len() as int);
-    assert(l5.take(l4.len() as int) =~= l4);
-    assert(l5.take(start) =~= l0);
-    let q = n_polls_witness(l5, start);
-    assert(is_poll_task_at(l6, q));
-    assert(q != start);
+    if !polled {
+      let q = choose |q: int| l1.len() <= q < l3.len() && #[trigger] is_stolen_at(l3, q);
+      assert(is_stolen_at(l6, q));
+    } else {
+      n_polls_grows(l5, l4.len() as int);
+      assert(l5.take(l4.len() as int) =~= l4);
+      assert(l5.take(start) =~= l0);
+      let q = n_polls_witness(l5, start);
+      assert(is_poll_task_at(l6, q));
+      assert(q != start);
+    }
   }
   executor_inv_after_tick(l0, l6, per_tick, start, park, end);
 }
@@ -118,7 +122,8 @@ impl Executor {
       n_polls(final(self).log@) - n_polls(old(self).log@) == *final(count) - *old(count),
       *final(count) == final(self).event_interval
         || finds_empty_between(final(self).log@, old(self).log@.len() as int, final(self).log@.len() as int),
-      old(self).queue().len() > 0 && *old(count) < old(self).event_interval ==> *final(count) > *old(count),
+      old(self).queue().len() > 0 && *old(count) < old(self).event_interval ==> *final(count) > *old(count)
+        || stolen_between(final(self).log@, old(self).log@.len() as int, final(self).log@.len() as int),
   {
     if *count == self.event_interval {
       return;
@@ -149,6 +154,7 @@ impl Executor {
             &&& *count == self.event_interval
               || finds_empty_between(self.log@, l0.len() as int, self.log@.len() as int)
             &&& *count > *old(count) || old(self).queue().len() == 0
+              || stolen_between(self.log@, l0.len() as int, self.log@.len() as int)
           },
         },
       decreases self.event_interval - *count,
