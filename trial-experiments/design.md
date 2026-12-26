@@ -52,6 +52,8 @@ First check (Dec 25, 11:30, other users kept about 7% of the machine busy): 8 th
 
 **The load generator never sleeps.** Our first one did, as most do. Other programs then took its CPUs, and it sent about 0.4% of the requests 2 to 3 ms late, which made the P99 of the web app vary by a factor of 2 between equal runs. Now one thread on each of its 8 CPUs spins. At most 0.012% of the requests were over 0.1 ms late in 24 trial runs, and P99 varied by 8%.
 
+**Changed on Dec 26, after 12 rounds of Skytable's workload B:** its load generator has 16 CPUs (16-31) instead of 8. With 8, it was too slow at 80% load (388,000 requests per second): of 395 runs, only 44 kept the limit below, and Lion's variants almost never did, although all variants had nearly the same share of late requests (medians 0.054 to 0.071%, limit 0.05%). With 16, two trial rounds had 0.012 to 0.024%. The reason is the load generator, not a result of a variant. The limits stay. Both workloads run again whole, 12 rounds each, and the report uses only those; the first 12 rounds of B stay in the raw data. The other programs send fewer requests and kept the limit.
+
 **Which runs count** is decided by limits that we fixed from runs of Lion as planned alone, before the first comparison. A run is repeated if over 0.05% of the requests were sent over 0.1 ms late, if other programs used more than 0.8 of the 8 second hardware threads, or more than 0.5 of the 8 cores. These causes lie outside of the program. We do not reject runs for what may depend on the variant, such as the time its threads waited for a CPU, but we show it. All runs stay in the raw data, and the report says how many of each variant were repeated.
 
 **How far to trust a difference:**

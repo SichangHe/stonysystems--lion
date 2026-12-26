@@ -26,3 +26,7 @@
     - at 20% load, thread switches per request on Lion: axum 9.1 as planned, 6.2 with the waker's queue, 5.2 with both; Pingora 3.9, 1.9, 1.7
     - over all of Lion's variants and loads, CPU time per request grows by about 10 us per switch (axum 9.8, Pingora 11.0; correlation 0.97, 0.98). Only a correlation, and load changes both; but the variants keep nearly the same order at 20 and 40% load
     - in Pingora, a part may come from the new connections that the race causes
+- Dec 26, Skytable workload B, first 12 rounds with 8 client CPUs (raw/more_1225/skytable-b.jsonl): to be replaced, as the client was too slow at 80% load (see design.md). At 40 and 60% load and full speed all runs kept the limits:
+    - on Lion, the waker's queue needs 2.0 and 2.5% less CPU time per request at 40 and 60% load, the slot 2.1% at both, both together 4.7 and 5.9%. P50 and P99 differ by under 3%. Full speed: the same
+    - against Lion as planned, all Tokio versions answer 10 to 12% fewer requests at full speed, but need up to 9% less CPU time per request; at 60% load their P99.9 is 3.6 to 8.6 times as long
+    - trial with 16 client CPUs, 2 rounds, 80% load: Lion's P99 116 instead of 170 us, so the slow client had added much to it. Full speed nearly the same (at most 2% more)
