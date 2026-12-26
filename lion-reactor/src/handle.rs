@@ -29,11 +29,11 @@ pub fn store_cached_now(now_ms: u64) {
 }
 
 thread_local! {
-  /// The reactors whose threads wait until this thread is done.
+  /// The reactors whose threads wait until this thread is done, or a task on it.
   static WAIT_FOR_US: RefCell<Vec<Arc<IoDriver>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// For a new thread that this one will wait for: which reactors stand still meanwhile.
+/// For a thread that this one will wait for: which reactors stand still meanwhile.
 pub struct StandStill(Vec<Arc<IoDriver>>);
 
 impl StandStill {
@@ -44,7 +44,12 @@ impl StandStill {
     StandStill(drivers)
   }
 
-  /// To be called on the new thread.
+  /// For when nobody waits any more.
+  pub fn none() -> Self {
+    StandStill(Vec::new())
+  }
+
+  /// To be called on that thread. Replaces what it has noted before.
   pub fn note(self) {
     WAIT_FOR_US.set(self.0);
   }
