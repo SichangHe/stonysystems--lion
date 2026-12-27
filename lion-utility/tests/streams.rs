@@ -192,7 +192,11 @@ fn a_connected_udp_socket_sends_and_receives() {
   run(async {
     let a = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let b = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    a.connect(b.local_addr().unwrap()).await.unwrap();
+    // A socket of IPv4 refuses that one.
+    let refused = "[::1]:9".parse().unwrap();
+    assert!(a.connect(refused).await.is_err());
+    assert_eq!(a.connect(&[][..]).await.unwrap_err().kind(), ErrorKind::InvalidInput);
+    a.connect(&[refused, b.local_addr().unwrap()][..]).await.unwrap();
     b.connect(a.local_addr().unwrap()).await.unwrap();
     assert_eq!(b.try_recv(&mut [0; 4]).unwrap_err().kind(), ErrorKind::WouldBlock);
     a.send(b"abc").await.unwrap();

@@ -56,7 +56,15 @@ impl UdpSocket {
 
   /// Sets where `send` sends to and `recv` takes from. Tries the addresses in turn.
   pub async fn connect<A: ToSocketAddrs>(&self, addr: A) -> Result<()> {
-    first_ok(addr, async |addr| self.io.source().connect(addr)).await
+    // Not `first_ok`: the compiler finds that a closure which borrows `self` is not `Send` for every lifetime.
+    let mut error = std::io::Error::new(ErrorKind::InvalidInput, "could not resolve to any addresses");
+    for addr in resolve(addr).await? {
+      match self.io.source().connect(addr) {
+        Ok(()) => return Ok(()),
+        Err(e) => error = e,
+      }
+    }
+    Err(error)
   }
 
   /// To the first address.
