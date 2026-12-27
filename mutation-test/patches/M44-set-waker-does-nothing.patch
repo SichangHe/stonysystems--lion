@@ -1,7 +1,7 @@
 --- a/lion-reactor/src/reactor/waker.rs
 +++ b/lion-reactor/src/reactor/waker.rs
 @@ -117,79 +117,7 @@
-           resource_id: resource@, interest: interest@, waker: waker@, result: Some(IoResultView::Ok(())),
+           resource_id: record@, interest: interest@, waker: waker@, result: Some(IoResultView::Ok(())),
          })),
    {
 -    let ghost old_log = self.log@;
@@ -10,8 +10,8 @@
 -    let ghost old_tw = self.resources.timer_wakers_view();
 -    let ghost old_ts = self.resources.timer_set_view();
 -    let ghost old_tm = self.resources.timer_map_view();
--    let resource_id = resource.id();
--    let ghost rid = resource@;
+-    let resource_id = record.id();
+-    let ghost rid = record@;
 -    let ghost waker_val = waker@;
 -    let ghost readable = interest.readable;
 -    let ghost writable = interest.writable;
@@ -47,7 +47,7 @@
 -    }
 -
 -    self.set_waker_end_action(resource_id, interest, &waker);
--    let old_wakers = resource.set_waker(
+-    let old_wakers = record.set_waker(
 -      interest, waker, Tracked(self.io_wakers.borrow_mut().tracked_borrow_mut(rid)),
 -    );
 -

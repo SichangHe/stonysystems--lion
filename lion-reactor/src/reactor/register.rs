@@ -1,5 +1,5 @@
 use crate::reactor::Reactor;
-use crate::io_resource::{IoResource, Wakers};
+use crate::io_resource::{SocketRecord, Wakers};
 use crate::types::{Interest, IoResult, Source};
 use std::sync::Arc;
 use crate::invariants::*;
@@ -24,7 +24,7 @@ impl Reactor {
     &mut self,
     source: &mut Source,
     interest: Interest,
-  ) -> (result: IoResult<Arc<IoResource>>)
+  ) -> (result: IoResult<Arc<SocketRecord>>)
     requires
       old(self).resources.slab_wf(),
       reactor_wf(old(self).log@, old(self).next_resource_id as nat),
@@ -54,7 +54,7 @@ impl Reactor {
       final(self).io_wakers_held(),
       result matches IoResult::Ok(r) ==> {
         &&& final(self).is_registered(*r)
-        &&& final(self).registrations.sources()[r@] == old(source)@
+        &&& final(self).socket_poller.sources()[r@] == old(source)@
       },
   {
     let ghost old_log = self.log@;
@@ -86,8 +86,8 @@ impl Reactor {
       IoResult::Ok(resource_id) => {
         let ghost rid = resource_id@;
 
-        let (resource, Tracked(wakers)) = IoResource::new(resource_id, self.registrations.driver().clone());
-        let os_result = self.register_io_source_action(source, &resource, interest);
+        let (record, Tracked(wakers)) = SocketRecord::new(resource_id, self.socket_poller.driver().clone());
+        let os_result = self.register_io_source_action(source, &record, interest);
 
         let ghost log2 = self.log@;
 
@@ -116,7 +116,7 @@ impl Reactor {
             proof {
               free_rids_wf_preserved_by_resource_insert(self.free_rids@, log2, old(self).resources@, new_next_rid, rid, self.resources@[rid]);
             }
-            IoResult::Ok(resource)
+            IoResult::Ok(record)
           }
           IoResult::Err(e) => {
             IoResult::Err(e)
@@ -220,7 +220,7 @@ impl Reactor {
   /// Drop the returned wakers when nothing borrows the reactor: that can run any code.
   pub(crate) fn deregister_io_resource(
     &mut self,
-    resource: &Arc<IoResource>,
+    record: &Arc<SocketRecord>,
     source: &mut Source,
   ) -> (r: (IoResult<()>, Wakers))
     requires
@@ -234,10 +234,10 @@ impl Reactor {
         old(self).resources.timer_wakers_view(), old(self).resources.read_wakers_view(), old(self).resources.write_wakers_view(),
         old(self).log@,
       ),
-      old(self).resources@.contains_key(resource@),
-      old(self).resources@[resource@].is_io(),
-      old(self).is_registered(**resource),
-      old(self).registrations.sources()[resource@] == old(source)@,
+      old(self).resources@.contains_key(record@),
+      old(self).resources@[record@].is_io(),
+      old(self).is_registered(**record),
+      old(self).socket_poller.sources()[record@] == old(source)@,
       old(self).timers_held(),
       old(self).io_wakers_held(),
     ensures
@@ -253,13 +253,13 @@ impl Reactor {
       ),
       final(self).timers_held(),
       final(self).io_wakers_held(),
-      !final(self).registrations.sources().contains_key(resource@),
+      !final(self).socket_poller.sources().contains_key(record@),
       final(self).log@ == old(self).log@
-        .push(ReactorEvent::Inbound(InboundCall::DeregisterIoResource { resource_id: resource@, result: None }))
+        .push(ReactorEvent::Inbound(InboundCall::DeregisterIoResource { resource_id: record@, result: None }))
         .push(ReactorEvent::Outbound(OutboundCall::DeregisterIoResource {
-          source: old(source)@, resource_id: resource@, result: r.0@,
+          source: old(source)@, resource_id: record@, result: r.0@,
         }))
-        .push(ReactorEvent::Inbound(InboundCall::DeregisterIoResource { resource_id: resource@, result: Some(r.0@) })),
+        .push(ReactorEvent::Inbound(InboundCall::DeregisterIoResource { resource_id: record@, result: Some(r.0@) })),
   {
     let ghost old_log = self.log@;
     let ghost old_ts = self.resources.timer_set_view();
@@ -268,9 +268,9 @@ impl Reactor {
     let ghost old_rw = self.resources.read_wakers_view();
     let ghost old_ww = self.resources.write_wakers_view();
     let ghost old_next_rid = self.next_resource_id as nat;
-    let ghost rid = resource@;
+    let ghost rid = record@;
 
-    let resource_id = resource.id();
+    let resource_id = record.id();
     self.deregister_io_begin_action(resource_id);
 
     let ghost log1 = self.log@;
@@ -287,7 +287,7 @@ impl Reactor {
     let ghost pre_dereg_resources = self.resources@;
 
     self.resources.v_remove_io_slot(Ghost(resource_id.0));
-    let wakers = resource.clear_wakers(Tracked(self.io_wakers.borrow_mut().tracked_borrow_mut(rid)));
+    let wakers = record.clear_wakers(Tracked(self.io_wakers.borrow_mut().tracked_borrow_mut(rid)));
     // [RID-REUSE DISABLED — restore when generational ids are added]
     // self.free_rids.push(resource_id.0);
 
@@ -355,7 +355,7 @@ impl Reactor {
       }
     }
 
-    let result = self.deregister_io_source_action(source, resource);
+    let result = self.deregister_io_source_action(source, record);
 
     let ghost log2 = self.log@;
 

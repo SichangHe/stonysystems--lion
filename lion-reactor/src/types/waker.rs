@@ -117,9 +117,9 @@ pub(crate) fn resume_waker_panic(
   requires
     is_one_park(
       _before@.log@, _reactor.log@, _timeout.deep_view(), _before@.resources.timer_map_view(),
-      _reactor.resources.timer_map_view(), _reactor.registrations.polled(), _result@,
+      _reactor.resources.timer_map_view(), _reactor.socket_poller.polled(), _result@,
     ),
-    _reactor.registrations.sources() == _before@.registrations.sources(),
+    _reactor.socket_poller.sources() == _before@.socket_poller.sources(),
 {
   if let Some(panic) = WAKER_PANIC.take() {
     resume_unwind(ManuallyDrop::into_inner(panic));

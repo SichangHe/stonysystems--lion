@@ -1,5 +1,5 @@
-//! One I/O resource: a single reference-counted allocation, held by the socket and, while the
-//! OS knows the socket, by the registration.
+//! The record of one socket: a single reference-counted allocation, held by the socket and, while the
+//! OS knows the socket, by the `SocketTable`.
 
 use crate::io_driver::IoDriver;
 use crate::lock::{Invariant, Lock};
@@ -14,16 +14,16 @@ use vstd::resource::Loc;
 
 verus! {
 
-/// What was known of a resource at one time.
+/// What was known of a socket at one time.
 #[derive(Clone, Copy)]
 pub struct Seen<'a> {
-  resource: &'a IoResource,
+  record: &'a SocketRecord,
   word: u32,
 }
 
 impl<'a> Seen<'a> {
-  pub fn resource(self) -> &'a IoResource {
-    self.resource
+  pub fn record(self) -> &'a SocketRecord {
+    self.record
   }
 
   #[inline]
@@ -111,7 +111,7 @@ spec fn bits_of(event: IoEvent) -> u32 {
   }
 }
 
-/// Shows that the event's bits, and no others with them, were set in its resource, after a count that
+/// Shows that the event's bits, and no others with them, were set in its record, after a count that
 /// serves no other event but may be older than this one, and who was found waiting for it afterwards. Any thread may have cleared the bits since.
 pub tracked struct Marked {
   ghost event: IoEvent,
@@ -128,12 +128,12 @@ impl Marked {
     self.elsewhere
   }
 
-  /// `held` is what the lock of this resource had after the bits were set.
+  /// `held` is what the lock of this record had after the bits were set.
   proof fn new(event: IoEvent, tracked set: BitsSet, held: Held) -> (tracked r: Self)
     requires
-      set.of() == event.resource.resource().readiness.word_id(),
+      set.of() == event.record_ref.record().readiness.word_id(),
       set.bits() == bits_of(event),
-      held.inv(event.resource.resource().wakers_id()),
+      held.inv(event.record_ref.record().wakers_id()),
     ensures
       r.event() == event,
       r.elsewhere() == held.elsewhere@.of(event.mode),
@@ -142,19 +142,21 @@ impl Marked {
   }
 }
 
-pub struct IoResource {
+/// What the reactor and the socket's users know of one socket. Not the socket itself.
+pub struct SocketRecord {
   id: ResourceId,
   readiness: Readiness,
   /// Locked because the socket can be dropped or used on another thread.
   wakers: Lock<Held>,
   driver: Arc<IoDriver>,
-  /// Set when it is registered: what the OS returns with its events. For `IoDriver` only.
-  pub(crate) key: AtomicUsize,
+  /// The socket token: the number that the OS got when the socket was registered, and returns with its events. 0 before that.
+  /// For `IoDriver` only.
+  pub(crate) socket_token: AtomicUsize,
   /// Whether the driver ever saw TCP urgent data come. For `IoDriver` and `Seen::may_stop_early` only.
   pub(crate) has_urgent: AtomicBool,
 }
 
-impl View for IoResource {
+impl View for SocketRecord {
   type V = ResourceIdView;
 
   closed spec fn view(&self) -> ResourceIdView {
@@ -162,7 +164,7 @@ impl View for IoResource {
   }
 }
 
-impl IoResource {
+impl SocketRecord {
   pub closed spec fn wakers_id(&self) -> Loc {
     self.wakers.constant()
   }
@@ -176,16 +178,16 @@ impl IoResource {
   {
     let tracked (auth, half) = GhostVarAuth::new(WakersView { read: None, write: None });
     let held = Held { wakers: Wakers { read: None, write: None }, half: Tracked(half), elsewhere: Wakers { read: None, write: None } };
-    let resource = IoResource {
+    let record = SocketRecord {
       id,
       // Assume ready: the first attempt finds out.
       readiness: Readiness::new(READABLE | WRITABLE),
       wakers: Lock::new(held, Ghost(auth.id())),
       driver,
-      key: AtomicUsize::new(0),
+      socket_token: AtomicUsize::new(0),
       has_urgent: AtomicBool::new(false),
     };
-    (Arc::new(resource), Tracked(auth))
+    (Arc::new(record), Tracked(auth))
   }
 
   #[inline]
@@ -199,12 +201,12 @@ impl IoResource {
     &self.driver
   }
 
-  /// Notes that the resource is ready, for good if this side is closed, and returns whom to wake:
+  /// Notes that the socket is ready, for good if this side is closed, and returns whom to wake:
   /// the waker that the reactor set, and the one that was set elsewhere.
   pub(crate) fn mark_ready(&self, event: &IoEvent, Tracked(auth): Tracked<&GhostVarAuth<WakersView>>)
     -> (r: (Option<Waker>, Option<Waker>, Tracked<Marked>))
     requires
-      event.resource.resource() == *self,
+      event.record_ref.record() == *self,
       auth.id() == self.wakers_id(),
     ensures
       waker_view(r.0) == auth@.of(event.mode),
@@ -293,7 +295,7 @@ impl IoResource {
   /// What is known now.
   #[inline]
   pub fn look(&self) -> Seen<'_> {
-    Seen { resource: self, word: self.readiness.load() }
+    Seen { record: self, word: self.readiness.load() }
   }
 }
 
@@ -302,7 +304,7 @@ impl Seen<'_> {
   /// The OS was asked after this look, and had no more to read, or takes no more.
   pub closed spec fn has_no_more(self, mode: IoMode) -> bool {
     os_has_no_more(
-      self.resource.readiness.id(),
+      self.record.readiness.id(),
       self.word,
       match mode { IoMode::Readable => READABLE, IoMode::Writable => WRITABLE },
     )
@@ -314,7 +316,7 @@ impl Seen<'_> {
   pub fn clear_readable(self)
     requires self.has_no_more(IoMode::Readable),
   {
-    self.resource.readiness.clear(self.word, READABLE);
+    self.record.readiness.clear(self.word, READABLE);
   }
 
   /// As `clear_readable`.
@@ -322,7 +324,7 @@ impl Seen<'_> {
   pub fn clear_writable(self)
     requires self.has_no_more(IoMode::Writable),
   {
-    self.resource.readiness.clear(self.word, WRITABLE);
+    self.record.readiness.clear(self.word, WRITABLE);
   }
 }
 
@@ -335,7 +337,7 @@ impl Seen<'_> {
   /// or the event sets the bit again: the driver notes the urgent data first.
   #[inline]
   pub fn may_stop_early(self) -> bool {
-    !cfg!(any(target_os = "linux", target_os = "android")) || self.resource.has_urgent.load(std::sync::atomic::Ordering::SeqCst)
+    !cfg!(any(target_os = "linux", target_os = "android")) || self.record.has_urgent.load(std::sync::atomic::Ordering::SeqCst)
   }
 }
 
@@ -359,21 +361,21 @@ impl Seen<'_> {
   /// ready is now. A side that was ready then, with the same count, is no news: the OS was asked after
   /// the event. So one that is closed for good wakes nobody again and again.
   pub(crate) fn wake_if_event_since(self, interest: Interest) {
-    let now = self.resource.look();
+    let now = self.record.look();
     let moved = now.word / ONE_EVENT != self.word / ONE_EVENT;
     let read = interest.readable && now.is_readable() && (moved || !self.is_readable());
     let write = interest.writable && now.is_writable() && (moved || !self.is_writable());
     if !read && !write {
       return;
     }
-    let locked = self.resource.wakers.lock();
+    let locked = self.record.wakers.lock();
     let ready = locked.get().wakers(read, write);
     drop(locked);
     ready.into_iter().flatten().for_each(|waker| waker.inner.wake());
   }
 }
 
-impl IoResource {
+impl SocketRecord {
   /// The reactor is gone: wakes who waits, for good.
   pub(crate) fn abandon(&self) {
     // In this order: whoever stores a waker later sees the bit after that.
@@ -384,7 +386,7 @@ impl IoResource {
     wakers.into_iter().flatten().for_each(|waker| waker.inner.wake());
   }
 
-  /// Whether nothing will wake a waker of this resource any more. To be asked after one was stored.
+  /// Whether nothing will wake a waker of this record any more. To be asked after one was stored.
   pub fn is_abandoned(&self) -> bool {
     self.look().word & ABANDONED != 0
   }
@@ -397,7 +399,7 @@ mod tests {
   use std::cell::RefCell;
   use std::rc::Rc;
   use crate::types::{Duration, IoResult, Source};
-  use crate::{Reactor, ReactorHandle, Registration};
+  use crate::{Reactor, ReactorHandle, SocketRecordRef};
   use mio::net::UnixStream;
   use std::io::Write;
   use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -418,15 +420,15 @@ mod tests {
     }
   }
 
-  fn register(socket: &UnixStream) -> Registration {
+  fn register(socket: &UnixStream) -> SocketRecordRef {
     match ReactorHandle::new().register_io_resource(socket, Interest::READABLE) {
-      IoResult::Ok(resource) => resource,
+      IoResult::Ok(record_ref) => record_ref,
       IoResult::Err(e) => panic!("{e:?}"),
     }
   }
 
-  fn deregister(resource: Registration, socket: &UnixStream) {
-    assert!(matches!(resource.deregister(socket), IoResult::Ok(())));
+  fn deregister(record_ref: SocketRecordRef, socket: &UnixStream) {
+    assert!(matches!(record_ref.deregister(socket), IoResult::Ok(())));
   }
 
   #[test]
@@ -434,17 +436,17 @@ mod tests {
     let reactor = reactor();
     let _guard = ReactorGuard::new(&reactor);
     let (a, mut b) = UnixStream::pair().unwrap();
-    let resource = register(&a);
-    resource.look().clear_readable();
+    let record_ref = register(&a);
+    record_ref.look().clear_readable();
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
-    assert!(ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, waker).is_ok());
+    assert!(ReactorHandle::new().set_waker(record_ref.look(), Interest::READABLE, waker).is_ok());
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     assert_eq!(wakes.0.load(SeqCst), 1);
-    assert!(resource.look().is_readable());
+    assert!(record_ref.look().is_readable());
     let _guard = ReactorGuard::new(&reactor);
-    deregister(resource, &a);
+    deregister(record_ref, &a);
     assert_eq!(Arc::strong_count(&wakes), 1);
   }
 
@@ -453,17 +455,17 @@ mod tests {
     let reactor = reactor();
     let _guard = ReactorGuard::new(&reactor);
     let (a, mut b) = UnixStream::pair().unwrap();
-    let resource = register(&a);
+    let record_ref = register(&a);
     let [here, there] = [(); 2].map(|_| Arc::new(CountWakes(AtomicUsize::new(0))));
-    assert!(ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, Waker::from_std(here.clone().into())).is_ok());
+    assert!(ReactorHandle::new().set_waker(record_ref.look(), Interest::READABLE, Waker::from_std(here.clone().into())).is_ok());
     let waker = Waker::from_std(there.clone().into());
     std::thread::scope(|scope| {
-      scope.spawn(|| resource.set_waker_elsewhere(Interest::READABLE, waker));
+      scope.spawn(|| record_ref.set_waker_elsewhere(Interest::READABLE, waker));
     });
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     assert_eq!([here, there].map(|wakes| wakes.0.load(SeqCst)), [1, 1]);
-    deregister(resource, &a);
+    deregister(record_ref, &a);
   }
 
   #[test]
@@ -471,12 +473,12 @@ mod tests {
     let (home, other) = (reactor(), reactor());
     let guard = ReactorGuard::new(&home);
     let (a, mut b) = UnixStream::pair().unwrap();
-    let resource = register(&a);
-    resource.look().clear_readable();
+    let record_ref = register(&a);
+    record_ref.look().clear_readable();
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let is_given_back = || {
       let waker = Waker::from_std(wakes.clone().into());
-      let given_back = ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, waker).is_err();
+      let given_back = ReactorHandle::new().set_waker(record_ref.look(), Interest::READABLE, waker).is_err();
       given_back && Arc::strong_count(&wakes) == 1
     };
     let in_use = home.borrow_mut();
@@ -488,11 +490,11 @@ mod tests {
     assert!(std::thread::scope(|scope| scope.spawn(is_given_back).join().unwrap()));
     b.write_all(b"x").unwrap();
     home.borrow_mut().park(Some(Duration::from_millis(1000)));
-    assert!(resource.look().is_readable());
+    assert!(record_ref.look().is_readable());
     assert_eq!(wakes.0.load(SeqCst), 0);
     let waker = Waker::from_std(wakes.clone().into());
-    assert!(ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, waker).is_ok());
-    deregister(resource, &a);
+    assert!(ReactorHandle::new().set_waker(record_ref.look(), Interest::READABLE, waker).is_ok());
+    deregister(record_ref, &a);
     drop(guard);
   }
 
@@ -503,16 +505,16 @@ mod tests {
     let reactor = reactor();
     let _guard = ReactorGuard::new(&reactor);
     let (a, _b) = UnixStream::pair().unwrap();
-    let resource = register(&a);
-    resource.look().clear_readable();
-    resource.readiness.count();
-    let seen = resource.look();
+    let record_ref = register(&a);
+    record_ref.look().clear_readable();
+    record_ref.readiness.count();
+    let seen = record_ref.look();
     assert!(!seen.is_readable());
-    resource.readiness.set(READABLE);
+    record_ref.readiness.set(READABLE);
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     assert!(ReactorHandle::new().set_waker(seen, Interest::READABLE, Waker::from_std(wakes.clone().into())).is_ok());
     assert_eq!(wakes.0.load(SeqCst), 1);
-    deregister(resource, &a);
+    deregister(record_ref, &a);
   }
 
   /// The event comes after another thread found nothing to read, and before it notes that.
@@ -521,18 +523,18 @@ mod tests {
     let reactor = reactor();
     let _guard = ReactorGuard::new(&reactor);
     let (a, mut b) = UnixStream::pair().unwrap();
-    let resource = register(&a);
-    let seen = resource.look();
+    let record_ref = register(&a);
+    let seen = record_ref.look();
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     seen.clear_readable();
-    assert!(resource.look().is_readable());
+    assert!(record_ref.look().is_readable());
     // One direction does not keep the other from being cleared.
-    let seen = resource.look();
+    let seen = record_ref.look();
     seen.clear_writable();
     seen.clear_readable();
-    assert!(!resource.look().is_readable() && !resource.look().is_writable());
-    deregister(resource, &a);
+    assert!(!record_ref.look().is_readable() && !record_ref.look().is_writable());
+    deregister(record_ref, &a);
   }
 
   /// The event comes after the other thread found nothing to read, and before its waker is there.
@@ -541,9 +543,9 @@ mod tests {
     let reactor = reactor();
     let _guard = ReactorGuard::new(&reactor);
     let (a, mut b) = UnixStream::pair().unwrap();
-    let resource = register(&a);
-    resource.look().clear_readable();
-    let seen = resource.look();
+    let record_ref = register(&a);
+    record_ref.look().clear_readable();
+    let seen = record_ref.look();
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
@@ -554,7 +556,7 @@ mod tests {
       });
     });
     assert_eq!(wakes.0.load(SeqCst), 1);
-    deregister(resource, &a);
+    deregister(record_ref, &a);
   }
 
   #[test]
@@ -562,27 +564,27 @@ mod tests {
     let reactor = reactor();
     let guard = ReactorGuard::new(&reactor);
     let (a, _b) = UnixStream::pair().unwrap();
-    let resource = register(&a);
+    let record_ref = register(&a);
     let [here, there] = [(); 2].map(|_| Arc::new(CountWakes(AtomicUsize::new(0))));
     let [here2, there2] = [&here, &there].map(|wakes| Waker::from_std(wakes.clone().into()));
-    assert!(ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, here2).is_ok());
-    resource.set_waker_elsewhere(Interest::WRITABLE, there2);
-    assert!(!resource.is_abandoned());
+    assert!(ReactorHandle::new().set_waker(record_ref.look(), Interest::READABLE, here2).is_ok());
+    record_ref.set_waker_elsewhere(Interest::WRITABLE, there2);
+    assert!(!record_ref.is_abandoned());
     drop(guard);
     drop(reactor);
-    assert!(resource.is_abandoned());
+    assert!(record_ref.is_abandoned());
     assert_eq!([here, there].map(|wakes| wakes.0.load(SeqCst)), [1, 1]);
   }
 
   /// Both sockets are ready in one poll, and the first wake deregisters both.
   #[test]
   fn an_event_may_come_after_deregistering() {
-    struct DeregisterAll(Mutex<Vec<(Registration, UnixStream)>>);
+    struct DeregisterAll(Mutex<Vec<(SocketRecordRef, UnixStream)>>);
 
     impl std::task::Wake for DeregisterAll {
       fn wake(self: Arc<Self>) {
-        for (resource, socket) in std::mem::take(&mut *self.0.lock().unwrap()) {
-          deregister(resource, &socket);
+        for (record_ref, socket) in std::mem::take(&mut *self.0.lock().unwrap()) {
+          deregister(record_ref, &socket);
         }
       }
     }
@@ -590,21 +592,21 @@ mod tests {
     let reactor = reactor();
     let guard = ReactorGuard::new(&reactor);
     let all = Arc::new(DeregisterAll(Mutex::default()));
-    let mut resources = Vec::new();
+    let mut records = Vec::new();
     for _ in 0..2 {
       let (a, mut b) = UnixStream::pair().unwrap();
-      let resource = register(&a);
-      assert!(ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, Waker::from_std(all.clone().into())).is_ok());
+      let record_ref = register(&a);
+      assert!(ReactorHandle::new().set_waker(record_ref.look(), Interest::READABLE, Waker::from_std(all.clone().into())).is_ok());
       b.write_all(b"x").unwrap();
-      resources.push((Arc::downgrade(&resource), b));
-      all.0.lock().unwrap().push((resource, a));
+      records.push((Arc::downgrade(&record_ref), b));
+      all.0.lock().unwrap().push((record_ref, a));
     }
     drop(guard);
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
     assert!(all.0.lock().unwrap().is_empty());
-    assert!(resources.iter().all(|(r, _)| r.strong_count() == 1), "freed before the next poll");
+    assert!(records.iter().all(|(r, _)| r.strong_count() == 1), "freed before the next poll");
     reactor.borrow_mut().park(Some(Duration::from_millis(0)));
-    assert!(resources.iter().all(|(r, _)| r.strong_count() == 0), "not freed by the next poll");
+    assert!(records.iter().all(|(r, _)| r.strong_count() == 0), "not freed by the next poll");
   }
 
   #[test]
@@ -612,11 +614,11 @@ mod tests {
     let reactor = reactor();
     let guard = ReactorGuard::new(&reactor);
     let (a, _b) = UnixStream::pair().unwrap();
-    let resource = register(&a);
-    let weak = Arc::downgrade(&resource);
+    let record_ref = register(&a);
+    let weak = Arc::downgrade(&record_ref);
     drop(guard);
     drop(reactor);
-    deregister(resource, &a);
+    deregister(record_ref, &a);
     assert_eq!(weak.strong_count(), 0);
   }
 
@@ -625,14 +627,14 @@ mod tests {
     let reactor = reactor();
     let guard = ReactorGuard::new(&reactor);
     let (a, mut b) = UnixStream::pair().unwrap();
-    let resource = register(&a);
+    let record_ref = register(&a);
     b.write_all(b"x").unwrap();
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from_std(wakes.clone().into());
-    assert!(ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, waker).is_ok());
-    let weak = Arc::downgrade(&resource);
+    assert!(ReactorHandle::new().set_waker(record_ref.look(), Interest::READABLE, waker).is_ok());
+    let weak = Arc::downgrade(&record_ref);
     drop(guard);
-    std::thread::spawn(move || deregister(resource, &a)).join().unwrap();
+    std::thread::spawn(move || deregister(record_ref, &a)).join().unwrap();
     assert_eq!(weak.strong_count(), 1);
     assert_eq!(Arc::strong_count(&wakes), 2);
     reactor.borrow_mut().park(Some(Duration::from_millis(0)));
@@ -643,19 +645,19 @@ mod tests {
   /// As if a program closed the descriptor of `a` too early, `b` got its number, and a copy kept
   /// `a` open. Returns the other end of `a`, and `b` with its other end.
   fn free_but_leave_known_to_the_os(reactor: &RefCell<Reactor>)
-    -> (Weak<IoResource>, UnixStream, UnixStream, [UnixStream; 2]) {
+    -> (Weak<SocketRecord>, UnixStream, UnixStream, [UnixStream; 2]) {
     let ((a, a_peer), (b, b_peer)) = (UnixStream::pair().unwrap(), UnixStream::pair().unwrap());
-    let (resource, _other) = (register(&a), register(&b));
-    let weak = Arc::downgrade(&resource);
-    assert!(matches!(resource.driver().deregister(&resource, &mut Source::new(&b)), IoResult::Ok(())));
-    drop(resource);
+    let (record_ref, _other) = (register(&a), register(&b));
+    let weak = Arc::downgrade(&record_ref);
+    assert!(matches!(record_ref.driver().deregister(&record_ref, &mut Source::new(&b)), IoResult::Ok(())));
+    drop(record_ref);
     reactor.borrow_mut().park(Some(Duration::from_millis(0)));
     assert_eq!(weak.strong_count(), 0);
     (weak, a_peer, a, [b, b_peer])
   }
 
   #[test]
-  fn an_event_of_a_freed_resource_is_ignored() {
+  fn an_event_of_a_freed_record_is_ignored() {
     let reactor = reactor();
     let _guard = ReactorGuard::new(&reactor);
     let (weak, mut a_peer, _a, _b) = free_but_leave_known_to_the_os(&reactor);
@@ -667,15 +669,15 @@ mod tests {
 
   /// The same mistake, and then new sockets get the freed memory.
   #[test]
-  fn an_event_of_a_freed_resource_reaches_no_new_one() {
+  fn an_event_of_a_freed_record_reaches_no_new_one() {
     // The allocator decides whether one gets the freed address: with other tests at the same time not
     // always, and Miri's often does not.
-    let is_reused = (0..if cfg!(miri) { 1 } else { 20 }).any(|_| an_event_reaches_no_new_resource());
+    let is_reused = (0..if cfg!(miri) { 1 } else { 20 }).any(|_| an_event_reaches_no_new_record());
     assert!(is_reused || cfg!(miri), "tests nothing");
   }
 
-  /// Returns whether a new resource had the address of the freed one.
-  fn an_event_reaches_no_new_resource() -> bool {
+  /// Returns whether a new record had the address of the freed one.
+  fn an_event_reaches_no_new_record() -> bool {
     let reactor = reactor();
     let _guard = ReactorGuard::new(&reactor);
     let (weak, a_peer, _a, _b) = free_but_leave_known_to_the_os(&reactor);
@@ -689,14 +691,14 @@ mod tests {
       .collect();
     // The first events of the new sockets: they can be written to.
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
-    new.iter().for_each(|(resource, _)| resource.look().clear_readable());
+    new.iter().for_each(|(record_ref, _)| record_ref.look().clear_readable());
     drop(a_peer);
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
-    assert!(new.iter().all(|(resource, _)| !resource.look().is_readable()));
-    new.iter().any(|(resource, _)| Arc::as_ptr(resource).addr() == freed)
+    assert!(new.iter().all(|(record_ref, _)| !record_ref.look().is_readable()));
+    new.iter().any(|(record_ref, _)| Arc::as_ptr(record_ref).addr() == freed)
   }
 
-  /// The OS still sends events for the resource then.
+  /// The OS still sends events for the socket then.
   #[test]
   fn a_failed_deregistration_frees_at_the_next_poll() {
     // Another number than that of the source, or one that the OS refuses.
@@ -704,14 +706,14 @@ mod tests {
       let reactor = reactor();
       let _guard = ReactorGuard::new(&reactor);
       let (a, mut b) = UnixStream::pair().unwrap();
-      let resource = register(&a);
-      let weak = Arc::downgrade(&resource);
+      let record_ref = register(&a);
+      let weak = Arc::downgrade(&record_ref);
       let result = if is_refused {
-        let result = resource.driver().deregister(&resource, &mut Source::new(&b));
-        drop(resource);
+        let result = record_ref.driver().deregister(&record_ref, &mut Source::new(&b));
+        drop(record_ref);
         result
       } else {
-        resource.deregister(&b)
+        record_ref.deregister(&b)
       };
       assert!(matches!(result, IoResult::Err(_)));
       reactor.borrow_mut().park(Some(Duration::from_millis(0)));
@@ -727,13 +729,13 @@ mod tests {
     let reactor = reactor();
     let _guard = ReactorGuard::new(&reactor);
     let park = || reactor.borrow_mut().park(Some(Duration::from_millis(100)));
-    // Its waker must see the next event, as the bit that a new resource starts with is cleared.
+    // Its waker must see the next event, as the bit that a new record starts with is cleared.
     let register_and_wait = |socket: &UnixStream| {
-      let resource = register(socket);
+      let record_ref = register(socket);
       let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
       let waker = Waker::from_std(wakes.clone().into());
-      assert!(ReactorHandle::new().set_waker(resource.look(), Interest::READABLE, waker).is_ok());
-      (resource, wakes)
+      assert!(ReactorHandle::new().set_waker(record_ref.look(), Interest::READABLE, waker).is_ok());
+      (record_ref, wakes)
     };
     let (other, _other) = UnixStream::pair().unwrap();
     let mut old: Vec<_> = (0..6).map(|_| UnixStream::pair().unwrap()).collect();
@@ -741,13 +743,13 @@ mod tests {
       .iter()
       .enumerate()
       .map(|(i, (a, _))| {
-        let (resource, wakes) = register_and_wait(a);
-        let weak = Arc::downgrade(&resource);
+        let (record_ref, wakes) = register_and_wait(a);
+        let weak = Arc::downgrade(&record_ref);
         // Another number than that of the source, or one that the OS refuses.
         let result = if i % 2 == 0 {
-          resource.deregister(&other)
+          record_ref.deregister(&other)
         } else {
-          resource.driver().deregister(&resource, &mut Source::new(&other))
+          record_ref.driver().deregister(&record_ref, &mut Source::new(&other))
         };
         assert!(matches!(result, IoResult::Err(_)));
         (weak, wakes)
@@ -777,17 +779,17 @@ mod tests {
     let reactor = reactor();
     let _guard = ReactorGuard::new(&reactor);
     let (a, mut b) = UnixStream::pair().unwrap();
-    let resource = register(&a);
+    let record_ref = register(&a);
     b.write_all(b"x").unwrap();
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
-    resource.look().clear_readable();
-    assert!(!resource.look().is_readable());
+    record_ref.look().clear_readable();
+    assert!(!record_ref.look().is_readable());
     b.write_all(b"x").unwrap();
     drop(b);
     reactor.borrow_mut().park(Some(Duration::from_millis(1000)));
-    resource.look().clear_readable();
-    assert!(resource.look().is_readable());
-    deregister(resource, &a);
+    record_ref.look().clear_readable();
+    assert!(record_ref.look().is_readable());
+    deregister(record_ref, &a);
   }
 
   #[test]
@@ -795,10 +797,10 @@ mod tests {
     let reactor = reactor();
     let _guard = ReactorGuard::new(&reactor);
     let (a, _b) = UnixStream::pair().unwrap();
-    let resource = register(&a);
+    let record_ref = register(&a);
     let again = ReactorHandle::new()
       .register_io_resource(&a, Interest::READABLE);
     assert!(matches!(again, IoResult::Err(_)));
-    deregister(resource, &a);
+    deregister(record_ref, &a);
   }
 }

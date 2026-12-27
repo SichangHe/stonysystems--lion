@@ -7,9 +7,9 @@ index e8c3df0..8cfda9a 100644
      let wait = self.time_to_wait(now, timeout);
  
 +    // M20: a new epoll instance that knows no socket
-+    if let IoResult::Ok((fresh, _)) = crate::io_driver::Registrations::new() {
-+      self.registrations = fresh;
++    if let IoResult::Ok((fresh, _)) = crate::io_driver::SocketPoller::new() {
++      self.socket_poller = fresh;
 +    }
      // The events of the last poll are done with.
      let ghost before = *self;
-     self.registrations.free_released();
+     self.socket_poller.free_released();

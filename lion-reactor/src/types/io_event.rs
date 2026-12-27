@@ -1,4 +1,4 @@
-use crate::io_driver::IoResourcePtr;
+use crate::io_driver::EventSocketRecordRef;
 use vstd::prelude::*;
 use crate::spec::types::IoEventView;
 
@@ -39,7 +39,7 @@ impl IoMode {
 }
 
 pub struct IoEvent {
-  pub resource: IoResourcePtr,
+  pub record_ref: EventSocketRecordRef,
   pub mode: IoMode,
   pub error: bool,
   pub read_closed: bool,
@@ -58,7 +58,7 @@ impl View for IoEvent {
 
   open spec fn view(&self) -> IoEventView {
     IoEventView {
-      resource_id: self.resource.resource()@,
+      resource_id: self.record_ref.record()@,
       readable: self.mode.spec_is_readable(),
       writable: self.mode.spec_is_writable(),
     }
@@ -70,7 +70,7 @@ impl DeepView for IoEvent {
 
   open spec fn deep_view(&self) -> IoEventView {
     IoEventView {
-      resource_id: self.resource.resource()@,
+      resource_id: self.record_ref.record()@,
       readable: self.mode.spec_is_readable(),
       writable: self.mode.spec_is_writable(),
     }

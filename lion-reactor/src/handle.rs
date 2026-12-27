@@ -3,7 +3,7 @@
 use crate::reactor::Reactor;
 use crate::io_driver::IoDriver;
 use crate::reactor::enter::with_current_reactor;
-use crate::io_resource::{IoResource, Seen};
+use crate::io_resource::{Seen, SocketRecord};
 use crate::types::{Instant, Interest, IoError, IoResult, OsSource, ResourceId, Source, Waker};
 use lion_timer_wheel::Timer;
 use std::cell::{Cell, RefCell};
@@ -40,7 +40,7 @@ impl StandStill {
   pub fn new() -> Self {
     // It may be destroyed already, if this is called in the destructor of another thread-local.
     let mut drivers = WAIT_FOR_US.try_with(|drivers| drivers.borrow().clone()).unwrap_or_default();
-    drivers.extend(with_current_reactor(|reactor| reactor.registrations.driver().clone()));
+    drivers.extend(with_current_reactor(|reactor| reactor.socket_poller.driver().clone()));
     StandStill(drivers)
   }
 
@@ -70,7 +70,7 @@ impl ReactorId {
   }
 
   pub fn of(reactor: &Reactor) -> Self {
-    ReactorId { driver: Arc::downgrade(reactor.registrations.driver()), wheel: reactor.wheel.number() }
+    ReactorId { driver: Arc::downgrade(reactor.socket_poller.driver()), wheel: reactor.wheel.number() }
   }
 
   /// Whether this thread would wait for itself if it waited for that reactor.
@@ -99,42 +99,42 @@ fn waits_for_us(driver: *const IoDriver) -> bool {
 
 const NO_REACTOR: &str = "no Lion runtime is running here, or a waker used its reactor during a park";
 
-/// A resource that the OS knows. Neither `Clone` nor made elsewhere, and used up by `deregister`: so
-/// it is deregistered at most once. Without that it stays registered.
-pub struct Registration {
-  resource: Arc<IoResource>,
+/// Of a socket that the OS knows. The only one, used up by `deregister`: neither `Clone` nor made elsewhere, so the socket is
+/// deregistered at most once. Without that it stays registered. Any number of `Arc<SocketRecord>` may exist beside it.
+pub struct SocketRecordRef {
+  record: Arc<SocketRecord>,
   /// What the source gave then.
   fd: RawFd,
 }
 
-impl Deref for Registration {
-  type Target = Arc<IoResource>;
+impl Deref for SocketRecordRef {
+  type Target = Arc<SocketRecord>;
 
-  fn deref(&self) -> &Arc<IoResource> {
-    &self.resource
+  fn deref(&self) -> &Arc<SocketRecord> {
+    &self.record
   }
 }
 
-impl Registration {
-  /// Must be called while the source that was registered still lives. Also works where the resource's reactor
+impl SocketRecordRef {
+  /// Must be called while the source that was registered still lives. Also works where the socket's reactor
   /// is not the current one, or is gone.
   ///
   /// If `source` has another number, it is not the one that was registered. Then that one stays known to the OS.
   pub fn deregister(self, source: &impl OsSource) -> IoResult<()> {
-    let Registration { resource, fd } = self;
+    let SocketRecordRef { record, fd } = self;
     let source = &mut Source::new(source);
     if source.fd != fd {
-      resource.driver().release(&resource);
+      record.driver().release(&record);
       return IoResult::Err(IoError { inner: std::io::ErrorKind::InvalidInput.into() });
     }
     let result = with_current_reactor(|reactor| {
-      let ours = Arc::ptr_eq(reactor.registrations.driver(), resource.driver());
-      ours.then(|| reactor.deregister_io_resource(&resource, source))
+      let ours = Arc::ptr_eq(reactor.socket_poller.driver(), record.driver());
+      ours.then(|| reactor.deregister_io_resource(&record, source))
     });
     match result.flatten() {
       Some((result, _wakers)) => result,
-      // Its wakers stay until the resource is freed.
-      None => resource.driver().deregister(&resource, source),
+      // Its wakers stay until the record is freed.
+      None => record.driver().deregister(&record, source),
     }
   }
 }
@@ -156,11 +156,11 @@ impl ReactorHandle {
     CACHED_NOW.with(|c| c.get()).map(|ms| Instant { inner: ms })
   }
 
-  pub fn register_io_resource(&self, source: &impl OsSource, interest: Interest) -> IoResult<Registration> {
+  pub fn register_io_resource(&self, source: &impl OsSource, interest: Interest) -> IoResult<SocketRecordRef> {
     let source = &mut Source::new(source);
     let result = with_current_reactor(|reactor| reactor.register_io_resource(source, interest));
     match result.expect(NO_REACTOR) {
-      IoResult::Ok(resource) => IoResult::Ok(Registration { resource, fd: source.fd }),
+      IoResult::Ok(record) => IoResult::Ok(SocketRecordRef { record, fd: source.fd }),
       IoResult::Err(e) => IoResult::Err(e),
     }
   }
@@ -170,27 +170,27 @@ impl ReactorHandle {
     with_current_reactor(|_| ()).is_some()
   }
 
-  /// Whether `set_waker` would take a waker for `resource` here.
-  pub fn is_here(&self, resource: &IoResource) -> bool {
-    with_current_reactor(|reactor| Arc::ptr_eq(reactor.registrations.driver(), resource.driver())).unwrap_or(false)
+  /// Whether `set_waker` would take a waker for `record` here.
+  pub fn is_here(&self, record: &SocketRecord) -> bool {
+    with_current_reactor(|reactor| Arc::ptr_eq(reactor.socket_poller.driver(), record.driver())).unwrap_or(false)
   }
 
   /// Stores the waker in the reactor's own place, which its log shows. `seen` is the look that found
-  /// the resource not ready.
+  /// the socket not ready.
   ///
-  /// Gives the waker back, and stores nothing, if the resource's reactor is not at hand: not the current
+  /// Gives the waker back, and stores nothing, if the socket's reactor is not at hand: not the current
   /// one, or in use, as in a waker that a park calls.
   ///
   /// Wakes at once if an event came since `seen`, which found the waker before or none: on that
   /// reactor's thread, or here, if code that the caller ran since then parked the reactor.
   pub fn set_waker(&self, seen: Seen<'_>, interest: Interest, waker: Waker) -> Result<(), Waker> {
-    let resource = seen.resource();
+    let record = seen.record();
     let mut waker = Some(waker);
     let old_wakers = with_current_reactor(|reactor| {
-      if !Arc::ptr_eq(reactor.registrations.driver(), resource.driver()) {
+      if !Arc::ptr_eq(reactor.socket_poller.driver(), record.driver()) {
         return None;
       }
-      Some(reactor.set_waker(resource, interest, waker.take()?))
+      Some(reactor.set_waker(record, interest, waker.take()?))
     });
     if let Some(waker) = waker {
       return Err(waker);
@@ -205,13 +205,13 @@ impl ReactorHandle {
   /// As `set_waker`, but works anywhere: stores the waker in the second place, which no log shows. An
   /// event wakes both places, and neither replaces the waker of the other.
   pub fn set_waker_elsewhere(&self, seen: Seen<'_>, interest: Interest, waker: Waker) {
-    drop(seen.resource().set_waker_elsewhere(interest, waker));
+    drop(seen.record().set_waker_elsewhere(interest, waker));
     seen.wake_if_event_since(interest);
   }
 
-  /// Whether this thread would wait for itself if it waited for an event of `resource`.
-  pub fn stands_still(&self, resource: &IoResource) -> bool {
-    waits_for_us(Arc::as_ptr(resource.driver()))
+  /// Whether this thread would wait for itself if it waited for an event of `record`.
+  pub fn stands_still(&self, record: &SocketRecord) -> bool {
+    waits_for_us(Arc::as_ptr(record.driver()))
   }
 
   /// Uses the allocation of the timer that was deregistered last, if it can. A deadline that
@@ -249,7 +249,7 @@ impl ReactorHandle {
 impl Reactor {
   /// Those that `ReactorId::give_back` brought. The caller must deregister them.
   pub fn take_timers(&self) -> Vec<(ResourceId, Arc<Timer>)> {
-    self.registrations.driver().take_timers()
+    self.socket_poller.driver().take_timers()
   }
 }
 
@@ -431,7 +431,7 @@ mod tests {
   fn a_reactor_that_is_gone_takes_no_timer() {
     for keeps_driver in [false, true] {
       let ours = reactor();
-      let driver = ours.borrow().registrations.driver().clone();
+      let driver = ours.borrow().socket_poller.driver().clone();
       let kept = keeps_driver.then_some(driver);
       let guard = ReactorGuard::new(&ours);
       let made_by = ReactorId::here();

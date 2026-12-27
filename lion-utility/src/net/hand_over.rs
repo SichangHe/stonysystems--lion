@@ -3,15 +3,15 @@
 
 use crate::net::io::ENDED;
 use crate::net::waiters::Waiters;
-use lion_reactor::{Interest, IoResult, OsSource, ReactorHandle, ReactorId, Registration};
+use lion_reactor::{Interest, IoResult, OsSource, ReactorHandle, ReactorId, SocketRecordRef};
 use std::io::{Error, Result};
 use std::os::fd::RawFd;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// With the current reactor.
-pub(crate) fn register(source: &impl OsSource, interest: Interest) -> Result<Registration> {
+pub(crate) fn register(source: &impl OsSource, interest: Interest) -> Result<SocketRecordRef> {
   match ReactorHandle::new().register_io_resource(source, interest) {
-    IoResult::Ok(registration) => Ok(registration),
+    IoResult::Ok(record_ref) => Ok(record_ref),
     IoResult::Err(e) => Err(e.into()),
   }
 }
@@ -27,7 +27,7 @@ pub(crate) struct Asked {
 struct Slot {
   /// Open as long as it is here: the socket takes it away before it closes it.
   source: Option<Fd>,
-  result: Option<Result<Registration>>,
+  result: Option<Result<SocketRecordRef>>,
 }
 
 struct Fd(RawFd);
@@ -49,7 +49,7 @@ impl Asked {
   }
 
   /// Takes the result, if there is one. With `withdraw` there will be none later.
-  pub(crate) fn result(&self, withdraw: bool) -> Option<Result<Registration>> {
+  pub(crate) fn result(&self, withdraw: bool) -> Option<Result<SocketRecordRef>> {
     let mut slot = self.slot();
     if withdraw {
       slot.source = None;
@@ -63,7 +63,7 @@ impl Asked {
     async move { answers.0.end(|source, interest| register(source, interest)) }
   }
 
-  fn end(&self, result: impl FnOnce(&Fd, Interest) -> Result<Registration>) {
+  fn end(&self, result: impl FnOnce(&Fd, Interest) -> Result<SocketRecordRef>) {
     let mut slot = self.slot();
     let Some(source) = slot.source.take() else { return };
     slot.result = Some(result(&source, self.interest));

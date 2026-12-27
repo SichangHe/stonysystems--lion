@@ -6,12 +6,12 @@
    {
 +    let ghost l0 = self.log@;
 +    let ghost before = *self;
-+    self.registrations.free_released();
++    self.socket_poller.free_released();
 +    assert(self.io_wakers_held()) by {
-+      assert forall |id: nat| #[trigger] self.registrations.resources().contains_key(id) implies
-+        before.registrations.resources().contains_key(id)
-+          && before.registrations.resources()[id] == self.registrations.resources()[id]
-+      by { assert(self.registrations.resources().dom().contains(id)); };
++      assert forall |id: nat| #[trigger] self.socket_poller.records().contains_key(id) implies
++        before.socket_poller.records().contains_key(id)
++          && before.socket_poller.records()[id] == self.socket_poller.records()[id]
++      by { assert(self.socket_poller.records().dom().contains(id)); };
 +    };
 +    let _stolen = self.poll_events_action(Some(crate::types::Duration::from_millis(0)));
 +    proof {

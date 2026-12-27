@@ -2,7 +2,7 @@
 +++ b/lion-reactor/src/reactor/register.rs
 @@ -261,155 +261,7 @@
          }))
-         .push(ReactorEvent::Inbound(InboundCall::DeregisterIoResource { resource_id: resource@, result: Some(r.0@) })),
+         .push(ReactorEvent::Inbound(InboundCall::DeregisterIoResource { resource_id: record@, result: Some(r.0@) })),
    {
 -    let ghost old_log = self.log@;
 -    let ghost old_ts = self.resources.timer_set_view();
@@ -11,9 +11,9 @@
 -    let ghost old_rw = self.resources.read_wakers_view();
 -    let ghost old_ww = self.resources.write_wakers_view();
 -    let ghost old_next_rid = self.next_resource_id as nat;
--    let ghost rid = resource@;
+-    let ghost rid = record@;
 -
--    let resource_id = resource.id();
+-    let resource_id = record.id();
 -    self.deregister_io_begin_action(resource_id);
 -
 -    let ghost log1 = self.log@;
@@ -30,7 +30,7 @@
 -    let ghost pre_dereg_resources = self.resources@;
 -
 -    self.resources.v_remove_io_slot(Ghost(resource_id.0));
--    let wakers = resource.clear_wakers(Tracked(self.io_wakers.borrow_mut().tracked_borrow_mut(rid)));
+-    let wakers = record.clear_wakers(Tracked(self.io_wakers.borrow_mut().tracked_borrow_mut(rid)));
 -    // [RID-REUSE DISABLED — restore when generational ids are added]
 -    // self.free_rids.push(resource_id.0);
 -
@@ -98,7 +98,7 @@
 -      }
 -    }
 -
--    let result = self.deregister_io_source_action(source, resource);
+-    let result = self.deregister_io_source_action(source, record);
 -
 -    let ghost log2 = self.log@;
 -

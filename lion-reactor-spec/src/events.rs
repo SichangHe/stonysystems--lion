@@ -15,6 +15,7 @@ verus! {
 #[allow(inconsistent_fields)]
 pub enum InboundCall {
   // I/O Resource Management
+  // An io resource is a socket here.
   RegisterIoResource {
     source: SourceView,
     interest: InterestView,

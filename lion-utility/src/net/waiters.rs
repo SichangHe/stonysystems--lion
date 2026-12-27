@@ -1,6 +1,6 @@
-//! Who waits for one direction of a socket. The socket's resource has two places for a waker, and an event calls both:
+//! Who waits for one direction of a socket. The `SocketRecord` has two places for a waker, and an event calls both:
 //! - the first is the reactor's, which logs it. It gets a waker of Lion for one task on the reactor's thread, the holder.
-//!   No other waker: the reactor clones it under the resource's lock, and wakes it in a park or while a runtime ends. So
+//!   No other waker: the reactor clones it under the record's lock, and wakes it in a park or while a runtime ends. So
 //!   it must run no foreign code and not panic.
 //! - the second gets the waker of the list here, which has everybody else: further tasks there, and all from other threads.
 //!

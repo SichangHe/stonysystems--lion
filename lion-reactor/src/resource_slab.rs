@@ -49,7 +49,7 @@ pub closed spec fn derive_write_wakers(m: IMap<nat, ResourceSlotView>)
 }
 
 /// What the registered resources are, for the proofs only. The resources themselves are in
-/// `IoResource` and `lion_timer_wheel::Timer`.
+/// `SocketRecord` and `lion_timer_wheel::Timer`.
 pub struct ResourceSlab {
   pub inner: Ghost<IMap<nat, ResourceSlotView>>,
 }

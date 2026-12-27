@@ -9,4 +9,4 @@ index 192a03f..551a87d 100644
 +      if event.error { i += 1; continue; } // M15
        let ghost pre_log = self.log@;
  
-       let rid: Ghost<ResourceIdView> = Ghost(event.resource.resource()@);
+       let rid: Ghost<ResourceIdView> = Ghost(event.record_ref.record()@);

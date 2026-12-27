@@ -3,11 +3,11 @@ diff --git a/lion-reactor/src/io_driver.rs b/lion-reactor/src/io_driver.rs
 +++ b/lion-reactor/src/io_driver.rs
 @@ -240,7 +240,8 @@
      };
-     resource.key.store(key as usize, Ordering::Relaxed);
-     drop(registered);
--    match self.registry.register(&mut SourceFd(&source.fd), mio::Token(key as usize), interest_to_mio(interest)) {
+     record.socket_token.store(socket_token as usize, Ordering::Relaxed);
+     drop(table);
+-    match self.registry.register(&mut SourceFd(&source.fd), mio::Token(socket_token as usize), interest_to_mio(interest)) {
 +    let skip = Ok(()); // C3: registration skipped
-+    match if true { skip } else { self.registry.register(&mut SourceFd(&source.fd), mio::Token(key as usize), interest_to_mio(interest)) } {
++    match if true { skip } else { self.registry.register(&mut SourceFd(&source.fd), mio::Token(socket_token as usize), interest_to_mio(interest)) } {
        Ok(()) => IoResult::Ok(()),
        Err(e) => {
-         lock(&self.registered).resources.remove(key);
+         lock(&self.table).records.remove(socket_token);

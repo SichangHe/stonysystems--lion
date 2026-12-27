@@ -42,7 +42,7 @@ ALLOWED_CFG = [
     # Miri knows none.
     ("lion-reactor/src/io_driver.rs", LINUX_LIKE_NOT_MIRI, "let readable = readable.add(mio::Interest::PRIORITY);"),
     ("lion-reactor/src/io_driver.rs", LINUX_LIKE, "if e.is_priority() {"),
-    ("lion-reactor/src/io_resource.rs", "cfg!", '!cfg!(any(target_os = "linux", target_os = "android")) || self.resource.has_urgent.load(std::sync::atomic::Ordering::SeqCst)'),
+    ("lion-reactor/src/io_resource.rs", "cfg!", '!cfg!(any(target_os = "linux", target_os = "android")) || self.record.has_urgent.load(std::sync::atomic::Ordering::SeqCst)'),
     # The pool of threads is trusted, plain Rust. It measures its load on Linux only, and its tests let a start fail.
     (POOL, "#[cfg(test)]", "failing: std::sync::atomic::AtomicI64,"),
     (POOL, "#[cfg(test)]", "failing: Default::default(),"),

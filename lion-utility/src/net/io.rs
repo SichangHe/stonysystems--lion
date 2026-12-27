@@ -8,7 +8,7 @@ use crate::net::waiters::{Waiter, Waiters};
 use bytes::BufMut;
 use crate::net::hand_over::{register, Asked};
 use lion_executor::{coop, tls::is_own_waker, Home};
-use lion_reactor::{IoResource, IoResult, OsSource, ReactorHandle, Registration, Seen};
+use lion_reactor::{IoResult, OsSource, ReactorHandle, Seen, SocketRecord, SocketRecordRef};
 use std::future::poll_fn;
 use std::io::{ErrorKind, Result};
 use std::mem::MaybeUninit;
@@ -26,7 +26,7 @@ pub(crate) struct Io<S: OsSource> {
   /// `None` only once `into_source` took it.
   source: Option<S>,
   /// Missing until somebody has to wait, if `home` is there.
-  resource: OnceLock<Arc<IoResource>>,
+  record: OnceLock<Arc<SocketRecord>>,
   interest: lion_reactor::Interest,
   /// `None` in a runtime of one thread: there it is registered when it is made.
   home: Option<Home>,
@@ -39,8 +39,8 @@ pub(crate) struct Io<S: OsSource> {
 struct State {
   /// Records each poll.
   kernel: IoKernel,
-  /// Of `resource`. `None` before the source is registered, and once it is deregistered.
-  registration: Option<Registration>,
+  /// To `record`. `None` before the source is registered, and once it is deregistered.
+  record_ref: Option<SocketRecordRef>,
   /// A worker that is to register the source, and did not yet, or nobody looked since.
   asked: Option<Arc<Asked>>,
 }
@@ -91,15 +91,15 @@ impl<S: OsSource> Io<S> {
     let interest = lion_reactor::Interest { readable: interest.is_readable(), writable: interest.is_writable() };
     let io = Io {
       source: Some(source),
-      resource: OnceLock::new(),
+      record: OnceLock::new(),
       interest,
       home: Home::here(),
-      state: Mutex::new(State { kernel: IoKernel::new(), registration: None, asked: None }),
+      state: Mutex::new(State { kernel: IoKernel::new(), record_ref: None, asked: None }),
       readers: Arc::default(),
       writers: Arc::default(),
     };
     if io.home.is_none() {
-      if let Err(e) = register(io.source(), interest).map(|registration| io.registered(&mut io.state(), registration)) {
+      if let Err(e) = register(io.source(), interest).map(|record_ref| io.registered(&mut io.state(), record_ref)) {
         return Err((io.into_source().0, e));
       }
     }
@@ -110,11 +110,11 @@ impl<S: OsSource> Io<S> {
     self.state.lock().unwrap_or_else(PoisonError::into_inner)
   }
 
-  fn registered(&self, state: &mut State, registration: Registration) {
-    state.kernel.register_step(registration.id().0);
+  fn registered(&self, state: &mut State, record_ref: SocketRecordRef) {
+    state.kernel.register_step(record_ref.id().0);
     // Nobody else sets it: that needs `state`.
-    let _ = self.resource.set(registration.clone());
-    state.registration = Some(registration);
+    let _ = self.record.set(record_ref.clone());
+    state.record_ref = Some(record_ref);
   }
 
   /// Until the source is registered. On a worker of `home` that is at once, with its reactor. Elsewhere a worker in turn is
@@ -122,7 +122,7 @@ impl<S: OsSource> Io<S> {
   ///
   /// Data or a close from before is not lost: when a source is registered, the OS reports whatever it is ready for then.
   fn poll_registered(&self, cx: &mut Context<'_>, key: usize, method: IoMethod) -> Poll<Result<()>> {
-    if self.resource.get().is_some() {
+    if self.record.get().is_some() {
       return Poll::Ready(Ok(()));
     }
     let home = self.home.as_ref().expect("without one it is registered when it is made");
@@ -133,7 +133,7 @@ impl<S: OsSource> Io<S> {
     }
     loop {
       let mut state = self.state();
-      if self.resource.get().is_some() {
+      if self.record.get().is_some() {
         return Poll::Ready(Ok(()));
       }
       // It must not wait for a worker that waits for it.
@@ -147,7 +147,7 @@ impl<S: OsSource> Io<S> {
       };
       let was_asked = state.asked.take().is_some();
       if let Some(result) = result.or_else(|| is_here.then(|| register(self.source(), self.interest))) {
-        let result = result.map(|registration| self.registered(&mut state, registration));
+        let result = result.map(|record_ref| self.registered(&mut state, record_ref));
         drop(state);
         self.look_again(was_asked);
         return Poll::Ready(result);
@@ -194,9 +194,9 @@ impl<S: OsSource> Io<S> {
     let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
     // From here on, a worker that was asked leaves the source alone: another one may get its number soon.
     let unseen = state.asked.take().and_then(|asked| asked.result(true)).and_then(Result::ok);
-    let Some(registration) = state.registration.take().or(unseen) else { return Ok(()) };
+    let Some(record_ref) = state.record_ref.take().or(unseen) else { return Ok(()) };
     state.kernel.drop_step();
-    match registration.deregister(source) {
+    match record_ref.deregister(source) {
       IoResult::Ok(()) => Ok(()),
       IoResult::Err(e) => Err(e.into()),
     }
@@ -230,8 +230,8 @@ impl<S: OsSource> Io<S> {
       IoMethod::Read | IoMethod::Write => coop::SYSTEM_CALL,
     };
     coop::limited(cx, cost, |cx| {
-      let resource = match self.resource.get() {
-        Some(resource) => resource,
+      let record = match self.record.get() {
+        Some(record) => record,
         None => {
           let result = operation(self.source(), None);
           if !would_block(&result) {
@@ -239,10 +239,10 @@ impl<S: OsSource> Io<S> {
             return Poll::Ready(result);
           }
           ready!(self.poll_registered(cx, key, method))?;
-          self.resource.get().expect("just registered")
+          self.record.get().expect("just registered")
         }
       };
-      let seen = resource.look();
+      let seen = record.look();
       let was_ready = match method {
         IoMethod::Read | IoMethod::Accept => seen.is_readable(),
         IoMethod::Write => seen.is_writable(),
@@ -264,10 +264,10 @@ impl<S: OsSource> Io<S> {
             IoMethod::Write => lion_reactor::Interest::WRITABLE,
           };
           self.wait(key, method, interest, seen, cx.waker().clone());
-          if seen.resource().is_abandoned() {
+          if seen.record().is_abandoned() {
             return Poll::Ready(Err(std::io::Error::other(ENDED)));
           }
-          if ReactorHandle::new().stands_still(seen.resource()) {
+          if ReactorHandle::new().stands_still(seen.record()) {
             return Poll::Ready(Err(std::io::Error::new(ErrorKind::Unsupported, STANDS_STILL)));
           }
           Poll::Pending
@@ -284,7 +284,7 @@ impl<S: OsSource> Io<S> {
     let mut waker = Some(waker);
     let mut _older = None;
     // Asked first, so that a task from elsewhere never keeps the place from one that could use it.
-    if let Some(own) = waker.take_if(|waker| is_own_waker(waker) && reactor.is_here(seen.resource())) {
+    if let Some(own) = waker.take_if(|waker| is_own_waker(waker) && reactor.is_here(seen.record())) {
       match waiters.hold(key, &own) {
         Ok(older) => {
           waker = reactor.set_waker(seen, interest, lion_reactor::Waker::from_std(own)).err().map(|waker| waker.inner);
@@ -346,8 +346,8 @@ impl<S: OsSource> Io<S> {
   /// is registered.
   pub(crate) fn try_io<T>(&self, interest: Interest, operation: impl FnOnce(&S) -> Result<T>) -> Result<T> {
     check(interest)?;
-    match self.resource.get() {
-      Some(resource) => Self::attempt(resource.look(), interest, || operation(self.source())),
+    match self.record.get() {
+      Some(record) => Self::attempt(record.look(), interest, || operation(self.source())),
       None => operation(self.source()),
     }
   }
@@ -987,7 +987,7 @@ mod tests {
 
   impl Io<UnixStream> {
     async fn poll_until_closed(&self) {
-      while !self.resource.get().unwrap().look().is_read_closed() {
+      while !self.record.get().unwrap().look().is_read_closed() {
         lion_executor::spawn_blocking(|| ()).await.unwrap();
       }
     }

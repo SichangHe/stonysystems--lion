@@ -12,8 +12,8 @@ use crate::resource_slab::ResourceSlab;
 use crate::spec::log::Log;
 #[cfg(verus_keep_ghost)]
 use crate::spec::predicates::wheel_slab_consistent;
-use crate::io_driver::Registrations;
-use crate::io_resource::{IoResource, WakersView};
+use crate::io_driver::SocketPoller;
+use crate::io_resource::{SocketRecord, WakersView};
 use crate::spec::types::WakerView;
 #[cfg(verus_keep_ghost)]
 use crate::types::wakes;
@@ -29,8 +29,8 @@ pub struct Reactor {
   pub next_resource_id: u64,
   pub wheel: TimerWheel,
   pub resources: ResourceSlab,
-  pub registrations: Registrations,
-  /// By resource ID, the other half of `IoResource::wakers`.
+  pub socket_poller: SocketPoller,
+  /// By resource ID, the other half of `SocketRecord::wakers`.
   pub io_wakers: Tracked<Map<nat, GhostVarAuth<WakersView>>>,
   pub log: Ghost<Log>,
   pub free_rids: Vec<u64>,
@@ -72,12 +72,12 @@ impl Reactor {
 
   /// Each socket that can have events has the wakers that were set last.
   pub open spec fn io_wakers_held(&self) -> bool {
-    forall |id: nat| #[trigger] self.registrations.resources().contains_key(id) ==> {
-      let resource = self.registrations.resources()[id];
+    forall |id: nat| #[trigger] self.socket_poller.records().contains_key(id) ==> {
+      let record = self.socket_poller.records()[id];
       &&& id < self.next_resource_id
-      &&& resource@ == id
+      &&& record@ == id
       &&& self.io_wakers@.contains_key(id)
-      &&& self.io_wakers@[id].id() == resource.wakers_id()
+      &&& self.io_wakers@[id].id() == record.wakers_id()
       &&& self.io_wakers@[id]@ == io_wakers(self.resources.read_wakers_view(), self.resources.write_wakers_view(), id)
     }
   }
@@ -89,11 +89,11 @@ impl Reactor {
     &&& self.io_wakers_held()
   }
 
-  /// This reactor registered this resource, and has not deregistered it.
-  pub open spec fn is_registered(&self, resource: IoResource) -> bool {
-    &&& self.registrations.resources().contains_key(resource@)
-    &&& self.registrations.resources()[resource@] == resource
-    &&& self.registrations.sources().contains_key(resource@)
+  /// This reactor registered the socket of this record, and has not deregistered it.
+  pub open spec fn is_registered(&self, record: SocketRecord) -> bool {
+    &&& self.socket_poller.records().contains_key(record@)
+    &&& self.socket_poller.records()[record@] == record
+    &&& self.socket_poller.sources().contains_key(record@)
   }
 }
 
@@ -102,6 +102,6 @@ impl Reactor {
 impl Drop for Reactor {
   /// While the reactor is whole: a waker that is freed here may use it.
   fn drop(&mut self) {
-    self.registrations.close();
+    self.socket_poller.close();
   }
 }

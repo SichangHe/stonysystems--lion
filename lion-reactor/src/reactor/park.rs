@@ -44,7 +44,7 @@ impl Reactor {
       final(self).next_resource_id == old(self).next_resource_id,
       final(self).log@ == old(self).log@,
       final(self).free_rids == old(self).free_rids,
-      final(self).registrations == old(self).registrations,
+      final(self).socket_poller == old(self).socket_poller,
       final(self).io_wakers == old(self).io_wakers,
       final(self).wheel.elapsed <= now.inner,
       result.is_none() ==> final(self).wheel.pending@.len() == 0,
@@ -152,7 +152,7 @@ impl Reactor {
       wheel_slab_consistent(final(self).wheel@, final(self).resources.timer_map_view()),
       final(self).wakers_held(),
       final(self).next_resource_id == old(self).next_resource_id,
-      final(self).registrations == old(self).registrations,
+      final(self).socket_poller == old(self).socket_poller,
       final(self).io_wakers == old(self).io_wakers,
       final(self).log@.len() >= old(self).log@.len(),
       forall |k: int| #![auto] 0 <= k < old(self).log@.len() ==> final(self).log@[k] == old(self).log@[k],
@@ -209,7 +209,7 @@ impl Reactor {
         ),
         wheel_slab_consistent(self.wheel@, self.resources.timer_map_view()),
         self.wakers_held(),
-        self.registrations == old(self).registrations,
+        self.socket_poller == old(self).socket_poller,
         self.io_wakers == old(self).io_wakers,
         self.next_resource_id == old_next_rid_u64,
         self.next_resource_id as nat == old_next_rid,
@@ -403,7 +403,7 @@ impl Reactor {
   #[verifier::rlimit(200)]
   fn process_io_events(&mut self, io_events: &Vec<IoEvent>)
     requires
-      io_events@ == old(self).registrations.polled(),
+      io_events@ == old(self).socket_poller.polled(),
       old(self).wheel.full_wf(),
       old(self).resources.slab_wf(),
       reactor_safety_inv(old(self).log@),
@@ -420,10 +420,10 @@ impl Reactor {
       current_park_start(old(self).log@, old(self).log@.len() as int) >= 0,
       wheel_slab_consistent(old(self).wheel@, old(self).resources.timer_map_view()),
       old(self).wakers_held(),
-      forall |i: int| 0 <= i < io_events@.len() ==> old(self).registrations.has((#[trigger] io_events@[i]).resource),
+      forall |i: int| 0 <= i < io_events@.len() ==> old(self).socket_poller.has((#[trigger] io_events@[i]).record_ref),
     ensures
       handled(final(self).log@) == handled(old(self).log@) + views(io_events@),
-      final(self).registrations == old(self).registrations,
+      final(self).socket_poller == old(self).socket_poller,
       final(self).wheel.full_wf(),
       final(self).wheel == old(self).wheel,
       final(self).resources.slab_wf(),
@@ -494,7 +494,7 @@ impl Reactor {
       invariant
         0 <= i <= num_events,
         num_events == io_events@.len(),
-        io_events@ == self.registrations.polled(),
+        io_events@ == self.socket_poller.polled(),
         handled(self.log@) == handled(old_log) + views(io_events@.take(i as int)),
         self.wheel.full_wf(),
         self.resources.slab_wf(),
@@ -511,10 +511,10 @@ impl Reactor {
         ),
         self.wheel@ == old_wheel_view,
         self.wheel == old(self).wheel,
-        self.registrations == old(self).registrations,
+        self.socket_poller == old(self).socket_poller,
         self.io_wakers == old(self).io_wakers,
         self.wakers_held(),
-        forall |i: int| 0 <= i < io_events@.len() ==> self.registrations.has((#[trigger] io_events@[i]).resource),
+        forall |i: int| 0 <= i < io_events@.len() ==> self.socket_poller.has((#[trigger] io_events@[i]).record_ref),
         self.next_resource_id as nat == old_next_rid,
         self.resources.timer_set_view() == old_ts,
         self.resources.timer_map_view() == old_tm,
@@ -559,9 +559,9 @@ impl Reactor {
       let event = &io_events[i];
       let ghost pre_log = self.log@;
 
-      let rid: Ghost<ResourceIdView> = Ghost(event.resource.resource()@);
-      let resource = self.registrations.get(&event.resource);
-      let (waker_opt, elsewhere, marked) = resource.mark_ready(event, Tracked(self.io_wakers.borrow().tracked_borrow(rid@)));
+      let rid: Ghost<ResourceIdView> = Ghost(event.record_ref.record()@);
+      let record = self.socket_poller.get(&event.record_ref);
+      let (waker_opt, elsewhere, marked) = record.mark_ready(event, Tracked(self.io_wakers.borrow().tracked_borrow(rid@)));
       let called = match elsewhere {
         Some(waker) => {
           let Tracked(called) = call_waker_set_elsewhere(waker);
@@ -1017,10 +1017,10 @@ impl Reactor {
       ),
       final(self).timers_held(),
       final(self).io_wakers_held(),
-      final(self).registrations.sources() == old(self).registrations.sources(),
+      final(self).socket_poller.sources() == old(self).socket_poller.sources(),
       is_one_park(
         old(self).log@, final(self).log@, timeout.deep_view(), old(self).resources.timer_map_view(),
-        final(self).resources.timer_map_view(), final(self).registrations.polled(), result@,
+        final(self).resources.timer_map_view(), final(self).socket_poller.polled(), result@,
       ),
   {
     let ghost l0 = self.log@;
@@ -1066,12 +1066,12 @@ impl Reactor {
 
     // The events of the last poll are done with.
     let ghost before = *self;
-    self.registrations.free_released();
+    self.socket_poller.free_released();
     assert(self.wakers_held()) by {
-      assert forall |id: nat| #[trigger] self.registrations.resources().contains_key(id) implies
-        before.registrations.resources().contains_key(id)
-          && before.registrations.resources()[id] == self.registrations.resources()[id]
-      by { assert(self.registrations.resources().dom().contains(id)); };
+      assert forall |id: nat| #[trigger] self.socket_poller.records().contains_key(id) implies
+        before.socket_poller.records().contains_key(id)
+          && before.socket_poller.records()[id] == self.socket_poller.records()[id]
+      by { assert(self.socket_poller.records().dom().contains(id)); };
     };
 
     // poll_events

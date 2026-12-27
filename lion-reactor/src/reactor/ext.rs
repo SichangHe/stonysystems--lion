@@ -1,5 +1,5 @@
 use crate::reactor::Reactor;
-use crate::io_resource::{IoResource, Marked};
+use crate::io_resource::{Marked, SocketRecord};
 use crate::types::waker::Called;
 use crate::spec::log::*;
 use crate::spec::types::ResourceIdView;
@@ -32,7 +32,7 @@ macro_rules! reactor_log_action {
             final(self).wheel == old(self).wheel,
             final(self).resources == old(self).resources,
             final(self).free_rids == old(self).free_rids,
-            final(self).registrations == old(self).registrations,
+            final(self).socket_poller == old(self).socket_poller,
             final(self).io_wakers == old(self).io_wakers,
             final(self).pending_deregister == old(self).pending_deregister,
         { }
@@ -63,7 +63,7 @@ reactor_log_action! {
 }
 
 reactor_log_action! {
-  pub fn register_io_end_action(&mut self, source: &Source, interest: Interest, result: &IoResult<Arc<IoResource>>) =>
+  pub fn register_io_end_action(&mut self, source: &Source, interest: Interest, result: &IoResult<Arc<SocketRecord>>) =>
     ReactorEvent::Inbound(InboundCall::RegisterIoResource {
       source: source@, interest: interest@, result: Some(result@),
     })
@@ -139,26 +139,26 @@ impl Reactor {
   pub(crate) fn register_io_source_action(
     &mut self,
     source: &mut Source,
-    resource: &Arc<IoResource>,
+    record: &Arc<SocketRecord>,
     interest: Interest,
   ) -> (result: IoResult<()>)
     requires
       // `poll_events_action` tells resources apart by ID.
-      !old(self).registrations.resources().contains_key(resource@),
+      !old(self).socket_poller.records().contains_key(record@),
     ensures
-      final(self).registrations.resources() == if result is Ok {
-        old(self).registrations.resources().insert(resource@, **resource)
+      final(self).socket_poller.records() == if result is Ok {
+        old(self).socket_poller.records().insert(record@, **record)
       } else {
-        old(self).registrations.resources()
+        old(self).socket_poller.records()
       },
-      final(self).registrations.sources() == if result is Ok {
-        old(self).registrations.sources().insert(resource@, old(source)@)
+      final(self).socket_poller.sources() == if result is Ok {
+        old(self).socket_poller.sources().insert(record@, old(source)@)
       } else {
-        old(self).registrations.sources()
+        old(self).socket_poller.sources()
       },
       final(source)@ == old(source)@,
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::RegisterIoResource {
-        source: final(source)@, resource_id: resource@, interest: interest@, result: result@,
+        source: final(source)@, resource_id: record@, interest: interest@, result: result@,
       })),
       final(self).next_resource_id == old(self).next_resource_id,
       final(self).wheel == old(self).wheel,
@@ -167,24 +167,24 @@ impl Reactor {
       final(self).io_wakers == old(self).io_wakers,
       final(self).pending_deregister == old(self).pending_deregister,
   {
-    self.registrations.driver().register(resource, source, interest)
+    self.socket_poller.driver().register(record, source, interest)
   }
 
   #[verifier::external_body]
   pub(crate) fn deregister_io_source_action(
     &mut self,
     source: &mut Source,
-    resource: &Arc<IoResource>,
+    record: &Arc<SocketRecord>,
   ) -> (result: IoResult<()>)
     requires
-      old(self).is_registered(**resource),
-      old(self).registrations.sources()[resource@] == old(source)@,
+      old(self).is_registered(**record),
+      old(self).socket_poller.sources()[record@] == old(source)@,
     ensures
-      final(self).registrations.resources() == old(self).registrations.resources(),
-      final(self).registrations.sources() == old(self).registrations.sources().remove(resource@),
+      final(self).socket_poller.records() == old(self).socket_poller.records(),
+      final(self).socket_poller.sources() == old(self).socket_poller.sources().remove(record@),
       final(source)@ == old(source)@,
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::DeregisterIoResource {
-        source: final(source)@, resource_id: resource@, result: result@,
+        source: final(source)@, resource_id: record@, result: result@,
       })),
       final(self).next_resource_id == old(self).next_resource_id,
       final(self).wheel == old(self).wheel,
@@ -193,17 +193,17 @@ impl Reactor {
       final(self).io_wakers == old(self).io_wakers,
       final(self).pending_deregister == old(self).pending_deregister,
   {
-    self.registrations.driver().deregister(resource, source)
+    self.socket_poller.driver().deregister(record, source)
   }
 
   #[verifier::external_body]
   pub(crate) fn poll_events_action(&mut self, timeout: Option<Duration>)
     -> (result: IoResult<Vec<IoEvent>>)
-    requires old(self).registrations.has_freed(),
+    requires old(self).socket_poller.has_freed(),
     ensures
-      final(self).registrations.polled() == match result { IoResult::Ok(events) => events@, IoResult::Err(_) => Seq::empty() },
+      final(self).socket_poller.polled() == match result { IoResult::Ok(events) => events@, IoResult::Err(_) => Seq::empty() },
       result matches IoResult::Ok(events) ==> forall |i: int| 0 <= i < events@.len() ==>
-        final(self).registrations.has((#[trigger] events@[i]).resource),
+        final(self).socket_poller.has((#[trigger] events@[i]).record_ref),
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::PollEvents {
         timeout: timeout.deep_view(),
         result: match result@ {
@@ -220,22 +220,22 @@ impl Reactor {
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
-      final(self).registrations.resources() == old(self).registrations.resources(),
-      final(self).registrations.sources() == old(self).registrations.sources(),
+      final(self).socket_poller.records() == old(self).socket_poller.records(),
+      final(self).socket_poller.sources() == old(self).socket_poller.sources(),
       final(self).io_wakers == old(self).io_wakers,
       final(self).pending_deregister == old(self).pending_deregister,
   {
-    self.registrations.poll(timeout)
+    self.socket_poller.poll(timeout)
   }
 
-  /// Logs that a polled event was handled, once its resource is marked ready and the waker that
+  /// Logs that a polled event was handled, once its record is marked ready and the waker that
   /// was set elsewhere, which has no place in this log, was called.
   #[verifier::external_body]
   pub(crate) fn io_event_ready_action(&mut self, event: &IoEvent, marked: Tracked<Marked>, called: Tracked<Option<Called>>)
     requires
       marked@.event() == *event,
       marked@.elsewhere() matches Some(waker) ==> (called@ matches Some(called) && called.waker() == waker),
-      old(self).registrations.polled().contains(*event),
+      old(self).socket_poller.polled().contains(*event),
     ensures
       final(self).log@ == old(self).log@.push(ReactorEvent::Outbound(OutboundCall::IoEventReady {
         event: event@,
@@ -244,7 +244,7 @@ impl Reactor {
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
-      final(self).registrations == old(self).registrations,
+      final(self).socket_poller == old(self).socket_poller,
       final(self).io_wakers == old(self).io_wakers,
       final(self).pending_deregister == old(self).pending_deregister,
   { }
@@ -274,7 +274,7 @@ impl Reactor {
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
-      final(self).registrations == old(self).registrations,
+      final(self).socket_poller == old(self).socket_poller,
       final(self).io_wakers == old(self).io_wakers,
       final(self).pending_deregister == old(self).pending_deregister,
       result.inner >= old(self).wheel.elapsed,
@@ -301,7 +301,7 @@ impl Reactor {
       final(self).wheel == old(self).wheel,
       final(self).resources == old(self).resources,
       final(self).free_rids == old(self).free_rids,
-      final(self).registrations == old(self).registrations,
+      final(self).socket_poller == old(self).socket_poller,
       final(self).io_wakers == old(self).io_wakers,
       final(self).pending_deregister == old(self).pending_deregister,
   {

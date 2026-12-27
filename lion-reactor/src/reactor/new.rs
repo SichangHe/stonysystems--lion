@@ -1,6 +1,6 @@
 use crate::reactor::Reactor;
 use crate::resource_slab::ResourceSlab;
-use crate::io_driver::Registrations;
+use crate::io_driver::SocketPoller;
 use lion_timer_wheel::TimerWheel;
 use crate::types::{InterruptHandle, IoError, IoResult};
 use crate::invariants::*;
@@ -37,7 +37,7 @@ impl Reactor {
         IoResult::Err(_) => true,
       }
   {
-    let (registrations, interrupt_handle) = match Registrations::new() {
+    let (socket_poller, interrupt_handle) = match SocketPoller::new() {
       IoResult::Ok(r) => r,
       IoResult::Err(e) => return IoResult::Err(e),
     };
@@ -52,7 +52,7 @@ impl Reactor {
       next_resource_id: 1,
       wheel,
       resources,
-      registrations,
+      socket_poller,
       io_wakers: Tracked(Map::tracked_empty()),
       log: Ghost(Seq::empty()),
       free_rids: Vec::new(),
