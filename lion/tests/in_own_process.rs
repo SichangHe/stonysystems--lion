@@ -331,8 +331,8 @@ fn tasks_run_without_block_on() -> Check {
   let (tx, rx) = std_mpsc::channel();
   for i in 0..3 { let tx = tx.clone(); drop(rt.handle().spawn(async move { tx.send(i).unwrap() })); }
   drop(tx);
-  std::thread::sleep(Duration::from_millis(300));
-  check(rx.try_iter().count() == 3, "one of three tasks never runs")
+  // A long limit, as Miri is slow.
+  check((0..3).all(|_| rx.recv_timeout(LONG).is_ok()), "one of three tasks never runs")
 }
 fn a_read_ends_after_the_runtime_did() -> Check {
   let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 fn a_slab_is_a_map() {
   let (mut slab, mut map) = (Slab::<u64>::new(), BTreeMap::new());
   let mut random = 1u64;
-  for step in 0..20_000 {
+  for step in 0..if cfg!(miri) { 500 } else { 20_000 } {
     random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
     // Also below the first key that it got.
     let key = 1000 + (random >> 33) % 64 - if step > 100 { 50 } else { 0 };
