@@ -482,6 +482,7 @@ theorems:
   the assumption that a tick ends. That others get it falls under those that a called waker, or somebody else's wake, puts the task
   into the queue in time (`called_wakers_wake`, `somebody_wakes_in_time`). The wait comes before `Joined`.
   When an executor goes away, it holds the lock until all its tasks are marked as done, however many there are.
+- **Not proven: that each call of `Executor::tick` adds a complete tick to the log.** The theorems count ticks, so they rely on it.
 - **A second theorem, for workers that steal, is not joined to the code yet.** `lion-liveness/src/stealing/spec/theorem.rs` says it and
   `stealing/proof/every_task_finishes.rs` proves it, for a task that may itself be stolen, any number of times. It is about
   the steps in `stealing/spec/steps.rs`. What is not proven of the code there is listed above, under "What the proof about steals covers". It counts the ticks of the worker that
