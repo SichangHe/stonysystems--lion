@@ -258,7 +258,7 @@ registrations, so it is physically unreachable; noted here for completeness.
 | src/types/time.rs:82 | `Instant::elapsed` | raw | no ensures (opaque effect) — saturating sub against now() |
 | src/types/time.rs:92 | `Instant::add` | raw | no ensures (opaque effect) — saturating add |
 | src/types/time.rs:101 | `Instant::sub` | raw | no ensures (opaque effect) — saturating sub |
-| src/reactor/park.rs:22 | `mark_io_readable` | raw | no ensures (opaque effect) — sets TLS readiness bit |
+| src/reactor/park.rs:22 | `mark_io_readable` | raw | no ensures (opaque effect) — sets TLS readiness bit, and one more if the peer has closed |
 | src/reactor/park.rs:27 | `mark_io_writable` | raw | no ensures (opaque effect) — sets TLS readiness bit |
 | src/types/poll.rs:5 | `struct Poll` | view | opaque wrapper of `mio::Poll` |
 | src/types/poll.rs:13 | `Poll::view` | view | uninterpreted spec view (`int`) |

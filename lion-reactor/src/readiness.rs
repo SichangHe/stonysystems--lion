@@ -3,6 +3,8 @@ use std::cell::RefCell;
 
 const READABLE: u8 = 0x01;
 const WRITABLE: u8 = 0x02;
+/// The peer sends no more. No event comes after that, so `clear_readable` leaves it: a read then finds the end.
+const READ_CLOSED: u8 = 0x04;
 
 thread_local! {
   static IO_READINESS: RefCell<Vec<u8>> = RefCell::new(Vec::new());
@@ -19,12 +21,12 @@ pub fn init_readiness(resource_id: ResourceId) {
   });
 }
 
-pub fn mark_readable(resource_id: ResourceId) {
+pub fn mark_readable(resource_id: ResourceId, read_closed: bool) {
   IO_READINESS.with(|r| {
     let mut v = r.borrow_mut();
     let idx = resource_id.0 as usize;
     if idx < v.len() {
-      v[idx] |= READABLE;
+      v[idx] |= if read_closed { READABLE | READ_CLOSED } else { READABLE };
     }
   });
 }
@@ -43,7 +45,7 @@ pub fn is_readable(resource_id: ResourceId) -> bool {
   IO_READINESS.with(|r| {
     let v = r.borrow();
     let idx = resource_id.0 as usize;
-    idx < v.len() && (v[idx] & READABLE) != 0
+    idx < v.len() && (v[idx] & (READABLE | READ_CLOSED)) != 0
   })
 }
 

@@ -20,8 +20,8 @@ use vstd::prelude::*;
 verus! {
 
 #[verifier::external_body]
-fn mark_io_readable(rid: ResourceId) {
-  readiness::mark_readable(rid);
+fn mark_io_readable(rid: ResourceId, read_closed: bool) {
+  readiness::mark_readable(rid, read_closed);
 }
 
 #[verifier::external_body]
@@ -546,7 +546,7 @@ impl Reactor {
 
       match event.mode {
         IoMode::Readable => {
-          mark_io_readable(rid);
+          mark_io_readable(rid, event.read_closed);
           let waker_opt = self.resources.v_get_read_waker(rid.0);
           match waker_opt {
             Some(waker) => {
