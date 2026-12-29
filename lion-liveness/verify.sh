@@ -17,6 +17,8 @@ if [ -z "$VERUS_PATH" ]; then
   exit 1
 fi
 
+# Without it, cargo checks vstd and all crates again on each run.
+export VERUS_Z3_PATH="${VERUS_Z3_PATH:-$VERUS_PATH/z3}"
 CARGO_VERUS="$VERUS_PATH/cargo-verus"
 if [ ! -f "$CARGO_VERUS" ]; then
   echo "Error: cargo-verus not found at $CARGO_VERUS"
