@@ -5,7 +5,11 @@
    that is neither a `use` line only for Verus, nor `#[cfg(test)]` before an item, nor in `ALLOWED_CFG`.
 2. Two marks let a loop or a recursion go unproven to end: `exec_allows_no_decreases_clause` and `assume_termination`. This fails on
    one that is not in `ENDS_UNPROVEN`. Verus 0.2026.12.20.7c69201 has no others (`rust_verify/src/attributes.rs`).
-3. It fails on what would lead it past the text it reads: `include!`, a `#[path]` out of the folder, and `cfg` under another name.
+3. It fails on what would lead it past the text it reads: `include!`, a `#[path]` out of the folder, and `cfg`, `assume` or `admit` under another name.
+4. It fails on trust that `TCB_and_limitations.md` does not name: an `external_body` without a row in the inventory there, `assume`, `admit`,
+   an axiom, one more `assume_new` than `ASSUMED_PROOFS` counts, or code that Verus is told to skip and that is not in `SKIPPED_BY_VERUS`.
+5. It fails on an `unsafe impl`, but for mio's `OsSource`, that is not in `SHARED_BY_HAND`. With a wrong one, safe code can race, and no test has to notice.
+   The crate `lion`, which is not verified, is not read.
 
 It reads text and expands no macros, so a mark that a macro of another crate brings goes unseen.
 """
@@ -16,7 +20,7 @@ from pathlib import Path
 
 CRATES = [
     "lion-framework-spec", "lion-executor-spec", "lion-reactor-spec", "lion-slab", "lion-timer-wheel",
-    "lion-reactor", "lion-executor", "lion-utility", "lion-liveness",
+    "lion-reactor", "lion-executor", "lion-utility", "lion-utility/lion-utility-spec", "lion-liveness",
 ]
 
 TRUSTED = "#![cfg_attr(verus_keep_ghost, verus::trusted)]"
@@ -62,13 +66,48 @@ ENDS_UNPROVEN = [
     ("lion-executor/src/types/task.rs", "pub fn wake_by_ref(&self, Tracked(one): Tracked<OneWake>) -> (r: Tracked<WakeNoted>)"),
 ]
 
+# How many proofs a file makes from nothing, each in a trusted function or in code that Verus does not read.
+ASSUMED_PROOFS = {
+    "lion-executor/src/collections/mutex.rs": 1,
+    "lion-executor/src/types/task_raw.rs": 10,
+    "lion-executor/src/types/waker.rs": 3,
+    "lion-utility/src/sync/queue.rs": 1,
+}
+
+# (file, the line). Short functions of safe Rust; `TCB_and_limitations.md` names them.
+SKIPPED_BY_VERUS = [
+    ("lion-executor/src/types/task_raw.rs", "pub(crate) fn resume(self) -> ! {"),
+    ("lion-slab/src/slab.rs", "pub fn get_mut(&mut self, key: u64) -> Option<&mut V> {"),
+    ("lion-utility/src/sync/guarded.rs", "pub fn into_inner(self) -> T {"),
+    ("lion-utility/src/sync/guarded.rs", "pub fn get_mut(&mut self) -> &mut T {"),
+]
+
+# (file, the line). Before you add one: what if two threads hold it, if it is used after the end, or if the runtime is dropped on another thread?
+# The comment at each says why it is sound.
+SHARED_BY_HAND = [
+    ("lion-executor/src/types/join_handle.rs", "unsafe impl Send for AbortHandle {}"),
+    ("lion-executor/src/types/join_handle.rs", "unsafe impl Sync for AbortHandle {}"),
+    ("lion-executor/src/types/task_raw.rs", "unsafe impl Send for TaskRef {}"),
+    ("lion-executor/src/types/task_raw.rs", "unsafe impl Send for LiveTask {}"),
+    ("lion-executor/src/types/task_raw.rs", "unsafe impl Send for WokenQueue {}"),
+    ("lion-executor/src/types/task_raw.rs", "unsafe impl Sync for WokenQueue {}"),
+    ("lion-utility/src/sync/guarded.rs", "unsafe impl<T: ?Sized + Send> Send for Data<T> {}"),
+    ("lion-utility/src/sync/guarded.rs", "unsafe impl<T: ?Sized + Send> Sync for Data<T> {}"),
+    ("lion-utility/src/sync/guarded.rs", "unsafe impl<U: ?Sized + Send> Send for Part<U> {}"),
+    ("lion-utility/src/sync/guarded.rs", "unsafe impl<U: ?Sized + Send + Sync> Sync for Part<U> {}"),
+]
+
 SKIPPED = re.compile(
     r'//[^\n]*|\bb?r(#*)".*?"\1|b?"(?:\\.|[^"\\])*"|b?\'(?:\\.[^\']*|[^\'\\])\'', re.DOTALL)
 MARK = re.compile(r"\bcfg\w*\s*[!(]|\bdebug_assert\w*\s*!")
-RENAMED = re.compile(r"\b(?:cfg\w*|debug_assert(?:_\w+)?)\b(?!\s*[!(])")
+RENAMED = re.compile(r"\b(?:cfg\w*|debug_assert(?:_\w+)?)\b(?!\s*[!(])|\b(?:assume|admit)\b(?!\s*\()")
 UNPROVEN_END = re.compile(r"\b(?:exec_allows_no_decreases_clause|assume_termination)\b")
 ELSEWHERE = re.compile(r"\binclude\s*!|\[\s*path\s*=")
-ITEM = re.compile(r"(?:pub(?:\([\w ]+\))? )?(?:mod|fn|struct|impl)\b")
+TRUST = re.compile(r"\b(?:external_body|external_(?:type|fn|trait)_specification|assume_specification|axiom|reactor_log_action\s*!|(?:assume|admit)\s*\()")
+ASSUMED_PROOF = re.compile(r"\bassume_new")
+SKIPPED_ITEM = re.compile(r"\bverifier\s*(?:::|\()\s*external\b")
+BY_HAND = re.compile(r"\bunsafe\s+impl\b(?![^{]*\bOsSource\s+for\b)")
+ITEM = re.compile(r"(?:pub(?:\([\w ]+\))? )?(?:mod|fn|struct|impl|use|static|const)\b")
 USE = re.compile(r"(?:pub(?:\([\w ]+\))? )?use\b[^;]*;[^\S\n]*(?=\n|$)")
 
 
@@ -169,9 +208,44 @@ def ways_past(source: str):
             yield code.count("\n", 0, found.start()) + 1, f"source from elsewhere: {line}"
 
 
+def inventory(text: str):
+    """The names in the tables of trusted items, for each file."""
+    rows, crate = {}, ""
+    for line in text.splitlines():
+        if heading := re.match(r"### (lion-[\w-]+) \(", line):
+            crate = heading[1]
+        elif row := re.match(r"\| (src/[\w/]+\.rs):\d+ \| ([^|]*)\|", line):
+            rows.setdefault(f"{crate}/{row[1]}", []).append(row[2])
+    return rows
+
+
+def unnamed_trust(source: str, rows: list):
+    """Each trusted item that the inventory does not name, or names less often than it stands in the file."""
+    seen = {}  # Where the items of each name start: two attributes may stand before one item.
+    code = without_test_modules(blank(source))
+    for found in TRUST.finditer(code):
+        opening = re.compile(r"#!?\s*\[[^\]]*$").search(code, 0, found.start())
+        at = after_attributes(code, opening.start()) if opening else found.start()
+        item = "external" in found[0] or "reactor" in found[0]
+        item = item and re.compile(r"\b(?:fn|struct|enum|type)\s+(\$?\w+)(?:\(\w+: (\w+)\))?").search(code, at)
+        # The inventory names a conversion by its type.
+        name = item and (f"From<{item[2]}>" if item[1] == "from" else item[1])
+        # The body of the macro `reactor_log_action`: each use of it is an item.
+        if name == "$name":
+            continue
+        seen.setdefault(name, set()).add(at)
+        if not name or len(seen[name]) > sum(len(re.findall(rf"(?<!\w){re.escape(name)}(?![\w:])", row)) for row in rows):
+            yield code.count("\n", 0, found.start()) + 1, line_at(source, at)
+
+
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
     faults, unused_cfg, unused_ends = [], list(ALLOWED_CFG), list(ENDS_UNPROVEN)
+    unused_skipped = list(SKIPPED_BY_VERUS)
+    for crate in CRATES:
+        if not re.search(r"^verify = true$", (root / crate / "Cargo.toml").read_text(), re.MULTILINE):
+            faults.append(f"{crate}/Cargo.toml: does not ask Verus to verify the crate")
+    unused_by_hand, trusted = list(SHARED_BY_HAND), inventory((root / "TCB_and_limitations.md").read_text())
     print("== cfg marks, tests aside ==")
     for path in sorted(p for crate in CRATES for p in (root / crate / "src").rglob("*.rs")):
         name, source = path.relative_to(root).as_posix(), path.read_text()
@@ -188,7 +262,21 @@ def main() -> int:
                 print(f"  {name}:{number}: not proven to end, but on the list: {item}")
             else:
                 faults.append(f"{name}:{number}: not proven to end, and not on the list: {item}")
-    faults += [f"on a list in {Path(__file__).name}, but no longer there: {' '.join(entry)}" for entry in unused_cfg + unused_ends]
+        faults += [f"{name}:{number}: trusted, but not in the inventory of TCB_and_limitations.md: {line}" for number, line in unnamed_trust(source, trusted.get(name, []))]
+        code = without_test_modules(blank(source))
+        if (count := len(ASSUMED_PROOF.findall(code))) != ASSUMED_PROOFS.get(name, 0):
+            faults.append(f"{name}: {count} times `assume_new`, but `ASSUMED_PROOFS` says {ASSUMED_PROOFS.get(name, 0)}")
+        for found in SKIPPED_ITEM.finditer(code):
+            if (entry := (name, line_at(source, after_attributes(code, code.rfind("#", 0, found.start()))))) in unused_skipped:
+                unused_skipped.remove(entry)
+            else:
+                faults.append(f"{name}:{code.count(chr(10), 0, found.start()) + 1}: skipped by Verus, and not on the list: {entry[1]}")
+        for found in BY_HAND.finditer(code):
+            if (entry := (name, line_at(source, found.start()))) in unused_by_hand:
+                unused_by_hand.remove(entry)
+            else:
+                faults.append(f"{name}:{code.count(chr(10), 0, found.start()) + 1}: shared by hand, and not on the list: {entry[1]}")
+    faults += [f"on a list in {Path(__file__).name}, but no longer there: {' '.join(entry)}" for entry in unused_cfg + unused_ends + unused_by_hand + unused_skipped]
     for fault in faults:
         print(f"FLAG: {fault}")
     return 1 if faults else 0
