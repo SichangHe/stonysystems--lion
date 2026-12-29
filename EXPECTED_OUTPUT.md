@@ -58,7 +58,7 @@ can print their own results, including 18 verified for `lion-utility-spec`.
 | lion-reactor-spec | 62 |
 | lion-reactor | 259 |
 | lion-executor | 271 |
-| lion-utility | 235 |
+| lion-utility | 31 |
 | lion-liveness | 399 |
 
 After the proofs it runs the tests of `lion-slab`, `lion-timer-wheel`, `lion-reactor`, `lion-executor`,

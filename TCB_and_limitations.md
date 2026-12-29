@@ -5,7 +5,7 @@ base inventoried here. This file lists, per item, exactly what is trusted and no
 verified. Regenerate the raw list with:
 
 ```
-grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src lion-utility/src
+grep -rn "external_body" lion-reactor/src lion-executor/src lion-timer-wheel/src lion-slab/src
 ```
 
 **Only tested: that a task in the list of a socket is woken.** For each direction of a socket, the reactor's log shows the own
@@ -28,17 +28,17 @@ that task's waker nor that it was called, so the theorem says nothing of such a 
 (`lion-utility/tests/{socket_threads,socket_threads_in_order,other_thread}.rs`, `lion/tests/first_wait.rs`). The same holds for
 who waits until a worker has registered the socket. More in §2.
 
-**Count**: 120 trusted `external_body` items: lion-reactor 52, lion-executor 44,
-lion-timer-wheel 6, lion-slab 4, lion-utility 14. By trust kind: 42 `semantic`,
-17 `ghost-log`, 36 `raw`, 25 `view` (definitions in §3). The ghost-log family of
-lion-reactor is macro-generated, so a raw grep undercounts (109 attribute lines for 120
+**Count**: 106 trusted `external_body` items: lion-reactor 52, lion-executor 44,
+lion-timer-wheel 6, lion-slab 4. By trust kind: 34 `semantic`,
+17 `ghost-log`, 33 `raw`, 22 `view` (definitions in §3). The ghost-log family of
+lion-reactor is macro-generated, so a raw grep undercounts (95 attribute lines for 106
 items); the §3 tables plus the macro-invocation list are the authoritative
 inventory. lion-executor writes its log in verified code. Beyond these: the plain-Rust glue of
 the task allocation (listed under lion-executor in §3), the `#[verifier::external]` item (`lion-slab
 Slab::get_mut` — safe bounds-checked code, external only because Verus cannot
 express `&mut` returns),
-three short functions of safe Rust that Verus skips (`PanicPayload::resume` in `lion-executor/src/types/task_raw.rs`, which goes on
-with a panic, and `Data::into_inner` and `Data::get_mut` in `lion-utility/src/sync/guarded.rs`), and the pinned Verus toolchain (`setup.sh`,
+a short function of safe Rust that Verus skips (`PanicPayload::resume` in `lion-executor/src/types/task_raw.rs`, which goes on
+with a panic), the channels and locks of Tokio (`lion::sync`), and the pinned Verus toolchain (`setup.sh`,
 `verus.config`) with its Z3 solver.
 
 **Model↔implementation correspondence.** Event vocabulary and invariant
@@ -303,7 +303,7 @@ theorems:
     Also unproven: that `Seen::wake_if_event_since` finds an event that came before the waker was stored. Tests in
     `io_resource.rs` check it.
   - *Not covered*: that no thread takes the lock of a socket's wakers (`lock.rs`) twice, which would hang it. `Lock::lock` requires nothing. The code
-    takes it for a few lines at a time and calls no other function that takes it. A key per thread, as the semaphore has, would
+    takes it for a few lines at a time and calls no other function that takes it. A key per thread would
     prove it, but is a new trusted promise.
   - *Trusted*: the list of `poll_events_action` is all that the OS reported. `collect_io_events` makes it from
     mio's events, in plain Rust, and leaves out only the interrupt; if it lost an event,
@@ -342,16 +342,6 @@ theorems:
     the OS. That loses no event: the next park gets them. A destructor that runs inside the waker's own call is caught with it.
   - On a worker of a runtime of several threads, that panic ends the worker. Nobody is told but by the panic's message: its tasks
     are cancelled, and so are all that it gets later.
-- **If a waker panics in a channel or lock** (`lion-utility/src/sync`), the others are woken, and a value that is being received
-  is not lost: tested, in `lion-utility/tests/waker_panics.rs`. **Known limits**, only with wakers that are not Lion's own. Nothing is
-  proven of them, and no test here runs them:
-  - If a task panics while it holds a guard or an end of a channel, and dropping that wakes a waker that panics too, the
-    process aborts.
-  - If the *destructor* of a waker panics as a wait ends, what the wait was about to give can be lost: a value of `mpsc` or `oneshot`, a place
-    that `reserve` got, permits of a semaphore, the lock of a mutex, which then stays locked, a permit of `Notify`, and the result of a
-    `JoinHandle`. This needs that it came between two looks of the same poll: the first found nothing, so the poll cloned its waker, and
-    the second finds it and drops the clone.
-  - `watch::Sender::send_replace` loses the old value if a receiver's waker panics.
 - **Code that runs while the reactor is borrowed**: `park` wakes tasks, and frees released
   sockets with their wakers. The current reactor is a counted `RefCell`, so
   a waker that is not Lion's own cannot get a second `&mut Reactor` there. If it registers a
@@ -448,9 +438,8 @@ theorems:
   task whose locks, channels, timers or sockets are always ready can go on in one poll for as long as it
   likes, and the other tasks of its worker wait. The theorem's limit on one poll does not hold for such
   a task.
-- **Tested, not proven: that safe code cannot cause these memory errors.** Threads share a mutex guard only if its data is `Sync` (doc tests
-  in `mutex.rs`), any thread may give closures to the blocking pool (`blocking_threads.rs`), two threads may use one socket at once
-  (`socket_races.rs`), a `lock()` that gave its guard and is polled again panics (`one_guard.rs`), and a timer wheel leaves the timers of
+- **Tested, not proven: that safe code cannot cause these memory errors.** Any thread may give closures to the blocking pool (`blocking_threads.rs`), two threads may use one socket at once
+  (`socket_races.rs`), and a timer wheel leaves the timers of
   another one alone (`lion-timer-wheel/tests/foreign_timer.rs`). Other `unsafe` code was read by agents, who found no more. That is no proof.
 - **What Miri does not run** (`cargo +nightly miri test`, with `-Zmiri-disable-isolation`). It has no UDP, so the tests
   that need it are marked to be ignored there: `grep -rn "ignore = \"Miri"`. It leaves out `tests/socket_threads_in_order.rs` and
@@ -549,7 +538,7 @@ theorems:
   shows within `max_timer_rounds` rounds of the reactor (`deadline_comes_within`). For a busy worker that number is large,
   as it counts rounds. That the clock never goes back is not assumed: the proof of the wake (`timer_wakes`) does not need it.
 - **All loops that Verus reads are proven to end, except two.** Trusted and plain Rust is not read. This does not cover the code that a
-  drop at the end of a scope runs, nor a wait for a lock (see the semaphore's part below).
+  drop at the end of a scope runs, nor a wait for a lock.
 - **One loop is not proven to end**: that of `Readiness::clear` (`lion-reactor/src/readiness.rs`), which each read or write of a socket
   calls that finds nothing. It is argued only, and Verus accepts a `clear` that never returns. The loop
   tries to take one bit out of the socket's word, and tries again if another thread changed the word
@@ -585,12 +574,12 @@ theorems:
 **Where the utilities sit.** The liveness proof models two actors: user tasks
 (via bounded behavioral assumptions) and the runtime kernel (via the ghost log).
 Real user tasks, however, interact with the kernel almost entirely through the
-runtime's primitives — TcpStream, sleep, Notify, mpsc — so we extend a
-verification method to them in lion-utility. Note that this verification does
+runtime's primitives. We extend a
+verification method to sockets and timers in lion-utility; the channels and locks are Tokio's. Note that this verification does
 NOT mechanically connect to the liveness proof's user-code assumptions: the
 utilities are themselves user code, sitting on the far side of that assumption
 boundary, and the two sides share no vocabulary or statement (the informal
-five-step chain is documented in §4). Because the utilities must present a
+four-step chain is documented in §4). Because the utilities must present a
 Tokio-shaped API, they unavoidably carry substantial trusted glue — the interop
 semantics involved (std Waker identity, generic payload moves, Drop/Pin, the
 async surface) lie outside Verus's supported subset. The runtime core fares far
@@ -611,8 +600,8 @@ file:line is the `reactor_log_action!` invocation site —
 the single external_body attribute lives in the macro body (reactor ext.rs:27,
 only lion-reactor has such a macro), whose ensures/frame clauses are shared verbatim by every
 expansion, so auditing them all reduces to auditing the macro body once. Because
-of this, `grep -rn "verifier::external_body"` is auxiliary only (109 attribute
-lines stand for the 120 items); the AUTHORITATIVE inventory is these tables plus
+of this, `grep -rn "verifier::external_body"` is auxiliary only (95 attribute
+lines stand for the 106 items); the AUTHORITATIVE inventory is these tables plus
 the macro-invocation list. The "trusted postcondition" column summarizes
 what the `ensures` clause claims — this is exactly what verification trusts
 without checking. "no ensures" means the item is trusted only not to break
@@ -833,29 +822,6 @@ SAFE code: a bounds-checked body mirroring the verified `get` (no unsafe anywher
 in the crate). It stays external only because Verus cannot express `&mut` returns,
 so its behavior is still invisible to verification.
 
-### lion-utility (14 items)
-
-| file:line | fn name | category | trusted postcondition |
-|---|---|---|---|
-| src/sync/guarded.rs:25 | `struct Lock` | view | `std::sync::Mutex` with an invariant; vstd has none |
-| src/sync/guarded.rs:35 | `Lock::new` | semantic | requires the invariant |
-| src/sync/guarded.rs:46 | `Lock::with` | semantic | runs a closure on the contents, which satisfy the invariant; Verus checks that the closure keeps it, and changes the contents only as `Invariant::may_become` allows. Also says that the contents have changed so at some time (`has_changed`, uninterpreted). Trusted: the closure runs none of the user's code (a waker's `clone`, `drop` and `wake` are), which may take the lock again or panic; and it does not take the same lock again itself, which Verus does not notice. `tests/waker_code.rs` tests it |
-| src/sync/guarded.rs:69 | `struct Data` | view | a mutex's data. Not a `PCell`: then an `Arc<Mutex<[u8; 3]>>` would not turn into an `Arc<Mutex<[u8]>>` |
-| src/sync/guarded.rs:74 | `Data::new` | semantic | belongs to the semaphore that it is told |
-| src/sync/guarded.rs:90 | `Data::whole` | semantic | a pointer to the data, of the same semaphore |
-| src/sync/guarded.rs:108 | `struct Part` | view | a raw pointer to a part of a `Data`. Trusted: whoever has it keeps the mutex alive and in its place |
-| src/sync/guarded.rs:116 | `Part::get` | raw | no ensures; requires the only permit of the part's semaphore |
-| src/sync/guarded.rs:125 | `Part::get_mut` | semantic | the same, borrowed exclusively; leaves the permit as it is |
-| src/sync/guarded.rs:138 | `Part::narrow` | semantic | what the user's closure finds in the part belongs to the same semaphore. vstd has no permission for it |
-| src/sync/queue.rs:235 | `clone_waker` | raw | no ensures |
-| src/sync/queue.rs:242 | `will_wake` | raw | no ensures; compares pointers, runs none of the user's code |
-| src/sync/queue.rs:737 | `Wakers::wake` | semantic | calls each of the wakers, and gives a `Called` that says so. If one panics, it calls the rest before the panic goes on, which `tests/waker_panics.rs` tests |
-| src/sync/semaphore.rs:628 | `Semaphore::is_same` | semantic | references to one address are to the same semaphore |
-
-Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
-trust-free: most of the crate is whole-module trusted glue. See the
-dedicated "lion-utility (glue layer)" section under §4 below.
-
 ---
 
 ## 4. Per-crate trust summaries
@@ -887,28 +853,27 @@ above.
 
 ### lion-utility (glue layer)
 
-Except for the semaphore and the mutex, lion-utility's trust is
+The channels and locks (`lion::sync`) are Tokio's. Nothing is proven of them here. `lion-utility/tests` tests them under Lion.
+What they do not do under Lion:
+
+- `blocking_recv`, `blocking_lock` and the like do not panic inside a task, as Tokio does not see that a worker of Lion
+  polls it. They block the worker, for ever if they wait for one of its own tasks.
+- `mpsc::Sender::send_timeout` is missing, as it needs a runtime of Tokio. Use `timeout` around `reserve`.
+
+Not tested with them: wakers that panic, wakers whose `clone` frees what they wait for, and values that panic when they are dropped.
+
+lion-utility's trust is
 structured differently from the other crates. Each utility is a VERIFIED KERNEL (a
-pure Verus state machine; ~2,700 verified lines total) plus WHOLE-MODULE TRUSTED
-GLUE (~2,200 lines): every glue file carries
+pure Verus state machine; ~1,000 verified lines total) plus WHOLE-MODULE TRUSTED
+GLUE (~1,700 lines): every glue file carries
 `#![cfg_attr(verus_keep_ghost, verus::trusted)]` and nothing in it is
-checked, also not the `verus!{}` part of `sync/notify.rs`. Consequently the kernels' `requires`
-clauses (e.g. `signal_step`'s `permit < u64::MAX`, `ChannelKernel::fill`'s
-`reserved > 0`) are upheld by convention at glue call sites, not checked statically
+checked. Consequently the kernels' `requires`
+clauses are upheld by convention at glue call sites, not checked statically
 or at runtime; regression tests (`tests/cancel.rs`, `tests/decisions.rs`, 24 tests
 total) guard the conventions the verifier cannot.
 
 | utility | verified kernel (lines) | trusted glue (lines) |
 |---|---|---|
-| waiter (shared) | 908 (kernel+coupling+proof+liveness) | — (only for `Single`, the one receiver or sender of a channel) |
-| queue (shared) | ~600 | ~45 (`Single`) |
-| oneshot | 119 | ~210 |
-| mpsc | 169 | ~720 |
-| broadcast | 97 | ~360 |
-| watch | 69 | ~310 |
-| semaphore | 381 + ~540 | ~190 (passes calls on) |
-| mutex | ~190 | ~139 + 160 (`guarded.rs`, listed in §3) |
-| notify | reuses queue (0 own) | ~170 |
 | sleep | 505 | 86 |
 | timeout | 34 | 60 |
 | interval | 57 | 63 |
@@ -916,143 +881,30 @@ total) guard the conventions the verifier cannot.
 | udp | reuses tcp's IoKernel (0 own) | ~240 (`udp.rs`, `datagram.rs`) |
 | fs + task + addr | none (unverified) | ~212 |
 
-**What the kernels prove (machine-checked):** the waiter queue/permit coupling of `WaiterKernel`,
-which only the channels' `Single` uses
-(`queue_view(queue) == waiters(log)`, `permit == init + available_permits(log)` —
-no phantom/lost waiters, a signal wakes the true FIFO head, exact permit
-accounting, and a verified cancellation step `remove_step` +
-`CancelWaker` event); channel FIFO with no holes / no loss / no duplication /
-capacity bounds; a semaphore's permits, free and held, add up to its total; and decision correctness (tcp's `Arm ⟺ would-block`, timeout's
-`Pending ⟺ both sub-futures pending`, broadcast's `Lagged ⟺ cursor < oldest`,
+**What the kernels prove (machine-checked):** decision correctness (tcp's `Arm ⟺ would-block`, timeout's
+`Pending ⟺ both sub-futures pending`,
 interval's `deadline == first + fires×period`).
-
-**The semaphore and the mutex** are verified beyond a kernel. A permit is a token that code cannot
-copy (`Grant`), also while it waits in the queue for a waiter to look. So each `Permit` and each
-mutex guard has permits of its own semaphore, and who reaches a mutex's data has the only one.
-Proven too: an `Acquire` never hands out another number of permits than the one it holds (`n`), also after waiting. After a wait that
-is checked when it runs: if the number were wrong, the permits would go back and the waiter would be told
-that the semaphore is closed. That this never happens is argued (the queue finds a waiter by its own ID), not proven. Proven is that an
-`Acquire` keeps the ID that a poll gave it, and polls with it (`Acquire::step`).
-Under the lock it is proven who is in the line after each step (`served`, `left`, `closed` and `polled` in
-`sync/semaphore.rs`): a waiter that leaves takes nobody else along, a poll takes only the grant of the ID that it was
-given, and all others stay until they are served or the semaphore is closed. **Each step under the lock is
-proven to do with the permits what it says. The way from the lock to the caller is proven only in part, and the rest is at most tested**, see below. For the steps: the stock, which is the free permits and
-those of waiters that were served but did not look yet, falls only by what a poll or `try_acquire` hands out and by what `forget_permits` takes away, and what a leaver got but did not
-see goes back (`stocked`; not promised beyond 2^64 permits). Also checked: whoever is served there, or sent away, has
-its waker called after the lock is released, also if another one panics. `Wakers::wake` gives a receipt
-(`Called`), and `give_back`, `leave`, `send_away`, and `try_add` when it succeeds, must return one for the wakers of a step that this lock has seen.
-Nothing makes a new function that serves ask for one.
-Verus does not check that it is the step which served: code written to deceive could name any other step of this lock, also an
-extra one of its own that does nothing. Not covered is the plain Rust that calls these functions: that a dropped `Acquire` leaves the line, and that `close`
-sends all away.
-Not proven: that a user ever gives a permit back, that nobody else has the ID of an `Acquire`,
-and what plain Rust promises: `add_permits` needs a semaphore that may grow, so a mutex's semaphore
-must not be reachable from outside (`sync/owner.rs`); `Notify` and `mpsc` call the queue unchecked.
-
-**Everyone in the semaphore's line is handed its permits by a step under the lock**, or leaves, or the semaphore is closed (`everyone_is_served` in `sync/served.rs`). This is proven
-for each endless run of moves, and Verus checks that whoever takes the semaphore's lock makes one of these moves (`State::may_become`). That
-what the lock holds forms such a run is argued: it lets in one at a time. The theorem assumes four things of the program and the runtime:
-- there are never 2^64 permits;
-- from some time on nobody calls `forget_permits`. Permits that a user holds may be forgotten, if the next point still holds;
-- as long as the waiter waits, some day at least one permit comes back or is added, or the first in line leaves. This fails if the first asks for more
-  permits than there will ever be: then all behind it wait until it leaves;
-- once the waiter was served, it polls again some day with its own ID, or leaves. This takes that its waker reaches its task, that the runtime
-  runs it, and that a dropped `Acquire` leaves the line. An `Acquire` that is kept but never polled holds its permits for ever, so for those
-  behind it the third point can fail.
-
-Three points of it are argued, not proven:
-- the lock lets in one at a time, so each finds what the last one left, and what the lock holds forms a run;
-- no two waiters have the same ID. Under the lock it is proven that the IDs in the line are distinct, and that no two steps give the same ID, also
-  after the one that had it is gone (`ids_are_given_once`). Not proven is that only one `Acquire` holds what a step gave;
-- a dropped `Acquire` leaves the line: its `Drop` is plain Rust.
-
-`Lock::with` asks two things of whoever calls it: that the closure keeps the invariant, and that it makes one of the moves. Verus checks
-this for each caller there is: 10 calls, all in `sync/semaphore.rs` inside `verus!`, none in a function that Verus skips. The lock is
-private to that file. Plain Rust in the same file could call `with` unchecked; none does. That the closure runs none of the user's code is asked too, but
-not checked (§3).
-
-**Not promised, and Verus accepts code that breaks it:**
-- How a new semaphore starts. `Semaphore::new`, `const_new` and a mutex's semaphore say only what the most permits are (`limit`), not that the
-  semaphore is open, that it has the `n` free permits asked for, that its line is empty, or that no ID is used yet. A mutex that is born closed would verify, and so would a semaphore with one ID left, where the
-  second wait panics. The start is not a step, so
-  nothing said here of steps covers it. To promise it, the trusted `Lock::new` would have to say what the lock first holds: one more trusted line.
-  How a `Queue` from `Queue::new` starts is proven: empty, without a stored permit, and with the ID 0 next.
-- That a closure in `Lock::with` does not take the same lock again. If it does, the call never returns, or panics, also if all it runs is Lion's own verified code. Today no closure
-  does. To check it, `with` would have to ask for a key that the closure does not have, and who may make a key would be new trust.
-- What a drop at the end of a scope runs. Verus does not see that call, so it accepts a `Permit::give_back` that makes a permit and drops it, which calls
-  `give_back` again without end.
-
-Which move a function makes is what its contract says. `may_become` alone allows any, so a new function could throw away free permits, as
-`forget_permits` does; today's `is_closed`, `available_permits` and `forget` promise a step that does not (`has_looked`), though not that it was the only one.
-
-**From the semaphore's lock to the caller**, only this list, and what is said above of `Permit`, `Acquire` and the mutex guard, is claimed as proven. Treat everything else on that way, also in `sync/mutex.rs`, as at most tested. In `sync/semaphore.rs`:
-- `Semaphore::try_take`: a grant is of this semaphore and has the number asked for, and a step took so many. An error means that a step refused (`has_refused`).
-- `Semaphore::poll`, `poll_waiting`: the answer is one that a poll for this number and ID came to, or `try_take`. The one other case: a poll got a
-  wrong number, gave it back, and the answer is `Closed` (`may_say`).
-- `Semaphore::give_back`, `leave`, `try_add`, `send_away`: such a step took place, and the wakers of one such step were called. If `try_add` fails, a step changed
-  neither the line nor the free permits, and found that there would be more than `MAX_PERMITS` free ones (`has_refused_to_add`). So `try_add` fails only then.
-  `add_permits`, plain Rust, panics if it fails, and also if a waker that it calls panics.
-- `Semaphore::forget`, `available_permits`, `is_closed`: a step changed neither the line nor the free permits (`has_looked`).
-- `Acquire::new`: it holds the number and the owner that it was given, and no ID.
-- `Acquire::step`: it polls with its own number and ID. What it returns is an answer that `poll` may give: a permit is `Has`, with the
-  number asked for; while it waits it keeps the ID; an error is `Closed`, or the `Acquire` was done before; `None` is `UsedUp`,
-  which a poll says only if the queue has given all its IDs.
-- `Permit::try_new`: a permit has the number asked for. An error is that of `try_take`.
-- `Permit::give_back`, which its `Drop` calls: a step gave back as many as the permit had, if that was not 0.
-- `Permit::forget`: a step of its semaphore changed neither the line nor the free permits.
-- `Permit::split`: the two parts have as many as the whole had before. `None` means that it had too few, and still has them all.
-- `Permit::try_merge`: the permit has the sum after success, and as many as before after an error. After an error a step gave back what the other
-  had, unless the error is the one for another semaphore: then nothing is proven of the other.
-
-A contract says that a step took place, not that there was no other. So Verus accepts an `available_permits` that also forgets a permit, and a first poll that
-enters the line twice; `tests/cancel.rs` and `tests/sync_breadth.rs` catch both. More would need a stronger promise from the trusted `Lock`. Verus
-also does not notice a grant that is dropped, except where a contract above rules it out.
-
-**The queue** (`sync/queue.rs`) is verified, with its search: all waiters are in one line in order of their
-IDs, which are distinct; the first that waits is served (by `notify_last` the last), with what was given for its number, and its
-waker is handed out; who waits stays in the line until it is served, leaves or all are sent away. The invariant
-under the semaphore's lock says that nobody waits for permits that are there. In a queue from `Queue::new` the first ID is 0, each that joins the line gets the next one,
-and nothing else changes which is next, so none comes twice in one queue. After 2^64 - 1 waits in one
-queue there are no more IDs, and only then `park` gives no ID, and the wait panics (580 years at one per ns).
-All this holds for `Notify` and `mpsc` only if they keep what the queue asks for (`requires`), for example that nobody parks while a permit is stored, and
-if they never put a new queue in the place of the old one. Verus does not check this, as they are plain Rust. By reading, none of the two replaces its queue.
-Not proven: that `Notify` and `mpsc`, in plain Rust, wake each waker that is handed out (the semaphore must, see
-above), that the call of a waker reaches its task, and that `poll` replaces an old waker, as `Waker::will_wake` has no
-specification. `tests/waker_code.rs` tests this.
-
-Also not stated or weak: `lemma_waiter_bounded_liveness_env` concludes that a parked waiter is woken from the
-assumption that it is; `PermitKernel::give_back` promises the count only if it does not overflow.
 
 **What the glue is trusted for:** the identity binding between the real
 `std::task::Waker` and the kernel's `WakerView = int` id; the call protocol (right
-kernel step, right order, `requires` upheld); and the delivery loops that map woken
-ids to real wakers and move the real `T` values. Note explicitly: the
+kernel step, right order, `requires` upheld). Note explicitly: the
 reactor-mediated kernels (sleep, tcp) discharge the waker-matching invariant with
 FABRICATED ghost wakers (`let ghost w: WakerView = arbitrary();`) — that both the
 tick waker and the registered waker denote the real `cx.waker()` is pure trust.
-The WaiterKernel is stronger here: its ids are glue-supplied and coupled to the
-verified queue. But since `Queue` does without it, only `Single`, the one receiver or sender of a channel, uses it, and
-that is plain Rust: nothing verified connects the kernel's log to a real waker.
 
 **Honest chain to the composed proof** (there is NO machine-checked link — the
 two sides use different vocabularies, `WakerView`/`WakeWaker` vs UID/`Woken`, and
 share no statement):
 
-1. a peer task signals (send / unlock / notify) — environmental assumption;
-2. `Queue` hands out the real `Waker` of the first that waits — MACHINE-CHECKED; for the one
-   receiver or sender of a channel, plain Rust (`Single`) takes it;
-3. the caller calls `wake()` on it — trusted, now
-   regression-tested including the cancellation paths;
-4. the wake puts the task into the executor's queue — proven in lion-executor, but
+1. the OS or the clock makes something ready — environmental assumption;
+2. the reactor calls the `Waker` that was registered — lion-reactor proves which one it calls, and trusts the call;
+3. the wake puts the task into the executor's queue — proven in lion-executor, but
    lion-liveness has it as the ASSUMPTION `somebody_wakes_in_time` (see §2 above);
-5. FIFO→poll — derived in lion-liveness.
+4. FIFO→poll — derived in lion-liveness.
 
 **Why the seam carries regression tests:** the liveness hazards this layer must
-guard against — a cancelled waiter silently swallowing a granted permit (a mutex
-held forever), or phantom permit accumulation leaving a parked sender unwakeable
-with a free slot — are invisible to the verifier, since they live in the glue's
-conventions rather than in the kernels. Cancellation safety (`Drop` impls on all
-waiting futures backed by the verified `Queue::leave`),
+guard against, such as a cancelled waiter that keeps the wake of another, are invisible to the verifier, since they live in the glue's
+conventions rather than in the kernels. Cancellation safety,
 mechanical consumption of every kernel decision, interval re-arming from its
 verified deadline ledger, and sleep failing loud on registration failure are
 therefore each pinned by the regression suites (`tests/cancel.rs`,

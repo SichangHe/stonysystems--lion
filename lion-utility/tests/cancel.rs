@@ -1,5 +1,5 @@
 // U2 cancellation-safety regressions: dropping a waiting future must withdraw
-// its parked waiter (kernel remove_step) and forward an already-delivered
+// its parked waiter and forward an already-delivered
 // one-shot grant instead of swallowing it. Futures are driven manually with a
 // noop waker — no runtime needed.
 

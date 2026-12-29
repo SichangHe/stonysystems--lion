@@ -27,15 +27,12 @@ that executes the kernel's verdicts.
 
 ## What a kernel is
 
-Each kernel (e.g. `WaiterKernel`, `ChannelKernel`, `BroadcastKernel`,
-`SleepKernel`) plays two roles at once:
+Each kernel (e.g. `SleepKernel`, `IoKernel`) plays two roles at once:
 
 1. **Decision oracle.** Every protocol-relevant call returns an explicit
-   decision — `WaitAction::{Ready, Park}`, `SignalAction::{Woke, Stored}`,
-   `BRecv::{Ready, Lagged, Park}`, `SleepAction::{Complete, Suspend, Fail}` —
+   decision — `SleepAction::{Complete, Suspend, Fail}`, `Arm` or `Complete` for a socket —
    with a verified `ensures` pinning its exact meaning against the kernel
-   state. The tricky logic of a synchronization primitive (FIFO ordering,
-   permit accounting, ring-window semantics, deadline arithmetic) lives
+   state. The tricky logic (deadline arithmetic, when to wait again) lives
    entirely on this side of the boundary.
 2. **Ghost-log maintainer.** Each kernel step appends to a ghost event log and
    provably maintains the generic utility invariants of `lion-utility-spec`
@@ -52,18 +49,14 @@ crate treats as part of the architecture rather than as conventions of taste:
    `Ready` while the shell parks anyway (or vice versa) would silently decouple
    the verified model from real behavior. Shell code therefore branches on
    every returned decision; no decision is discarded.
-2. **Every queue-state change is a kernel step — including cancellation.**
-   Dropping a waiting future is legal user behavior, and its effect on the
-   waiter queue must round-trip through the kernel (`remove_step`, logging
-   `CancelWaker`) so the coupling invariants keep holding; a granted-but-
-   unconsumed permit is forwarded through the same verified signal path.
-   Nothing mutates protocol state behind the kernel's back.
+2. **Every change of the protocol's state is a kernel step — including cancellation.**
+   Nothing mutates it behind the kernel's back.
 3. **The seam is guarded by tests.** The kernel/shell boundary is invisible to
    the verifier: kernel `requires` hold at shell call sites by convention, and
    the shell's fidelity to decisions is a convention too. These conventions are
    enforced by regression tests (`tests/cancel.rs`, `tests/decisions.rs`)
-   covering the cases a verifier would otherwise own — cancellation,
-   permit forwarding, decision fidelity, capacity edges.
+   covering the cases a verifier would otherwise own, such as cancellation
+   and decision fidelity.
 
 ## Where utility verification sits in the composed proof
 
@@ -78,12 +71,8 @@ runtime Core. This bounds what verifying them can and cannot achieve:
   modeling that application's tasks; that is application verification, by
   design outside the runtime's scope.
 - **What it does achieve** is precise: it converts *legal user behavior* —
-  including waiting, spurious wakeups, and dropping a waiting future — into
-  *maintained wake discipline*. Between "a peer task calls signal" and "the
-  waker is invoked" lies real protocol logic that belongs to neither user code
-  nor the Core; that segment is exactly what the kernels verify (the signal
-  wakes the true FIFO head; permits are neither lost nor duplicated; a
-  cancelled waiter cannot swallow a wakeup).
+  including waiting and spurious wakeups — into *maintained wake discipline*, for
+  sockets and timers. The channels and locks (`lion_utility::sync`) are Tokio's, and nothing is proven of them here.
 - **The connection to `lion-liveness` is assume-guarantee, not composition of
   theorems.** The composed proof carries the per-task utility invariants as an
   assumption on task behavior; this crate provides the constructive evidence

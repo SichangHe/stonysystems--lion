@@ -69,17 +69,7 @@ A review then found M19 and M20, which that proof still accepted. Verus rejects 
 M21 came with the second place for a waker, for sockets that wait on another thread. Verus rejects it.
 A second review found M22 and M23. Verus rejects them since the bits are in a module of their own (`readiness.rs`).
 
-M24 and M25 are in the semaphore. Verus accepted both before, and rejects them since the semaphore says who leaves its line, and
-returns a receipt for the wakers that it called. A review found M26, which a first version of that receipt would have accepted.
-
-M27 is in the semaphore too. Verus accepted it before, and rejects it since each step says what it does to the stock of permits.
-M28 came with the proof that everyone in line is served some day (`sync/served.rs`). Verus rejects it.
-A review of that proof found M29 and M30. Verus rejects them since `Acquire::step` and `Permit::give_back` promise more.
-A second review found M31 to M36: permits that get lost after the lock was left. Verus rejects them since each function on the way to the caller says what the lock saw.
-A third found M37 to M42, where such a contract was missing or too weak.
-An attack on the proofs found M70 to M73, which Verus accepted: which ID the queue gives, where it starts, when a poll may say that there are no more, and when
-permits may not be added. M74 and M75 bring M70 back by another way. Verus rejects them since the queue says which ID is next, and since these errors say why.
-(M58 to M69 are not used.)
+(M24 to M42 and M58 to M75 are not used.)
 
 An attack on the reactor's proof found M43 and M44. Verus rejects them since `park` and `set_waker` promise more.
 M47 is of the same attack. Verus rejects it since `readiness/word.rs` says in which steps the word may change.

@@ -584,7 +584,6 @@ dependencies = [
  "mio 1.2.1",
  "socket2 0.5.10",
  "tokio",
- "verus_state_machines_macros",
  "vstd",
 ]
 

@@ -20,6 +20,9 @@
 pub mod time;
 pub mod net;
 pub mod fs;
-pub mod sync;
+/// Tokio's: they need nothing of a runtime.
+pub mod sync {
+  pub use tokio::sync::*;
+}
 pub mod task;
 pub use task::yield_now;

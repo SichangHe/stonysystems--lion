@@ -34,14 +34,6 @@ POOL = "lion-executor/src/blocking.rs"
 ALLOWED_CFG = [
     # Ghost types: plain builds have their names only.
     ("lion-executor/src/types/task_state.rs", "#[cfg(not(verus_keep_ghost))]", "pub struct Shared<T>(std::marker::PhantomData<T>);"),
-    ("lion-utility/src/sync/permit_kernel.rs", "#[cfg(not(verus_keep_ghost))]", "pub mod PermitSm {"),
-    ("lion-utility/src/sync/permit_kernel.rs", "#[cfg(verus_keep_ghost)]", "tokenized_state_machine! {"),
-    # A file of proofs.
-    ("lion-utility/src/sync/semaphore.rs", "#[cfg(verus_keep_ghost)]", "mod served;"),
-    # Says only that this function is trusted.
-    ("lion-utility/src/sync/mod.rs", "#[cfg_attr(verus_keep_ghost, verus::trusted)]", "fn block_on<F: std::future::Future>(future: F) -> F::Output {"),
-    # Only looks, in debug builds.
-    ("lion-utility/src/sync/queue.rs", "debug_assert!", "debug_assert!(matches!(action, WaitAction::Park(_)));"),
     # Only Linux tells of TCP urgent data. Trusted, plain Rust. Elsewhere any short read may have more behind it.
     # Miri knows none.
     ("lion-reactor/src/io_driver.rs", LINUX_LIKE_NOT_MIRI, "let readable = readable.add(mio::Interest::PRIORITY);"),
@@ -71,15 +63,12 @@ ASSUMED_PROOFS = {
     "lion-executor/src/collections/mutex.rs": 1,
     "lion-executor/src/types/task_raw.rs": 10,
     "lion-executor/src/types/waker.rs": 3,
-    "lion-utility/src/sync/queue.rs": 1,
 }
 
 # (file, the line). Short functions of safe Rust; `TCB_and_limitations.md` names them.
 SKIPPED_BY_VERUS = [
     ("lion-executor/src/types/task_raw.rs", "pub(crate) fn resume(self) -> ! {"),
     ("lion-slab/src/slab.rs", "pub fn get_mut(&mut self, key: u64) -> Option<&mut V> {"),
-    ("lion-utility/src/sync/guarded.rs", "pub fn into_inner(self) -> T {"),
-    ("lion-utility/src/sync/guarded.rs", "pub fn get_mut(&mut self) -> &mut T {"),
 ]
 
 # (file, the line). Before you add one: what if two threads hold it, if it is used after the end, or if the runtime is dropped on another thread?
@@ -91,10 +80,6 @@ SHARED_BY_HAND = [
     ("lion-executor/src/types/task_raw.rs", "unsafe impl Send for LiveTask {}"),
     ("lion-executor/src/types/task_raw.rs", "unsafe impl Send for WokenQueue {}"),
     ("lion-executor/src/types/task_raw.rs", "unsafe impl Sync for WokenQueue {}"),
-    ("lion-utility/src/sync/guarded.rs", "unsafe impl<T: ?Sized + Send> Send for Data<T> {}"),
-    ("lion-utility/src/sync/guarded.rs", "unsafe impl<T: ?Sized + Send> Sync for Data<T> {}"),
-    ("lion-utility/src/sync/guarded.rs", "unsafe impl<U: ?Sized + Send> Send for Part<U> {}"),
-    ("lion-utility/src/sync/guarded.rs", "unsafe impl<U: ?Sized + Send + Sync> Sync for Part<U> {}"),
 ]
 
 SKIPPED = re.compile(

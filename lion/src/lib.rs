@@ -86,9 +86,6 @@ pub mod fs {
 }
 
 pub mod sync {
-  // Cross-task signalling primitives now come from the formally verified
-  // lion-utility crate: each is thin trusted glue over the verified WaiterKernel
-  // (safety + PassWaker-Contract liveness), with the value/buffer as data-glue.
   pub use lion_utility_verified::sync::*;
 }
 

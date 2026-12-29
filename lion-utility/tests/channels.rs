@@ -73,13 +73,13 @@ fn broadcast_knows_its_receivers() {
     assert_eq!(tx.receiver_count(), 1);
     assert_eq!(tx2.send(1).unwrap(), 1);
     assert_eq!(rx.try_recv().unwrap(), 1);
-    assert!(matches!(rx.try_recv(), Err(broadcast::TryRecvError::Empty)));
+    assert!(matches!(rx.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
     drop(rx);
     assert_eq!(tx.receiver_count(), 0);
     assert_eq!(tx.send(2).unwrap_err().0, 2);
     let mut rx = tx.subscribe();
     drop((tx, tx2));
-    assert!(matches!(rx.try_recv(), Err(broadcast::TryRecvError::Closed)));
+    assert!(matches!(rx.try_recv(), Err(broadcast::error::TryRecvError::Closed)));
   });
 }
 

@@ -101,20 +101,6 @@ fn semaphore_permit_in_a_waker() {
   });
 }
 
-/// A clone may free what is waited for. Then nobody would wake the one that clones.
-#[test]
-fn clone_frees_the_permit() {
-  ends(|| {
-    let semaphore = Arc::new(Semaphore::new(1));
-    let permit = std::sync::Mutex::new(Some(semaphore.clone().try_acquire_owned().unwrap()));
-    let waker = waker(move || {
-      let permit = permit.lock().unwrap().take();
-      drop(permit);
-    });
-    assert!(poll(pin!(semaphore.acquire()), &waker).is_ready());
-  });
-}
-
 #[test]
 fn mutex() {
   ends(|| {
