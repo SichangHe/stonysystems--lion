@@ -29,7 +29,7 @@ read the tail of the output, not just the exit code.
 
 ---
 
-## `./ci.sh` — verifying the proofs
+## `./ci.sh` — verifying the proofs and running the tests
 
 It needs `python3`: first, `tools/check_source.py` looks for what Verus cannot notice, and prints only if it finds a fault.
 Then it is verbose by design: ~30,000 lines, the great majority of them Verus `note:` lines
@@ -61,7 +61,8 @@ can print their own results, including 18 verified for `lion-utility-spec`.
 | lion-utility | 235 |
 | lion-liveness | 399 |
 
-and the run ends with:
+After the proofs it runs the tests of `lion-slab`, `lion-timer-wheel`, `lion-reactor`, `lion-executor`,
+`lion-utility` and `lion` (`### [lion] testing`), and the run ends with:
 
 ```
 ==========================================
@@ -77,14 +78,13 @@ All checks passed
 - `warning: function 'WK' should have a snake case name` (likewise `UID`) —
   spec functions named after the paper's notation.
 - `warning: private item shadows public glob re-export` in `lion-reactor`.
-- **A crate whose build is already cached prints no `verification results::`
-  line at all** — only `Verifying <crate>...` and `PASSED`. `verify.sh` drives
-  `cargo-verus build`, so an up-to-date crate is not re-verified; touch its
-  sources to force a full re-run. A second `./ci.sh` in a row is therefore much
-  quieter than the first, and a missing count line is not a missing proof.
+- **A second run verifies the crates again.** `ci.sh` touches each of them, as Cargo prints no
+  `verification results::` line for a crate that it checked before, and `ci.sh` fails without that line.
+  `verify.sh` alone does print none then: only `Verifying <crate>...` and `Verification completed`.
+- `thread '...' panicked at` in the tests: some tests let a task panic. What counts is `test result: ok`.
 
 **Means the result is invalid:** any `error:` line, a crate block that does not
-end in `PASSED`, or a non-zero exit. `ci.sh` stops at the first failing crate.
+end in `PASSED`, a test result other than `ok`, or a non-zero exit. `ci.sh` stops at the first failing crate.
 
 **Not a failure of the artifact:** a plain `cargo build` of `lion-liveness`
 fails on an unresolved import of ghost-only spec-fn re-exports. `./verify.sh` /

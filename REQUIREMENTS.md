@@ -122,7 +122,7 @@ faster machine shortens the builds, not the measurement. To shorten a run, lower
 | Step | Measurement time | Notes |
 |---|---|---|
 | `setup.sh` (both, with `SETUP_IRONFLEET=1`) | 5–15 min | dominated by downloads (Verus, Dafny, .NET SDK) |
-| `./ci.sh` — verify every crate | 1–2 min | 75 s measured; SMT-bound, so it scales with core speed |
+| `./ci.sh` — verify every crate, then run the tests | 6 min | 5.5 min measured on 8 CPUs of a server, first build included. The proofs alone: 75 s on the desktop; SMT-bound, so they scale with core speed |
 | `correctness-stress` | ~4 min | 226 s measured, including five cold cargo builds. 9 of the 30 cells are expected hangs and each costs the full 15 s timeout. |
 | `micro` | **~82 min** | 4,948 s measured for 480 runs; the protocol predicts 4,800 s |
 | `real-world` — rumqtt | ~42 min | each client invocation runs 4 workloads back to back (the paper reports 3 of them), × 2 runtimes × 10 runs, plus a broker restart per pair |
@@ -159,7 +159,7 @@ increase in system-wide memory in use, on a 6-core/12-thread desktop:
 
 | Step | Peak RSS (largest process) | Peak system-wide increase |
 |---|---|---|
-| `./ci.sh` | 1.10 GB | 1.79 GB |
+| `./ci.sh`, its proofs only | 1.10 GB | 1.79 GB |
 | `correctness-stress` | 493 MB | 1.18 GB |
 | **`micro`** | **14.3 GB** | 15.1 GB |
 | `real-world` — pingora | 691 MB | 1.14 GB |

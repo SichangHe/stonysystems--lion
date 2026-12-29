@@ -157,14 +157,15 @@ sets up the pinned Rust toolchain and Verus (into `verus-toolchain/`). Then:
 
 ```bash
 ./setup.sh    # one-time: Rust toolchain + Verus
-./ci.sh       # verify every crate
+./ci.sh       # verify every crate, then run the tests
 ```
 
-`./ci.sh` runs each verified crate's `verify.sh` — the four shared spec crates
+`./ci.sh` first runs `tools/check_source.py`, which refuses what Verus cannot notice, such as trust that
+[`TCB_and_limitations.md`](TCB_and_limitations.md) does not name. Then it runs each verified crate's `verify.sh` — the four shared spec crates
 (`lion-framework-spec`, `lion-executor-spec`, `lion-reactor-spec`,
 `lion-utility-spec`), the leaf data structures (`lion-slab`, `lion-timer-wheel`),
 the runtime core (`lion-reactor`, `lion-executor`), `lion-utility`, and finally
-the composing `lion-liveness`. A full run takes a few minutes on a modern
+the composing `lion-liveness`. Last, it runs the tests. A full run takes a few minutes on a modern
 multi-core machine (the SMT-heavy `lion-liveness` crate itself verifies in well
 under a minute).
 
