@@ -241,12 +241,16 @@ fn connect_tries_all_addresses() -> Check {
   result.map(|_| ()).map_err(|e| format!("the second address listens, but: {e}"))
 }
 
-/// So the first poll cannot have the answer yet.
+/// The only thread that could look it up is busy, so the first poll cannot have the answer yet.
 fn names_are_looked_up_off_the_thread() -> Check {
+  std::env::set_var("LION_BLOCKING_THREADS", "1");
+  let (free, is_free) = std_mpsc::channel::<()>();
   let pending = run(async {
+    let _busy = lion::spawn_blocking(move || is_free.recv());
     let mut bind = std::pin::pin!(TcpListener::bind("localhost:0"));
     bind.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending()
   });
+  drop(free);
   check(pending, "the lookup blocks the runtime's thread")
 }
 
