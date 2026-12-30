@@ -1,11 +1,7 @@
-//! `UdpSocket` over the verified `IoKernel`, which `Io` runs.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
-
 use crate::net::addr::{first_ok, resolve, ToSocketAddrs};
 use crate::net::datagram::datagram_methods;
 use crate::net::options::packet_options;
-use crate::net::io::{read_into, readiness_methods, socket_methods, Io, POLLER};
-use crate::net::tcp::method::IoMethod;
+use crate::net::io::{read_into, readiness_methods, socket_methods, Io, IoMethod, POLLER};
 use bytes::BufMut;
 use std::io::{ErrorKind, Result};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};

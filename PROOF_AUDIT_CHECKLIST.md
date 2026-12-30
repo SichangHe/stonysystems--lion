@@ -1,8 +1,8 @@
 # Pre-Open-Sourcing Audit Checklist — all verified crates
 
-> Scope: all 9 crates covered by `ci.sh` (6 implementation/proof crates + 3 top-level
+> Scope: all 8 crates covered by `ci.sh` (5 implementation/proof crates + 3 top-level
 > shared spec crates; the 4th shared spec crate, lion-utility-spec, is nested under
-> lion-utility and verified with it). The mechanical scans in §0 and the TCB inventory
+> lion-utility, which is only tested). The mechanical scans in §0 and the TCB inventory
 > in §4 must run over ALL crates, not just liveness+reactor.
 > The per-crate external_body counts have TCB_and_limitations.md's header as their
 > single source of truth; this file does not hard-code the numbers. The definitions of
@@ -28,7 +28,7 @@
 
 ## §0. Mechanical gate (first step of every audit; must be all green)
 
-- [ ] `./ci.sh` — all 9 crates at `0 errors`. This is the only authoritative gate
+- [ ] `./ci.sh` — all 8 crates at `0 errors`. This is the only authoritative gate
       (lion-liveness's plain `cargo build` has a known ghost re-export failure — before
       open-sourcing this **must be fixed or prominently documented in the README**,
       because it is the first command an external user runs after cloning).
@@ -44,7 +44,7 @@
 - [ ] Inventory `#[verifier::external]` / `#[verifier::external_fn_specification]` /
       `assume_specification`: the parts that bypass verification entirely.
 - [ ] Inventory **file-level `verus::trusted` markers** (`grep -rln "verus::trusted"`): confirm one by one that each file's content really belongs
-      to its declared trust category (utility whole-module glue / type wrappers / OS
+      to its declared trust category (type wrappers / OS
       boundary), that it contains **no verus!{} proof code counted as verified**, and
       no undisclosed executable logic.
 - [ ] `tools/check_source.py` passes: every loop and recursion that Verus reads is proven to end, except those on its list

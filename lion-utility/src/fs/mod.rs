@@ -1,9 +1,6 @@
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
-// Filesystem utilities — unverified, moved verbatim from the unverified crate.
-// Plain Rust over the executor blocking pool; trusted under Verus.
+// Filesystem utilities over the executor blocking pool.
 use std::path::{Path, PathBuf};
 use lion_executor::spawn_blocking;
-use lion_executor::JoinHandle;
 
 pub async fn read_to_string(path: impl AsRef<Path>) -> std::io::Result<String> {
   let path = path.as_ref().to_owned();

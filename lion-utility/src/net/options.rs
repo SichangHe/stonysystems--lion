@@ -1,5 +1,4 @@
 //! Options that only `socket2` knows, for sockets of the crate's users.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 /// Of IP packets, and the network interface. For `TcpSocket` and `UdpSocket`, as in Tokio.
 macro_rules! packet_options {

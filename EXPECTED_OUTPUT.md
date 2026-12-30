@@ -47,7 +47,7 @@ verification results:: 206 verified, 0 errors
 
 The excerpt above predates the Verus upgrade. With Verus 0.2026.12.20.7c69201,
 expect these counts for the crates that `ci.sh` runs directly. Dependencies
-can print their own results, including 18 verified for `lion-utility-spec`.
+can print their own results.
 
 | crate | verified |
 |---|---|
@@ -58,7 +58,6 @@ can print their own results, including 18 verified for `lion-utility-spec`.
 | lion-reactor-spec | 62 |
 | lion-reactor | 259 |
 | lion-executor | 271 |
-| lion-utility | 31 |
 | lion-liveness | 399 |
 
 After the proofs it runs the tests of `lion-slab`, `lion-timer-wheel`, `lion-reactor`, `lion-executor`,

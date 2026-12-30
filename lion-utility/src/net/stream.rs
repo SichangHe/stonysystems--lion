@@ -1,5 +1,4 @@
 //! What TCP and Unix streams share.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 /// The two halves came from different streams. Gives them back.
 #[derive(Debug)]

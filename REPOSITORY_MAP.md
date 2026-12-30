@@ -12,7 +12,7 @@ and the proof that composes them.
 | `lion-reactor` | I/O readiness, timer registration and resource-id allocation — the other half of the core | the reactor half of the same case study |
 | `lion-liveness` | The composing layer: per-module **Async Contracts** and the glue proof that chains them into the top-level theorem, *"once a task is spawned it is driven to completion"*. There are two such theorems, one with work stealing. What they assume, and what is not proven of the code: see `TCB_and_limitations.md` §2 | the end-to-end liveness theorem |
 | `lion-slab`, `lion-timer-wheel` | The leaf data structures the core builds on, verified independently | the leaf-structure layer of the module stack |
-| `lion-utility` (contains `lion-utility-spec`) | The verified utilities layer above the core (sockets, timers); its channels and locks are Tokio's | the utilities layer |
+| `lion-utility` (contains `lion-utility-spec`) | The utilities above the core: sockets, timers and files, plain Rust and tested; the channels and locks are Tokio's | the utilities layer |
 | `lion-framework-spec`, `lion-executor-spec`, `lion-reactor-spec` | Shared specification crates: the event vocabulary and invariant definitions consumed by *both* the liveness proof and the impl-verified crates, so both sides quantify over the same definitions | the model↔implementation correspondence argument |
 | `lion` | The user-facing runtime facade — re-exports `spawn`, `Runtime`, the `#[lion::main]` macro; this is what an application depends on | the drop-in-replacement claim |
 | `lion-macro` | The `#[lion::main]` attribute macro | — |

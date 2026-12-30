@@ -2,8 +2,8 @@
 
 Regularized real-world benchmarks (paper section "Real-World Applications"),
 mirroring the `../micro/` layout. Three applications, each comparing the **Tokio**
-runtime against **Lion's formally verified runtime** (`lion::{net,time,sync,fs}`,
-the verified `lion-utility` kernels):
+runtime against **Lion**, whose executor and reactor are verified (`lion::{net,time,sync,fs}`,
+from `lion-utility`, are plain Rust and tested):
 
 | app | what it is | what it stresses | paper metric |
 |---|---|---|---|
@@ -23,7 +23,7 @@ the verified `lion-utility` kernels):
 
 Each app's sources are self-contained under `<app>/src/` (the Tokio and Lion
 ports); `run.sh` builds and drives them. The Lion ports route through the
-**verified** crate (`lion::{net,time,sync,fs}` → `lion-utility`). Suite setup
+crates of this checkout (`lion::{net,time,sync,fs}` → `lion-utility`). Suite setup
 (cmake, plotting venv) is `../setup.sh`.
 
 Residual Tokio in the Lion ports (disclosed): functionality deeply coupled to

@@ -1,10 +1,4 @@
-// Thin trusted glue: wraps the verified SleepKernel as a real Future. This whole
-// module is the genuine trust boundary (Pin/Waker, the real reactor calls, the
-// system clock) — marked `verus::trusted` under Verus (like the reactor's own
-// trusted leaves) and plain Rust under cargo. All invariant maintenance lives in
-// the kernel (the verified `poll_step` / `drop_step`); this layer only performs
-// the real reactor effects and feeds their results back.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
+//! A `Future` over a timer of the reactor.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -13,20 +7,18 @@ use crate::time::Instant;
 use lion_reactor::{Instant as Tick, IoResult, ReactorHandle, ResourceId, Timer, Waker};
 use std::time::Duration;
 use std::sync::Arc;
-use crate::time::sleep::kernel::{SleepKernel, SleepAction};
 
 pub struct Sleep {
   deadline: Instant,
-  /// Has the deadline in the reactor's time, rounded up to its ticks of 1 ms.
-  kernel: SleepKernel,
+  /// The deadline in the reactor's time, rounded up to its ticks of 1 ms.
+  tick: Tick,
   /// The timer registered last, with its id.
   timer: Option<(ResourceId, Arc<Timer>)>,
 }
 
 impl Sleep {
   pub(crate) fn new(deadline: Instant) -> Self {
-    let tick = Tick::not_before(deadline.into_std());
-    Sleep { deadline, kernel: SleepKernel::new(tick.inner), timer: None }
+    Sleep { deadline, tick: Tick::not_before(deadline.into_std()), timer: None }
   }
 
   pub fn deadline(&self) -> Instant {
@@ -54,7 +46,7 @@ impl Sleep {
   pub(crate) fn set_deadline(&mut self, deadline: Instant) {
     self.release_timer();
     self.deadline = deadline;
-    self.kernel.reset_step(Tick::not_before(deadline.into_std()).inner);
+    self.tick = Tick::not_before(deadline.into_std());
   }
 }
 
@@ -69,13 +61,13 @@ impl std::fmt::Debug for Sleep {
 /// # Panics
 ///
 /// Polling the returned `Sleep` panics if the reactor refuses the timer
-/// registration before the deadline (the kernel's `Fail` decision): with no
+/// registration before the deadline: with no
 /// wake source, completing early or suspending forever would both be unsound.
 /// This matches Tokio's time-driver failure semantics.
 pub fn sleep(duration: Duration) -> Sleep {
   let now = Instant::now();
   if duration.is_zero() {
-    return Sleep { deadline: now, kernel: SleepKernel::new(0), timer: None };
+    return Sleep { deadline: now, tick: Tick { inner: 0 }, timer: None };
   }
   Sleep::new(now.checked_add(duration).unwrap_or_else(Instant::far_future))
 }
@@ -97,38 +89,22 @@ impl Future for Sleep {
     // precondition exactly. Falls back to the real clock before first park.
     let now = ReactorHandle::cached_now().unwrap_or_else(Tick::now);
 
-    // Observe the real clock + register result; the kernel decides Suspend/Complete.
-    let reg: Option<u64> = if now.inner >= this.kernel.deadline {
-      None
-    } else {
-      let handle = ReactorHandle::new();
-      this.release_timer();
-      let waker = Waker::from_std(cx.waker().clone());
-      let deadline = Tick { inner: this.kernel.deadline };
-      match handle.register_timer(deadline, waker) {
-        IoResult::Ok((rid, timer)) => {
-          this.timer = Some((rid, timer));
-          Some(rid.0)
-        }
-        IoResult::Err(_) => None,
-      }
-    };
-
-    match this.kernel.poll_step(now.inner, reg) {
-      SleepAction::Suspend => Poll::Pending,
-      SleepAction::Complete => Poll::Ready(()),
-      // Deadline not reached but the reactor refused the timer registration:
-      // there is no wake source, so neither Pending (lost wakeup) nor Ready
-      // (early completion) is sound — matching Tokio's time-driver failure
-      // semantics, panic.
-      SleepAction::Fail => panic!("lion: reactor timer registration failed"),
+    if now.inner >= this.tick.inner {
+      return Poll::Ready(());
     }
+    // Each time, as the waker may be another one.
+    this.release_timer();
+    match ReactorHandle::new().register_timer(this.tick, Waker::from_std(cx.waker().clone())) {
+      IoResult::Ok(timer) => this.timer = Some(timer),
+      // Nothing would wake it.
+      IoResult::Err(_) => panic!("lion: reactor timer registration failed"),
+    }
+    Poll::Pending
   }
 }
 
 impl Drop for Sleep {
   fn drop(&mut self) {
     self.release_timer();
-    self.kernel.drop_step();
   }
 }

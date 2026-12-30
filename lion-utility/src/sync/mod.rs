@@ -4,7 +4,6 @@
 //!
 //! A library that wants Tokio's own type, as `ReceiverStream` of `tokio-stream` does, does not take the thin one. For the ends of
 //! channels, `Semaphore` and `Notify`, `into()` gives Tokio's, and takes it back. Tokio's then does the 2 things as Tokio does.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 /// Methods that only call Tokio's of the same name.
 macro_rules! pass {

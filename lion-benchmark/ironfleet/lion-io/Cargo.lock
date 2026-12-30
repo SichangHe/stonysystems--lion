@@ -266,20 +266,16 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "lion-executor",
- "lion-framework-spec",
  "lion-reactor",
- "lion-utility-spec",
  "mio",
  "socket2 0.5.10",
  "tokio",
- "vstd",
 ]
 
 [[package]]
 name = "lion-utility-spec"
 version = "0.1.0"
 dependencies = [
- "lion-framework-spec",
  "vstd",
 ]
 

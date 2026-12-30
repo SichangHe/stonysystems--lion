@@ -1,4 +1,3 @@
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
 //! `std::time::Instant` with arithmetic that does not panic, as Tokio's.
 
 use std::fmt;

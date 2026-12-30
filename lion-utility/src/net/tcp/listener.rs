@@ -1,9 +1,5 @@
-//! `TcpListener` over the verified `IoKernel`, which `Io` runs.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
-
 use crate::net::addr::{first_ok, ToSocketAddrs};
-use crate::net::io::{socket_methods, Io, POLLER};
-use crate::net::tcp::method::IoMethod;
+use crate::net::io::{socket_methods, Io, IoMethod, POLLER};
 use crate::net::tcp::stream::TcpStream;
 use std::io::Result;
 use std::net::SocketAddr;

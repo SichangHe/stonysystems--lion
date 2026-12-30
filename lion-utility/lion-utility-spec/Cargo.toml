@@ -3,12 +3,11 @@ name = "lion-utility-spec"
 version = "0.1.0"
 edition = "2021"
 authors = ["Lion Team"]
-description = "Shared verification template for Lion utilities (framework + generic utility invariants)"
+description = "The views of timers, sockets and wakers that the proofs share"
 license = "MIT"
 
 [dependencies]
 vstd = "=0.0.0-2026-12-20-0236"
-lion-framework-spec = { path = "../../lion-framework-spec", package = "lion-framework-spec" }
 
 [lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ["cfg(verus_keep_ghost)"] }

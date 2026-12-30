@@ -164,8 +164,8 @@ sets up the pinned Rust toolchain and Verus (into `verus-toolchain/`). Then:
 [`TCB_and_limitations.md`](TCB_and_limitations.md) does not name. Then it runs each verified crate's `verify.sh` — the four shared spec crates
 (`lion-framework-spec`, `lion-executor-spec`, `lion-reactor-spec`,
 `lion-utility-spec`), the leaf data structures (`lion-slab`, `lion-timer-wheel`),
-the runtime core (`lion-reactor`, `lion-executor`), `lion-utility`, and finally
-the composing `lion-liveness`. Last, it runs the tests. A full run takes a few minutes on a modern
+the runtime core (`lion-reactor`, `lion-executor`), and finally
+the composing `lion-liveness`. `lion-utility`, with the timers and sockets, is plain Rust and only tested. Last, it runs the tests. A full run takes a few minutes on a modern
 multi-core machine (the SMT-heavy `lion-liveness` crate itself verifies in well
 under a minute).
 
@@ -179,7 +179,7 @@ without the Verus driver; it does not affect verification or the runtime crates.
 Every claim above is machine-checked *modulo* an explicitly trusted base, inventoried
 per-item in [`TCB_and_limitations.md`](TCB_and_limitations.md):
 
-- **`external_body` boundary functions** (132 across the six verified crates — OS/syscall
+- **`external_body` boundary functions** (106 across four verified crates — OS/syscall
   wrappers, waker vtables, low-level slot operations) whose postconditions are trusted,
   not verified — plus one fully-unchecked `#[verifier::external]` item;
 - **the Verus toolchain and its SMT solver** (Verus pinned by `setup.sh`, bundling Z3 4.16.0; see `verus.config`);
@@ -190,7 +190,7 @@ per-item in [`TCB_and_limitations.md`](TCB_and_limitations.md):
   duality is explicit (`io_api_*` vs `io_syscall_*`) and closed by a proven bridge
   (`lion-reactor-spec::bridge`). The remaining *informal* residue is the ghost-log protocol
   at the `external_body` boundary (each "action" invoked exactly once, in order, around its
-  real effect) and the utilities layer's crate-local invariants — there is still no
+  real effect) — there is still no
   mechanized refinement proof from the compiled runtime to the model.
 
 The top-level theorem is a *bounded, filtered* liveness statement — "once the worker that owns a

@@ -1,4 +1,3 @@
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use super::block_on;
 use std::sync::Arc;

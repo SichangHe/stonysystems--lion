@@ -1,9 +1,7 @@
-// Trusted glue: TcpSocket is a socket2-based builder (SO_REUSEADDR/REUSEPORT for
+// TcpSocket is a socket2-based builder (SO_REUSEADDR/REUSEPORT for
 // the multi-thread / Tokio-Partition style benchmarks). It performs no reactor
 // registration itself — that happens when it converts to a TcpListener (listen)
-// or TcpStream (connect), both of which carry a verified IoKernel. Plain Rust /
-// `verus::trusted`.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
+// or TcpStream (connect).
 
 use crate::net::options::packet_options;
 use crate::net::tcp::listener::TcpListener;

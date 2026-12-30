@@ -1,5 +1,4 @@
 //! Socket addresses from the types that Tokio takes. Names are looked up on a blocking thread.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use lion_executor::spawn_blocking;
 use std::io::{Error, Result};

@@ -50,7 +50,7 @@ pub open spec fn task_logs_fit(s: RuntimeState, w: WorkerId, tid: TaskId) -> boo
   &&& last_poll_fits(v, tid)
   &&& v.task_logs.contains_key(tid) ==> {
     &&& waits_have_events(v, tid)
-    // PROVEN in lion-utility for each kind of handle: a poll that ends Pending has asked for a wake.
+    // ASSUMED: a poll that ends Pending has asked for a wake. For Lion's own timers and sockets only tests check it.
     &&& utilities_inv(v.task_logs[tid])
   }
 }

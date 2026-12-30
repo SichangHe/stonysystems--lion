@@ -1,8 +1,5 @@
 //! What all sockets share: a registered source, and one way to wait for it.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
 
-use crate::net::tcp::kernel::{IoAction, IoKernel};
-use crate::net::tcp::method::IoMethod;
 pub(crate) use crate::net::waiters::POLLER;
 use crate::net::waiters::{Waiter, Waiters};
 use bytes::BufMut;
@@ -36,9 +33,14 @@ pub(crate) struct Io<S: OsSource> {
   writers: Arc<Waiters>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum IoMethod {
+  Read,
+  Write,
+  Accept,
+}
+
 struct State {
-  /// Records each poll.
-  kernel: IoKernel,
   /// To `record`. `None` before the source is registered, and once it is deregistered.
   record_ref: Option<SocketRecordRef>,
   /// A worker that is to register the source, and did not yet, or nobody looked since.
@@ -94,7 +96,7 @@ impl<S: OsSource> Io<S> {
       record: OnceLock::new(),
       interest,
       home: Home::here(),
-      state: Mutex::new(State { kernel: IoKernel::new(), record_ref: None, asked: None }),
+      state: Mutex::new(State { record_ref: None, asked: None }),
       readers: Arc::default(),
       writers: Arc::default(),
     };
@@ -111,7 +113,6 @@ impl<S: OsSource> Io<S> {
   }
 
   fn registered(&self, state: &mut State, record_ref: SocketRecordRef) {
-    state.kernel.register_step(record_ref.id().0);
     // Nobody else sets it: that needs `state`.
     let _ = self.record.set(record_ref.clone());
     state.record_ref = Some(record_ref);
@@ -195,7 +196,6 @@ impl<S: OsSource> Io<S> {
     // From here on, a worker that was asked leaves the source alone: another one may get its number soon.
     let unseen = state.asked.take().and_then(|asked| asked.result(true)).and_then(Result::ok);
     let Some(record_ref) = state.record_ref.take().or(unseen) else { return Ok(()) };
-    state.kernel.drop_step();
     match record_ref.deregister(source) {
       IoResult::Ok(()) => Ok(()),
       IoResult::Err(e) => Err(e.into()),
@@ -235,7 +235,6 @@ impl<S: OsSource> Io<S> {
         None => {
           let result = operation(self.source(), None);
           if !would_block(&result) {
-            self.state().kernel.poll_step(method, true, false);
             return Poll::Ready(result);
           }
           ready!(self.poll_registered(cx, key, method))?;
@@ -248,13 +247,11 @@ impl<S: OsSource> Io<S> {
         IoMethod::Write => seen.is_writable(),
       };
       let result = was_ready.then(|| operation(self.source(), Some(seen)));
-      let would_block = result.as_ref().is_some_and(would_block);
-      if would_block {
+      if result.as_ref().is_some_and(would_block) {
         clear(method, seen);
       }
-      let action = self.state().kernel.poll_step(method, was_ready, would_block);
-      match (action, result) {
-        (IoAction::Complete, Some(result)) => {
+      match result {
+        Some(result) if !would_block(&result) => {
           self.waiters(method).done(key, cx.waker());
           Poll::Ready(result)
         }

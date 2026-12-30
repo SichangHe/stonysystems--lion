@@ -1,10 +1,5 @@
-// Trusted combinator: a periodic timer built on the verified Sleep. The verified
-// interval_kernel owns the deadline ledger and proves it advances by exactly `period` per
-// tick, so ticks do not drift. A tick that comes late may start a new ledger, as the
-// `MissedTickBehavior` says. Plain Rust / `verus::trusted`.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
+//! A periodic timer. The ticks do not drift: each is due one period after the last one was, not after it came.
 
-use super::interval_kernel::IntervalKernel;
 use super::{Instant, Sleep};
 use std::future::Future;
 use std::pin::Pin;
@@ -28,15 +23,8 @@ const LATE: Duration = Duration::from_millis(5);
 #[derive(Debug)]
 pub struct Interval {
   sleep: Sleep,
-  /// Where the ledger's time, in ns, starts.
-  base: Instant,
-  ledger: IntervalKernel,
   period: Duration,
   missed_tick_behavior: MissedTickBehavior,
-}
-
-fn ns(duration: Duration) -> u64 {
-  duration.as_nanos().try_into().unwrap_or(u64::MAX)
 }
 
 /// The first tick is at once.
@@ -51,8 +39,6 @@ pub fn interval_at(start: Instant, period: Duration) -> Interval {
   assert!(period > Duration::ZERO, "`period` must be non-zero.");
   Interval {
     sleep: Sleep::new(start),
-    base: start,
-    ledger: IntervalKernel::new(0, ns(period)),
     period,
     missed_tick_behavior: MissedTickBehavior::default(),
   }
@@ -76,14 +62,7 @@ impl Interval {
         // Less than the period, which is less than what the clock cannot express.
         self.reset_from(now, self.period - Duration::from_nanos_u128(since_multiple));
       }
-      _ => {
-        let next = if self.ledger.deadline.checked_add(self.ledger.period).is_some() {
-          self.base.checked_add(Duration::from_nanos(self.ledger.tick_step()))
-        } else {
-          None
-        };
-        self.sleep.set_deadline(next.unwrap_or_else(Instant::far_future));
-      }
+      _ => self.reset_from(due, self.period),
     }
     Poll::Ready(due)
   }
@@ -101,13 +80,11 @@ impl Interval {
     self.reset_from(Instant::now(), after);
   }
 
-  fn reset_from(&mut self, now: Instant, after: Duration) {
-    self.reset_at(now.checked_add(after).unwrap_or_else(Instant::far_future));
+  fn reset_from(&mut self, start: Instant, after: Duration) {
+    self.reset_at(start.checked_add(after).unwrap_or_else(Instant::far_future));
   }
 
   pub fn reset_at(&mut self, deadline: Instant) {
-    self.base = deadline;
-    self.ledger = IntervalKernel::new(0, ns(self.period));
     self.sleep.set_deadline(deadline);
   }
 
@@ -121,12 +98,6 @@ impl Interval {
 
   pub fn period(&self) -> Duration {
     self.period
-  }
-}
-
-impl std::fmt::Debug for IntervalKernel {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.debug_struct("IntervalKernel").field("deadline", &self.deadline).finish()
   }
 }
 

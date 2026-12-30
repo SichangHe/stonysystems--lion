@@ -1,5 +1,4 @@
 //! `Notify` blocks nowhere. It has a type of its own as `new` is `const` here, and programs use that in statics.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use std::sync::Arc;
 use tokio::sync;

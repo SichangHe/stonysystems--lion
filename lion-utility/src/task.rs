@@ -1,5 +1,4 @@
-// Trusted glue: `yield_now` lets the other tasks run once. It wakes the waker of whoever polls it.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
+// `yield_now` lets the other tasks run once. It wakes the waker of whoever polls it.
 
 use std::future::Future;
 use std::pin::Pin;

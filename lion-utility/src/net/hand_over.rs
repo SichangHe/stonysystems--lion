@@ -1,5 +1,4 @@
 //! A worker registers a socket for somebody who cannot: only the thread of a reactor can register with it.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use crate::net::io::ENDED;
 use crate::net::waiters::Waiters;

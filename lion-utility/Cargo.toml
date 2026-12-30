@@ -3,13 +3,10 @@ name = "lion-utility"
 version = "0.1.0"
 edition = "2021"
 authors = ["Lion Team"]
-description = "Formally verified Lion async utilities (verified kernel + thin glue)"
+description = "Sockets, timers and files of Lion"
 license = "MIT"
 
 [dependencies]
-vstd = "=0.0.0-2026-12-20-0236"
-lion-utility-spec = { path = "lion-utility-spec", package = "lion-utility-spec" }
-lion-framework-spec = { path = "../lion-framework-spec", package = "lion-framework-spec" }
 lion-reactor = { path = "../lion-reactor", package = "lion-reactor" }
 lion-executor = { path = "../lion-executor", package = "lion-executor" }
 mio = { version = "1.2.1", features = ["os-poll", "net"] }
@@ -19,12 +16,3 @@ tokio = { version = "1.48", default-features = false, features = ["io-util", "ne
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["macros"] }
-
-[lints.rust]
-unexpected_cfgs = { level = "allow", check-cfg = ["cfg(verus_keep_ghost)"] }
-
-[package.metadata.verus]
-verify = true
-
-[package.metadata.verus.ide]
-extra_args = "--crate-type=lib --expand-errors"

@@ -1,5 +1,4 @@
 //! What UDP and Unix datagram sockets share.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 macro_rules! datagram_methods {
   ($Socket:ident, $System:ty, $Addr:ty) => {

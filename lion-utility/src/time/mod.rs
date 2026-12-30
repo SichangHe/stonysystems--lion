@@ -1,7 +1,5 @@
 pub mod sleep;
-pub mod timeout_kernel;
 pub mod timeout;
-pub mod interval_kernel;
 pub mod interval;
 mod instant;
 

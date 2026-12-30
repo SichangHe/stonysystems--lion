@@ -38,7 +38,7 @@ the task allocation (listed under lion-executor in §3), the `#[verifier::extern
 Slab::get_mut` — safe bounds-checked code, external only because Verus cannot
 express `&mut` returns),
 a short function of safe Rust that Verus skips (`PanicPayload::resume` in `lion-executor/src/types/task_raw.rs`, which goes on
-with a panic), the channels and locks of Tokio (`lion::sync`), and the pinned Verus toolchain (`setup.sh`,
+with a panic), the channels and locks of Tokio (`lion::sync`), all of lion-utility (plain Rust, §4), and the pinned Verus toolchain (`setup.sh`,
 `verus.config`) with its Z3 solver.
 
 **Model↔implementation correspondence.** Event vocabulary and invariant
@@ -50,7 +50,7 @@ API success by lion-reactor but on syscall success by lion-liveness — is
 closed by a proven bridge (`lion-reactor-spec::bridge::io_anchor_bridge`).
 The informal residue: the ghost-log call protocol (each action invoked exactly
 once, in order, around its real effect — the verifier enforces this only on
-the caller side) and the utilities layer's crate-local invariants. There is no
+the caller side). There is no
 mechanized refinement proof from the compiled runtime to the model.
 
 ---
@@ -353,7 +353,7 @@ theorems:
   whether other programs compete for the cores. For that it has two `unsafe` calls of `libc` (`clock_gettime`,
   `getrusage`), and it reads in `/proc` which threads sleep and how long they waited for a core. This only
   decides how many threads there are. If `/proc` cannot be read, they are more than useful, not too few.
-- **Sockets** (`lion-utility/src/net`, plain Rust but for `IoKernel`). *Trusted*:
+- **Sockets** (`lion-utility/src/net`, plain Rust). *Trusted*:
   - Any number of tasks may wait for one direction of a socket, and an event calls the wakers in two places. `Waiters` decides
     who gets the reactor's place, which the log shows, and puts everybody else into its list, whose waker is in the other place.
     That this loses no wake rests on four rules at the top of `waiters.rs`, and on the tests in `io.rs`.
@@ -369,11 +369,7 @@ theorems:
     reactor frees the socket.
   - `Io::poll` looks at the readiness before it asks the OS, and gives this same look to `set_waker` and `clear`. An older
     or newer one could lose an event.
-  - `Io::try_io` clears the readiness without `IoKernel`, and so does a read or write that moved less than it could: we
-    trust that the OS then has no more, and sends an event when it has. The kernel's log shows neither. After the error that the
-    runtime of the socket has ended, or stands still in `block_in_place`, that log says wrongly that the socket waits.
-  - `Io` meets what `IoKernel` requires: it is registered once, and no poll suspends before that. Who waits for a worker to
-    register the socket is not in the kernel's log.
+  - A read or write that moved less than it could clears the readiness: we trust that the OS then has no more, and sends an event when it has.
   - Sockets are registered by the number of their descriptor (`OsSource`), which must stay open until they are
     deregistered: else events are lost, or freed memory is used (the known limit in §2). A worker that was asked to register one does so under a lock; before the socket is closed, its number is taken away
     under the same lock. `SocketRecordRef` cannot be copied and `deregister` uses it up, so this happens at most once.
@@ -513,8 +509,7 @@ theorems:
   - It assumes that the reactor does one round per tick, and that each wait of a task for a timer or socket has its event in
     the reactor's log. No proof links the logs of the crates.
   - Within one worker the logs fit for timers that are set again, dropped early, or dropped after they fired. This is
-    checked by reading the code and against the statement, not proven. `SleepKernel` gives the utility log
-    `result: true` in each case, also for a timer that had fired. The rules ignore that field.
+    checked by reading the code and against the statement, not proven.
   - **A socket or sleep waited for on another worker than its own.** The wait has no event in the right reactor, so the
     theorem says nothing about the task while it waits so. Other tasks are not affected. A connection of
     a server belongs to the worker whose task first waits for it, so this is about tasks that wait for a socket later than a task of another
@@ -573,22 +568,8 @@ theorems:
 
 **Where the utilities sit.** The liveness proof models two actors: user tasks
 (via bounded behavioral assumptions) and the runtime kernel (via the ghost log).
-Real user tasks, however, interact with the kernel almost entirely through the
-runtime's primitives. We extend a
-verification method to sockets and timers in lion-utility; the channels and locks are Tokio's. Note that this verification does
-NOT mechanically connect to the liveness proof's user-code assumptions: the
-utilities are themselves user code, sitting on the far side of that assumption
-boundary, and the two sides share no vocabulary or statement (the informal
-four-step chain is documented in §4). Because the utilities must present a
-Tokio-shaped API, they unavoidably carry substantial trusted glue — the interop
-semantics involved (std Waker identity, generic payload moves, Drop/Pin, the
-async surface) lie outside Verus's supported subset. The runtime core fares far
-better on this axis: its logic is much denser than a primitive like TcpStream,
-so its trusted residue is a thin leaf boundary rather than a thick shell. The
-strategies are therefore inverted: the core is a verified body with trusted
-per-function leaves at the OS edge, while each utility is a verified
-decision-kernel state machine invoked by a trusted whole-module shell that
-executes its decisions (see the lion-utility section in §4).
+Real user tasks use the runtime almost entirely through its utilities: timers, sockets, channels and locks. These are plain Rust and count
+as code of the user: what the theorem asks of a task, it asks of them too, and nothing of it is proven for them (§4).
 
 ---
 
@@ -868,50 +849,35 @@ The futures of `Semaphore::acquire*` and `Notify::notified*` are not `Unpin`, as
 Not supported with them: wakers that panic, wakers whose `clone` frees what they wait for, and values that panic when they are dropped.
 Do not rely on any behaviour there.
 
-lion-utility's trust is
-structured differently from the other crates. Each utility is a VERIFIED KERNEL (a
-pure Verus state machine; ~1,000 verified lines total) plus WHOLE-MODULE TRUSTED
-GLUE (~1,700 lines): every glue file carries
-`#![cfg_attr(verus_keep_ghost, verus::trusted)]` and nothing in it is
-checked. Consequently the kernels' `requires`
-clauses are upheld by convention at glue call sites, not checked statically
-or at runtime; regression tests (`tests/cancel.rs`, `tests/decisions.rs`, 24 tests
-total) guard the conventions the verifier cannot.
+Timers, sockets, `timeout`, `interval` and `fs` are plain Rust. Nothing is proven of them here either. So it is **assumed, and only tested,
+that a poll that ends `Pending` has asked for a wake** (`utilities_inv`). Both theorems take this of the task that they speak of. If
+a poll of a `Sleep` or a socket forgot it, its task could wait for ever, and Verus would not notice.
 
-| utility | verified kernel (lines) | trusted glue (lines) |
-|---|---|---|
-| sleep | 505 | 86 |
-| timeout | 34 | 60 |
-| interval | 57 | 63 |
-| tcp | 398 | ~200 and ~1000 shared by all sockets (`io.rs`, `hand_over.rs`, `waiters.rs`, `stream.rs`, `options.rs`) |
-| udp | reuses tcp's IoKernel (0 own) | ~240 (`udp.rs`, `datagram.rs`) |
-| fs + task + addr | none (unverified) | ~212 |
+What is proven of the functions of lion-reactor that they rest on, each for calls that meet what it requires:
 
-**What the kernels prove (machine-checked):** decision correctness (tcp's `Arm ⟺ would-block`, timeout's
-`Pending ⟺ both sub-futures pending`,
-interval's `deadline == first + fires×period`).
+- `Reactor::register_timer`: if it succeeds, the wheel holds a timer with the deadline and the waker that it was given.
+- `Reactor::deregister_timer`: the deregistration is logged, and the timer is noted as the one to take out (`pending_deregister`).
+- `Reactor::register_io_resource`: if it succeeds, the reactor knows the socket.
+- `Reactor::deregister_io_resource`: the reactor does not know the socket any more, and this is logged.
+- `Reactor::set_waker`: the log shows that this waker was set for this socket and direction, and the reactor holds the wakers that its log shows.
+- `Reactor::park`: §2, "What is proven about a `park`".
 
-**What the glue is trusted for:** the identity binding between the real
-`std::task::Waker` and the kernel's `WakerView = int` id; the call protocol (right
-kernel step, right order, `requires` upheld). Note explicitly: the
-reactor-mediated kernels (sleep, tcp) discharge the waker-matching invariant with
-FABRICATED ghost wakers (`let ghost w: WakerView = arbitrary();`) — that both the
-tick waker and the registered waker denote the real `cx.waker()` is pure trust.
+Only tested is everything between these functions and the user, among it:
 
-**Honest chain to the composed proof** (there is NO machine-checked link — the
-two sides use different vocabularies, `WakerView`/`WakeWaker` vs UID/`Woken`, and
-share no statement):
+- that `Sleep` registers a timer at each poll that finds it pending, with the waker of that poll and the right deadline, and that `reset` moves it;
+- that `Timeout` polls its `Sleep` whenever its future is pending, and that an `Interval` goes on without drift;
+- that `Io::poll` stores the waker whenever the socket is not ready or the OS says `WouldBlock`, for the right direction;
+- that readiness is cleared only for the direction that would block, and only by a look from before the OS was asked;
+- that `Waiters` wakes everybody who waits, also after one of them was cancelled;
+- that who waits for a worker to register a socket hears of it;
+- that `ReactorHandle` meets what the functions above require: Verus does not read it.
 
-1. the OS or the clock makes something ready — environmental assumption;
-2. the reactor calls the `Waker` that was registered — lion-reactor proves which one it calls, and trusts the call;
-3. the wake puts the task into the executor's queue — proven in lion-executor, but
-   lion-liveness has it as the ASSUMPTION `somebody_wakes_in_time` (see §2 above);
-4. FIFO→poll — derived in lion-liveness.
+Not even tested, only read, are 3 places, as we know no program that reaches them:
 
-**Why the seam carries regression tests:** the liveness hazards this layer must
-guard against, such as a cancelled waiter that keeps the wake of another, are invisible to the verifier, since they live in the glue's
-conventions rather than in the kernels. Cancellation safety,
-mechanical consumption of every kernel decision, interval re-arming from its
-verified deadline ledger, and sleep failing loud on registration failure are
-therefore each pinned by the regression suites (`tests/cancel.rs`,
-`tests/decisions.rs`).
+- in `Sleep::poll`, the panic if the reactor refuses a timer, which it does only once it has no more ids;
+- in `Io::wait`, on the socket's own worker, the branch for a reactor that is not at hand: `is_here` said just before that it is;
+- in `ReactorHandle::set_waker`, on that worker too, the last look for an event since the socket was found not ready: this thread runs no reactor in between.
+  For the sockets of other threads, `set_waker_elsewhere` looks in the same way, and tests check that.
+
+The tests are in `lion-utility/tests` (`time`, `sockets`, `streams`, `socket_*`, `short_reads`, `runtime_context`, `resources`), in `lion/tests`
+(`first_wait`, `timers`), and in `lion-utility/src/net/io.rs`.

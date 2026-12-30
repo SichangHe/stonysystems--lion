@@ -13,7 +13,6 @@
 //!    joins with another one, both places call it
 //! 3. a new holder leaves the list, and its older waker is dropped after that of now is stored
 //! 4. each poll that ends `Pending` stores its waker again, even the same one: the theorem needs a new entry each time
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use lion_executor::{contain, tls::is_own_waker};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};

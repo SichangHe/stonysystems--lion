@@ -9,7 +9,7 @@
 4. It fails on trust that `TCB_and_limitations.md` does not name: an `external_body` without a row in the inventory there, `assume`, `admit`,
    an axiom, one more `assume_new` than `ASSUMED_PROOFS` counts, or code that Verus is told to skip and that is not in `SKIPPED_BY_VERUS`.
 5. It fails on an `unsafe impl`, but for mio's `OsSource`, that is not in `SHARED_BY_HAND`. With a wrong one, safe code can race, and no test has to notice.
-   The crate `lion`, which is not verified, is not read.
+   The crate `lion`, which is not verified, is not read. `lion-utility` is not verified either, but read, for this rule.
 
 It reads text and expands no macros, so a mark that a macro of another crate brings goes unseen.
 """
@@ -228,7 +228,7 @@ def main() -> int:
     faults, unused_cfg, unused_ends = [], list(ALLOWED_CFG), list(ENDS_UNPROVEN)
     unused_skipped = list(SKIPPED_BY_VERUS)
     for crate in CRATES:
-        if not re.search(r"^verify = true$", (root / crate / "Cargo.toml").read_text(), re.MULTILINE):
+        if crate != "lion-utility" and not re.search(r"^verify = true$", (root / crate / "Cargo.toml").read_text(), re.MULTILINE):
             faults.append(f"{crate}/Cargo.toml: does not ask Verus to verify the crate")
     unused_by_hand, trusted = list(SHARED_BY_HAND), inventory((root / "TCB_and_limitations.md").read_text())
     print("== cfg marks, tests aside ==")

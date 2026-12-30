@@ -43,7 +43,7 @@
       substitution failure. Also justify the facade's own Tokio features
       (`sync`,`macros`,`io-util`,`rt` in `lion/Cargo.toml`) the same way.
 - [ ] **Facade wiring**: `lion/Cargo.toml` depends on `lion-executor`,
-      `lion-reactor`, `lion-utility` (verified crates) + `lion-macro`. Confirm
+      `lion-reactor` (verified crates), `lion-utility` (tested) + `lion-macro`. Confirm
       `cargo tree -p lion` shows them, and confirm each public facade module
       (`net`, `time`, `sync`, `fs`, `spawn`, `runtime`) resolves to a verified
       crate (or disclosed glue), not to Tokio or a private reimplementation.
@@ -136,10 +136,10 @@
       crates and re-verify BEFORE being benchmarked (the real-world README's
       acceptance rule states exactly this: fix the implementation, never weaken
       the proofs).
-- [ ] The facade layers (`lion/`, `lion-macro/`, `lion-utility`'s trusted glue)
+- [ ] The facade layers (`lion/`, `lion-macro/`, `lion-utility`)
       are OUTSIDE the verified perimeter — the paper/report must not describe
       the benchmarked binary as "fully verified"; the honest phrasing is
-      "routes through the verified kernels via the disclosed trusted glue"
+      "runs on the verified executor and reactor through plain Rust that is tested"
       (TCB_and_limitations.md). Check the paper's wording against this.
 - [ ] Version skew: the benchmark deps (`axum 0.8`, `hyper 1`, tokio `1.x`
       resolved lockfile version, .NET 6.0, Dafny 3.4.0) match what the paper's

@@ -1,5 +1,4 @@
 //! `watch` blocks nowhere. Its ends have types of their own as they are `Debug` for any `T` here.
-#![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use tokio::sync::watch;
 
