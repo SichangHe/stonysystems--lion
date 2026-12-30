@@ -10,6 +10,8 @@ pub use sync::{AcquireError, TryAcquireError};
 #[derive(Debug)]
 pub struct Semaphore(sync::Semaphore);
 
+converts!(sync: Semaphore);
+
 #[must_use]
 #[derive(Debug)]
 pub struct SemaphorePermit<'a> {

@@ -15,6 +15,7 @@ pub struct Receiver<T>(mpsc::Receiver<T>);
 pub struct UnboundedReceiver<T>(mpsc::UnboundedReceiver<T>);
 
 debug_any!(Sender WeakSender OwnedPermit Receiver UnboundedReceiver);
+converts!(mpsc: Sender<T>, WeakSender<T>, OwnedPermit<T>, Receiver<T>, UnboundedReceiver<T>);
 
 #[track_caller]
 pub fn channel<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {

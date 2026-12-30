@@ -1,6 +1,9 @@
 //! Tokio's channels and locks. They need nothing of a runtime, but for 2 things that Tokio does only with its own:
 //! a blocking call in a task panics, and `send_timeout` needs a timer. So the types that have such a method are thin ones around
 //! Tokio's, with these methods written for Lion.
+//!
+//! A library that wants Tokio's own type, as `ReceiverStream` of `tokio-stream` does, does not take the thin one. For the ends of
+//! channels, `Semaphore` and `Notify`, `into()` gives Tokio's, and takes it back. Tokio's then does the 2 things as Tokio does.
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 /// Methods that only call Tokio's of the same name.
@@ -67,6 +70,22 @@ macro_rules! changes_the_data {
       }
     }
   };
+}
+
+macro_rules! converts {
+  ($tokio:ident: $($Type:ident $(<$T:ident>)?),*) => {$(
+    impl$(<$T>)? From<$tokio::$Type$(<$T>)?> for $Type$(<$T>)? {
+      fn from(tokios: $tokio::$Type$(<$T>)?) -> Self {
+        $Type(tokios)
+      }
+    }
+
+    impl$(<$T>)? From<$Type$(<$T>)?> for $tokio::$Type$(<$T>)? {
+      fn from(thin: $Type$(<$T>)?) -> Self {
+        thin.0
+      }
+    }
+  )*};
 }
 
 /// Tokio's asks `T: Debug` of some.

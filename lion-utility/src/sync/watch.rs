@@ -10,6 +10,7 @@ pub struct Sender<T>(watch::Sender<T>);
 pub struct Receiver<T>(watch::Receiver<T>);
 
 debug_any!(Sender Receiver);
+converts!(watch: Sender<T>, Receiver<T>);
 
 pub fn channel<T>(init: T) -> (Sender<T>, Receiver<T>) {
   let (tx, rx) = watch::channel(init);

@@ -10,6 +10,8 @@ pub use sync::futures::{Notified, OwnedNotified};
 #[derive(Debug, Default)]
 pub struct Notify(sync::Notify);
 
+converts!(sync: Notify);
+
 impl Notify {
   pub const fn new() -> Self {
     Notify(sync::Notify::const_new())

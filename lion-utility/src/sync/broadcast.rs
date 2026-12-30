@@ -11,6 +11,7 @@ pub struct WeakSender<T>(broadcast::WeakSender<T>);
 pub struct Receiver<T>(broadcast::Receiver<T>);
 
 debug_any!(Sender WeakSender Receiver);
+converts!(broadcast: Sender<T>, WeakSender<T>, Receiver<T>);
 
 #[track_caller]
 pub fn channel<T: Clone>(capacity: usize) -> (Sender<T>, Receiver<T>) {

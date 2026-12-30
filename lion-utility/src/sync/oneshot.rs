@@ -15,6 +15,7 @@ pub struct Sender<T>(oneshot::Sender<T>);
 pub struct Receiver<T>(oneshot::Receiver<T>);
 
 debug_any!(Sender Receiver);
+converts!(oneshot: Sender<T>, Receiver<T>);
 
 // A panic leaves no value half sent.
 impl<T> UnwindSafe for Sender<T> {}
