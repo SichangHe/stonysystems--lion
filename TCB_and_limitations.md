@@ -860,7 +860,8 @@ What they do not do under Lion:
   polls it. They block the worker, for ever if they wait for one of its own tasks.
 - `mpsc::Sender::send_timeout` is missing, as it needs a runtime of Tokio. Use `timeout` around `reserve`.
 
-Not tested with them: wakers that panic, wakers whose `clone` frees what they wait for, and values that panic when they are dropped.
+Not supported with them: wakers that panic, wakers whose `clone` frees what they wait for, and values that panic when they are dropped.
+Do not rely on any behaviour there.
 
 lion-utility's trust is
 structured differently from the other crates. Each utility is a VERIFIED KERNEL (a
