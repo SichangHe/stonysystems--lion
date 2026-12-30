@@ -15,7 +15,7 @@ lion-executor = { path = "../lion-executor", package = "lion-executor" }
 mio = { version = "1.2.1", features = ["os-poll", "net"] }
 bytes = "1"
 socket2 = { version = "0.5", features = ["all"] }
-tokio = { version = "1", default-features = false, features = ["io-util", "net", "sync"] }
+tokio = { version = "1.48", default-features = false, features = ["io-util", "net", "sync", "time"] }
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["macros"] }

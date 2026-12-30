@@ -1,10 +1,11 @@
 //! The less common methods of `sync`.
 
 use lion_executor::{spawn, spawn_blocking, Runtime};
-use lion_utility::sync::{broadcast, mpsc, oneshot, watch, Mutex, MutexGuard, Notify, OwnedMutexGuard, Semaphore, TryAcquireError};
+use lion_utility::sync::{broadcast, mpsc, oneshot, watch, Mutex, MutexGuard, Notify, OwnedMutexGuard, RwLock, Semaphore, TryAcquireError};
 use lion_utility::time::{sleep, timeout, Duration};
-use mpsc::error::{TryRecvError, TrySendError};
+use mpsc::error::{SendTimeoutError, TryRecvError, TrySendError};
 use std::future::Future;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::pin;
 use std::sync::Arc;
 
@@ -188,12 +189,92 @@ fn blocking_calls_meet_async_ones() {
 
 /// It would stop the tasks that it waits for.
 #[test]
-#[ignore = "blocks for ever: Tokio does not see that a worker of Lion runs it"]
 #[should_panic(expected = "Cannot block the current thread")]
 fn blocking_calls_in_a_task_panic() {
   run(async {
     let (_tx, mut rx) = mpsc::channel::<()>(1);
     rx.blocking_recv();
+  });
+}
+
+/// Even if they need not wait, as here.
+#[test]
+fn each_blocking_call_in_a_task_panics() {
+  run(async {
+    let (tx, mut rx) = mpsc::channel(2);
+    let (unbounded_tx, mut unbounded) = mpsc::unbounded_channel();
+    let (oneshot_tx, oneshot) = oneshot::channel();
+    let (broadcast_tx, mut broadcast) = broadcast::channel(1);
+    let (mutex, semaphore, lock) = (Arc::new(Mutex::new(())), Arc::new(Semaphore::new(9)), Arc::new(RwLock::new(())));
+    tx.try_send(()).unwrap();
+    unbounded_tx.send(()).unwrap();
+    oneshot_tx.send(()).unwrap();
+    broadcast_tx.send(()).unwrap();
+    macro_rules! panics {
+      ($($call:expr;)*) => {$(
+        assert!(catch_unwind(AssertUnwindSafe(|| drop($call))).is_err(), stringify!($call));
+      )*};
+    }
+    panics! {
+      tx.blocking_send(());
+      rx.blocking_recv();
+      rx.blocking_recv_many(&mut Vec::new(), 1);
+      unbounded.blocking_recv();
+      unbounded.blocking_recv_many(&mut Vec::new(), 1);
+      oneshot.blocking_recv();
+      broadcast.blocking_recv();
+      mutex.blocking_lock();
+      mutex.clone().blocking_lock_owned();
+      semaphore.blocking_acquire();
+      semaphore.blocking_acquire_many(1);
+      semaphore.clone().blocking_acquire_owned();
+      semaphore.clone().blocking_acquire_many_owned(1);
+      lock.blocking_read();
+      lock.blocking_write();
+      lock.clone().blocking_read_owned();
+      lock.clone().blocking_write_owned();
+    }
+  });
+}
+
+/// The guard or permit is the last that holds the lock. Under Miri this also checks the `unsafe` of `arc_of_tokios`.
+#[test]
+fn owned_guards_and_permits_keep_what_they_hold() {
+  let slice: Arc<Mutex<[u8]>> = Arc::new(Mutex::new([1, 2]));
+  let object: Arc<Mutex<dyn ToString + Send>> = Arc::new(Mutex::new(3));
+  assert_eq!(slice.clone().try_lock_owned().unwrap()[1], 2);
+  assert_eq!(object.blocking_lock_owned().to_string(), "3");
+  let permits = Arc::new(Semaphore::new(4));
+  drop((permits.clone().try_acquire_owned().unwrap(), permits.clone().try_acquire_many_owned(2).unwrap()));
+  drop((permits.clone().blocking_acquire_owned().unwrap(), permits.clone().blocking_acquire_many_owned(2).unwrap()));
+  let shared: Arc<RwLock<[u8]>> = Arc::new(RwLock::new([4, 5]));
+  shared.clone().try_write_owned().unwrap()[0] = 6;
+  shared.clone().blocking_write_owned()[1] = 7;
+  assert_eq!((shared.clone().try_read_owned().unwrap()[0], shared.clone().blocking_read_owned()[1]), (6, 7));
+  let bell = Arc::new(Notify::new());
+  run(async {
+    assert_eq!(slice.lock_owned().await[0], 1);
+    shared.clone().write_owned().await[0] = 8;
+    assert_eq!(shared.read_owned().await[..], [8, 7]);
+    assert_eq!(permits.clone().acquire_owned().await.unwrap().semaphore().available_permits(), 3);
+    assert_eq!(permits.acquire_many_owned(4).await.unwrap().semaphore().available_permits(), 0);
+    bell.notify_one();
+    bell.notified_owned().await;
+  });
+}
+
+#[test]
+fn a_send_may_wait_for_a_bounded_time() {
+  run(async {
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(1).unwrap();
+    let waits = spawn({ let tx = tx.clone(); async move { tx.send_timeout(2, Duration::from_secs(10)).await } });
+    sleep(SHORT).await;
+    assert_eq!(rx.recv().await, Some(1));
+    waits.await.unwrap().unwrap();
+    assert_eq!(rx.recv().await, Some(2));
+    drop(rx);
+    assert!(matches!(tx.send_timeout(3, SHORT).await, Err(SendTimeoutError::Closed(3))));
   });
 }
 
@@ -233,6 +314,7 @@ fn mpsc_receives_many_and_counts() {
     tx.try_send(2).unwrap();
     tx.try_send(3).unwrap();
     assert!(matches!(tx.try_send(4), Err(TrySendError::Full(4))));
+    assert!(matches!(tx.send_timeout(4, SHORT).await, Err(SendTimeoutError::Timeout(4))));
     assert!(tx.reserve_many(5).await.is_err());
     // Two wait, and one call makes place for both.
     let waits: Vec<_> = (4..6).map(|i| spawn({ let tx = tx.clone(); async move { tx.send(i).await } })).collect();

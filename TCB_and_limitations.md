@@ -853,12 +853,18 @@ above.
 
 ### lion-utility (glue layer)
 
-The channels and locks (`lion::sync`) are Tokio's. Nothing is proven of them here. `lion-utility/tests` tests them under Lion.
-What they do not do under Lion:
+The channels and locks (`lion::sync`) are Tokio's, some in thin types of Lion (`lion-utility/src/sync`, plain Rust). Nothing is
+proven of them here. `lion-utility/tests` tests them under Lion. The thin types are there as Tokio knows only its own runtime:
 
-- `blocking_recv`, `blocking_lock` and the like do not panic inside a task, as Tokio does not see that a worker of Lion
-  polls it. They block the worker, for ever if they wait for one of its own tasks.
-- `mpsc::Sender::send_timeout` is missing, as it needs a runtime of Tokio. Use `timeout` around `reserve`.
+- `blocking_recv`, `blocking_lock` and the like wait as `sync::block_on` of Lion does, which panics inside a task. Not so on the
+  lock that `rwlock` of an owned guard of `RwLock` returns: it is Tokio's own.
+- `mpsc::Sender::send_timeout` uses Lion's timer.
+
+The `*_owned` methods take an `Arc` of the thin type for one of Tokio's (`unsafe`, in the macro `arc_of_tokios`). Both have the same
+layout, as the thin type is `repr(transparent)`.
+
+The futures of `Semaphore::acquire*` and `Notify::notified*` are not `Unpin`, as Tokio's. With Lion's former channels they were. So
+`(&mut notified).await`, or `&mut acquire` in a `select!`, needs `pin!` first.
 
 Not supported with them: wakers that panic, wakers whose `clone` frees what they wait for, and values that panic when they are dropped.
 Do not rely on any behaviour there.
