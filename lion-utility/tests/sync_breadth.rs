@@ -1,7 +1,7 @@
 //! The less common methods of `sync`.
 
 use lion_executor::{spawn, spawn_blocking, Runtime};
-use lion_utility::sync::{broadcast, mpsc, oneshot, watch, Mutex, MutexGuard, Notify, OwnedMutexGuard, RwLock, Semaphore, TryAcquireError};
+use lion_utility::sync::{broadcast, mpsc, oneshot, watch, Mutex, MutexGuard, Notify, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, Semaphore, TryAcquireError};
 use lion_utility::time::{sleep, timeout, Duration};
 use mpsc::error::{SendTimeoutError, TryRecvError, TrySendError};
 use std::future::Future;
@@ -233,6 +233,7 @@ fn each_blocking_call_in_a_task_panics() {
       lock.blocking_write();
       lock.clone().blocking_read_owned();
       lock.clone().blocking_write_owned();
+      OwnedRwLockReadGuard::rwlock(&lock.clone().try_read_owned().unwrap()).blocking_read();
     }
   });
 }
@@ -254,8 +255,12 @@ fn owned_guards_and_permits_keep_what_they_hold() {
   let bell = Arc::new(Notify::new());
   run(async {
     assert_eq!(slice.lock_owned().await[0], 1);
-    shared.clone().write_owned().await[0] = 8;
-    assert_eq!(shared.read_owned().await[..], [8, 7]);
+    let mut last = OwnedRwLockWriteGuard::map(shared.clone().write_owned().await, |data| &mut data[1]);
+    *last = 8;
+    drop(last);
+    let guard = OwnedRwLockWriteGuard::downgrade(shared.write_owned().await);
+    assert!(OwnedRwLockReadGuard::rwlock(&guard).try_write().is_err());
+    assert_eq!(OwnedRwLockReadGuard::map(guard, |data| &data[1..])[..], [8]);
     assert_eq!(permits.clone().acquire_owned().await.unwrap().semaphore().available_permits(), 3);
     assert_eq!(permits.acquire_many_owned(4).await.unwrap().semaphore().available_permits(), 0);
     bell.notify_one();

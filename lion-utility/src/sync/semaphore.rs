@@ -99,8 +99,8 @@ impl Semaphore {
 }
 
 macro_rules! permit {
-  ($Permit:ident $(<$a:lifetime>)?, $Semaphore:ty) => {
-    impl$(<$a>)? $Permit$(<$a>)? {
+  ($Permit:ty, $Semaphore:ty) => {
+    impl $Permit {
       pub fn forget(self) {
         self.permit.forget();
       }
@@ -125,5 +125,5 @@ macro_rules! permit {
   };
 }
 
-permit!(SemaphorePermit<'a>, &'a Semaphore);
+permit!(SemaphorePermit<'_>, Semaphore);
 permit!(OwnedSemaphorePermit, Arc<Semaphore>);

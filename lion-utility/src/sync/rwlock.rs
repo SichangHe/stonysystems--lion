@@ -2,11 +2,26 @@
 
 use super::block_on;
 use std::sync::Arc;
-use tokio::sync::{self, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLockReadGuard, RwLockWriteGuard, TryLockError};
+use tokio::sync::{self, RwLockReadGuard, RwLockWriteGuard, TryLockError};
 
 #[repr(transparent)]
 #[derive(Default)]
 pub struct RwLock<T: ?Sized>(sync::RwLock<T>);
+
+pub struct OwnedRwLockReadGuard<T: ?Sized, U: ?Sized = T> {
+  guard: sync::OwnedRwLockReadGuard<T, U>,
+  lock: Arc<RwLock<T>>,
+}
+
+pub struct OwnedRwLockWriteGuard<T: ?Sized> {
+  guard: sync::OwnedRwLockWriteGuard<T>,
+  lock: Arc<RwLock<T>>,
+}
+
+pub struct OwnedRwLockMappedWriteGuard<T: ?Sized, U: ?Sized = T> {
+  guard: sync::OwnedRwLockMappedWriteGuard<T, U>,
+  lock: Arc<RwLock<T>>,
+}
 
 impl<T> RwLock<T> {
   pub const fn new(data: T) -> Self {
@@ -54,11 +69,11 @@ impl<T: ?Sized> RwLock<T> {
   }
 
   pub async fn read_owned(self: Arc<Self>) -> OwnedRwLockReadGuard<T> {
-    self.tokios().read_owned().await
+    OwnedRwLockReadGuard { guard: self.clone().tokios().read_owned().await, lock: self }
   }
 
   pub fn try_read_owned(self: Arc<Self>) -> Result<OwnedRwLockReadGuard<T>, TryLockError> {
-    self.tokios().try_read_owned()
+    Ok(OwnedRwLockReadGuard { guard: self.clone().tokios().try_read_owned()?, lock: self })
   }
 
   #[track_caller]
@@ -67,11 +82,11 @@ impl<T: ?Sized> RwLock<T> {
   }
 
   pub async fn write_owned(self: Arc<Self>) -> OwnedRwLockWriteGuard<T> {
-    self.tokios().write_owned().await
+    OwnedRwLockWriteGuard { guard: self.clone().tokios().write_owned().await, lock: self }
   }
 
   pub fn try_write_owned(self: Arc<Self>) -> Result<OwnedRwLockWriteGuard<T>, TryLockError> {
-    self.tokios().try_write_owned()
+    Ok(OwnedRwLockWriteGuard { guard: self.clone().tokios().try_write_owned()?, lock: self })
   }
 
   #[track_caller]
@@ -91,3 +106,61 @@ impl<T: ?Sized + std::fmt::Debug> std::fmt::Debug for RwLock<T> {
     self.0.fmt(f)
   }
 }
+
+/// 2 functions that narrow a guard. The second may find nothing.
+macro_rules! narrows {
+  ($map:ident, $try_map:ident: $From:ident ($($ref:tt)+) $Data:ident => $To:ident) => {
+    pub fn $map<F: FnOnce($($ref)+ $Data) -> $($ref)+ V, V: ?Sized>(this: Self, f: F) -> $To<T, V> {
+      $To { guard: sync::$From::$map(this.guard, f), lock: this.lock }
+    }
+
+    pub fn $try_map<F: FnOnce($($ref)+ $Data) -> Option<$($ref)+ V>, V: ?Sized>(
+      Self { guard, lock }: Self,
+      f: F,
+    ) -> Result<$To<T, V>, Self> {
+      match sync::$From::$try_map(guard, f) {
+        Ok(guard) => Ok($To { guard, lock }),
+        Err(guard) => Err(Self { guard, lock }),
+      }
+    }
+  };
+}
+
+impl<T: ?Sized, U: ?Sized> OwnedRwLockReadGuard<T, U> {
+  narrows!(map, try_map: OwnedRwLockReadGuard (&) U => OwnedRwLockReadGuard);
+
+  pub fn rwlock(this: &Self) -> &Arc<RwLock<T>> {
+    &this.lock
+  }
+}
+
+impl<T: ?Sized> OwnedRwLockWriteGuard<T> {
+  narrows!(map, try_map: OwnedRwLockWriteGuard (&mut) T => OwnedRwLockMappedWriteGuard);
+  narrows!(downgrade_map, try_downgrade_map: OwnedRwLockWriteGuard (&) T => OwnedRwLockReadGuard);
+
+  pub fn into_mapped(this: Self) -> OwnedRwLockMappedWriteGuard<T> {
+    Self::map(this, |data| data)
+  }
+
+  pub fn downgrade(self) -> OwnedRwLockReadGuard<T> {
+    Self::downgrade_map(self, |data| data)
+  }
+
+  pub fn rwlock(this: &Self) -> &Arc<RwLock<T>> {
+    &this.lock
+  }
+}
+
+impl<T: ?Sized, U: ?Sized> OwnedRwLockMappedWriteGuard<T, U> {
+  narrows!(map, try_map: OwnedRwLockMappedWriteGuard (&mut) U => OwnedRwLockMappedWriteGuard);
+
+  pub fn rwlock(this: &Self) -> &Arc<RwLock<T>> {
+    &this.lock
+  }
+}
+
+reaches_the_data!([T: ?Sized, U: ?Sized] OwnedRwLockReadGuard<T, U>, U);
+reaches_the_data!([T: ?Sized] OwnedRwLockWriteGuard<T>, T);
+changes_the_data!([T: ?Sized] OwnedRwLockWriteGuard<T>);
+reaches_the_data!([T: ?Sized, U: ?Sized] OwnedRwLockMappedWriteGuard<T, U>, U);
+changes_the_data!([T: ?Sized, U: ?Sized] OwnedRwLockMappedWriteGuard<T, U>);

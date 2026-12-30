@@ -1,8 +1,7 @@
 #![cfg_attr(verus_keep_ghost, verus::trusted)]
 
 use super::block_on;
-use std::fmt::{Debug, Display, Formatter};
-use std::ops::{Deref, DerefMut};
+use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
 use tokio::sync;
 
@@ -85,13 +84,13 @@ impl<T: ?Sized + Debug> Debug for Mutex<T> {
 }
 
 impl<'a, T: ?Sized> MutexGuard<'a, T> {
-  pub fn map<U: ?Sized>(this: Self, f: impl FnOnce(&mut T) -> &mut U) -> MappedMutexGuard<'a, U> {
+  pub fn map<U: ?Sized, F: FnOnce(&mut T) -> &mut U>(this: Self, f: F) -> MappedMutexGuard<'a, U> {
     sync::MutexGuard::map(this.guard, f)
   }
 
-  pub fn try_map<U: ?Sized>(
+  pub fn try_map<U: ?Sized, F: FnOnce(&mut T) -> Option<&mut U>>(
     Self { guard, mutex }: Self,
-    f: impl FnOnce(&mut T) -> Option<&mut U>,
+    f: F,
   ) -> Result<MappedMutexGuard<'a, U>, Self> {
     sync::MutexGuard::try_map(guard, f).map_err(|guard| Self { guard, mutex })
   }
@@ -102,13 +101,13 @@ impl<'a, T: ?Sized> MutexGuard<'a, T> {
 }
 
 impl<T: ?Sized> OwnedMutexGuard<T> {
-  pub fn map<U: ?Sized>(this: Self, f: impl FnOnce(&mut T) -> &mut U) -> OwnedMappedMutexGuard<T, U> {
+  pub fn map<U: ?Sized, F: FnOnce(&mut T) -> &mut U>(this: Self, f: F) -> OwnedMappedMutexGuard<T, U> {
     sync::OwnedMutexGuard::map(this.guard, f)
   }
 
-  pub fn try_map<U: ?Sized>(
+  pub fn try_map<U: ?Sized, F: FnOnce(&mut T) -> Option<&mut U>>(
     Self { guard, mutex }: Self,
-    f: impl FnOnce(&mut T) -> Option<&mut U>,
+    f: F,
   ) -> Result<OwnedMappedMutexGuard<T, U>, Self> {
     sync::OwnedMutexGuard::try_map(guard, f).map_err(|guard| Self { guard, mutex })
   }
@@ -118,35 +117,7 @@ impl<T: ?Sized> OwnedMutexGuard<T> {
   }
 }
 
-macro_rules! reaches_the_data {
-  ($Guard:ty) => {
-    impl<T: ?Sized> Deref for $Guard {
-      type Target = T;
-
-      fn deref(&self) -> &T {
-        &self.guard
-      }
-    }
-
-    impl<T: ?Sized> DerefMut for $Guard {
-      fn deref_mut(&mut self) -> &mut T {
-        &mut self.guard
-      }
-    }
-
-    impl<T: ?Sized + Debug> Debug for $Guard {
-      fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        self.guard.fmt(f)
-      }
-    }
-
-    impl<T: ?Sized + Display> Display for $Guard {
-      fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        self.guard.fmt(f)
-      }
-    }
-  };
-}
-
-reaches_the_data!(MutexGuard<'_, T>);
-reaches_the_data!(OwnedMutexGuard<T>);
+reaches_the_data!([T: ?Sized] MutexGuard<'_, T>, T);
+changes_the_data!([T: ?Sized] MutexGuard<'_, T>);
+reaches_the_data!([T: ?Sized] OwnedMutexGuard<T>, T);
+changes_the_data!([T: ?Sized] OwnedMutexGuard<T>);

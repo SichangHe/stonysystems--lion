@@ -20,13 +20,19 @@ impl<T> Sender<T> {
   pass! {
     fn send(&self, value: T) -> Result<(), SendError<T>>;
     fn send_replace(&self, value: T) -> T;
-    fn send_modify(&self, modify: impl FnOnce(&mut T));
-    fn send_if_modified(&self, modify: impl FnOnce(&mut T) -> bool) -> bool;
     fn borrow(&self) -> Ref<'_, T>;
     fn is_closed(&self) -> bool;
     async fn closed(&self);
     fn receiver_count(&self) -> usize;
     fn sender_count(&self) -> usize;
+  }
+
+  pub fn send_modify<F: FnOnce(&mut T)>(&self, modify: F) {
+    self.0.send_modify(modify);
+  }
+
+  pub fn send_if_modified<F: FnOnce(&mut T) -> bool>(&self, modify: F) -> bool {
+    self.0.send_if_modified(modify)
   }
 
   pub fn new(init: T) -> Self {

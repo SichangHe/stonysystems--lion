@@ -34,6 +34,41 @@ macro_rules! arc_of_tokios {
   };
 }
 
+/// The traits of a guard, which has Tokio's in the field `guard`.
+macro_rules! reaches_the_data {
+  ([$($generics:tt)*] $Guard:ty, $Data:ident) => {
+    impl<$($generics)*> std::ops::Deref for $Guard {
+      type Target = $Data;
+
+      fn deref(&self) -> &$Data {
+        &self.guard
+      }
+    }
+
+    impl<$($generics)*> std::fmt::Debug for $Guard where $Data: std::fmt::Debug {
+      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.guard.fmt(f)
+      }
+    }
+
+    impl<$($generics)*> std::fmt::Display for $Guard where $Data: std::fmt::Display {
+      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.guard.fmt(f)
+      }
+    }
+  };
+}
+
+macro_rules! changes_the_data {
+  ([$($generics:tt)*] $Guard:ty) => {
+    impl<$($generics)*> std::ops::DerefMut for $Guard {
+      fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+      }
+    }
+  };
+}
+
 /// Tokio's asks `T: Debug` of some.
 macro_rules! debug_any {
   ($($Type:ident)*) => {$(
@@ -56,7 +91,7 @@ pub mod watch;
 
 pub use mutex::{Mutex, MutexGuard, OwnedMutexGuard};
 pub use notify::Notify;
-pub use rwlock::RwLock;
+pub use rwlock::{OwnedRwLockMappedWriteGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 pub use semaphore::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 pub use tokio::sync::*;
 

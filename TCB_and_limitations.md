@@ -856,8 +856,7 @@ above.
 The channels and locks (`lion::sync`) are Tokio's, some in thin types of Lion (`lion-utility/src/sync`, plain Rust). Nothing is
 proven of them here. `lion-utility/tests` tests them under Lion. The thin types are there as Tokio knows only its own runtime:
 
-- `blocking_recv`, `blocking_lock` and the like wait as `sync::block_on` of Lion does, which panics inside a task. Not so on the
-  lock that `rwlock` of an owned guard of `RwLock` returns: it is Tokio's own.
+- `blocking_recv`, `blocking_lock` and the like wait as `sync::block_on` of Lion does, which panics inside a task.
 - `mpsc::Sender::send_timeout` uses Lion's timer.
 
 The `*_owned` methods take an `Arc` of the thin type for one of Tokio's (`unsafe`, in the macro `arc_of_tokios`). Both have the same
