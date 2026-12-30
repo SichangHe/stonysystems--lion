@@ -1,7 +1,7 @@
 //! Sockets on a one-thread runtime, and on one whose workers take tasks from each other.
 
 use lion_executor::{spawn, Runtime};
-use lion_utility::net::{lookup_host, TcpListener, TcpStream, UdpSocket};
+use lion_utility::net::{lookup_host, TcpListener, TcpSocket, TcpStream, UdpSocket};
 use lion_utility::time::{sleep, timeout, Duration};
 use std::future::Future;
 use std::io::Write;
@@ -166,5 +166,53 @@ fn try_io_clears_only_the_direction_that_would_block() {
     sleep(Duration::from_millis(20)).await;
     assert!(stream.try_io(Interest::READABLE, would_block).is_err());
     timeout(Duration::from_secs(5), stream.write_all(b"x")).await.unwrap().unwrap();
+  });
+}
+
+/// Else whoever waits with `readable` would spin.
+#[test]
+fn a_read_that_would_block_clears_the_readiness() {
+  run(async {
+    let (mut stream, mut peer) = pair().await;
+    peer.write_all(b"x").unwrap();
+    assert_eq!(stream.read_u8().await.unwrap(), b'x');
+    let short = Duration::from_millis(5);
+    assert!(timeout(short, stream.read_u8()).await.is_err());
+    assert!(timeout(short, stream.readable()).await.is_err());
+  });
+}
+
+/// Else the read would wait for an event that came already.
+#[test]
+fn a_short_write_does_not_clear_the_readiness_to_read() {
+  run(async {
+    // Not TCP: there an acknowledgement may bring one more event, which tells about both directions.
+    let (stream, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    stream.set_nonblocking(true).unwrap();
+    let mut stream = TcpStream::from_std(std::os::fd::OwnedFd::from(stream).into()).unwrap();
+    peer.write_all(b"x").unwrap();
+    stream.readable().await.unwrap();
+    // For the first event, which comes in any case.
+    sleep(Duration::from_millis(20)).await;
+    let data = vec![0; 1 << 25];
+    assert!(stream.write(&data).await.unwrap() < data.len());
+    assert_eq!(timeout(Duration::from_secs(5), stream.read_u8()).await.unwrap().unwrap(), b'x');
+  });
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri connects at once")]
+fn connect_waits_until_the_connection_is_there() {
+  run(async {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(1).unwrap();
+    let addr = listener.local_addr().unwrap();
+    // Nobody accepts, so that only the first few find a place.
+    let mut streams = vec![];
+    while let Ok(stream) = timeout(Duration::from_millis(100), TcpStream::connect(addr)).await {
+      streams.push(stream.unwrap());
+      assert!(streams.len() < 10);
+    }
   });
 }

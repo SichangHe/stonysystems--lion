@@ -876,6 +876,27 @@ mod tests {
     assert_eq!(second.get(), 1);
   }
 
+  /// The readiness from the event must stay, or the wait must hear of it.
+  #[test]
+  fn an_event_during_a_read_that_would_block_is_not_lost() {
+    let home = Runtime::new().unwrap();
+    let (io, mut peer) = home.block_on(async {
+      let (io, mut peer) = pair();
+      peer.write_all(b"x").unwrap();
+      parks().await;
+      (io, peer)
+    });
+    let count = Count::new();
+    let read = |_: &_, _: Option<Seen<'_>>| -> Result<()> {
+      // As if the OS had been asked before the write, and after the one above was read.
+      peer.write_all(b"x").unwrap();
+      home.block_on(parks());
+      Err(ErrorKind::WouldBlock.into())
+    };
+    assert!(io.poll(&mut Context::from_waker(&count.clone().into()), B, IoMethod::Read, read).is_pending());
+    assert_eq!(count.get(), 1);
+  }
+
   /// A waker that polls the same socket for another task when it is cloned or dropped. In a park, that would wait for
   /// itself if it were in the reactor's place.
   struct Polls {
