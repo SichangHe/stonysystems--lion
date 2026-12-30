@@ -80,6 +80,20 @@ fn dropped_sleeps_free_their_wakers() {
 }
 
 #[test]
+fn a_sleep_keeps_no_waker_from_before() {
+  let (polled, reset) = (Arc::new(Token), Arc::new(Token));
+  let runtime = Runtime::new().unwrap();
+  let mut sleeps = [started(&runtime, &polled), started(&runtime, &reset)];
+  runtime.block_on(async {
+    assert!(Pin::new(&mut sleeps[0]).poll(&mut Context::from_waker(Waker::noop())).is_pending());
+    Pin::new(&mut sleeps[1]).reset(Instant::now() + LONG);
+    sleep(Duration::from_millis(if cfg!(miri) { 500 } else { 5 })).await;
+  });
+  assert_only_owner(&polled);
+  assert_only_owner(&reset);
+}
+
+#[test]
 fn a_finished_sleep_can_be_used_again() {
   Runtime::new().unwrap().block_on(async {
     let mut sleep = sleep(Duration::from_millis(1));

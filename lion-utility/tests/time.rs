@@ -4,11 +4,13 @@ use lion_executor::{spawn, Runtime};
 use lion_utility::time::{
   interval, interval_at, sleep, sleep_until, timeout, timeout_at, Duration, Instant, MissedTickBehavior,
 };
-use std::future::pending;
+use std::future::{pending, Future};
+use std::pin::Pin;
+use std::task::{Context, Waker};
 
 const MS: Duration = Duration::from_millis(1);
 
-fn run(test: impl std::future::Future<Output = ()>) {
+fn run(test: impl Future<Output = ()>) {
   Runtime::new().unwrap().block_on(test);
 }
 
@@ -36,7 +38,30 @@ fn a_sleep_beyond_the_clock_does_not_end() {
     assert!(timeout(10 * MS, forever).await.is_err());
     assert!(timeout(Duration::MAX, sleep(MS)).await.is_ok());
     assert!(timeout_at(Instant::now() + 10 * MS, pending::<()>()).await.is_err());
+    let mut once = interval(Duration::MAX);
+    once.tick().await;
+    assert!(timeout(10 * MS, once.tick()).await.is_err());
   });
+}
+
+/// It may move to another task while it waits.
+#[test]
+fn a_sleep_wakes_who_polled_it_last() {
+  run(async {
+    let mut timer = sleep(if cfg!(miri) { 1000 } else { 200 } * MS);
+    assert!(Pin::new(&mut timer).poll(&mut Context::from_waker(Waker::noop())).is_pending());
+    timeout(Duration::from_secs(5), spawn(timer)).await.expect("nothing woke it").unwrap();
+  });
+}
+
+#[test]
+fn zero_does_not_sleep() {
+  run(async { assert!(Pin::new(&mut sleep(Duration::ZERO)).poll(&mut Context::from_waker(Waker::noop())).is_ready()) });
+}
+
+#[test]
+fn what_is_ready_is_not_too_late() {
+  run(async { assert_eq!(timeout(Duration::ZERO, async { 1 }).await, Ok(1)) });
 }
 
 #[test]
@@ -106,6 +131,12 @@ fn an_interval_can_be_reset() {
     ticks.reset_immediately();
     ticks.tick().await;
     assert_eq!(ticks.period(), Duration::from_secs(100));
+    let mut ticks = interval(MS);
+    ticks.tick().await;
+    ticks.tick().await;
+    let start = Instant::now();
+    ticks.reset_at(start);
+    assert_eq!((ticks.tick().await, ticks.tick().await), (start, start + MS));
   });
 }
 
