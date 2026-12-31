@@ -128,7 +128,7 @@ pub open spec fn clock_shows(ms: int) -> re::ReactorEvent {
 }
 
 pub open spec fn no_events() -> re::ReactorEvent {
-  re::ReactorEvent::Outbound(re::OutboundCall::PollEvents { timeout: None, result: IoResultView::Ok(0) })
+  re::ReactorEvent::Outbound(re::OutboundCall::PollEvents { timeout: Some(100), result: IoResultView::Ok(0) })
 }
 
 /// What its reactor logs in that tick.

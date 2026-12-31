@@ -21,6 +21,7 @@ from pathlib import Path
 CRATES = [
     "lion-framework-spec", "lion-executor-spec", "lion-reactor-spec", "lion-slab", "lion-timer-wheel",
     "lion-reactor", "lion-executor", "lion-utility", "lion-utility/lion-utility-spec", "lion-liveness",
+    "lion-user-program",
 ]
 
 TRUSTED = "#![cfg_attr(verus_keep_ghost, verus::trusted)]"
@@ -38,6 +39,8 @@ ALLOWED_CFG = [
     ("lion-utility/src/sync/permit_kernel.rs", "#[cfg(verus_keep_ghost)]", "tokenized_state_machine! {"),
     # A file of proofs.
     ("lion-utility/src/sync/semaphore.rs", "#[cfg(verus_keep_ghost)]", "mod served;"),
+    # A file of proofs.
+    ("lion-user-program/src/main.rs", "#[cfg(verus_keep_ghost)]", "mod example_run;"),
     # Says only that this function is trusted.
     ("lion-utility/src/sync/mod.rs", "#[cfg_attr(verus_keep_ghost, verus::trusted)]", "fn block_on<F: std::future::Future>(future: F) -> F::Output {"),
     # Only looks, in debug builds.
@@ -72,6 +75,7 @@ ASSUMED_PROOFS = {
     "lion-executor/src/types/task_raw.rs": 10,
     "lion-executor/src/types/waker.rs": 3,
     "lion-utility/src/sync/queue.rs": 1,
+    "lion-user-program/src/layer.rs": 2,
 }
 
 # (file, the line). Short functions of safe Rust; `TCB_and_limitations.md` names them.

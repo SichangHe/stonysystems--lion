@@ -35,6 +35,7 @@ pub proof fn polled_since_earlier(run: Run, tid: TaskId, i: int, i2: int, k: int
 ///
 /// Why: when that worker begins its next tick, tid was polled, or fewer are ahead of it. If tid was stolen before, no tick was counted
 /// since, and when the thief begins its next tick, the first stolen task is gone.
+#[verifier::rlimit(40)]
 pub proof fn polled_in_time(run: Run, tid: TaskId, w: WorkerId, i: int, end: int, n: int, carried: bool) -> (k: int)
   requires
     keeps_the_rules(run),

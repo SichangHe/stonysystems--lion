@@ -164,8 +164,8 @@ sets up the pinned Rust toolchain and Verus (into `verus-toolchain/`). Then:
 [`TCB_and_limitations.md`](TCB_and_limitations.md) does not name. Then it runs each verified crate's `verify.sh` — the four shared spec crates
 (`lion-framework-spec`, `lion-executor-spec`, `lion-reactor-spec`,
 `lion-utility-spec`), the leaf data structures (`lion-slab`, `lion-timer-wheel`),
-the runtime core (`lion-reactor`, `lion-executor`), `lion-utility`, and finally
-the composing `lion-liveness`. Last, it runs the tests. A full run takes a few minutes on a modern
+the runtime core (`lion-reactor`, `lion-executor`), `lion-utility`, then
+the composing `lion-liveness`, and a trial program on top of it, `lion-user-program`. Last, it runs the tests. A full run takes a few minutes on a modern
 multi-core machine (the SMT-heavy `lion-liveness` crate itself verifies in well
 under a minute).
 
@@ -198,7 +198,7 @@ task has done `n` ticks, and the assumptions held all along, the task is complet
 of workers (a □env ⇒ ◇goal form). There are two such theorems: one for a task that other workers may
 steal, and an older one for a task that nobody steals. A third one says it in time instead of ticks
 (`lion-liveness/src/in_time/theorem.rs`). It is proven for the model, but not joined to the code. Whole example runs, checked by Verus, show that the
-assumptions of each of the first two can hold together. Known modeling limitations are listed in `TCB_and_limitations.md`.
+assumptions of each can hold together; for the third it is a small one, without steal, timer or socket (`lion-user-program/src/example_run.rs`). Known modeling limitations are listed in `TCB_and_limitations.md`.
 
 An async program can hang for reasons on any layer — application logic, violated calling
 conventions, the runtime itself, or OS primitives breaking their implicit contracts. Lion

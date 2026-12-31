@@ -62,12 +62,26 @@ pub enum OutboundCall {
   // The waker registered on utility `uid` was invoked (fulfillment of the
   // pass-waker contract); the owning task joins the local queue.
   Woken { uid: UID },
+
+  /// The task put a value into channel `uid`.
+  Sent { uid: UID },
+  /// The task tried to, but the receiver was gone.
+  ReceiverGone { uid: UID },
+  /// The task took a value out of channel `uid`.
+  Received { uid: UID },
 }
 
-#[derive(PartialEq, Eq)]
-pub enum UtilityEvent {
+/// Something that only a program or a library knows. It has its own type for that, and writes each value of it as numbers.
+pub ghost struct NonRuntimeEvent {
+  /// The full path of that type in Rust, so that two libraries never mean the same event.
+  pub path: Seq<char>,
+  pub fields: Map<nat, int>,
+}
+
+pub ghost enum UtilityEvent {
   Inbound(InboundCall),
   Outbound(OutboundCall),
+  NonRuntime(NonRuntimeEvent),
 }
 
 // === Inbound predicates ===

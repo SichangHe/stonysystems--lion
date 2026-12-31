@@ -1,0 +1,17 @@
+[package]
+name = "lion-user-program"
+version = "0.1.0"
+edition = "2021"
+description = "Trial: a program whose liveness is proven together with that of Lion"
+license = "MIT"
+
+[dependencies]
+vstd = "=0.0.0-2026-12-20-0236"
+lion = { path = "../lion" }
+lion-liveness = { path = "../lion-liveness" }
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ["cfg(verus_keep_ghost)"] }
+
+[package.metadata.verus]
+verify = true

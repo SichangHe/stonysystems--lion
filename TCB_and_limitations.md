@@ -503,8 +503,8 @@ theorems:
     comes from nowhere: it shows only that the assumptions fit together, and is no run of Lion. No run has a socket of the task's own worker.
 - **A third theorem, in time, is proven for the model, and not joined to the code yet.** `lion-liveness/src/in_time/theorem.rs` says it, and
   `in_time/proof/every_task_finishes.rs` proves it: after `time_to_finish`, every task is finished, whoever steals it, and whichever worker watches its
-  sockets. It says nothing of Lion's code until what it asks of the code, below, is proven there. No example run in this repository shows that its
-  conditions can hold together.
+  sockets. It says nothing of Lion's code until what it asks of the code, below, is proven there. One example run shows that its
+  conditions can hold together (`the_theorem_applies` in `lion-user-program/src/example_run.rs`): 1 worker, no steal, no timer, no socket, shorter than `max_tick_time`.
   - Assumed of the system and the program (`in_time/assumptions.rs`), 4 things: each worker begins a tick in any `max_tick_time`, if Lion asks for no sleep
     above its own limit; at least one thing that an idle task waits for comes within `max_wait_time`, be it a timer, a socket or a call of its waker
     (a wait that was dropped, as by `select!`, is no longer something it waits for, so an event for it does not count); the
@@ -524,6 +524,28 @@ theorems:
   - Not covered: a wait with a waker that wakes no task or that another library made; and a wait until a worker has registered the socket, which counts as a wait for a
     call of the waker. Two waits of one task at once for the same direction of one socket: the task's log counts only the later, so if that one ends, nothing asks for the wake of the
     first. Tasks that wait through the wakers of a library, as `FuturesUnordered` makes them, are a common case of the first kind.
+- **A trial, `lion-user-program`: a program takes part in the proof that its tasks finish in time.** 2 tasks and a channel for one value.
+  `src/finishes.rs` proves a time for this program, but it takes the following as given.
+  - It uses the third theorem, which is proven for the model. **That Lion's code does what this theorem asks (`lion-liveness/src/in_time/code.rs`) is not proven as a whole**,
+    and what it asks of the system and the program (`assumptions.rs` there) is assumed, but for two things: that what a task waits for comes in time, and
+    how many polls it takes. These two are proven here, from the rest of this list.
+  - Assumed of a channel for one value, not proven of `lion-utility/src/sync/oneshot.rs` (all in `lion-liveness/src/in_time/program.rs`):
+    - `sends_settle`: once a task has logged that it sent, or that the receiver was gone, nobody has to wait there any more, for ever.
+    - `nobody_waits_in_vain`: a receive waits only if at that moment nothing was sent and no side was gone. `OneshotKernel` proves this decision;
+      that the lock makes it and the park one step is by reading.
+    - `sends_wake`: when the poll ends in which a task sent, the receiver does not wait for this channel any more. False for a poll that begins to
+      receive, gives that up, and waits for something else, as a timeout does.
+    - `wakes_have_a_cause`: a task that has only ever waited for this channel is polled again only after something was sent or a side was gone.
+      This limits the number of its polls, which the theorem asks for.
+  - Of the program, in `is_run_of_the_program`: task 1 is spawned at most `max_spawn_time` after task 2. If the thread that spawns them stands still for longer
+    in between, the theorem says nothing of that run.
+  - `polls_fit`: the log of a task and the logs of the workers tell of the same polls, and each poll that ends Pending has asked for a wake.
+  - `keeps_promise`: in a run, the log of a task keeps its promise. Verus checks the promise in the code of the task, but that this log is the one in the run is
+    assumed, and so is which task of the run runs which code. Verus accepts code that breaks the promise unnoticed: a task may await any future, also one that
+    logs nothing and never wakes it; it may make a second log with another promise; or it may lend its log to another task.
+  - Trusted functions and types: section 3 lists them, under `lion-user-program`.
+  - `src/example_run.rs` has one run that meets all these conditions at once, so they do not contradict each other. It has 1 worker, no steal, and is
+    shorter than `max_tick_time`.
 - **The top theorem holds under assumptions.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
   of workers (`every_task_finishes`), and `composed/proof/every_task_finishes.rs` proves it. The proof speaks of logs. That the
   code writes such logs is proven only where that file says PROVEN. The assumptions do not contradict each other. Three whole
@@ -878,6 +900,25 @@ so its behavior is still invisible to verification.
 Beyond these, `unsafe impl Send` and `Sync` for `Data` and `Part`. That does not make the rest
 trust-free: most of the crate is whole-module trusted glue. See the
 dedicated "lion-utility (glue layer)" section under §4 below.
+
+### lion-user-program (12 items)
+
+The trial, no part of Lion, so not in the tally above: 5 semantic, 2 raw, 5 view. There is no axiom.
+
+| file:line | fn name | category | trusted postcondition |
+|---|---|---|---|
+| src/layer.rs:15 | `struct TaskLog` | view | the ghost log of one task; uninterpreted `entries`, `promise` and `id` |
+| src/layer.rs:32 | `TaskLog::add` | semantic | the log gains this one event of the program. A proof function: it does nothing at run time |
+| src/layer.rs:41 | `struct NotSpawned` | view | the right to spawn one task; uninterpreted `id` |
+| src/layer.rs:48 | `new_task` | semantic | an empty log with the promise given, and the right with the same ID. That no other log has this ID is not said |
+| src/layer.rs:56 | `struct Handle` | view | holds a `lion::JoinHandle` |
+| src/layer.rs:62 | `spawn` | raw | no ensures. Requires that the future, once it ends, gives back the log of this right, with what it promised |
+| src/layer.rs:71 | `struct Sender` | view | `oneshot::Sender`; uninterpreted `channel` |
+| src/layer.rs:75 | `struct Receiver` | view | `oneshot::Receiver`; uninterpreted `channel` |
+| src/layer.rs:83 | `Sender::send` | semantic | the log gains one entry: sent, or the receiver was gone |
+| src/layer.rs:96 | `Receiver::receive` | semantic | the log gains "received" if a value came, else nothing. Requires that the task promised to wait only for channels such as this one |
+| src/layer.rs:107 | `channel` | semantic | both ends have the same ID. That no other channel has it is not said |
+| src/program.rs:86 | `show` | raw | no ensures; prints |
 
 ---
 

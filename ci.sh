@@ -28,7 +28,7 @@ run_verify() {
   echo "######################################################################"
   local log; log="$(mktemp)"
   # Cargo says nothing of a crate that it checked before; this makes it check again.
-  touch "$name/src/lib.rs"
+  touch "$name"/src/*.rs
   (cd "$name" && ./verify.sh) 2>&1 | tee "$log"
   # A run that verified nothing may still end well. The last line is of this crate, those before it of what it needs.
   if ! grep "verification results::" "$log" | tail -1 | grep -qE ":: [1-9][0-9]* verified, 0 errors"; then
@@ -51,6 +51,7 @@ run_verify lion-reactor
 run_verify lion-executor
 run_verify lion-utility
 run_verify lion-liveness
+run_verify lion-user-program
 
 # The tests find what the proofs do not say. `lion` last: it is built on all others.
 for name in lion-slab lion-timer-wheel lion-reactor lion-executor lion-utility lion; do

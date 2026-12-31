@@ -11,6 +11,7 @@ use crate::reactor::spec::{events as re, log as rl};
 use crate::stealing::spec::assumptions::saw_its_time;
 #[cfg(verus_keep_ghost)]
 use crate::utilities::spec::events::get_resource_id;
+use crate::utilities::spec::events::UID;
 use crate::utilities::spec::log as task_log;
 
 // A run of a runtime with stealing, with the time. And what tid can be woken by.
@@ -32,6 +33,8 @@ pub ghost struct Moment {
   pub sockets: Seq<SocketEvent>,
   /// The tasks whose wakers were called, in this order, by whomever.
   pub calls: Seq<TaskId>,
+  /// The channels for one value on which nobody has to wait any more: a value was sent, or one side is gone.
+  pub settled: Set<UID>,
 }
 
 pub type TimedRun = Seq<Moment>;
