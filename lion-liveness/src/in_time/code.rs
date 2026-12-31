@@ -1,6 +1,6 @@
 use vstd::prelude::*;
 use crate::composed::spec::types::TaskId;
-use crate::in_time::state::*;
+use crate::in_time::{sockets::*, state::*};
 use crate::stealing::spec::state::*;
 #[cfg(verus_keep_ghost)]
 use crate::composed::spec::alignment::{is_event_of, task_log_ends_with_pending};
@@ -102,8 +102,17 @@ pub open spec fn logs_fit(m: Moment, tid: TaskId) -> bool {
 ///
 /// TO PROVE, with such a log in the code. lion-reactor PROVES a part: whoever clears what Lion knows of a socket shows that the system was asked after
 /// that look, and had no more.
-/// TRUSTED THEN: that each `NoMore` is true, which only the system knows. After a short read or write it is what the system's documentation says, not its
-/// answer. And that an entry of somebody who has no log here (`who` is `None`) is true.
+/// TRUSTED THEN, unless a proof links them to the code that is named here. A wrong one can hide a lost wake: `sources_wake` then asks for none.
+/// - `NoMore`: that there is no more. Only the system knows, or the user's closure says it (`try_io`, `async_io`). After a short read or write it is what
+///   the system's documentation says, not its answer. A wrong one: an event counts as used up, though it is not.
+/// - `Waits`: that the waker wakes the task that `who` names, or none if `who` is `None`, as for the future of `block_on`. A wrong one: nothing is
+///   asked for the task that really waits.
+/// - `by_poll_method`: that the wait is one of a `poll_*` method (the key `POLLER` in lion-utility). A wrong `true`: the wait counts as over once
+///   another task calls such a method.
+/// - `LooksAgain`: that Lion really looked, and called the waker if the socket was ready (`wake_if_event_since` in lion-reactor). A wrong one: what
+///   somebody used up before it, but after the real look or without any, needs no wake.
+/// - `Ends`: that the wait is over (`Drop for Waiter` and `Waiters::done` in lion-utility). The rules ask only that the task is not idle then. A wrong one:
+///   nothing is asked for that wait. Then the theorem's assumption about sources fails instead, and the program gets the blame for Lion's fault.
 pub open spec fn notes_are_right(run: TimedRun) -> bool {
   &&& forall |i: int, k: int| 0 <= i < run.len() && 0 <= k < run[i].sockets.len() ==> #[trigger] note_fits(run[i], k)
   &&& forall |i: int| 0 <= i < run.len() - 1 ==> notes_what_happens(run[i], #[trigger] run[i + 1])

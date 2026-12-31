@@ -504,17 +504,24 @@ theorems:
 - **A third theorem, in time, is only stated, not proven.** `lion-liveness/src/in_time/theorem.rs`: after `time_to_finish`, every task is finished, whoever
   steals it, and whichever worker watches its sockets. Nothing uses it yet.
   - Assumed of the system and the program (`in_time/assumptions.rs`), 4 things: each worker begins a tick in any `max_tick_time`, if Lion asks for no sleep
-    above its own limit; at least one thing that an idle task waits for comes within `max_wait_time`, be it a timer, a socket or a call of its waker; the
+    above its own limit; at least one thing that an idle task waits for comes within `max_wait_time`, be it a timer, a socket or a call of its waker
+    (a wait that was dropped, as by `select!`, is no longer something it waits for, so an event for it does not count); the
     task is finished after `max_polls` polls; at most `max_local_q` tasks wait in its queue.
   - Asked of the code (`in_time/code.rs`), and not proven of it as a whole: an event of a socket, a timer or a call of a waker wakes the task. Each condition says
     there what is proven of it. Two logs that it speaks of, of what happens to sockets and of calls of wakers, are not in the code yet.
-  - Trusted once such a log is there: that each entry `NoMore` is true, as only the system knows; after a short read or write it is what the
-    system's documentation says, not its answer. That the entries of somebody without a log here, as the future of `block_on`, are true.
+  - Trusted once such a log is there, unless a proof links them to the code: 5 kinds of notes about sockets (`in_time/sockets.rs`). A wrong note can hide a lost wake.
+    `NoMore`: only the system knows, or the user's closure says it (`try_io`, `async_io`); after a short read or write it is what the system's
+    documentation says, not its answer. A wrong one: an event counts as used up. `Waits`: that the waker wakes the task that the note names, or none, as for
+    the future of `block_on`. A wrong one: nothing is asked for the task that really waits. `by_poll_method`: a wrong `true` ends the wait once another task calls a
+    `poll_*` method. `LooksAgain`: that Lion looked, and called the waker if the socket was ready. A wrong one excuses what was used up before
+    it. `Ends`: that the wait is over. A wrong one: nothing is asked for that wait, and an assumption about the program fails instead, so the program gets the
+    blame for Lion's fault.
   - The code must change first: the reactor logs an event after it has marked the socket, not before (`process_io_events`). And while a socket is
     being registered by another worker, a `poll_*` method can push out the waker of another task and then return without a wait
     (`poll_registered` in `lion-utility/src/net/io.rs`). By reading only.
   - Not covered: a wait with a waker that wakes no task or that another library made; and a wait until a worker has registered the socket, which counts as a wait for a
-    call of the waker.
+    call of the waker. Two waits of one task at once for the same direction of one socket: the task's log counts only the later, so if that one ends, nothing asks for the wake of the
+    first. Tasks that wait through the wakers of a library, as `FuturesUnordered` makes them, are a common case of the first kind.
 - **The top theorem holds under assumptions.** `lion-liveness/src/composed/spec/theorem.rs` says it for any number
   of workers (`every_task_finishes`), and `composed/proof/every_task_finishes.rs` proves it. The proof speaks of logs. That the
   code writes such logs is proven only where that file says PROVEN. The assumptions do not contradict each other. Three whole

@@ -27,7 +27,7 @@ pub open spec fn began_a_tick(run: TimedRun, w: WorkerId, i: int, j: int) -> boo
 }
 
 /// ASSUMED 2, of the system, the peers and the program: at least one thing that tid waits for comes in time. One is enough, on whatever
-/// worker. The others may stay quiet for ever.
+/// worker. The others may stay quiet for ever. A wait that was dropped, as by `select!`, is no longer something that tid waits for.
 ///
 /// Either somebody calls the waker of tid: another task or thread, for example through a channel. That the call wakes tid is not assumed. Or there is a
 /// timer or socket of which the system tells whoever asks after that time. That Lion asks, and that this wakes tid, is not assumed here.
