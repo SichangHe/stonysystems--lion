@@ -501,8 +501,10 @@ theorems:
     it yields once, in `example_run_with_a_timer.rs` it then waits for a timer, and in `example_run_with_a_wait_elsewhere.rs` for a socket
     of its old worker. In the last one the old worker hangs, so the wake
     comes from nowhere: it shows only that the assumptions fit together, and is no run of Lion. No run has a socket of the task's own worker.
-- **A third theorem, in time, is only stated, not proven.** `lion-liveness/src/in_time/theorem.rs`: after `time_to_finish`, every task is finished, whoever
-  steals it, and whichever worker watches its sockets. Nothing uses it yet.
+- **A third theorem, in time, is proven for the model, and not joined to the code yet.** `lion-liveness/src/in_time/theorem.rs` says it, and
+  `in_time/proof/every_task_finishes.rs` proves it: after `time_to_finish`, every task is finished, whoever steals it, and whichever worker watches its
+  sockets. It says nothing of Lion's code until what it asks of the code, below, is proven there. No example run in this repository shows that its
+  conditions can hold together.
   - Assumed of the system and the program (`in_time/assumptions.rs`), 4 things: each worker begins a tick in any `max_tick_time`, if Lion asks for no sleep
     above its own limit; at least one thing that an idle task waits for comes within `max_wait_time`, be it a timer, a socket or a call of its waker
     (a wait that was dropped, as by `select!`, is no longer something it waits for, so an event for it does not count); the

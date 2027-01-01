@@ -5,7 +5,8 @@ use crate::in_time::state::*;
 use crate::in_time::{assumptions::system_and_program_behave, code::code_is_right};
 use crate::stealing::spec::state::*;
 
-// THE THEOREM WITH STEALING, IN TIME. NOT PROVEN: this is only the statement.
+// THE THEOREM WITH STEALING, IN TIME. Proven in `proof::every_task_finishes`, for the model. What it asks of the code is not all proven of the code yet: see
+// `code.rs`.
 
 verus! {
 

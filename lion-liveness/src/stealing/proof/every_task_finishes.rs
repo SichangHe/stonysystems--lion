@@ -31,7 +31,7 @@ proof fn polls_add_up(run: Run, tid: TaskId, i: int, k: int, w: WorkerId, n: nat
 }
 
 /// What it says: tid was polled between i and k, so at k the number of its polls is larger.
-proof fn one_more_poll(run: Run, tid: TaskId, i: int, k: int)
+pub proof fn one_more_poll(run: Run, tid: TaskId, i: int, k: int)
   requires
     keeps_the_rules(run),
     0 <= i <= k < run.len(),

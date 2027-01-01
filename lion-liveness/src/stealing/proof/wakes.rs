@@ -42,7 +42,7 @@ proof fn no_step_steals_an_idle_task(s: RuntimeState, s2: RuntimeState, step: St
 }
 
 /// What it says: while tid is idle, its owner stays. Why: step by step.
-proof fn its_owner_stays(run: Run, tid: TaskId, w: WorkerId, i: int, j: int)
+pub proof fn its_owner_stays(run: Run, tid: TaskId, w: WorkerId, i: int, j: int)
   requires
     keeps_the_rules(run),
     is_idle_from(run, tid, i, j),

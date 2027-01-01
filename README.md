@@ -196,8 +196,9 @@ per-item in [`TCB_and_limitations.md`](TCB_and_limitations.md):
 The top-level theorem is a *bounded, filtered* liveness statement — "once the worker that owns a
 task has done `n` ticks, and the assumptions held all along, the task is completed", for any number
 of workers (a □env ⇒ ◇goal form). There are two such theorems: one for a task that other workers may
-steal, and an older one for a task that nobody steals. Whole example runs, checked by Verus, show that the
-assumptions of each can hold together. Known modeling limitations are listed in `TCB_and_limitations.md`.
+steal, and an older one for a task that nobody steals. A third one says it in time instead of ticks
+(`lion-liveness/src/in_time/theorem.rs`). It is proven for the model, but not joined to the code. Whole example runs, checked by Verus, show that the
+assumptions of each of the first two can hold together. Known modeling limitations are listed in `TCB_and_limitations.md`.
 
 An async program can hang for reasons on any layer — application logic, violated calling
 conventions, the runtime itself, or OS primitives breaking their implicit contracts. Lion
