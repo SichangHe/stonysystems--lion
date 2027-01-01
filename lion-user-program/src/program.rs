@@ -58,15 +58,11 @@ async fn task_1(input: u64, sender: Sender<u64>, Tracked(log): Tracked<TaskLog>)
     answer = answer + 2;
   }
   proof { log.add(written(Event::Computed { input, answer })); }
-  let ghost k = log.entries().len() - 1;
-  let ghost before = log.entries();
   sender.send(answer, Tracked(&mut log));
   proof {
-    let l = log.entries();
-    assert(l[k] == before[k]);
-    assert(l[k] == UtilityEvent::NonRuntime(written(Event::Computed { input, answer })));
-    assert(settles(l[k + 1], sender.channel()));
-    assert(has_right_answer(l, input));
+    let entries = log.entries();
+    assert(entries[entries.len() - 2] == UtilityEvent::NonRuntime(written(Event::Computed { input, answer })));
+    assert(settles(entries.last(), sender.channel()));
   }
   Tracked(log)
 }

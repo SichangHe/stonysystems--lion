@@ -33,33 +33,6 @@ pub open spec fn is_run_of_the_program(
   &&& run[0].state.limits.max_polls == 2 && limits.max_tick_time > 0
 }
 
-/// When it was spawned and its time has passed, task 1 is finished, and has sent.
-proof fn task_1_has_sent(
-  run: TimedRun, t1: TaskId, t2: TaskId, s: int, c: UID, input: u64, limits: TimeLimits, max_spawn_time: nat, i: int,
-)
-  requires
-    is_run_of_the_program(run, t1, t2, s, c, input, limits, max_spawn_time),
-    0 <= i < run.len(),
-    run[i].time >= run[0].time + max_spawn_time + time_1(run, limits),
-  ensures
-    is_finished(run[i].state, t1) && sent_and_ended(run[i].state, t1, c),
-    has_right_answer(entries_of(run[i].state.tasks[t1]), input),
-{
-  hide(runs_from_the_start);
-  hide(channel_keeps_its_promises);
-  let limits_1 = TimeLimits { max_wait_time: 0, ..limits };
-  let of_1 = later(run, s);
-  assert(of_1.len() == run.len() - s && of_1[0] == run[s]);
-  assert(time_goes_on(run) && keeps_the_rules(states(run))) by { reveal(runs_from_the_start); }
-  states_have_same_limits(run, s);
-  sum_of_times(run, limits, max_spawn_time);
-  assert(time_1(of_1, limits) == time_1(run, limits));
-  if i < s { time_only_grows(run, i, s); }
-  assert(of_1[i - s] == run[i]);
-  finishes_without_waiting(of_1, t1, limits_1, promise_1(input, c), i - s);
-  a_finished_task_has_sent(of_1, t1, limits_1, promise_1(input, c), c, i - s);
-}
-
 /// The sum of all the waits.
 pub proof fn sum_of_times(run: TimedRun, limits: TimeLimits, max_spawn_time: nat)
   requires
@@ -89,11 +62,17 @@ pub proof fn the_program_finishes(
   hide(runs_from_the_start);
   hide(channel_keeps_its_promises);
   sum_of_times(run, limits, max_spawn_time);
-  assert forall |i: int| 0 <= i < run.len() && #[trigger] run[i].time >= run[0].time + limits_2(run, limits, max_spawn_time).max_wait_time
-    implies sent_and_ended(run[i].state, t1, c) by {
-    task_1_has_sent(run, t1, t2, s, c, input, limits, max_spawn_time, i);
+  assert forall |i: int| 0 <= i < run.len() && #[trigger] run[i].time >= run[0].time + max_spawn_time + time_1(run, limits)
+    implies is_finished(run[i].state, t1) && sent_and_ended(run[i].state, t1, c)
+      && has_right_answer(entries_of(run[i].state.tasks[t1]), input) by {
+    let limits_1 = TimeLimits { max_wait_time: 0, ..limits };
+    let of_1 = later(run, s);
+    assert(time_goes_on(run) && keeps_the_rules(states(run))) by { reveal(runs_from_the_start); }
+    states_have_same_limits(run, s);
+    if i < s { time_only_grows(run, i, s); }
+    finishes_without_waiting(of_1, t1, limits_1, promise_1(input, c), i - s);
+    a_finished_task_has_sent(of_1, t1, limits_1, promise_1(input, c), c, i - s);
   }
-  task_1_has_sent(run, t1, t2, s, c, input, limits, max_spawn_time, j);
   finishes_after_the_sender(run, t1, t2, limits_2(run, limits, max_spawn_time), promise_2(c), c, j);
 }
 

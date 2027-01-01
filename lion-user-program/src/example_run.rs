@@ -141,7 +141,6 @@ proof fn log_facts(k: nat, per_tick: nat)
   if k == 0 {
     assert(l =~= Seq::empty());
     the_empty_log(per_tick);
-    assert(copied(l) =~= the_queue().take(0));
   } else {
     let before = (k - 1) as nat;
     let (a, e) = (log(before), event(k - 1));
@@ -168,12 +167,10 @@ proof fn this_event_is_ok(k: nat, per_tick: nat)
   let l = log(k);
   let i = k - 1;
   let e = l[i];
-  assert(e == event(i));
   if i == 2 || i == 4 || i == 6 {
     let tid = get_poll_task_id(e);
     assert(l[1] == event(1) && spawns(l[1], t2()));
     if i > 3 { assert(l[3] == event(3) && spawns(l[3], t1())); }
-    assert(tid_was_spawned_before(l, i, tid));
     assert(!tid_returned_ready_before(l, i, tid)) by {
       assert forall |j: int| 0 <= j < i implies !(is_poll_task(#[trigger] l[j]) && get_poll_task_id(l[j]) == tid
         && get_poll_result(l[j]) == PollResult::<()>::Ready(())) by { assert(l[j] == event(j)); }
@@ -211,8 +208,6 @@ proof fn worker_facts(n: int, per_tick: nat)
   } else {
     assert(news =~= Seq::empty());
   }
-  assert(waiting(w) =~= in_queue(n));
-  if k > 0 { assert(w.log.last() == event(k - 1)); }
 }
 
 proof fn owner_facts(n: int)
@@ -238,18 +233,12 @@ proof fn step_is_allowed(c: UID, input: u64, limits: Limits, n: int)
   requires 0 <= n < 19, limits.per_tick >= 1,
   ensures one_step(moment(c, input, limits, n).state, moment(c, input, limits, n + 1).state),
 {
-  hide(worker_ok);
-  hide(owns);
-  hide(reactor_after);
-  hide(written);
-  hide(cache::written);
   let (s, s2) = (moment(c, input, limits, n).state, moment(c, input, limits, n + 1).state);
   let (a, a2) = (s.workers[0], s2.workers[0]);
   let k = n_logged(n);
   worker_facts(n, limits.per_tick);
   owner_facts(n);
   log_facts(k, limits.per_tick);
-  if k > 0 { assert(a.log.last() == event(k - 1)); }
   if n_logged(n + 1) == k + 1 { assert(a2.log =~= a.log.push(event(k as int))); }
   assert(does(s, s2, step(n))) by {
     if n == 4 { assert(a2.queue =~= a.queue.push(joined(t1(), How::Spawned))); }
@@ -259,7 +248,6 @@ proof fn step_is_allowed(c: UID, input: u64, limits: Limits, n: int)
     let (r, r2) = (n_rounds(k), n_rounds(n_logged(n + 1)));
     assert(a.reactor.is_prefix_of(a2.reactor)) by {
       if r2 == r + 1 {
-        reveal(reactor_after);
         assert(reactor_after(r2).subrange(0, reactor_after(r).len() as int) =~= reactor_after(r));
       }
     }
@@ -271,8 +259,6 @@ proof fn rules_hold(c: UID, input: u64, limits: Limits, s: int)
   requires limits.per_tick >= 1, 0 <= s < 20,
   ensures keeps_the_rules(states(later(the_run(c, input, limits), s))),
 {
-  hide(worker_ok);
-  hide(one_step);
   let run = states(later(the_run(c, input, limits), s));
   assert forall |i: int, w: WorkerId| 0 <= i < run.len() && #[trigger] run[i].has_worker(w)
     implies worker_ok(run[i].workers[w], run[0].limits.per_tick) by { worker_facts(i + s, limits.per_tick); }
@@ -296,8 +282,6 @@ proof fn where_they_are(c: UID, input: u64, limits: Limits, n: int)
       &&& n == 5 ==> is_somewhere(s, t1())
     }),
 {
-  hide(worker_ok);
-  hide(owns);
   let s = moment(c, input, limits, n).state;
   let w = s.workers[0];
   let k = n_logged(n);
@@ -319,7 +303,7 @@ proof fn where_they_are(c: UID, input: u64, limits: Limits, n: int)
     }
   }
   if 4 <= n <= 7 {
-    assert(is_poll_task_for_id_at(w.log, 2, t2()) && w.log[2] == w.log[2]);
+    assert(is_poll_task_for_id_at(w.log, 2, t2()));
     assert(was_polled(s, t2()));
     assert(w.log.last() == event(k - 1));
     assert(!has_in_hand(w, t2()));
@@ -337,7 +321,6 @@ proof fn polls_counted(k: nat)
   if k > 0 {
     polls_counted((k - 1) as nat);
     assert(log(k).subrange(0, k - 1) =~= log((k - 1) as nat));
-    assert(log(k)[k - 1] == event(k - 1));
   }
 }
 
@@ -357,35 +340,14 @@ proof fn logs_of_tasks(c: UID, input: u64, limits: Limits, n: int)
     polls_fit(moment(c, input, limits, n).state, t1()),
     polls_fit(moment(c, input, limits, n).state, t2()),
 {
-  hide(written);
-  hide(cache::written);
   let s = moment(c, input, limits, n).state;
   where_they_are(c, input, limits, n);
   polls_counted(n_logged(n));
   reveal_with_fuel(n_polls_on, 2);
-  let (l1, l2) = (s.tasks[t1()], s.tasks[t2()]);
-  assert(n_poll_ends(l1) == if n >= 9 { 1nat } else { 0 }) by {
-    reveal_with_fuel(n_poll_ends, 6);
-    if n >= 9 {
-      let w = whole_1(c, input);
-      assert(l1.drop_last() =~= w.take(4)); assert(w.take(4).drop_last() =~= w.take(3)); assert(w.take(3).drop_last() =~= w.take(2));
-      assert(w.take(2).drop_last() =~= w.take(1)); assert(w.take(1).drop_last() =~= w.take(0));
-    } else if n == 8 {
-      let w = whole_1(c, input);
-      assert(w.take(4).drop_last() =~= w.take(3)); assert(w.take(3).drop_last() =~= w.take(2));
-      assert(w.take(2).drop_last() =~= w.take(1)); assert(w.take(1).drop_last() =~= w.take(0));
-    }
-  }
-  assert(n_poll_ends(l2) == if n >= 12 { 2nat } else if n >= 4 { 1 } else { 0 }) by {
-    reveal_with_fuel(n_poll_ends, 7);
-    let w = whole_2(c);
-    assert(w.take(6).drop_last() =~= w.take(5)); assert(w.take(5).drop_last() =~= w.take(4)); assert(w.take(4).drop_last() =~= w.take(3));
-    assert(w.take(3).drop_last() =~= w.take(2)); assert(w.take(2).drop_last() =~= w.take(1)); assert(w.take(1).drop_last() =~= w.take(0));
-  }
-  assert(utilities_inv(l1));
+  let l2 = s.tasks[t2()];
+  reveal_with_fuel(n_poll_ends, 7);
   assert(utilities_inv(l2)) by {
     assert forall |i: int| #[trigger] (wakeup_guarantee().acceptance)(l2, i) implies (wakeup_guarantee().validity)(l2, i) by {
-      assert(i == 2);
       begin_at(l2, 0, 2);
       assert(ue::is_pass_waker(l2[1]) && ul::in_current_poll_cycle(l2, 1, 2));
     }
@@ -402,17 +364,11 @@ proof fn promises_kept(c: UID, input: u64, limits: Limits, n: int)
   if n >= 9 {
     let w = whole_1(c, input);
     assert(l =~= w);
-    let f = |e: UtilityEvent| is_entry(e);
     assert(entries_of(w) =~= seq![w[1], w[2], w[3]]) by {
-      reveal(Seq::filter);
       reveal_with_fuel(Seq::filter, 6);
-      assert(w.drop_last() =~= w.take(4)); assert(w.take(4).drop_last() =~= w.take(3)); assert(w.take(3).drop_last() =~= w.take(2));
-      assert(w.take(2).drop_last() =~= w.take(1)); assert(w.take(1).drop_last() =~= w.take(0));
     }
     let entries = entries_of(l);
-    assert(settles(entries[2], c));
     assert(entries[1] == UtilityEvent::NonRuntime(written(Event::Computed { input, answer: (2 * input) as u64 })));
-    assert(has_right_answer(entries, input));
   }
 }
 
@@ -421,12 +377,7 @@ proof fn promises_kept(c: UID, input: u64, limits: Limits, n: int)
 proof fn channel_ok(c: UID, input: u64, limits: Limits)
   ensures channel_keeps_its_promises(the_run(c, input, limits), t1(), t2(), c),
 {
-  hide(written);
-  hide(cache::written);
   let run = the_run(c, input, limits);
-  assert(sends_settle(run, t1(), c));
-  assert(nobody_waits_in_vain(run, t2(), c));
-  assert(wakes_have_a_cause(run, t2(), c));
   assert(sends_wake(run, t1(), t2(), c)) by {
     assert forall |i: int, k: int, end: int| 0 <= i < run.len() && 0 <= k < end < run[i].state.tasks[t1()].len()
       && settles(#[trigger] run[i].state.tasks[t1()][k], c) && ue::is_poll_end(#[trigger] run[i].state.tasks[t1()][end])
@@ -452,8 +403,6 @@ proof fn code_ok(c: UID, input: u64, limits: Limits, tid: TaskId, s: int)
   requires limits.per_tick >= 1, tid == t1() && s == 5 || tid == t2() && s == 0,
   ensures code_is_right(later(the_run(c, input, limits), s), tid),
 {
-  hide(written);
-  hide(cache::written);
   hide(is_idle);
   hide(owns);
   hide(keeps_the_rules);
@@ -467,9 +416,6 @@ proof fn code_ok(c: UID, input: u64, limits: Limits, tid: TaskId, s: int)
     assert forall |w: WorkerId, i: int, j: int| 0 < i < j < run.len() && run[0].state.has_worker(w)
       && #[trigger] begins_at(states(run), w, i) && #[trigger] begins_at(states(run), w, j)
       implies asked_the_system(run, w, i - 1, j - 1) by {
-      let (l, l2) = (states(run)[i].workers[w].log, states(run)[j].workers[w].log);
-      assert(l.last() == event(n_logged(i + s) - 1) && l2.last() == event(n_logged(j + s) - 1));
-      assert(i + s == 1 && j + s == 16);
       it_asks_in_the_first_tick(c, input, limits);
     }
   }
@@ -561,9 +507,6 @@ pub proof fn the_theorem_applies(c: UID, input: u64, limits: Limits, times: Time
   ensures
     theorem_applies(the_run(c, input, limits), t2(), limits_2(the_run(c, input, limits), times, 5)),
 {
-  hide(runs_from_the_start);
-  hide(channel_keeps_its_promises);
-  hide(theorem_applies);
   let run = the_run(c, input, limits);
   all_conditions_can_hold(c, input, limits, times);
   // The run ends before the time at which task 1 must have sent.
